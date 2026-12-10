@@ -1,6 +1,6 @@
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { z } from 'zod';
+import { z } from 'zod/mini';
 
 /** Private, same-binary stdio ABI. This is not an independently versioned SDK wire surface. */
 export type BackgroundServiceProcessBridgeValue =
@@ -31,30 +31,30 @@ type ProxiedServices = Pick<PluginServices, 'storage' | 'settings' | 'events' | 
 type Callable = (...args: unknown[]) => unknown;
 type ExportScope = { ids: string[]; signals: string[]; cleanups: (() => void)[] };
 
-const bridgeErrorSchema: z.ZodType<BridgeError> = z.lazy(() => z.object({
-    name: z.string(), message: z.string(), data: bridgeValueSchema.optional(),
-}).strict());
-const bridgeValueSchema: z.ZodType<BackgroundServiceProcessBridgeValue> = z.lazy(() => z.union([
-    z.null(), z.boolean(), z.number().finite(), z.string(),
-    z.object({ t: z.literal('undefined') }).strict(),
-    z.object({ t: z.enum(['bytes', 'bigint']), value: z.string() }).strict(),
-    z.object({ t: z.literal('array'), items: z.array(bridgeValueSchema) }).strict(),
-    z.object({ t: z.literal('object'), entries: z.array(z.tuple([z.string(), bridgeValueSchema])) }).strict(),
-    z.object({ t: z.literal('function'), id: z.string(), subscription: z.boolean() }).strict(),
-    z.object({ t: z.literal('promise'), id: z.string() }).strict(),
-    z.object({ t: z.literal('errorValue'), error: bridgeErrorSchema }).strict(),
-    z.object({ t: z.literal('snapshot'), value: bridgeValueSchema }).strict(),
-    z.object({ t: z.literal('scopeSelector'), account: bridgeValueSchema, daemon: bridgeValueSchema }).strict(),
-    z.object({ t: z.literal('throw'), error: bridgeErrorSchema }).strict(),
-    z.object({ t: z.literal('signal'), id: z.string(), aborted: z.boolean(), reason: bridgeValueSchema.optional() }).strict(),
+const bridgeErrorSchema: z.ZodMiniType<BridgeError> = z.lazy(() => z.strictObject({
+    name: z.string(), message: z.string(), data: z.optional(bridgeValueSchema),
+}));
+const bridgeValueSchema: z.ZodMiniType<BackgroundServiceProcessBridgeValue> = z.lazy(() => z.union([
+    z.null(), z.boolean(), z.number(), z.string(),
+    z.strictObject({ t: z.literal('undefined') }),
+    z.strictObject({ t: z.enum(['bytes', 'bigint']), value: z.string() }),
+    z.strictObject({ t: z.literal('array'), items: z.array(bridgeValueSchema) }),
+    z.strictObject({ t: z.literal('object'), entries: z.array(z.tuple([z.string(), bridgeValueSchema])) }),
+    z.strictObject({ t: z.literal('function'), id: z.string(), subscription: z.boolean() }),
+    z.strictObject({ t: z.literal('promise'), id: z.string() }),
+    z.strictObject({ t: z.literal('errorValue'), error: bridgeErrorSchema }),
+    z.strictObject({ t: z.literal('snapshot'), value: bridgeValueSchema }),
+    z.strictObject({ t: z.literal('scopeSelector'), account: bridgeValueSchema, daemon: bridgeValueSchema }),
+    z.strictObject({ t: z.literal('throw'), error: bridgeErrorSchema }),
+    z.strictObject({ t: z.literal('signal'), id: z.string(), aborted: z.boolean(), reason: z.optional(bridgeValueSchema) }),
 ]));
-const bridgeMessageSchema: z.ZodType<BackgroundServiceProcessBridgeMessage> = z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('call'), id: z.string(), method: z.string(), args: bridgeValueSchema }).strict(),
-    z.object({ kind: z.literal('return'), id: z.string(), value: bridgeValueSchema }).strict(),
-    z.object({ kind: z.literal('error'), id: z.string(), error: bridgeErrorSchema }).strict(),
-    z.object({ kind: z.literal('abort'), id: z.string(), reason: bridgeValueSchema.optional() }).strict(),
-    z.object({ kind: z.literal('release'), ids: z.array(z.string()) }).strict(),
-    z.object({ kind: z.literal('close') }).strict(),
+const bridgeMessageSchema: z.ZodMiniType<BackgroundServiceProcessBridgeMessage> = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('call'), id: z.string(), method: z.string(), args: bridgeValueSchema }),
+    z.strictObject({ kind: z.literal('return'), id: z.string(), value: bridgeValueSchema }),
+    z.strictObject({ kind: z.literal('error'), id: z.string(), error: bridgeErrorSchema }),
+    z.strictObject({ kind: z.literal('abort'), id: z.string(), reason: z.optional(bridgeValueSchema) }),
+    z.strictObject({ kind: z.literal('release'), ids: z.array(z.string()) }),
+    z.strictObject({ kind: z.literal('close') }),
 ]);
 
 function closedError(): PluginError {

@@ -218,12 +218,12 @@ export async function publishWorkspaceSourceTypecheckProjects(plan) {
     const result = await prepareWorkspaceTypecheckDeclarations(componentDir, imports);
     if (!result.ok) failures.push({ component: componentDir, ...result.failure });
   }
-  for (const { project, target, config } of preparedProjects.values()) {
+  await Promise.all([...preparedProjects.values()].map(async ({ project, target, config }) => {
     const references = config.references.map(reference => ({ ...reference,
       path: preparedProjects.get(reference.path)?.target ?? reference.path }));
     project.references = references;
     await writeJsonAtomic(target, { ...config, references });
-  }
+  }));
   return failures;
 }
 

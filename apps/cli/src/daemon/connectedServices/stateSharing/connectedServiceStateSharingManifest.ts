@@ -195,26 +195,23 @@ export async function hasLocalConnectedServiceResumeState(homeRoot: string): Pro
     if (!entry || entry.isSymbolicLink()) return false;
     if (entry.isFile()) return true;
     if (!entry.isDirectory()) return false;
-    for (const child of await readdir(path)) {
-      if (await hasLocalFile(join(path, child))) return true;
-    }
-    return false;
+    const childMatches = await Promise.all((await readdir(path)).map((child) => hasLocalFile(join(path, child))));
+    return childMatches.some(Boolean);
   };
-  for (const entry of entries) {
-    if (!isSafeConnectedServiceStateSharingEntry(entry)) continue;
+  const safeEntries = [...entries].filter(isSafeConnectedServiceStateSharingEntry);
+  const entryMatches = await Promise.all(safeEntries.map(async (entry) => {
     let path = homeRoot;
-    let local = true;
     for (const segment of entry.split(/[\\/]+/).filter(segment => segment && segment !== '.')) {
       path = join(path, segment);
       const entryStat = await lstat(path).catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
         throw error;
       });
-      if (!entryStat || entryStat.isSymbolicLink()) { local = false; break; }
+      if (!entryStat || entryStat.isSymbolicLink()) return false;
     }
-    if (local && await hasLocalFile(path)) return true;
-  }
-  return false;
+    return await hasLocalFile(path);
+  }));
+  return entryMatches.some(Boolean);
 }
 
 export async function removeLegacyConnectedServiceStateSharingManifest(destinationHome: string): Promise<void> {
@@ -250,8 +247,9 @@ export async function removeConnectedServiceStateSharingManifestEntries(
   destinationHome: string,
   entryNames: readonly string[],
 ): Promise<void> {
-  for (const entryName of entryNames) {
-    if (!isSafeConnectedServiceStateSharingEntry(entryName)) continue;
-    await rm(join(destinationHome, entryName), { recursive: true, force: true });
-  }
+  await Promise.all(
+    entryNames
+      .filter(isSafeConnectedServiceStateSharingEntry)
+      .map((entryName) => rm(join(destinationHome, entryName), { recursive: true, force: true })),
+  );
 }

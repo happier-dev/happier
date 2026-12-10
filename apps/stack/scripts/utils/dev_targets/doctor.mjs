@@ -57,21 +57,18 @@ export async function runDevTargetsDoctor(
     doctorManagedRuntime = doctorManagedDevTargetRuntime,
   } = {},
 ) {
-  const mutagen = processResult(
-    await runProcess({
-      label: 'mutagen',
-      command: 'mutagen',
-      args: ['version'],
-      env: resolveDevTargetMutagenRuntime({ stackBaseDir: stackBaseDir ?? DEV_TARGET_SYNC_EXECUTOR_REPO, env }).env,
-    }),
-  );
-  const targetResults = [];
-  for (const target of targets) {
+  const mutagenPromise = runProcess({
+    label: 'mutagen',
+    command: 'mutagen',
+    args: ['version'],
+    env: resolveDevTargetMutagenRuntime({ stackBaseDir: stackBaseDir ?? DEV_TARGET_SYNC_EXECUTOR_REPO, env }).env,
+  }).then((result) => processResult(result));
+  const targetsPromise = Promise.all(targets.map(async (target) => {
     const sshConfigFile = resolveDevTargetSshConfigFile(target, { stackBaseDir, env });
-    const managedRuntime = target.managedRuntime
-      ? await doctorManagedRuntime({ target, env })
-      : null;
-    const sshProcessResult = await runDevTargetSshProcess({
+    const managedRuntimePromise = target.managedRuntime
+      ? doctorManagedRuntime({ target, env })
+      : Promise.resolve(null);
+    const sshProcessPromise = runDevTargetSshProcess({
       label: `remote:${target.name}`, command: 'ssh', env,
       args: [
         ...(sshConfigFile ? ['-F', sshConfigFile] : []),
@@ -83,10 +80,11 @@ export async function runDevTargetsDoctor(
         buildRemoteDoctorCommand(target),
       ],
     }, runProcess);
+    const [managedRuntime, sshProcessResult] = await Promise.all([managedRuntimePromise, sshProcessPromise]);
     const diagnosticReason = resolveDevTargetSshDiagnostic(sshProcessResult);
     const sshResult = processResult(sshProcessResult, { diagnosticReason });
     const runtimeTarget = readObservedRuntimeTarget(sshProcessResult);
-    targetResults.push({
+    return {
       name: target.name,
       platform: target.platform,
       ssh: target.ssh,
@@ -94,8 +92,9 @@ export async function runDevTargetsDoctor(
       ...(runtimeTarget ? { runtimeTarget } : {}),
       ...(managedRuntime ? { managedRuntime, sshOk: sshResult.ok } : {}),
       ok: sshResult.ok && (managedRuntime?.ok ?? true),
-    });
-  }
+    };
+  }));
+  const [mutagen, targetResults] = await Promise.all([mutagenPromise, targetsPromise]);
   return {
     ok: mutagen.ok && targetResults.every((target) => target.ok),
     mutagen,

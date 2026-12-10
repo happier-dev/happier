@@ -14,19 +14,32 @@ function resolveUiPostinstallMarkerPath(installDir) {
 
 async function uiInputDigest(componentDir, input) {
   const hash = createHash('sha256');
-  const visit = async path => {
-    if (/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(path)) return;
+  const collect = async path => {
+    if (/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(path)) return null;
     const info = await lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-    hash.update(relative(componentDir, path).split(sep).join('/'));
-    if (!info) hash.update('\0missing\0');
-    else if (info.isFile()) hash.update('\0file\0').update(await readFile(path));
-    else if (info.isSymbolicLink()) hash.update('\0link\0').update(await readlink(path));
-    else if (info.isDirectory()) {
+    const rel = relative(componentDir, path).split(sep).join('/');
+    if (!info) return { rel, kind: 'missing' };
+    if (info.isFile()) return { rel, kind: 'file', data: await readFile(path) };
+    if (info.isSymbolicLink()) return { rel, kind: 'link', data: await readlink(path) };
+    if (info.isDirectory()) {
+      const names = (await readdir(path)).sort();
+      const children = await Promise.all(names.map(name => collect(join(path, name))));
+      return { rel, kind: 'directory', children };
+    }
+    return { rel, kind: 'other' };
+  };
+  const apply = node => {
+    if (!node) return;
+    hash.update(node.rel);
+    if (node.kind === 'missing') hash.update('\0missing\0');
+    else if (node.kind === 'file') hash.update('\0file\0').update(node.data);
+    else if (node.kind === 'link') hash.update('\0link\0').update(node.data);
+    else if (node.kind === 'directory') {
       hash.update('\0directory\0');
-      for (const name of (await readdir(path)).sort()) await visit(join(path, name));
+      for (const child of node.children) apply(child);
     }
   };
-  await visit(resolve(componentDir, input));
+  apply(await collect(resolve(componentDir, input)));
   return hash.digest('hex');
 }
 

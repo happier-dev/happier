@@ -341,49 +341,59 @@ export async function applySourceRevision({ captureDir, sourceDir, files, ownerD
   // work and never enter a revision capture, even under a package's shipped `files` dirs: only ignored
   // generated outputs may survive through that rule (untracked vault.json, 2026-11-16).
   const untracked = new Set(descriptor.untracked ?? []);
+  const uniqueFiles = [...new Set(files)];
   const result = new Set();
   const drift = [];
-  for (const path of files) {
+  const passOne = await Promise.all(uniqueFiles.map(async (path) => {
     const entry = descriptor.tree[path];
-    if (!entry && !Object.hasOwn(descriptor.overlay, path)) continue;
+    if (!entry && !Object.hasOwn(descriptor.overlay, path)) return null;
     const target = join(captureDir, path);
-    const bytes = await readCheckoutBytes(target);
     if (Object.hasOwn(descriptor.overlay, path)) {
       const selected = await readSourceRevisionOverlayBytes({ descriptor, path, sourceDir: captureDir });
-      if (selected === null) await rm(target, { force: true, recursive: true });
-      else {
-        await writeRevisionEntry(target, descriptor.tree[path]?.[0] ?? '100644', selected);
-        result.add(path);
+      if (selected === null) {
+        await rm(target, { force: true, recursive: true });
+        return null;
       }
-      continue;
+      await writeRevisionEntry(target, descriptor.tree[path]?.[0] ?? '100644', selected);
+      return { path, status: 'added' };
     }
-    if (bytes && gitBlobId(bytes) === entry[1]) { result.add(path); continue; }
+    const bytes = await readCheckoutBytes(target);
+    if (bytes && gitBlobId(bytes) === entry[1]) return { path, status: 'added' };
     const blob = descriptor.blobs[path];
-    if (blob === undefined) { drift.push(path); continue; }
+    if (blob === undefined) return { path, status: 'drift' };
     await writeRevisionEntry(target, entry[0], blob);
-    result.add(path);
+    return { path, status: 'added' };
+  }));
+  for (const item of passOne) {
+    if (!item) continue;
+    if (item.status === 'added') result.add(item.path);
+    else drift.push(item.path);
   }
   // Revision files the checkout deleted are absent from its walk. Admit them
   // inside the same workspace owners, under the owner's input rules.
   const owners = ownerDirs.map(dir => `${dir.replaceAll('\\', '/').replace(/\/$/, '')}/`).filter(dir => dir !== '/');
-  for (const [path, blob] of Object.entries(descriptor.blobs)) {
-    if (result.has(path)) continue;
+  const missingBlobs = Object.entries(descriptor.blobs).filter(([path]) => {
+    if (result.has(path)) return false;
     const owner = owners.find(dir => path.startsWith(dir));
-    if (!owner || isWorkspaceBuildInputIgnoredPath(posix.relative(owner, path))) continue;
+    return Boolean(owner && !isWorkspaceBuildInputIgnoredPath(posix.relative(owner, path)));
+  });
+  await Promise.all(missingBlobs.map(async ([path, blob]) => {
     await writeRevisionEntry(join(captureDir, path), descriptor.tree[path]?.[0] ?? '100644', blob);
-    result.add(path);
-  }
+  }));
+  for (const [path] of missingBlobs) result.add(path);
   // Publication declarations belong to the selected revision plus overlay. A later
   // package's checkout manifest must not admit itself or its generated outputs.
   const selectedOwners = ownerDirs.filter(dir => result.has(`${dir.replaceAll('\\', '/').replace(/\/$/, '')}/package.json`));
   const shipped = await readDeclaredShippedPaths(captureDir, selectedOwners);
-  for (const path of files) {
-    if (Object.hasOwn(descriptor.tree, path) || Object.hasOwn(descriptor.overlay, path)) continue;
+  const extraFiles = uniqueFiles.filter(path => !Object.hasOwn(descriptor.tree, path) && !Object.hasOwn(descriptor.overlay, path));
+  const keptExtra = await Promise.all(extraFiles.map(async (path) => {
     const target = join(captureDir, path);
     const bytes = await readCheckoutBytes(target);
-    if (bytes !== null && !untracked.has(path) && isRevisionKeptUntrackedPath(path, shipped)) result.add(path);
-    else await rm(target, { force: true, recursive: true });
-  }
+    if (bytes !== null && !untracked.has(path) && isRevisionKeptUntrackedPath(path, shipped)) return path;
+    await rm(target, { force: true, recursive: true });
+    return null;
+  }));
+  for (const path of keptExtra) if (path !== null) result.add(path);
   if (drift.length) {
     throw new BuildInputDriftError(`[source-revision] capture differs from ${descriptor.key} at ${drift.length} path(s) (first: ${drift[0]}); the checkout or its mirror moved after the revision was described`);
   }
@@ -391,32 +401,35 @@ export async function applySourceRevision({ captureDir, sourceDir, files, ownerD
   // Generation can create a run-local default client absent from the checkout's
   // file list. Inventory the outputs after generation, including the private
   // wrapper and its clients for revisions with the legacy Prisma layout.
-  for (const root of new Set([...SERVER_GENERATED_INPUT_ROOTS, ...readRevisionServerClientRoots(captureDir)])) {
-    for (const path of await listCapturedFiles(captureDir, root)) result.add(path);
-  }
+  const generatedRoots = [...new Set([...SERVER_GENERATED_INPUT_ROOTS, ...readRevisionServerClientRoots(captureDir)])];
+  const generatedLists = await Promise.all(generatedRoots.map(root => listCapturedFiles(captureDir, root)));
+  for (const list of generatedLists) for (const path of list) result.add(path);
   return [...result].sort();
 }
 
 async function listCapturedFiles(captureDir, dir) {
-  const files = [];
-  for (const entry of await readdir(join(captureDir, dir), { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error))) {
+  const entries = await readdir(join(captureDir, dir), { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
+  const nested = await Promise.all(entries.map(async (entry) => {
     const path = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) files.push(...await listCapturedFiles(captureDir, path));
-    else files.push(path);
-  }
-  return files;
+    return entry.isDirectory() ? await listCapturedFiles(captureDir, path) : [path];
+  }));
+  return nested.flat();
 }
 
 /** Explicit `files` entries of each owner package (from the capture's manifests):
  * a package can ship an ignored generated file such as its API surface. */
 export async function readDeclaredShippedPaths(captureDir, ownerDirs) {
   const shipped = new Set();
-  for (const dir of ownerDirs) {
+  const manifests = await Promise.all(ownerDirs.map(async (dir) => {
     const owner = dir.replaceAll('\\', '/').replace(/\/$/, '');
-    if (!owner) continue;
+    if (!owner) return null;
     const manifest = await readFile(join(captureDir, owner, 'package.json'), 'utf8').then(JSON.parse, () => null);
-    for (const entry of Array.isArray(manifest?.files) ? manifest.files : []) {
-      if (typeof entry === 'string' && entry && !/[*?{}[\]]/.test(entry)) shipped.add(`${owner}/${entry.replace(/\/$/, '')}`);
+    return { owner, manifest };
+  }));
+  for (const item of manifests) {
+    if (!item) continue;
+    for (const entry of Array.isArray(item.manifest?.files) ? item.manifest.files : []) {
+      if (typeof entry === 'string' && entry && !/[*?{}[\]]/.test(entry)) shipped.add(`${item.owner}/${entry.replace(/\/$/, '')}`);
     }
   }
   return shipped;

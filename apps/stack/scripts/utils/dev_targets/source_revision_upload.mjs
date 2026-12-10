@@ -14,13 +14,14 @@ export async function sweepSourceRevisionUploads({ root, dryRun = false, procRoo
   let candidates;
   try {
     if (!(await lstat(root)).isDirectory()) return result;
-    candidates = [];
-    for (const name of await readdir(root)) {
-      if (!sourceRevisionUploadFileNamePattern.test(name)) continue;
+    const matchingNames = (await readdir(root)).filter(name => sourceRevisionUploadFileNamePattern.test(name));
+    const inspected = await Promise.all(matchingNames.map(async (name) => {
       const path = join(root, name);
       const info = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
-      if (info?.isFile() && (ownerUid === undefined || info.uid === ownerUid) && info.mtimeMs < cutoff) candidates.push({ path, info });
-    }
+      if (info?.isFile() && (ownerUid === undefined || info.uid === ownerUid) && info.mtimeMs < cutoff) return { path, info };
+      return null;
+    }));
+    candidates = inspected.filter(Boolean);
   } catch (error) {
     if (error.code !== 'ENOENT') result.observationUnavailable = `upload directory unavailable (${error.code ?? error.name})`;
     return result;
@@ -37,18 +38,28 @@ export async function sweepSourceRevisionUploads({ root, dryRun = false, procRoo
     result.observationUnavailable = error.message;
     return result;
   }
-  for (const { path, info } of candidates) {
+  const outcomes = await Promise.all(candidates.map(async ({ path, info }) => {
     try {
       const current = await lstat(path);
       if (!current.isFile() || current.uid !== ownerUid || current.ino !== info.ino || current.dev !== info.dev
-          || current.mtimeMs >= cutoff || isHistoricalTempPathReferenced(path, references)) continue;
-      result.reclaimablePaths.push(path);
-      if (dryRun) continue;
+          || current.mtimeMs >= cutoff || isHistoricalTempPathReferenced(path, references)) return null;
+      if (dryRun) return { reclaimablePath: path, reclaimedPath: null, bytes: 0, error: null };
       await rm(path);
-      result.reclaimedPaths.push(path);
-      result.reclaimedBytes += current.blocks * 512;
+      return { reclaimablePath: path, reclaimedPath: path, bytes: current.blocks * 512, error: null };
     } catch (error) {
-      if (error.code !== 'ENOENT') result.observationUnavailable ??= `upload cleanup unavailable (${error.code ?? error.name})`;
+      return error.code !== 'ENOENT' ? { reclaimablePath: null, reclaimedPath: null, bytes: 0, error } : null;
+    }
+  }));
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    if (outcome.error) {
+      result.observationUnavailable ??= `upload cleanup unavailable (${outcome.error.code ?? outcome.error.name})`;
+      continue;
+    }
+    if (outcome.reclaimablePath) result.reclaimablePaths.push(outcome.reclaimablePath);
+    if (outcome.reclaimedPath) {
+      result.reclaimedPaths.push(outcome.reclaimedPath);
+      result.reclaimedBytes += outcome.bytes;
     }
   }
   return result;

@@ -109,22 +109,41 @@ export async function readHappyCliRuntimeInputFreshness(cliDir, {
     : isDevRuntimeReloadIgnoredPath;
   let newestMtimeNs = null;
   const fingerprint = createHash('sha256');
-  const visit = async (path) => {
-    if (ignorePath(path)) return;
+  const collect = async (path) => {
+    if (ignorePath(path)) return null;
     let fileStat;
     let observation;
     try {
       observation = await readWatchSourcePath(path);
       fileStat = observation?.stats;
-      if (!fileStat) return;
+      if (!fileStat) return null;
     } catch {
       forgetCachedFileDigest(path);
-      return;
+      return null;
     }
+    if (fileStat.isDirectory()) {
+      let names;
+      try {
+        names = [...observation.names].sort((left, right) => left.localeCompare(right));
+      } catch {
+        return { path, fileStat, observation, nodeType: 'dir', children: null };
+      }
+      const children = await Promise.all(names.map((name) => collect(join(path, name))));
+      return { path, fileStat, observation, nodeType: 'dir', children };
+    }
+    if (fileStat.isFile()) {
+      const digest = await readCachedFileDigest(path, fileStat);
+      return { path, fileStat, observation, nodeType: 'file', digest };
+    }
+    return { path, fileStat, observation, nodeType: 'other' };
+  };
+
+  const apply = (node) => {
+    if (!node) return;
+    const { path, fileStat, observation, nodeType } = node;
     newestMtimeNs = newestMtimeNs === null || fileStat.mtimeNs > newestMtimeNs
       ? fileStat.mtimeNs
       : newestMtimeNs;
-    const nodeType = fileStat.isDirectory() ? 'dir' : fileStat.isFile() ? 'file' : 'other';
     // A dedicated build checkout reads its own bytes, but retains the original
     // producer path labels in the existing fingerprint recipe.
     fingerprint.update(identityRepoDir ? join(identityRepoDir, relative(repoRoot, path)) : path);
@@ -140,20 +159,15 @@ export async function readHappyCliRuntimeInputFreshness(cliDir, {
     const record = () => {
       if (inputEntries) inputEntries[relative(repoRoot, path).replaceAll('\\', '/')] = JSON.stringify([nodeType, ...entry]);
     };
-    if (fileStat.isDirectory()) {
+    if (nodeType === 'dir') {
       record();
-      let names;
-      try {
-        names = [...observation.names].sort((left, right) => left.localeCompare(right));
-      } catch {
-        return;
-      }
-      for (const name of names) await visit(join(path, name));
+      if (!node.children) return;
+      for (const child of node.children) apply(child);
       return;
     }
     append(String(fileStat.size));
-    if (fileStat.isFile()) {
-      append(await readCachedFileDigest(path, fileStat));
+    if (nodeType === 'file') {
+      append(node.digest);
       record();
       return;
     }
@@ -177,7 +191,8 @@ export async function readHappyCliRuntimeInputFreshness(cliDir, {
   // mid-walk genuinely means the inputs are not currently fingerprintable.
   const inputPaths = resolveHappyCliRuntimeInputPaths({ cliDir, includeShippedFiles, excludeGeneratedPluginArtifacts });
   try {
-    for (const path of inputPaths) await visit(path);
+    const trees = await Promise.all(inputPaths.map((path) => collect(path)));
+    for (const tree of trees) apply(tree);
   } catch {
     return null;
   }

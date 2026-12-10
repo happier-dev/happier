@@ -40,6 +40,31 @@ function duplicateImportBindings(ts, path, source) {
  * Throws when the check cannot judge (esbuild missing, service crash, unreadable objects); callers
  * report that as unavailable, never as a refusal.
  */
+function readTreeSourcesBatch(repo, tree, paths) {
+  if (paths.some((path) => path.includes('\n'))) {
+    return paths.map((path) => execFileSync('git', ['show', `${tree}:${path}`], { cwd: repo, encoding: 'utf8', maxBuffer: Infinity }));
+  }
+  const input = Buffer.from(`${paths.map((path) => `${tree}:${path}`).join('\n')}\n`, 'utf8');
+  const bytes = execFileSync('git', ['cat-file', '--batch'], { cwd: repo, input, maxBuffer: Infinity });
+  const sources = new Array(paths.length);
+  let offset = 0;
+  for (let i = 0; i < paths.length; i += 1) {
+    const end = bytes.indexOf(0x0a, offset);
+    if (end < 0) throw new Error(`git cat-file --batch truncated before ${paths[i]}`);
+    const header = bytes.subarray(offset, end).toString('utf8');
+    const parts = header.split(' ');
+    if (parts.length < 3 || parts[1] !== 'blob') {
+      throw new Error(`unreadable Git blob for ${tree}:${paths[i]} (${header})`);
+    }
+    const size = Number(parts[2]);
+    const bodyStart = end + 1;
+    const bodyEnd = bodyStart + size;
+    sources[i] = bytes.subarray(bodyStart, bodyEnd).toString('utf8');
+    offset = bodyEnd + 1;
+  }
+  return sources;
+}
+
 export async function commitSourceSyntax({ repo, base, tree }) {
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: Infinity });
   // Loaded here: a missing esbuild (in-place dependency refresh) is unavailable, never a refusal.
@@ -47,25 +72,32 @@ export async function commitSourceSyntax({ repo, base, tree }) {
     // Declaration files hold ambient declarations esbuild cannot transform; the typecheck owns them.
     .split('\0').filter((path) => Object.hasOwn(LOADERS, extname(path)) && !/\.d\.[cm]?ts$/.test(path));
   if (!paths.length) return { findings: [], parsed: 0 };
-  const { transform } = await import('esbuild');
-  const findings = [];
-  for (const path of paths) {
+  const sources = readTreeSourcesBatch(repo, tree, paths);
+  const hasTypeScript = paths.some((path) => {
     const loader = LOADERS[extname(path)];
-    const source = git('show', `${tree}:${path}`);
+    return loader === 'ts' || loader === 'tsx';
+  });
+  const [{ transform }, tsModule] = await Promise.all([
+    import('esbuild'),
+    hasTypeScript ? import('typescript') : Promise.resolve(null),
+  ]);
+  const ts = tsModule?.default ?? null;
+  const perFileFindings = await Promise.all(paths.map(async (path, index) => {
+    const loader = LOADERS[extname(path)];
+    const source = sources[index];
     try {
       await transform(source, { sourcefile: path, loader,
         tsconfigRaw: { compilerOptions: { experimentalDecorators: true } } });
     } catch (error) {
       // esbuild's structured parser errors are findings; anything else means the check could not judge.
       if (!error.errors?.length) throw error;
-      for (const detail of error.errors) findings.push(`${path}:${detail.location?.line ?? 0}:${detail.location?.column ?? 0}: ${detail.text}`);
-      continue;
+      return error.errors.map((detail) => `${path}:${detail.location?.line ?? 0}:${detail.location?.column ?? 0}: ${detail.text}`);
     }
     if (loader === 'ts' || loader === 'tsx') {
       // esbuild's TypeScript transform can elide a duplicate runtime import.
-      const { default: ts } = await import('typescript');
-      findings.push(...duplicateImportBindings(ts, path, source));
+      return duplicateImportBindings(ts, path, source);
     }
-  }
-  return { findings, parsed: paths.length };
+    return [];
+  }));
+  return { findings: perFileFindings.flat(), parsed: paths.length };
 }

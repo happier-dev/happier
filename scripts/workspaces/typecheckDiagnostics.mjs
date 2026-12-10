@@ -55,22 +55,24 @@ export async function createTypecheckInputObservation(projects, cwd = process.cw
     });
     return info && [info.dev, info.ino, info.mode, info.size, info.mtimeNs, info.ctimeNs].join(':');
   };
+  const uniquePaths = new Set();
   for (const project of projects) {
     const options = typecheckCompilerOptions(project.args, cwd);
     if (!options?.configFilePath) continue;
     const { parsed } = readTypecheckProject(options.configFilePath);
     for (const path of [...parsed.fileNames, options.configFilePath,
       ...(project.authoredProject ? [resolve(cwd, project.authoredProject)] : [])]) {
-      if (!inputs.has(path)) inputs.set(path, await signature(path));
+      uniquePaths.add(path);
     }
   }
+  const initialSignatures = await Promise.all([...uniquePaths].map(async (path) => [path, await signature(path)]));
+  for (const [path, sig] of initialSignatures) inputs.set(path, sig);
   return {
     async publish() {
-      const changed = [];
-      for (const [path, before] of inputs) {
-        if (await signature(path) !== before) changed.push(portable(relative(cwd, path)));
-      }
-      return { capturedAt, basis: 'selected-project-inputs', changed: changed.sort() };
+      const checked = await Promise.all([...inputs.entries()].map(async ([path, before]) => (
+        await signature(path) !== before ? portable(relative(cwd, path)) : null
+      )));
+      return { capturedAt, basis: 'selected-project-inputs', changed: checked.filter(Boolean).sort() };
     },
   };
 }
@@ -297,10 +299,13 @@ export async function createTypecheckDiagnosticRun({ projects, producers = [], c
         // Git describes the checkout actually compiled. A replica may include
         // more untracked paths than the controller; attribution is conservative:
         // those extra paths cannot hide a newly introduced diagnostic.
-        const touched = new Set([
-          ...await diagnosticStep('git-diff', () => gitPaths(['diff', '--name-only', '-z', 'HEAD'], repoRoot)),
-          ...await diagnosticStep('git-untracked', () => gitPaths(['ls-files', '--others', '--exclude-standard', '-z', '--', packagePath], repoRoot)),
+        const [diffResult, untrackedResult] = await Promise.allSettled([
+          diagnosticStep('git-diff', () => gitPaths(['diff', '--name-only', '-z', 'HEAD'], repoRoot)),
+          diagnosticStep('git-untracked', () => gitPaths(['ls-files', '--others', '--exclude-standard', '-z', '--', packagePath], repoRoot)),
         ]);
+        if (diffResult.status === 'rejected') throw diffResult.reason;
+        if (untrackedResult.status === 'rejected') throw untrackedResult.reason;
+        const touched = new Set([...diffResult.value, ...untrackedResult.value]);
         const locations = diagnosticLocations(diagnosticsByPath);
         const total = locations.length;
         const newInTouchedPaths = baseline ? compareTouchedTypecheckLocations({

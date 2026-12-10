@@ -395,12 +395,12 @@ export async function validatePublishedRuntimeSnapshot({ producerStackBaseDir, s
   if (!targetValidation.ok) {
     throw new Error(`[runtime] cannot select runtime snapshot: ${targetValidation.errors.join('; ')}`);
   }
-  for (const [component, directoryName] of [
+  const activeComponents = [
     ['web', 'ui'],
     ['server', 'server'],
     ['daemon', 'cli'],
-  ]) {
-    if (!validation.manifest.components[component]) continue;
+  ].filter(([component]) => Boolean(validation.manifest.components[component]));
+  const componentChecks = await Promise.allSettled(activeComponents.map(async ([component, directoryName]) => {
     const componentPath = join(producerPaths.snapshotDir, directoryName);
     if (!(await pathExists(componentPath))) {
       throw new Error(`[runtime] cannot select incomplete runtime snapshot: missing ${directoryName}.`);
@@ -412,11 +412,19 @@ export async function validatePublishedRuntimeSnapshot({ producerStackBaseDir, s
       manifest: validation.manifest,
       reusableSnapshotIds: validation.manifest.reusedSnapshotIds,
     });
+  }));
+  for (const check of componentChecks) {
+    if (check.status === 'rejected') throw check.reason;
   }
-  const closure = validation.manifest.components.daemon
-    ? await inspectDaemonDistClosure({ snapshotPath: producerPaths.snapshotDir }) : { fingerprint: null, errors: [] };
-  const payloadErrors = await collectSnapshotRuntimePayloadErrors({ snapshotPath: producerPaths.snapshotDir,
-    components: Object.keys(validation.manifest.components) });
+  const [closure, payloadErrors] = await Promise.all([
+    validation.manifest.components.daemon
+      ? inspectDaemonDistClosure({ snapshotPath: producerPaths.snapshotDir })
+      : Promise.resolve({ fingerprint: null, errors: [] }),
+    collectSnapshotRuntimePayloadErrors({
+      snapshotPath: producerPaths.snapshotDir,
+      components: Object.keys(validation.manifest.components),
+    }),
+  ]);
   if (payloadErrors.length || closure.errors.length) throw new Error(payloadErrors[0] ?? closure.errors[0]);
   return { manifest: validation.manifest, producerPaths };
 }
@@ -557,18 +565,21 @@ export async function inspectLatestPublishedRuntimeSnapshot({ stackBaseDir, targ
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  const candidates = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const snapshotPath = join(buildsDir, entry.name);
-    const manifest = await readRuntimeManifest({ manifestPath: join(snapshotPath, 'manifest.json') });
-    const validation = validateRuntimeManifest(manifest, { requiredComponents });
-    if (!validation.ok || validation.manifest.snapshotId !== entry.name) continue;
-    const targetValidation = validateRuntimeTarget(validation.manifest, target);
-    if (!targetValidation.ok) continue;
-    candidates.push({ snapshotId: entry.name,
-      createdAt: manifest.createdAt || (await stat(snapshotPath)).mtime.toISOString() });
-  }
+  const inspectedCandidates = await Promise.all(entries
+    .filter((entry) => entry.isDirectory())
+    .map(async (entry) => {
+      const snapshotPath = join(buildsDir, entry.name);
+      const manifest = await readRuntimeManifest({ manifestPath: join(snapshotPath, 'manifest.json') });
+      const validation = validateRuntimeManifest(manifest, { requiredComponents });
+      if (!validation.ok || validation.manifest.snapshotId !== entry.name) return null;
+      const targetValidation = validateRuntimeTarget(validation.manifest, target);
+      if (!targetValidation.ok) return null;
+      return {
+        snapshotId: entry.name,
+        createdAt: manifest.createdAt || (await stat(snapshotPath)).mtime.toISOString(),
+      };
+    }));
+  const candidates = inspectedCandidates.filter(Boolean);
   candidates.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.snapshotId.localeCompare(a.snapshotId));
   const errors = [];
   let failure = null;

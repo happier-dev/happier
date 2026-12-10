@@ -43,8 +43,8 @@ function failureDetail(result) {
 async function collectUnmaterializableLinks(root, directory = root, ancestorRealPaths = new Set()) {
   const directoryRealPath = await realpath(directory);
   const ancestry = new Set(ancestorRealPaths).add(directoryRealPath);
-  const skipped = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const nested = await Promise.all(entries.map(async (entry) => {
     const path = join(directory, entry.name);
     if (entry.isSymbolicLink()) {
       let target;
@@ -52,28 +52,25 @@ async function collectUnmaterializableLinks(root, directory = root, ancestorReal
         target = await stat(path);
       } catch (error) {
         if (error?.code === 'ENOENT' || error?.code === 'ELOOP') {
-          skipped.push(relative(root, path).split(sep).join('/'));
-          continue;
+          return [relative(root, path).split(sep).join('/')];
         }
         throw error;
       }
       if (target.isDirectory()) {
         const targetRealPath = await realpath(path);
         if (ancestry.has(targetRealPath)) {
-          skipped.push(relative(root, path).split(sep).join('/'));
-          continue;
+          return [relative(root, path).split(sep).join('/')];
         }
-        // eslint-disable-next-line no-await-in-loop
-        skipped.push(...await collectUnmaterializableLinks(root, path, ancestry));
+        return await collectUnmaterializableLinks(root, path, ancestry);
       }
-      continue;
+      return [];
     }
     if (entry.isDirectory()) {
-      // eslint-disable-next-line no-await-in-loop
-      skipped.push(...await collectUnmaterializableLinks(root, path, ancestry));
+      return await collectUnmaterializableLinks(root, path, ancestry);
     }
-  }
-  return skipped;
+    return [];
+  }));
+  return nested.flat();
 }
 
 export async function syncExecutionHostSkills({
@@ -107,18 +104,14 @@ export async function syncExecutionHostSkills({
     '-o', 'ControlMaster=no',
     '-o', 'ControlPath=none',
   ].join(' ');
-  const results = [];
-  for (const root of roots) {
+  const results = await Promise.all(roots.map(async (root) => {
     if (!fileExists(root.source)) {
-      results.push({ id: root.id, status: 'missing', source: root.source, destination: root.destination });
-      continue;
+      return { id: root.id, status: 'missing', source: root.source, destination: root.destination };
     }
-    // eslint-disable-next-line no-await-in-loop
     const skippedLinks = await collectUnmaterializableLinks(root.source);
     // Materialize links so absolute Mac paths never leak into the Linux home.
     // Each present root is an exact one-way projection; a missing host root is
     // skipped above so transient absence cannot erase guest-owned data.
-    // eslint-disable-next-line no-await-in-loop
     const result = await processBoundary.capture('rsync', [
       '--archive',
       '--copy-links',
@@ -134,14 +127,14 @@ export async function syncExecutionHostSkills({
     if (result.exitCode !== 0) {
       throw new Error(`[dev-vm] ${root.id} skill synchronization failed: ${failureDetail(result)}`);
     }
-    results.push({
+    return {
       id: root.id,
       status: 'synced',
       source: root.source,
       destination: root.destination,
       skippedLinks,
-    });
-  }
+    };
+  }));
   return { status: 'synced', roots: results };
 }
 

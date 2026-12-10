@@ -47,22 +47,28 @@ export async function withBuildInputDependencies({ sourceDir, env = process.env,
  * inputs include directory membership (additions/removals that change resolution). */
 export async function readBuildInputIdentity({ sourceDir, files, options = [], directoryEntries = false }) {
   const hash = createHash('sha256').update(JSON.stringify(options));
-  for (const path of [...new Set(files)].sort()) {
+  const sortedPaths = [...new Set(files)].sort();
+  const observed = await Promise.all(sortedPaths.map(async (path) => {
     const absolute = join(sourceDir, path);
     const info = await lstat(absolute, { bigint: true }).catch(error => {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
       throw error;
     });
-    hash.update(JSON.stringify([path, info ? String(info.mode) : null]));
-    if (info?.isFile()) hash.update(await readCachedFileDigest(absolute, info));
-    else if (info?.isSymbolicLink()) hash.update(await readlink(absolute));
+    let payload = null;
+    if (info?.isFile()) payload = await readCachedFileDigest(absolute, info);
+    else if (info?.isSymbolicLink()) payload = await readlink(absolute);
     else if (directoryEntries && info?.isDirectory()) {
       const entries = await readdir(absolute).catch(error => {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
         throw error;
       });
-      hash.update(JSON.stringify(entries?.sort() ?? null));
+      payload = JSON.stringify(entries?.sort() ?? null);
     }
+    return { path, mode: info ? String(info.mode) : null, payload };
+  }));
+  for (const { path, mode, payload } of observed) {
+    hash.update(JSON.stringify([path, mode]));
+    if (payload !== null) hash.update(payload);
   }
   return hash.digest('hex');
 }
@@ -117,30 +123,81 @@ export async function captureBuildInputFiles({ sourceDir, captureDir, readPaths 
     }
     copied.set(path, info);
   };
-  for (const path of await paths()) await copy(path);
+  const initialPaths = await paths();
+  const initialObserved = await Promise.all(initialPaths.map(async (path) => ({
+    path,
+    info: await observe(join(sourceDir, path)),
+  })));
+  const parentDirs = new Set();
+  const missingInitial = [];
+  const dirInitial = [];
+  const leafInitial = [];
+  for (const item of initialObserved) {
+    if (!item.info) {
+      missingInitial.push(item.path);
+    } else if (item.info.isDirectory()) {
+      dirInitial.push(item);
+      parentDirs.add(join(captureDir, item.path));
+    } else {
+      leafInitial.push(item);
+      parentDirs.add(dirname(join(captureDir, item.path)));
+    }
+  }
+  await Promise.all(missingInitial.map(async (path) => {
+    await rm(join(captureDir, path), { recursive: true, force: true }).catch(error => { if (error.code !== 'ENOTDIR') throw error; });
+    copied.delete(path);
+  }));
+  await Promise.all([...parentDirs].map(dir => mkdir(dir, { recursive: true })));
+  for (const { path, info } of dirInitial) copied.set(path, info);
+  await Promise.all(leafInitial.map(async ({ path, info }) => {
+    const source = join(sourceDir, path);
+    const target = join(captureDir, path);
+    await rm(target, { force: true });
+    // Paths are already admitted and the destination was unlinked. For a
+    // regular file, generic cp redundantly stats every ancestor on every
+    // copy; large dependency captures amplify that into millions of calls.
+    try {
+      if (info.isFile()) await copyFile(source, target);
+      else await cp(source, target, { verbatimSymlinks: true });
+    } catch (error) {
+      if (typeof error !== 'object' || error === null || !('code' in error)
+        || (error.code !== 'ENOENT' && error.code !== 'ENOTDIR')) throw error;
+      copied.delete(path);
+      return;
+    }
+    copied.set(path, info);
+  }));
   const currentPaths = new Set(await paths());
   const rereadPaths = [];
-  for (const path of new Set([...copied.keys(), ...currentPaths])) {
+  const verificationPaths = [...new Set([...copied.keys(), ...currentPaths])];
+  const verifications = await Promise.all(verificationPaths.map(async (path) => {
     const before = copied.get(path);
     const after = currentPaths.has(path) ? await observe(join(sourceDir, path)) : null;
-    if (!before && !after) continue;
+    if (!before && !after) return null;
     if (before?.isDirectory() && after?.isDirectory()) {
-      if (before.mode !== after.mode) await chmod(join(captureDir, path), Number(after.mode & 0o777n));
-      continue;
+      return before.mode !== after.mode ? { path, action: 'chmod', mode: Number(after.mode & 0o777n) } : null;
     }
     if (before && after && before.mode === after.mode) {
-      if (before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs) continue;
+      if (before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs) return null;
       const target = join(captureDir, path);
       const captured = await observe(target);
       if (captured && after.isFile() && captured.isFile()
-        && await readCachedFileDigest(join(sourceDir, path), after) === await readCachedFileDigest(target, captured)) continue;
+        && await readCachedFileDigest(join(sourceDir, path), after) === await readCachedFileDigest(target, captured)) return null;
       if (captured && after.isSymbolicLink() && captured.isSymbolicLink()
-        && await readlink(join(sourceDir, path)) === await readlink(target)) continue;
+        && await readlink(join(sourceDir, path)) === await readlink(target)) return null;
     }
-    rereadPaths.push(path);
+    return { path, action: 'reread' };
+  }));
+  for (const item of verifications) {
+    if (!item) continue;
+    if (item.action === 'chmod') {
+      await chmod(join(captureDir, item.path), item.mode);
+      continue;
+    }
+    rereadPaths.push(item.path);
     // Removal of a captured directory also retires its captured children.
-    await rm(join(captureDir, path), { recursive: true, force: true }).catch(error => { if (error.code !== 'ENOTDIR') throw error; });
-    await copy(path);
+    await rm(join(captureDir, item.path), { recursive: true, force: true }).catch(error => { if (error.code !== 'ENOTDIR') throw error; });
+    await copy(item.path);
   }
   return { files: [...currentPaths].filter(path => copied.has(path)).sort(), rereadPaths,
     capturedAt: new Date().toISOString() };
@@ -252,11 +309,14 @@ export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir
   // captured packages always take precedence over those live tooling links.
   if (!capturedOnly && capturedFiles.length) {
     const packages = await readWorkspacePackages(sourceDir);
-    for (const file of capturedFiles) {
-      if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
+    const codeFiles = capturedFiles.filter(file => /\.[cm]?[jt]sx?$/.test(file));
+    const scannedSpecifiers = await Promise.all(codeFiles.map(async (file) => {
       const path = join(captureDir, file);
-      if (!(await lstat(path)).isFile()) continue;
-      for (const specifier of cliDistBuildManifest.extractModuleSpecifiers(await readFile(path, 'utf8'))) {
+      if (!(await lstat(path)).isFile()) return [];
+      return cliDistBuildManifest.extractModuleSpecifiers(await readFile(path, 'utf8'));
+    }));
+    for (const specifiers of scannedSpecifiers) {
+      for (const specifier of specifiers) {
         const name = packageNameOfSpecifier(specifier);
         if (name.startsWith('@happier-dev/') && !workspaces.has(name) && packages.has(name)) {
           workspaces.set(name, packages.get(name).root);
@@ -269,20 +329,21 @@ export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir
   // captured links without watching the checkout's intermediate node_modules.
   const generation = readCurrentDependencyGeneration(sourceDir);
   const installedRoot = generation ? join(resolveDependencyGenerationContainer(sourceDir), generation) : sourceDir;
-  for (const dir of ['', ...workspaceDirs]) {
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const workspaceEntries = [...workspaces.entries()];
+  await Promise.all(['', ...workspaceDirs].map(async (dir) => {
     const sourceModules = join(installedRoot, dir, 'node_modules');
     const modules = join(modulesViewDir, dir, 'node_modules');
     // Compiler and runner caches are writes owned by the capture.
     const excludedNames = capturedOnly ? ['@happier-dev', '.cache', '.vite', '.vite-temp'] : ['@happier-dev'];
     await mountInstalledNodeModules({ sourceModules, targetModules: modules, excludedNames });
     await mkdir(join(modules, '@happier-dev'), { recursive: true });
-    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
     const installedWorkspaces = capturedOnly ? [] : await readdir(join(sourceModules, '@happier-dev')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     await Promise.all([
       ...installedWorkspaces
         .filter(name => !workspaces.has(`@happier-dev/${name}`))
         .map(name => symlink(join(sourceModules, '@happier-dev', name), join(modules, '@happier-dev', name), linkType)),
-      ...[...workspaces.entries()].map(async ([name, capturedDir]) => {
+      ...workspaceEntries.map(async ([name, capturedDir]) => {
         const target = join(modules, name);
         // Generation can temporarily remove borrowed tool links, while the
         // separately mounted captured workspace aliases remain in place.
@@ -290,7 +351,7 @@ export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir
         await symlink(capturedDir, target, linkType);
       }),
     ]);
-  }
+  }));
 }
 
 /** A successful phase consumed inputs that moved before its commit fence. */
