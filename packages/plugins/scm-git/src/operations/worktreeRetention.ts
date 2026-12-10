@@ -87,9 +87,11 @@ async function move(input: Input, restoring: boolean): Promise<ScmWorktreeRemove
     if (await absent(dirname(targetPath))) return failure('The destination parent is missing', SCM_OPERATION_ERROR_CODES.INVALID_PATH);
     const sourceInfo = await readRepositoryFileSystem().lstat(worktreePath);
     if (!sourceInfo.isDirectory() || sourceInfo.isSymbolicLink()) return failure('A worktree source must be a directory', SCM_OPERATION_ERROR_CODES.INVALID_PATH);
-    const physicalSource = await canonicalizeRepositoryPath(worktreePath);
-    const identity = await inspectGitCheckoutIdentity({ cwd: worktreePath });
-    const repository = await inspectGitCheckoutIdentity({ cwd: input.context.cwd });
+    const [physicalSource, identity, repository] = await Promise.all([
+        canonicalizeRepositoryPath(worktreePath),
+        inspectGitCheckoutIdentity({ cwd: worktreePath }),
+        inspectGitCheckoutIdentity({ cwd: input.context.cwd }),
+    ]);
     if (await readGitRetentionKind(physicalSource, input.context.cwd, restoring ? targetPath : worktreePath)) {
         if (isCanonicalAbsolutePathInsideRoot(physicalSource, targetPath))
             return failure('A checkout cannot be retained inside itself', SCM_OPERATION_ERROR_CODES.INVALID_PATH);

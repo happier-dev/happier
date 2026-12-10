@@ -52,40 +52,50 @@ export async function renderPublicProfileBackdrop(input: PublicProfileBackdropIn
         return renderBackdrop({ ...props, source: sampled, dpr,
             grade: backdropBandGrade(props.grade, crop, props.horizon) });
     };
-    const backdrop = await render(input.width, input.height);
-    let pixels: Buffer = Buffer.from(backdrop.rgba);
+    let pixels: Buffer;
     if (input.layout === 'wallpaper' && input.wallpaperHaze) {
         const { composition, at } = input.wallpaperHaze;
         const dpr = input.dpr ?? 1;
         // WallpaperHaze renders a quarter CSS-size canvas at dpr=1, then scales
         // that image by four CSS pixels. Keep its effect lattice and blur intact.
         const quarter = { width: Math.max(2, Math.round(input.width / dpr / 4)), height: Math.max(2, Math.round(input.height / dpr / 4)) };
-        const small = composition.layers.length > 0 ? await render(quarter.width, quarter.height, 1) : null;
-        const layers: { input: Buffer; raw: { width: number; height: number; channels: 4 } }[] = [];
-        for (const layer of composition.layers) {
-            const blurred = await sharp(Buffer.from(small!.rgba), { raw: { ...quarter, channels: 4 } })
-                .blur(layer.blur / 4).raw().toBuffer();
-            // Match the UI's quarter-size layer scaled by four, then clipped to
-            // the viewport (including viewports not divisible by four).
-            const enlarged = await sharp(blurred, { raw: { ...quarter, channels: 4 } })
-                .resize(Math.round(quarter.width * 4 * dpr), Math.round(quarter.height * 4 * dpr), { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true });
-            const clipped = Buffer.alloc(input.width * input.height * 4);
-            for (let row = 0; row < Math.min(input.height, enlarged.info.height); row++) {
-                enlarged.data.copy(clipped, row * input.width * 4, row * enlarged.info.width * 4,
-                    row * enlarged.info.width * 4 + Math.min(input.width, enlarged.info.width) * 4);
-            }
-            maskEllipse(clipped, input.width, input.height, at, layer);
-            layers.push({ input: clipped, raw: { width: input.width, height: input.height, channels: 4 } });
-        }
-        if (composition.veil) {
+        const [backdrop, small, veilFill] = await Promise.all([
+            render(input.width, input.height),
+            composition.layers.length > 0 ? render(quarter.width, quarter.height, 1) : Promise.resolve(null),
+            composition.veil
+                ? sharp({ create: { width: input.width, height: input.height, channels: 4, background: composition.veil.color } })
+                    .ensureAlpha().raw().toBuffer()
+                : Promise.resolve(null),
+        ]);
+        pixels = Buffer.from(backdrop.rgba);
+        const smallRaw = small ? Buffer.from(small.rgba) : null;
+        const layers = await Promise.all(
+            composition.layers.map(async (layer) => {
+                const blurred = await sharp(smallRaw!, { raw: { ...quarter, channels: 4 } })
+                    .blur(layer.blur / 4).raw().toBuffer();
+                // Match the UI's quarter-size layer scaled by four, then clipped to
+                // the viewport (including viewports not divisible by four).
+                const enlarged = await sharp(blurred, { raw: { ...quarter, channels: 4 } })
+                    .resize(Math.round(quarter.width * 4 * dpr), Math.round(quarter.height * 4 * dpr), { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true });
+                const clipped = Buffer.alloc(input.width * input.height * 4);
+                for (let row = 0; row < Math.min(input.height, enlarged.info.height); row++) {
+                    enlarged.data.copy(clipped, row * input.width * 4, row * enlarged.info.width * 4,
+                        row * enlarged.info.width * 4 + Math.min(input.width, enlarged.info.width) * 4);
+                }
+                maskEllipse(clipped, input.width, input.height, at, layer);
+                return { input: clipped, raw: { width: input.width, height: input.height, channels: 4 as const } };
+            }),
+        );
+        if (composition.veil && veilFill) {
             const veil = composition.veil;
-            const fill = await sharp({ create: { width: input.width, height: input.height, channels: 4, background: veil.color } })
-                .ensureAlpha().raw().toBuffer();
-            maskEllipse(fill, input.width, input.height, veil.at, veil, veil.alpha);
-            layers.push({ input: fill, raw: { width: input.width, height: input.height, channels: 4 } });
+            maskEllipse(veilFill, input.width, input.height, veil.at, veil, veil.alpha);
+            layers.push({ input: veilFill, raw: { width: input.width, height: input.height, channels: 4 } });
         }
         if (layers.length > 0) pixels = await sharp(pixels, { raw: { width: input.width, height: input.height, channels: 4 } })
             .composite(layers).raw().toBuffer();
+    } else {
+        const backdrop = await render(input.width, input.height);
+        pixels = Buffer.from(backdrop.rgba);
     }
     const bytes = await sharp(pixels, { raw: { width: input.width, height: input.height, channels: 4 } }).png().toBuffer();
     return { bytes, mimeType: 'image/png', width: input.width, height: input.height };

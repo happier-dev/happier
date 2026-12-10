@@ -199,8 +199,10 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const request = MachineStorageSummaryGetInputV1Schema.parse(raw);
         const access = admission(request, context);
         const summary = await callStorageOwner(async () => {
-            const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context));
-            const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
+            const [actor, service] = await Promise.all([
+                timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context)),
+                timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target)),
+            ]);
             return timeWebLatencyPhase('storage.service.summary', () => service.summary({ actor, signal: context?.signal,
                 ...(access.canManage ? { context: buildActionExecutorContextForRpc({ ...context,
                     actionId: 'machines.storage.summary.get', serverId: access.target.serverId }) } : {}) }));
@@ -211,8 +213,10 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const request = MachineStorageCategoryListInputV1Schema.parse(raw);
         const access = admission(request, context, request.categoryId !== 'sessionFolders' && request.categoryId !== 'trash');
         const result = await callStorageOwner(async () => {
-            const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context));
-            const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
+            const [actor, service] = await Promise.all([
+                timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context)),
+                timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target)),
+            ]);
             return timeWebLatencyPhase('storage.service.category-list', () => service.categoryList(request.categoryId, { actor, signal: context?.signal, cursor: request.cursor,
                 assertCurrent: actor.assertCurrent, ...(actor.sessionIds ? { sessionIds: actor.sessionIds } : {}) }));
         }, access.assertCurrent);
@@ -222,8 +226,10 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const request = MachineStorageSizeRefreshInputV1Schema.parse(raw);
         const access = admission(request, context, true);
         const summary = await callStorageOwner(async () => {
-            const actor = await readActor(access, context);
-            const service = await options.getService(access.target);
+            const [actor, service] = await Promise.all([
+                readActor(access, context),
+                options.getService(access.target),
+            ]);
             return service.refresh({ actor, categoryId: request.categoryId, signal: context?.signal,
                 context: buildActionExecutorContextForRpc({ ...context, actionId: 'machines.storage.size.refresh',
                     serverId: access.target.serverId }) });
@@ -234,8 +240,10 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const request = MachineStorageWatchInputV1Schema.parse(raw);
         const access = admission(request, context);
         return callStorageOwner(async () => {
-            const actor = await readActor(access, context);
-            const service = await options.getService(access.target);
+            const [actor, service] = await Promise.all([
+                readActor(access, context),
+                options.getService(access.target),
+            ]);
             const releaseHistory = access.canManage && request.agentSessions ? await service.retainAgentSessionsView(context?.signal) : undefined;
             try {
                 // Warm only the owner snapshot. The actor projection is disclosed
@@ -262,8 +270,10 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
             const request = requestSchema.parse(raw);
             const access = admission(request, context, manageOnly);
             const result = await callStorageOwner(async () => {
-                const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context, effect));
-                const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
+                const [actor, service] = await Promise.all([
+                    timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context, effect)),
+                    timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target)),
+                ]);
                 if (effect) await access.assertCurrent();
                 // This dispatch accepts the daemon operation. Closing a sheet or transport
                 // cannot cancel an accepted cleanup; its owner keeps local safety and custody checks.
@@ -342,8 +352,10 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const request = MachineStorageDockerPruneInputV1Schema.parse(raw);
         const access = admission(request, context, true);
         const result = await callStorageOwner(async () => {
-            const actor = await readActor(access, context, true);
-            const service = await options.getService(access.target);
+            const [actor, service] = await Promise.all([
+                readActor(access, context, true),
+                options.getService(access.target),
+            ]);
             await access.assertCurrent();
             const actionContext = buildActionExecutorContextForRpc({ ...context, actionId: 'machines.storage.docker.prune',
                 serverId: access.target.serverId });

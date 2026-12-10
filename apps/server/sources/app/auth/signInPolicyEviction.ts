@@ -39,16 +39,18 @@ async function disconnectSignInIneligibleSockets(sockets: Iterable<LiveSocket>):
             byAccount.set(credentialAccountId, [...(byAccount.get(credentialAccountId) ?? []), socket]);
         }
     }
-    for (const [accountId, accountSockets] of byAccount) {
-        const eligibility = await enforceLoginEligibility({ accountId, readEnv: readHomeLoginEligibilityEnv });
-        if (eligibility.ok) continue;
-        if (eligibility.statusCode === 503) {
-            warn({ module: "auth-sign-in-policy", event: "socket_eligibility_unavailable", accountId },
-                "Sign-in policy changed but eligibility is unavailable; live sockets stay until their next admission");
-            continue;
-        }
-        for (const socket of accountSockets) socket.disconnect(true);
-    }
+    await Promise.all(
+        Array.from(byAccount.entries(), async ([accountId, accountSockets]) => {
+            const eligibility = await enforceLoginEligibility({ accountId, readEnv: readHomeLoginEligibilityEnv });
+            if (eligibility.ok) return;
+            if (eligibility.statusCode === 503) {
+                warn({ module: "auth-sign-in-policy", event: "socket_eligibility_unavailable", accountId },
+                    "Sign-in policy changed but eligibility is unavailable; live sockets stay until their next admission");
+                return;
+            }
+            for (const socket of accountSockets) socket.disconnect(true);
+        }),
+    );
 }
 
 /** Connect owner wiring (api/socket.ts): re-decide local sockets on every sign-in policy change. */

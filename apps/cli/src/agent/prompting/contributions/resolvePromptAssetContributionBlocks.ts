@@ -140,7 +140,24 @@ export async function resolvePromptAssetContributionBlocks(params: Readonly<{
     qualifiedIds.add(id);
   }
 
-  const blocks: PromptBlockV1[] = [];
+  const handleContributionError = (error: unknown) => {
+    if (selectedAssetKey !== null) throw error;
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    const reason = code === 'PLUGIN_PROMPT_ASSET_POLICY_UNAVAILABLE' ? 'policy_unavailable'
+      : code === 'PLUGIN_PROMPT_ASSET_POLICY_DENIED' ? 'policy_denied'
+      : code === 'plugin_resource_missing' ? 'resource_unavailable'
+      : null;
+    // A missing optional augmentation is not admission to stale, malformed,
+    // cancelled or integrity-invalid Resource content.
+    if (!reason) throw error;
+    params.onOptionalUnavailable?.({ status: 'unavailable', reason });
+  };
+
+  type PreparedContribution =
+    | { kind: 'error'; error: unknown }
+    | { kind: 'read'; contribution: typeof applicable[number]; resource: ReturnType<typeof qualifyReference> };
+
+  const prepared: PreparedContribution[] = [];
   for (const contribution of applicable) {
     try {
       const availability = contribution.definition.availability;
@@ -165,16 +182,38 @@ export async function resolvePromptAssetContributionBlocks(params: Readonly<{
           );
         }
       }
-
       const resource = qualifyReference(contribution.pluginId, contribution.definition.resource);
-      const text = await params.readResourceText({
-        pluginId: contribution.pluginId,
-        resourcePluginId: resource.pluginId,
-        resourceLocalId: resource.localId,
-        occurrenceId: contribution.occurrenceId,
-        promptAssetLocalId: contribution.definition.id,
-      });
-      if (!text.trim()) {
+      prepared.push({ kind: 'read', contribution, resource });
+    } catch (error) {
+      prepared.push({ kind: 'error', error });
+    }
+  }
+
+  const settled = await Promise.all(
+    prepared.map(async (item) => {
+      if (item.kind === 'error') {
+        return { ok: false as const, error: item.error };
+      }
+      try {
+        const text = await params.readResourceText({
+          pluginId: item.contribution.pluginId,
+          resourcePluginId: item.resource.pluginId,
+          resourceLocalId: item.resource.localId,
+          occurrenceId: item.contribution.occurrenceId,
+          promptAssetLocalId: item.contribution.definition.id,
+        });
+        return { ok: true as const, contribution: item.contribution, text };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    }),
+  );
+
+  const blocks: PromptBlockV1[] = [];
+  for (const outcome of settled) {
+    try {
+      if (!outcome.ok) throw outcome.error;
+      if (!outcome.text.trim()) {
         throw new PluginPromptAssetConsumerError(
           'PLUGIN_PROMPT_ASSET_RESOURCE_INVALID',
           'Prompt asset resource is empty',
@@ -182,23 +221,14 @@ export async function resolvePromptAssetContributionBlocks(params: Readonly<{
       }
       blocks.push(Object.freeze({
         id: `plugin_prompt_asset.${qualifiedKey({
-          pluginId: contribution.pluginId,
-          localId: contribution.definition.id,
+          pluginId: outcome.contribution.pluginId,
+          localId: outcome.contribution.definition.id,
         })}`,
-        scope: blockScope(contribution.definition.kind),
-        text,
+        scope: blockScope(outcome.contribution.definition.kind),
+        text: outcome.text,
       }));
     } catch (error) {
-      if (selectedAssetKey !== null) throw error;
-      const code = error instanceof Error && 'code' in error ? error.code : undefined;
-      const reason = code === 'PLUGIN_PROMPT_ASSET_POLICY_UNAVAILABLE' ? 'policy_unavailable'
-        : code === 'PLUGIN_PROMPT_ASSET_POLICY_DENIED' ? 'policy_denied'
-        : code === 'plugin_resource_missing' ? 'resource_unavailable'
-        : null;
-      // A missing optional augmentation is not admission to stale, malformed,
-      // cancelled or integrity-invalid Resource content.
-      if (!reason) throw error;
-      params.onOptionalUnavailable?.({ status: 'unavailable', reason });
+      handleContributionError(error);
     }
   }
 

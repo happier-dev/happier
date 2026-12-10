@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod/mini";
@@ -113,7 +112,7 @@ export function bugReportDiagnosticsRoutes(app: Fastify) {
         const maxBytes = resolveServerLogMaxBytes(requestHomeEnv.HAPPIER_BUG_REPORTS_SERVER_LOG_MAX_BYTES);
         const logPath = resolveServerLogPath(requestHomeEnv);
         let tail = "";
-        if (logPath && existsSync(logPath)) {
+        if (logPath) {
             try {
                 const content = await readTailBytes(logPath, maxBytes);
                 tail = redactBugReportSensitiveText(tailLines(content, lines));

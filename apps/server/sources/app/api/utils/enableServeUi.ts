@@ -58,24 +58,18 @@ async function statFile(path: string) {
     return info?.isFile() ? info : null;
 }
 
-async function selectPrecompressedSidecar(
+function orderedPrecompressedSidecarCandidates(
     candidate: string,
     request: FastifyRequest,
-): Promise<{ path: string; encoding: UiEncoding; size: number } | null> {
+): ReadonlyArray<{ encoding: UiEncoding; path: string }> {
     const accepted = parseAcceptedEncodings(request.headers['accept-encoding']);
-    const candidates = [
+    return [
         { encoding: 'br' as const, quality: acceptedQuality(accepted, 'br'), path: `${candidate}.br`, preference: 0 },
         { encoding: 'gzip' as const, quality: acceptedQuality(accepted, 'gzip'), path: `${candidate}.gz`, preference: 1 },
-    ].filter((entry) => entry.quality > 0)
-        .sort((a, b) => b.quality - a.quality || a.preference - b.preference);
-
-    for (const entry of candidates) {
-        const info = await statFile(entry.path);
-        if (info) {
-            return { path: entry.path, encoding: entry.encoding, size: info.size };
-        }
-    }
-    return null;
+    ]
+        .filter((entry) => entry.quality > 0)
+        .sort((a, b) => b.quality - a.quality || a.preference - b.preference)
+        .map(({ encoding, path }) => ({ encoding, path }));
 }
 
 function setUiFileHeaders(reply: any, ext: string): void {
@@ -159,15 +153,28 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
             return reply.code(404).send({ error: 'Not found' });
         }
 
-        const originalInfo = await statFile(candidate);
+        const ext = extname(candidate).toLowerCase();
+        const sidecarCandidates = orderedPrecompressedSidecarCandidates(candidate, request);
+        const [originalInfo, sidecarInfos, prefetchedHtml] = await Promise.all([
+            statFile(candidate),
+            Promise.all(sidecarCandidates.map((entry) => statFile(entry.path))),
+            ext === '.html' ? readFile(candidate).catch(() => undefined) : Promise.resolve(undefined),
+        ]);
         if (!originalInfo) {
             return reply.code(404).send({ error: 'Not found' });
         }
-        const ext = extname(candidate).toLowerCase();
-        const sidecar = await selectPrecompressedSidecar(candidate, request);
+        let sidecar: { path: string; encoding: UiEncoding; size: number } | null = null;
+        for (let i = 0; i < sidecarCandidates.length; i += 1) {
+            const info = sidecarInfos[i];
+            if (info) {
+                const entry = sidecarCandidates[i]!;
+                sidecar = { path: entry.path, encoding: entry.encoding, size: info.size };
+                break;
+            }
+        }
 
         setUiFileHeaders(reply, ext);
-        const html = ext === '.html' ? await readFile(candidate) : undefined;
+        const html = ext === '.html' ? (prefetchedHtml ?? await readFile(candidate)) : undefined;
         if (html) {
             setUiFramingHeaders(reply, request, html.toString('utf8'), `/${relPath}`);
         }

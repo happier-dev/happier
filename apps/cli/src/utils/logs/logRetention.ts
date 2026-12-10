@@ -117,9 +117,13 @@ export function createLogRetentionOwner(input: Readonly<{
       const logsDir = join(input.happyHomeDir, 'logs');
       const policy = resolveLogRetention({ settings: { logRetentionDays: days }, env: input.env });
       const stderrPath = (input.env ?? process.env)[DAEMON_STDERR_LOG_PATH_ENV];
-      let logsDirNames: readonly string[] | undefined;
-      try { logsDirNames = readdirSync(logsDir); } catch { logsDirNames = undefined; }
-      const keepPaths = [...await input.currentLogPaths(), ...(stderrPath ? [stderrPath] : []), ...resolveCrashedSessionLogKeepPaths(logsDir, input.env, logsDirNames), ...resolveLiveProcessLogKeepPaths(logsDir, logsDirNames)];
+      const [currentPaths, logsDirNames] = await Promise.all([
+        input.currentLogPaths(),
+        readdir(logsDir).catch((): readonly string[] | undefined => undefined),
+      ]);
+      const crashedKeepPaths = await resolveCrashedSessionLogKeepPathsAsync(logsDir, input.env, logsDirNames);
+      const liveKeepPaths = logsDirNames ? resolveLiveProcessLogKeepPaths(logsDir, logsDirNames) : [];
+      const keepPaths = [...currentPaths, ...(stderrPath ? [stderrPath] : []), ...crashedKeepPaths, ...liveKeepPaths];
       const result = { pruned: 0, freedBytes: 0, nextDueAtMs: null as number | null };
       let stopped = false;
       const ageMs = days === null ? null : days * 86_400_000;
@@ -185,8 +189,49 @@ export function createLogRetentionOwner(input: Readonly<{
     },
   };
 }
+async function resolveCrashedSessionLogKeepPathsAsync(
+  logsDir: string,
+  env: EnvLike = process.env,
+  logsDirNames?: readonly string[],
+): Promise<string[]> {
+  const keepCount = resolveCrashedSessionLogKeepCount(env);
+  if (keepCount <= 0) return [];
+  try {
+    const sessionExitDir = join(logsDir, 'session-exit');
+    const [exitEntries, names] = await Promise.all([
+      readdir(sessionExitDir),
+      logsDirNames ? Promise.resolve(logsDirNames) : readdir(logsDir).catch(() => [] as readonly string[]),
+    ]);
+    const reportEntries = await Promise.all(
+      exitEntries.filter(name => name.endsWith('.json')).map(async (name) => {
+        const path = join(sessionExitDir, name);
+        try {
+          const report: unknown = JSON.parse(await readFile(path, 'utf8'));
+          if (!report || typeof report !== 'object' || Array.isArray(report)) return null;
+          const value = report as Record<string, unknown>;
+          if (!(typeof value.code === 'number' && value.code !== 0) && !(typeof value.signal === 'string' && value.signal.trim())) return null;
+          if (typeof value.pid !== 'number' || !Number.isSafeInteger(value.pid) || value.pid <= 0) return null;
+          const observedAt = typeof value.observedAt === 'number' && Number.isFinite(value.observedAt)
+            ? value.observedAt
+            : (await stat(path)).mtimeMs;
+          return { path, pid: value.pid, observedAt };
+        } catch { return null; }
+      }),
+    );
+    const reports = reportEntries
+      .filter((entry): entry is { path: string; pid: number; observedAt: number } => entry !== null)
+      .sort((a, b) => b.observedAt - a.observedAt)
+      .slice(0, keepCount);
+    const pids = new Set(reports.map(report => report.pid));
+    return [...reports.map(report => report.path), ...names
+      .filter(name => name.endsWith(LOG_FILE_SUFFIX) && !name.endsWith(DAEMON_LOG_SUFFIX))
+      .filter(name => { const match = SESSION_PID_LOG_PATTERN.exec(name); return match !== null && pids.has(Number(match[1])); })
+      .map(name => join(logsDir, name))];
+  } catch { return []; }
+}
+
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';

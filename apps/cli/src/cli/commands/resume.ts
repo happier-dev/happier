@@ -190,9 +190,11 @@ export async function handleResumeCommand(
 
   const isInteractive = rawInput.length === 0;
 
-  const accountSettings = await readAccountSettingsFn({ credentials });
-  const contributionRegistry = await resolveContributionRegistryFn();
-  const accountEncryptionCurrentness = await getAccountEncryptionCurrentnessFn();
+  const [accountSettings, contributionRegistry, accountEncryptionCurrentness] = await Promise.all([
+    readAccountSettingsFn({ credentials }),
+    resolveContributionRegistryFn(),
+    getAccountEncryptionCurrentnessFn(),
+  ]);
 
   let sessionIdOrPrefix = rawInput;
   if (isInteractive) {

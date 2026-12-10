@@ -105,6 +105,7 @@ export function createHomeWidgetPublisher(storage: HomeWidgetStorage) {
                 publishedPinInputs.delete(name);
                 reload.add(kind);
             }
+            const writeTasks: Array<Promise<void>> = [];
             for (const [kind, entries] of subjectsByKind) {
                 if (arePublishedEntityEntriesEqual(publishedEntitiesByKind.get(kind), entries, quietBySubject)) {
                     continue;
@@ -117,8 +118,12 @@ export function createHomeWidgetPublisher(storage: HomeWidgetStorage) {
                     projected.push(projectHomeWidgetEntity(subject, quietUntil));
                 }
                 projected.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.recency - a.recency || a.id.localeCompare(b.id));
-                await replace(`entities-${kind}.json`, JSON.stringify({ v: 1, entities: projected }));
-                publishedEntitiesByKind.set(kind, nextSnapshot);
+                const payload = JSON.stringify({ v: 1, entities: projected });
+                writeTasks.push(
+                    replace(`entities-${kind}.json`, payload).then(() => {
+                        publishedEntitiesByKind.set(kind, nextSnapshot);
+                    }),
+                );
             }
             for (const { placement, subject, pendingAction, name } of pins) {
                 const quietUntil = subject ? quietBySubject.get(subject.id) : undefined;
@@ -140,17 +145,27 @@ export function createHomeWidgetPublisher(storage: HomeWidgetStorage) {
                 const { asOf: _asOf, ...material } = snapshot;
                 const fingerprint = JSON.stringify(material);
                 const changed = fingerprints.get(name) !== fingerprint;
-                if (changed || periodic) {
-                    await replace(name, JSON.stringify(snapshot));
-                    fingerprints.set(name, fingerprint);
-                    reload.add(placement.kind);
-                }
-                publishedPinInputs.set(name, {
+                const nextPinInput: PublishedPinInput = {
                     subject,
                     showSensitive: placement.showSensitive,
                     quietUntil,
                     pendingAction,
-                });
+                };
+                if (changed || periodic) {
+                    const payload = JSON.stringify(snapshot);
+                    writeTasks.push(
+                        replace(name, payload).then(() => {
+                            fingerprints.set(name, fingerprint);
+                            reload.add(placement.kind);
+                            publishedPinInputs.set(name, nextPinInput);
+                        }),
+                    );
+                } else {
+                    publishedPinInputs.set(name, nextPinInput);
+                }
+            }
+            if (writeTasks.length > 0) {
+                await Promise.all(writeTasks);
             }
         } finally {
             if (reload.size > 0) storage.reload(reload);

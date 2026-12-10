@@ -38,14 +38,18 @@ export async function dismissSettledAgentRequestNotifications(
         return identity ? [{ identifier: request.identifier, identity }] : [];
     });
     onPresentedSessions?.(new Set(presented.map(({ identity }) => identity.sessionId)));
+    const identifiersToDismiss: string[] = [];
     for (const { identifier, identity } of presented) {
         const settled = resolveSettlement(identity);
         if (settled && identity.accountId === settled.accountId
             && areServerProfileIdentifiersEquivalent(identity.serverId, settled.serverId)
             && identity.kind === settled.kind && identity.sessionId === settled.sessionId
             && identity.requestId === settled.requestId && identity.turnId === settled.turnId) {
-            await notifications.dismissNotificationAsync(identifier);
+            identifiersToDismiss.push(identifier);
         }
+    }
+    if (identifiersToDismiss.length > 0) {
+        await Promise.all(identifiersToDismiss.map((identifier) => notifications.dismissNotificationAsync(identifier)));
     }
 }
 

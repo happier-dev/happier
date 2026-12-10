@@ -11,7 +11,8 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { configuration } from '../configuration'
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { readdir, stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -793,31 +794,47 @@ export type LogFileInfo = {
 export async function listDaemonLogFiles(limit: number = 50): Promise<LogFileInfo[]> {
   try {
     const logsDir = resolveLogsDir();
-    if (!existsSync(logsDir)) {
+    // Lazy import to avoid circular dependency: logger.ts ↔ persistence.ts
+    const statePromise = import('@/persistence')
+      .then(({ readDaemonState }) => readDaemonState())
+      .catch(() => null);
+
+    let entries: string[];
+    try {
+      entries = await readdir(logsDir);
+    } catch {
       return [];
     }
 
-    const logs = readdirSync(logsDir)
-      .filter(file => file.endsWith('-daemon.log'))
-      .map(file => {
-        const fullPath = join(logsDir, file);
-        const stats = statSync(fullPath);
-        return { file, path: fullPath, modified: stats.mtime } as LogFileInfo;
-      })
+    const [statted, state] = await Promise.all([
+      Promise.all(
+        entries
+          .filter(file => file.endsWith('-daemon.log'))
+          .map(async (file): Promise<LogFileInfo | null> => {
+            const fullPath = join(logsDir, file);
+            try {
+              const stats = await stat(fullPath);
+              return { file, path: fullPath, modified: stats.mtime };
+            } catch {
+              return null;
+            }
+          }),
+      ),
+      statePromise,
+    ]);
+
+    const logs = statted
+      .filter((item): item is LogFileInfo => item !== null)
       .sort((a, b) => b.modified.getTime() - a.modified.getTime());
 
     // Prefer the path persisted by the daemon if present (return 0th element if present)
-    try {
-      // Lazy import to avoid circular dependency: logger.ts ↔ persistence.ts
-      const { readDaemonState } = await import('@/persistence');
-      const state = await readDaemonState();
+    if (!state) {
+      return logs.slice(0, Math.max(0, limit));
+    }
 
-      if (!state) {
-        return logs;
-      }
-
-      if (state.daemonLogPath && existsSync(state.daemonLogPath)) {
-        const stats = statSync(state.daemonLogPath);
+    if (state.daemonLogPath) {
+      const stats = await stat(state.daemonLogPath).catch(() => null);
+      if (stats) {
         const persisted: LogFileInfo = {
           file: basename(state.daemonLogPath),
           path: state.daemonLogPath,
@@ -831,8 +848,6 @@ export async function listDaemonLogFiles(limit: number = 50): Promise<LogFileInf
           logs.unshift(persisted);
         }
       }
-    } catch {
-      // Ignore errors reading daemon state; fall back to directory listing
     }
 
     return logs.slice(0, Math.max(0, limit));

@@ -31,9 +31,9 @@ export async function removeConnectedServiceNativeHomeCredentials(input: Readonl
   targetRoot: string;
   declaredSecretEntries: readonly string[];
 }>): Promise<void> {
-  for (const path of declaredNativeHomeFiles(input).values()) {
-    await rm(path, { recursive: true, force: true });
-  }
+  await Promise.all(
+    Array.from(declaredNativeHomeFiles(input).values(), (path) => rm(path, { recursive: true, force: true })),
+  );
 }
 
 /** Snapshot only this prepared home's declared files; no source-home or arbitrary-path reads. */
@@ -41,34 +41,40 @@ export async function readConnectedServiceNativeHomeCredentialFiles(input: Reado
   targetRoot: string;
   declaredSecretEntries: readonly string[];
 }>): Promise<Readonly<Record<string, Uint8Array>>> {
-  const files: Record<string, Uint8Array> = Object.create(null);
-  for (const [fileId, path] of declaredNativeHomeFiles(input)) {
-    try {
-      let parent = input.targetRoot;
-      for (const segment of fileId.split('/').slice(0, -1)) {
-        parent = join(parent, segment);
-        const stats = await lstat(parent);
-        if (stats.isSymbolicLink() || !stats.isDirectory()) {
+  const entries = await Promise.all(
+    Array.from(declaredNativeHomeFiles(input).entries(), async ([fileId, path]): Promise<readonly [string, Uint8Array] | null> => {
+      try {
+        let parent = input.targetRoot;
+        for (const segment of fileId.split('/').slice(0, -1)) {
+          parent = join(parent, segment);
+          const stats = await lstat(parent);
+          if (stats.isSymbolicLink() || !stats.isDirectory()) {
+            throw new Error('connected_service_native_home_credential_path_unsafe');
+          }
+        }
+        const stats = await lstat(path);
+        if (stats.isSymbolicLink()) {
           throw new Error('connected_service_native_home_credential_path_unsafe');
         }
+        // Secret declarations can also name credential-store directories (e.g. Codex accounts).
+        // Only declared files are callback inputs; never traverse credential directories.
+        if (stats.isDirectory()) return null;
+        if (!stats.isFile()) throw new Error('connected_service_native_home_credential_path_unsafe');
+        const file = await open(path, constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW));
+        try {
+          return [fileId, await file.readFile()] as const;
+        } finally {
+          await file.close();
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        return null;
       }
-      const stats = await lstat(path);
-      if (stats.isSymbolicLink()) {
-        throw new Error('connected_service_native_home_credential_path_unsafe');
-      }
-      // Secret declarations can also name credential-store directories (e.g. Codex accounts).
-      // Only declared files are callback inputs; never traverse credential directories.
-      if (stats.isDirectory()) continue;
-      if (!stats.isFile()) throw new Error('connected_service_native_home_credential_path_unsafe');
-      const file = await open(path, constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW));
-      try {
-        files[fileId] = await file.readFile();
-      } finally {
-        await file.close();
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
+    }),
+  );
+  const files: Record<string, Uint8Array> = Object.create(null);
+  for (const entry of entries) {
+    if (entry) files[entry[0]] = entry[1];
   }
   return Object.freeze(files);
 }

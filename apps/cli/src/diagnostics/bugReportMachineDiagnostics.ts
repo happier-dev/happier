@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
 
@@ -73,63 +72,60 @@ async function collectStackBugReportContext(input: {
   const stackBaseDir = stackEnvPath ? dirname(stackEnvPath) : null;
   const runtimeStatePath = (runtimeFromEnv || (stackBaseDir ? join(stackBaseDir, 'stack.runtime.json') : '')).trim() || null;
   const logsDir = stackBaseDir ? join(stackBaseDir, 'logs') : null;
-  const canonicalLogsDir = logsDir && existsSync(logsDir) ? await realpath(logsDir).catch(() => null) : null;
-
   if (!stackName && !stackEnvPath && !runtimeStatePath) {
     return null;
   }
 
+  const [canonicalLogsDir, runtimeRaw, dirLogFiles] = await Promise.all([
+    logsDir ? realpath(logsDir).catch(() => null) : Promise.resolve(null),
+    runtimeStatePath ? readFile(runtimeStatePath, 'utf8').catch(() => null) : Promise.resolve(null),
+    logsDir
+      ? readdir(logsDir)
+          .then((entries) =>
+            Promise.all(
+              entries
+                .filter((entry) => entry.endsWith('.log'))
+                .map(async (entry) => {
+                  const path = join(logsDir, entry);
+                  const metadata = await stat(path);
+                  return { path, modified: metadata.mtimeMs };
+                }),
+            ),
+          )
+          .catch(() => [] as Array<{ path: string; modified: number }>)
+      : Promise.resolve([] as Array<{ path: string; modified: number }>),
+  ]);
+
   const logCandidates = new Set<string>();
   let runtimeState: string | null = null;
 
-  if (runtimeStatePath && existsSync(runtimeStatePath)) {
+  if (runtimeRaw !== null) {
+    runtimeState = trimTextTail(runtimeRaw, input.stackRuntimeMaxChars);
     try {
-      const runtimeRaw = await readFile(runtimeStatePath, 'utf8');
-      runtimeState = trimTextTail(runtimeRaw, input.stackRuntimeMaxChars);
-      try {
-        const runtimeJson = JSON.parse(runtimeRaw) as { logs?: { runner?: unknown } };
-        if (runtimeJson?.logs && typeof runtimeJson.logs.runner === 'string' && runtimeJson.logs.runner.trim()) {
-          const runnerPath = runtimeJson.logs.runner.trim();
-          if (canonicalLogsDir) {
-            const canonicalRunnerPath = await realpath(runnerPath).catch(() => null);
-            if (
-              canonicalRunnerPath
-              && (canonicalRunnerPath === canonicalLogsDir || canonicalRunnerPath.startsWith(`${canonicalLogsDir}${sep}`))
-            ) {
-              logCandidates.add(canonicalRunnerPath);
-            }
+      const runtimeJson = JSON.parse(runtimeRaw) as { logs?: { runner?: unknown } };
+      if (runtimeJson?.logs && typeof runtimeJson.logs.runner === 'string' && runtimeJson.logs.runner.trim()) {
+        const runnerPath = runtimeJson.logs.runner.trim();
+        if (canonicalLogsDir) {
+          const canonicalRunnerPath = await realpath(runnerPath).catch(() => null);
+          if (
+            canonicalRunnerPath
+            && (canonicalRunnerPath === canonicalLogsDir || canonicalRunnerPath.startsWith(`${canonicalLogsDir}${sep}`))
+          ) {
+            logCandidates.add(canonicalRunnerPath);
           }
         }
-      } catch {
-        // Runtime snapshot is still useful even when partially written.
       }
     } catch {
-      runtimeState = null;
+      // Runtime snapshot is still useful even when partially written.
     }
   }
 
-  if (logsDir && existsSync(logsDir)) {
-      try {
-        const entries = await readdir(logsDir);
-        const files = await Promise.all(
-          entries
-            .filter((entry) => entry.endsWith('.log'))
-            .map(async (entry) => {
-              const path = join(logsDir, entry);
-              const metadata = await stat(path);
-              return { path, modified: metadata.mtimeMs };
-            }),
-        );
-        files
-          .sort((a, b) => b.modified - a.modified)
-          .slice(0, input.stackLogLimit)
-          .forEach((entry) => {
-            logCandidates.add(entry.path);
-          });
-      } catch {
-        // Optional stack diagnostics.
-      }
-  }
+  dirLogFiles
+    .sort((a, b) => b.modified - a.modified)
+    .slice(0, input.stackLogLimit)
+    .forEach((entry) => {
+      logCandidates.add(entry.path);
+    });
 
   return {
     stackName,

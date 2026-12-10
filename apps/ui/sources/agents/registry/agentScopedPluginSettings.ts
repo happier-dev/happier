@@ -56,34 +56,39 @@ export async function readAgentScopedPluginSettingsSnapshot(params: Readonly<{
     const serverIdentityId = resolveScopedPluginSettingsServerIdentity(serverId);
     if (!serverIdentityId) return null;
 
-    const result: Partial<Record<'account' | 'daemon', Readonly<Record<string, unknown>>>> = {};
-    for (const scope of ['account', 'daemon'] as const) {
-        const declaration = declarations[scope];
-        if (!declaration) continue;
-        const target = resolveScopedPluginSettingsTarget({
-            scope: declaration.scope,
-            serverIdentityId,
-            machineId,
-            serverId,
-        });
-        if (!target) continue;
-        const read = await scopedPluginSettingsAdapter.read({
-            pluginId: declaration.pluginId,
-            scope: declaration.scope,
-            target,
-            fields: projectScopedPluginSettingsFields(declaration.fields),
-            signal: params.signal,
-        });
-        if (read.status !== 'ready') continue;
-        result[scope] = Object.freeze(Object.fromEntries(declaration.fields.map((field) => [
-            field.key,
-            readScopedPluginSettingsDeclaredFieldValue({
-                values: read.snapshot.values,
-                field,
+    const scopeEntries = await Promise.all(
+        (['account', 'daemon'] as const).map(async (scope) => {
+            const declaration = declarations[scope];
+            if (!declaration) return null;
+            const target = resolveScopedPluginSettingsTarget({
+                scope: declaration.scope,
                 serverIdentityId,
-                releasedFlatSettings: scope === 'account' ? params.accountSettings ?? null : null,
-            }),
-        ])));
+                machineId,
+                serverId,
+            });
+            if (!target) return null;
+            const read = await scopedPluginSettingsAdapter.read({
+                pluginId: declaration.pluginId,
+                scope: declaration.scope,
+                target,
+                fields: projectScopedPluginSettingsFields(declaration.fields),
+                signal: params.signal,
+            });
+            if (read.status !== 'ready') return null;
+            return [scope, Object.freeze(Object.fromEntries(declaration.fields.map((field) => [
+                field.key,
+                readScopedPluginSettingsDeclaredFieldValue({
+                    values: read.snapshot.values,
+                    field,
+                    serverIdentityId,
+                    releasedFlatSettings: scope === 'account' ? params.accountSettings ?? null : null,
+                }),
+            ])))] as const;
+        }),
+    );
+    const result: Partial<Record<'account' | 'daemon', Readonly<Record<string, unknown>>>> = {};
+    for (const entry of scopeEntries) {
+        if (entry) result[entry[0]] = entry[1];
     }
 
     return result.account || result.daemon ? Object.freeze(result) : null;
