@@ -26,11 +26,13 @@ describe('verified revenue movements on SQLite', () => {
             metadata: { reference_id: account.id }, customer: { external_id: account.id },
         };
         const secondOrder = { ...order, id: randomUUID(), net_amount: 1400,
+            platform_fee_amount: 123, platform_fee_currency: 'eur',
             created_at: '2026-02-05T12:00:00.000Z' };
+        let providerOrder: typeof order & Partial<Pick<typeof secondOrder, 'platform_fee_amount' | 'platform_fee_currency'>> = order;
         const fetchImpl: typeof fetch = async input => {
             const url = new URL(String(input));
-            if (url.pathname === `/v1/orders/${order.id}`) return Response.json(order);
-            const items = url.pathname === '/v1/orders/' ? [order, secondOrder] : [];
+            if (url.pathname === `/v1/orders/${order.id}`) return Response.json(providerOrder);
+            const items = url.pathname === '/v1/orders/' ? [providerOrder, secondOrder] : [];
             return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
         };
         const app = createAuthenticatedTestApp();
@@ -52,6 +54,12 @@ describe('verified revenue movements on SQLite', () => {
         };
         try {
             expect((await deliver('order.paid', { id: order.id, metadata: order.metadata })).statusCode).toBe(200);
+            providerOrder = { ...order, platform_fee_amount: 135, platform_fee_currency: 'usd' };
+            expect((await deliver('order.paid', { id: order.id, metadata: order.metadata })).statusCode).toBe(200);
+            await expect(db.billingRevenueEntry.findUnique({ where: { id: `polar:order:${order.id}` } }))
+                .resolves.toMatchObject({ feeCents: 135, feeEstimated: false, netCents: 1065 });
+            await expect(db.billingRevenueEntry.findUnique({ where: { id: `polar:order:${secondOrder.id}` } }))
+                .resolves.toMatchObject({ feeCents: 0, feeEstimated: true, netCents: 1400 });
             for (const [id, amount, createdAt] of [
                 ['refund-jan', 300, '2026-01-15T12:00:00.000Z'],
                 ['refund-feb', 200, '2026-02-02T12:00:00.000Z'],
@@ -162,7 +170,8 @@ describe('verified revenue movements on SQLite', () => {
             original_transaction_id: 'original-series', currency: 'USD', environment: 'PRODUCTION' };
         try {
             expect((await send({ ...base, id: 'renewal-one', type: 'RENEWAL',
-                price_in_purchased_currency: 2.99, purchased_at_ms: firstAt, event_timestamp_ms: firstAt })).statusCode).toBe(200);
+                price_in_purchased_currency: 2.99, commission_percentage: 0.3, tax_percentage: 0.05,
+                purchased_at_ms: firstAt, event_timestamp_ms: firstAt })).statusCode).toBe(200);
             expect((await send({ ...base, id: 'renewal-two', type: 'RENEWAL',
                 price_in_purchased_currency: 3.99, purchased_at_ms: secondAt, event_timestamp_ms: secondAt })).statusCode).toBe(200);
             expect((await send({ ...base, id: 'refund-two', type: 'CANCELLATION', cancel_reason: 'CUSTOMER_SUPPORT',
@@ -176,6 +185,10 @@ describe('verified revenue movements on SQLite', () => {
                 price_in_purchased_currency: -1.99, purchased_at_ms: firstAt,
                 event_timestamp_ms: Date.parse('2026-02-11T12:00:00.000Z') })).statusCode).toBe(200);
             const entries = await db.billingRevenueEntry.findMany({ where: { accountId: account.id }, orderBy: { id: 'asc' } });
+            expect(entries.find(entry => entry.externalId === 'renewal-one'))
+                .toMatchObject({ feeCents: 105, feeEstimated: true, netCents: 194 });
+            expect(entries.find(entry => entry.externalId === 'renewal-two'))
+                .toMatchObject({ feeCents: 0, feeEstimated: true, netCents: 399 });
             expect(entries.map(entry => [entry.id, entry.grossCents, entry.relatedEntryId])).toEqual([
                 ['revenuecat:event:refund-two', -399, 'revenuecat:event:renewal-two'],
                 ['revenuecat:event:refund-unlinked', -199, null],

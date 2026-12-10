@@ -62,6 +62,8 @@ export const RevenueCatWebhookEventSchema = z.object({
     original_transaction_id: z.optional(z.string()),
     currency: z.nullish(z.string()),
     price_in_purchased_currency: z.nullish(z.number()),
+    tax_percentage: z.nullish(z.number()),
+    commission_percentage: z.nullish(z.number()),
     cancel_reason: z.nullish(z.string()),
     purchased_at_ms: z.optional(z.number()),
     event_timestamp_ms: z.optional(z.number()),

@@ -27,7 +27,7 @@ function verifiedOrderAmount(order: PolarOrder): number | null {
     return order.net_amount!;
 }
 
-function verifiedCurrency(value: string | undefined): string | null {
+function verifiedCurrency(value: string | null | undefined): string | null {
     return value && CURRENCY_CODE_RE.test(value) ? value.toLowerCase() : null;
 }
 
@@ -53,6 +53,10 @@ function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | nul
     const occurredAt = verifiedDate(order.created_at);
     if (grossCents === null || !currency || !occurredAt) return null;
     if (accountId && (order.metadata?.reference_id !== accountId || order.customer?.external_id !== accountId)) return null;
+    const fee = order.platform_fee_amount;
+    const feeMeasured = typeof fee === 'number' && Number.isSafeInteger(fee) && fee >= 0
+        && verifiedCurrency(order.platform_fee_currency) === currency;
+    const feeCents = feeMeasured ? fee : 0;
     return {
         id: `polar:order:${order.id}`,
         accountId,
@@ -60,9 +64,9 @@ function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | nul
         kind: 'order' as const,
         externalId: order.id,
         grossCents,
-        feeCents: 0,
-        feeEstimated: true,
-        netCents: grossCents,
+        feeCents,
+        feeEstimated: !feeMeasured,
+        netCents: grossCents - feeCents,
         currency,
         featureKey: featureKey(order),
         occurredAt,
@@ -74,8 +78,18 @@ export async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder, en
     if (!isServerFeatureEnabledForRequest('plans', env)) return false;
     const entry = buildVerifiedPolarOrderEntry(order, accountId);
     if (!entry) return false;
-    await tx.billingRevenueEntry.upsert({ where: { id: entry.id }, create: entry, update: {} });
+    const stored = await tx.billingRevenueEntry.upsert({
+        where: { id: entry.id }, create: entry, update: {}, select: { feeEstimated: true },
+    });
+    if (stored.feeEstimated && !entry.feeEstimated) await recordMeasuredOrderFeeInTx(tx, entry);
     return true;
+}
+
+async function recordMeasuredOrderFeeInTx(tx: Tx, entry: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>): Promise<void> {
+    await tx.billingRevenueEntry.updateMany({
+        where: { id: entry.id, feeEstimated: true, grossCents: entry.grossCents, currency: entry.currency },
+        data: { feeCents: entry.feeCents, feeEstimated: false, netCents: entry.netCents },
+    });
 }
 
 async function recordVerifiedPolarOrderEntriesBatchInTx(
@@ -85,15 +99,20 @@ async function recordVerifiedPolarOrderEntriesBatchInTx(
     if (entries.length === 0) return;
     const deduplicated = new Map<string, NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>>();
     for (const entry of entries) {
-        if (!deduplicated.has(entry.id)) deduplicated.set(entry.id, entry);
+        const previous = deduplicated.get(entry.id);
+        if (!previous || (previous.feeEstimated && !entry.feeEstimated)) deduplicated.set(entry.id, entry);
     }
     const existingIds = new Set<string>();
     for (const chunk of portableQueryChunks({ values: [...deduplicated.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
         const existing = await tx.billingRevenueEntry.findMany({
             where: { id: { in: [...chunk] } },
-            select: { id: true },
+            select: { id: true, feeEstimated: true },
         });
-        for (const row of existing) existingIds.add(row.id);
+        for (const row of existing) {
+            existingIds.add(row.id);
+            const entry = deduplicated.get(row.id)!;
+            if (row.feeEstimated && !entry.feeEstimated) await recordMeasuredOrderFeeInTx(tx, entry);
+        }
     }
     const missing = [...deduplicated.values()].filter((entry) => !existingIds.has(entry.id));
     if (missing.length === 0) return;
@@ -268,6 +287,12 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
             if (purchases.length === 1) relatedEntryId = purchases[0]!.id;
         }
         const grossCents = isRefund ? -absoluteCents : absoluteCents;
+        const deductionRate = (event.tax_percentage ?? 0) + (event.commission_percentage ?? 0);
+        const validRates = [event.tax_percentage, event.commission_percentage]
+            .every(rate => rate == null || (rate >= 0 && rate <= 1));
+        const feeCents = validRates && deductionRate <= 1
+            ? Math.sign(grossCents) * Math.round(absoluteCents * deductionRate)
+            : 0;
         const chain = presentAccountId && price > 0 && isPurchase ? nativeReferral?.chain : undefined;
         const assignedAppleOffer = Boolean(presentAccountId && nativeReferral?.appleOffer && purchaseTime
             && await tx.appleReferralCodeAllocation.findFirst({ where: {
@@ -280,7 +305,7 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
             id, accountId: presentAccountId, provider: 'revenuecat',
             kind: isPurchase ? 'purchase' : isRefund ? 'refund' : 'refund_reversed', externalId: event.id!,
             providerTransactionId: event.transaction_id, relatedEntryId,
-            grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
+            grossCents, feeCents, feeEstimated: true, netCents: grossCents - feeCents,
             currency, featureKey: nativeReferral?.productId ?? event.product_id ?? null, occurredAt,
             nativeReferralChain: milestone ? chain : null, nativeReferralMilestone: milestone,
         }, update: {}, select: { accountId: true, nativeReferralChain: true, featureKey: true } });

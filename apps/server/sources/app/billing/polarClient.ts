@@ -110,6 +110,8 @@ const PolarOrderSchema = z.object({
     paid: z.optional(z.boolean()),
     product_id: z.nullish(z.string()),
     net_amount: z.optional(z.int()),
+    platform_fee_amount: z.nullish(z.int()),
+    platform_fee_currency: z.nullish(z.string()),
     refundable_amount: z.optional(z.int().check(z.minimum(0))),
     refundable_tax_amount: z.optional(z.int().check(z.minimum(0))),
     applied_balance_amount: z.optional(z.int()),
