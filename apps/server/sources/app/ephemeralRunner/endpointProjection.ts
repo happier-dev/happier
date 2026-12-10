@@ -35,7 +35,21 @@ import { resolveCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticat
  * stored value. The proof itself stays dual-signed by the activation and
  * installation keys in every phase.
  */
-function expectedProofPayloads(row: ActivationRow) {
+export const RUNNER_ENDPOINT_PROJECTION_PREFLIGHT_SELECT = {
+    id: true,
+    creatorAccountId: true,
+    sessionId: true,
+    machineId: true,
+    creatorTokenEpoch: true,
+    activationSigningPublicKey: true,
+    claim: true,
+    review: true,
+    consent: true,
+} as const;
+
+export type RunnerEndpointProjectionProofRow = Pick<ActivationRow, keyof typeof RUNNER_ENDPOINT_PROJECTION_PREFLIGHT_SELECT>;
+
+function expectedProofPayloads(row: RunnerEndpointProjectionProofRow) {
     const review = row.review === null ? null : RunnerActivationReviewV1Schema.safeParse(row.review);
     const stored = review === null || !review.success ? null : review.data.launchManifestCommitment;
     const commitments = stored === null || row.consent !== null ? [stored] : [stored, null];
@@ -50,7 +64,7 @@ function expectedProofPayloads(row: ActivationRow) {
     }));
 }
 
-export function verifyRunnerEndpointProjectionProofAgainstRow(row: ActivationRow, request: unknown) {
+export function verifyRunnerEndpointProjectionProofAgainstRow(row: RunnerEndpointProjectionProofRow, request: unknown) {
     const claim = RunnerClaimV1Schema.safeParse(row.claim);
     if (!claim.success) return null;
     for (const expectedPayload of expectedProofPayloads(row)) {
@@ -78,7 +92,7 @@ export async function readEphemeralRunnerEndpointProjection(params: Readonly<{
     if (!request.success || request.data.payload.activationId !== params.activationId) {
         return { status: "conflict", reason: "proof_mismatch" };
     }
-    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId }, select: RUNNER_ENDPOINT_PROJECTION_PREFLIGHT_SELECT });
     if (!preflight || !verifyRunnerEndpointProjectionProofAgainstRow(preflight, request.data)) {
         return { status: "conflict", reason: "proof_mismatch" };
     }

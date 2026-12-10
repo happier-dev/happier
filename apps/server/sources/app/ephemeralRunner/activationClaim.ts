@@ -5,7 +5,7 @@ import { inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { publishRunnerActivationChangedInTx } from './activationChanges';
 import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx } from './activationCurrentness';
-import { runnerActivationBinding } from './activationService';
+import { RUNNER_ACTIVATION_BINDING_SELECT, runnerActivationBinding } from './activationService';
 import { acquireRunnerActivationLockInTx } from './activationLock';
 
 export type ClaimEphemeralRunnerActivationResult =
@@ -17,7 +17,7 @@ export async function claimEphemeralRunnerActivation(
     params: Readonly<{ activationId: string; claim: unknown }>,
     options: Readonly<{ homeServerIdentityId: string }>,
 ): Promise<ClaimEphemeralRunnerActivationResult> {
-    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId }, select: RUNNER_ACTIVATION_BINDING_SELECT });
     if (!preflight || preflight.homeServerIdentityId !== options.homeServerIdentityId
         || !verifyRunnerClaimV1({ claim: params.claim, expectedBinding: runnerActivationBinding(preflight) })) {
         return { status: 'unavailable' };
@@ -43,7 +43,7 @@ export async function claimEphemeralRunnerActivation(
             return pluginJsonValuesEqual(row.claim, claim) ? { status: 'claimed', claim } : { status: 'unavailable' };
         }
         if (row.state !== 'pending') return { status: 'unavailable' };
-        await tx.ephemeralRunnerActivation.update({ where: { id: row.id }, data: { state: 'claimed', claim } });
+        await tx.ephemeralRunnerActivation.update({ where: { id: row.id }, data: { state: 'claimed', claim }, select: { id: true } });
         await publishRunnerActivationChangedInTx(tx, { creatorAccountId: row.creatorAccountId });
         return { status: 'claimed', claim };
     });

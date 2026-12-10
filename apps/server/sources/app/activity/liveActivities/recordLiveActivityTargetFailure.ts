@@ -52,5 +52,6 @@ export async function recordLiveActivityTargetFailure(
         data: {
             endedAt: params.now,
         },
+        select: { id: true },
     });
 }

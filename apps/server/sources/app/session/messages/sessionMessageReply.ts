@@ -164,7 +164,7 @@ async function writeOriginal(tx: Tx, original: Original, progress: SessionMessag
         ? await tx.sessionPendingMessage.updateMany({ where: { id: original.pendingId, replyProgress: { equals: original.storedProgress } }, data })
         : await tx.sessionMessage.updateMany({ where: { id: original.messageId, replyProgress: { equals: original.storedProgress } }, data });
     if (changed.count !== 1) throw new TransactionReplayRequiredError('session-input-reply-progress-changed');
-    if (original.pendingId && original.messageId) await tx.sessionMessage.update({ where: { id: original.messageId }, data });
+    if (original.pendingId && original.messageId) await tx.sessionMessage.update({ where: { id: original.messageId }, data, select: { id: true } });
     const visibleFailure = (value: SessionMessageReplyProgressV1['returnPublication']) =>
         value?.kind === 'failed' && !value.failure.retryable ? value.failure : null;
     if (progress.discussion && progress.disposition !== 'returned'

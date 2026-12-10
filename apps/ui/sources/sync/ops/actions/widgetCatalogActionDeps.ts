@@ -7,7 +7,7 @@ import { prepareCurrentAppShellWidgetDeclarations, readCurrentAppShellPluginUiPr
 import { selectWidgetCandidates, selectBuiltinWidgetCandidates, readWidgetDescriptor, describeWidgetDefinitionSummaryV1, describeAuthoredWidgetDefinitionV1, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { createSessionPluginPolicyEvaluationContext } from '@/components/sessions/model/usePluginUiSessionPolicyEvaluationContext';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { CONNECTED_ACCOUNT_PROJECTION_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { resolvePluginUiProjectionPlatform, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -105,7 +105,7 @@ async function readWidgetActionProjectionV1(
         if (!target) return { candidates: selectBuiltinWidgetCandidates(), projection: null, declarations: null, machineId: null, isCurrent: accountIsCurrent };
         // Widget candidates and their connected-account descriptors are presented plugin UI.
         const inputs = await loadDaemonMergedProjectionInputs({ machineId: target.machineId, serverId: surface.serverId, accountLifetime: account.accountLifetime,
-            sections: PLUGIN_UI_SECTIONS });
+            sections: [...LIST_EXTENSION_PROJECTION_SECTIONS, 'resourcesById', ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS] });
         const projection = inputs?.pluginProjectionV2;
         account.assertCurrent();
         signal?.throwIfAborted();

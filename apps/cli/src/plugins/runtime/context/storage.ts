@@ -384,14 +384,23 @@ function createFileScope(filePath: string, snapshots?: Map<string, DaemonStorage
             return keys.map(key => readKey<T>(values, key));
         },
         async set(key: string, value: unknown): Promise<void> {
+            const nextValue = cloneJsonValue(value);
             await mutateValues((values) => {
-                setOwnRecordValue(values, key, cloneJsonValue(value));
-            });
+                if (Object.prototype.hasOwnProperty.call(values, key) && JSON.stringify(values[key]) === JSON.stringify(nextValue)) {
+                    return false;
+                }
+                setOwnRecordValue(values, key, nextValue);
+                return true;
+            }, (changed) => changed);
         },
         async delete(key: string): Promise<void> {
             await mutateValues((values) => {
+                if (!Object.prototype.hasOwnProperty.call(values, key)) {
+                    return false;
+                }
                 delete values[key];
-            });
+                return true;
+            }, (changed) => changed);
         },
         async listKeys(): Promise<readonly string[]> {
             return Object.freeze(Object.keys(await readValues()).sort());
@@ -414,13 +423,18 @@ function createFileScope(filePath: string, snapshots?: Map<string, DaemonStorage
         }, (result) => result.skipWrite !== true);
         return next.result;
     });
-    atomicStorageTransactions.set(scope, async <T>(operation: (transaction: StorageTransaction) => Promise<T>, signal?: AbortSignal) => (
-        await mutateValues(async (values) => await runTransaction({
-            values,
-            operation,
-            ...(signal ? { signal } : {}),
-        }), undefined, signal)
-    ));
+    atomicStorageTransactions.set(scope, async <T>(operation: (transaction: StorageTransaction) => Promise<T>, signal?: AbortSignal) => {
+        const outcome = await mutateValues(async (values) => {
+            const beforeSerialized = JSON.stringify(createStorageFile(values));
+            const result = await runTransaction({
+                values,
+                operation,
+                ...(signal ? { signal } : {}),
+            });
+            return { result, changed: JSON.stringify(createStorageFile(values)) !== beforeSerialized };
+        }, (res) => res.changed, signal);
+        return outcome.result;
+    });
     return scope;
 }
 

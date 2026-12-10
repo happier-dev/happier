@@ -74,7 +74,7 @@ import { loadDaemonMergedProjectionCacheEntry, loadDaemonMergedProjectionInputs 
 import { projectedActionToDefinition } from '@/components/appShell/currentUiContext/contributedActionDefinition';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutable } from '@/sync/domains/plugins/ui/projection';
-import { pluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
@@ -498,7 +498,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             account.assertCurrent();
             const inputs = await loadDaemonMergedProjectionInputs({
                 machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
-                signal: caller?.signal ?? account.invocationSignal, sections: pluginUiSections(identity.pluginId),
+                signal: caller?.signal ?? account.invocationSignal, sections: mountedPluginUiSections(identity.pluginId),
             });
             account.assertCurrent();
             const projection = inputs?.pluginUiProjection;

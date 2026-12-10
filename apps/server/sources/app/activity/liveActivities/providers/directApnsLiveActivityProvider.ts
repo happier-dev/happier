@@ -228,6 +228,7 @@ async function recordSuccess(targetId: string, now: Date, hash: string): Promise
             lastFailureCode: null,
             diagnostics: getActivePrismaRuntime().DbNull,
         },
+        select: { id: true },
     });
 }
 

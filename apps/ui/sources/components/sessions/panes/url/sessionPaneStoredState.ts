@@ -49,9 +49,14 @@ export function writeStoredSessionPaneUrlState(scopeKey: string, state: SessionP
 
     const storageKey = createStorageKey(scopeKey);
     if (!state) {
-        storage.removeItem(storageKey);
+        if (storage.getItem(storageKey) !== null) {
+            storage.removeItem(storageKey);
+        }
         return;
     }
 
-    storage.setItem(storageKey, JSON.stringify(serializeSessionPaneUrlState(state)));
+    const serialized = JSON.stringify(serializeSessionPaneUrlState(state));
+    if (storage.getItem(storageKey) !== serialized) {
+        storage.setItem(storageKey, serialized);
+    }
 }

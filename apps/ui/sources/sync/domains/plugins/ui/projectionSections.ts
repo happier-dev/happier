@@ -123,7 +123,7 @@ export const PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS = [] as const satisfies 
 // admission and base facts are included by the deferred-section owner.
 export const PLUGIN_SEARCH_SECTIONS = ['searchProviders'] as const;
 // Event authoring also presents setup Actions and their plugin UI/input facts.
-export const PLUGIN_EVENT_AUTOMATION_SECTIONS = [...PLUGIN_UI_SECTIONS, 'automationEligibleEvents'] as const;
+export const PLUGIN_EVENT_AUTOMATION_SECTIONS = [...MOUNTED_PLUGIN_UI_SECTIONS, ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS, 'automationEligibleEvents'] as const;
 // Catalog labels may reference translation Resources. Before/after Actions also
 // resolve the declared subject kind for the operand picker.
 const WORKFLOW_CATALOG_PRESENTATION_SECTIONS = ['familiesById.pluginUi', 'resourcesById'] as const;

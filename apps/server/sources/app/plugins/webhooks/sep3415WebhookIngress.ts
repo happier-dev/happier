@@ -587,10 +587,12 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
             revision: 1,
             ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
         },
+        select: { id: true },
     });
     await db.pluginWebhookRoute.update({
         where: { id: route.id },
         data: { accountEndpointId: endpointId },
+        select: { id: true },
     });
     await createInitialPluginWebhookCredentialV1({
         routeId: route.id,
@@ -625,6 +627,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
             providerRepositoryHookId: subscriptionId,
             routingPolicy: { sep3415Subscription: storedMetadata } as never,
         },
+        select: { id: true },
     });
     await db.automationTrigger.update({
         where: { id: params.triggerId },
@@ -632,6 +635,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
             observationTransport: "durablePush",
             webhookEndpointId: endpointId,
         },
+        select: { id: true },
     });
 
     return {
@@ -710,6 +714,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
                             },
                         } as never,
                     },
+                    select: { id: true },
                 });
                 warned += 1;
             }
@@ -750,6 +755,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
                         },
                     } as never,
                 },
+                select: { id: true },
             });
             renewed += 1;
         }

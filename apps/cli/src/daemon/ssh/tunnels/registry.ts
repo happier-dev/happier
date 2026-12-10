@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { z } from 'zod/mini';
@@ -43,9 +43,15 @@ export function createSshTunnelRegistry(params?: Readonly<{ registryPath: string
       }
     },
     async write(entries: readonly SshTunnelRegistryEntry[]): Promise<void> {
+      const serialized = `${JSON.stringify({ entries }, null, 2)}\n`;
+      const existing = await readFile(registryPath, 'utf8').catch(() => null);
+      if (existing === serialized) {
+        const stats = await lstat(registryPath).catch(() => null);
+        if (stats?.isFile() && (process.platform === 'win32' || (stats.mode & 0o077) === 0)) return;
+      }
       if (!params) await ensureProtectedLocalStateDirectory(join(configuration.happyHomeDir, 'daemon'), { authority: 'owned' });
       await mkdir(dirname(registryPath), { recursive: true, mode: 0o700 });
-      await writeFile(registryPath, `${JSON.stringify({ entries }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      await writeFile(registryPath, serialized, { encoding: 'utf8', mode: 0o600 });
     },
   };
 }

@@ -205,7 +205,7 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
     const changedAt = new Date(Math.max(Date.now(), child.updatedAt.getTime() + 1, (existing?.attachedAt.getTime() ?? -1) + 1));
     // Fresh creation publishes the row returned by its constructor. It has no
     // previous attachment to separate and must not make that publication stale.
-    if (!createdChild) await tx.session.update({ where: { id: input.sessionId }, data: { updatedAt: changedAt } });
+    if (!createdChild) await tx.session.update({ where: { id: input.sessionId }, data: { updatedAt: changedAt }, select: { id: true } });
     if (input.managerSessionId === null) {
         await tx.sessionFollowEdge.deleteMany({ where: { relation: 'manager', sourceSessionId: input.sessionId } });
     } else {
@@ -218,6 +218,7 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
                 policyJson,
                 destinationSessionId: input.managerSessionId, attachedAt: changedAt, ...seedCurrentState(child) },
             update: { destinationSessionId: input.managerSessionId, attachedAt: changedAt, policyJson, ...seedCurrentState(child) },
+            select: { sourceKey: true },
         });
     }
     await publishPendingManagerNoticesInTx(tx, [input.sessionId]);

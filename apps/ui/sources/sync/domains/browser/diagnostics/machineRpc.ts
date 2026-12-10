@@ -9,6 +9,7 @@ import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rp
 import { projectMachineDaemonRpcFailure, readMachineDaemonRpcFailureEnvelope, type MachineDaemonRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 
 import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc';
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 
 export type BrowserDiagnosticsSnapshotClientInput = Readonly<{
     machineId: string;
@@ -43,7 +44,19 @@ export async function fetchBrowserDiagnosticsSnapshotViaMachineRpc(
             method: RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT,
             payload,
             signal: input.signal,
-            ...(input.sinceRevision === undefined ? {} : { operationTimeoutMs: null }),
+            ...(input.sinceRevision === undefined
+                ? {
+                    readAdmission: createMachineRpcReadAdmission([
+                        RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT,
+                        input.machineId,
+                        input.serverId ?? null,
+                        input.view?.browserSessionId ?? null,
+                        input.view?.viewId ?? null,
+                        input.view?.navigationGeneration ?? null,
+                        input.requestId ?? null,
+                    ]),
+                }
+                : { operationTimeoutMs: null }),
         });
         const failure = readMachineDaemonRpcFailureEnvelope(raw);
         if (isRpcMethodNotFoundResult(raw)) {

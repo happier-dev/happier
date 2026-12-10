@@ -3,6 +3,7 @@ import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 
+import { createMachineRpcReadAdmission, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { projectMachineActionRpcFailure, type MachineDaemonRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { sessionRpcWithServerScope, sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
@@ -49,7 +50,7 @@ function readControlFailure(value: unknown): BrowserDaemonControlFailure | null 
 async function browserRpc<R, A>(input: Readonly<{
     machineId?: string; sessionId?: string; serverId: string; accountId?: string;
     /** Machine RPC: caller cancellation owns the admitted operation (the same contract as `machineRpcWithServerScope`). */
-    method: string; payload: A; signal?: AbortSignal; operationTimeoutMs?: null;
+    method: string; payload: A; signal?: AbortSignal; operationTimeoutMs?: null; readAdmission?: MachineRpcReadAdmission;
 }>): Promise<R> {
     if (input.sessionId) {
         const request = { sessionId: input.sessionId, method: input.method, payload: input.payload, signal: input.signal };
@@ -72,7 +73,16 @@ export async function listBrowserDaemonViewsViaMachineRpc(input: Readonly<{
             browserSessionId: input.browserSessionId });
         const raw = await browserRpc<unknown, typeof payload>({ machineId: input.machineId, sessionId: input.sessionId,
             serverId: input.serverId, accountId: input.accountId, method: RPC_METHODS.DAEMON_BROWSER_VIEW_LIST, payload,
-            ...(input.signal ? { signal: input.signal } : {}) });
+            ...(input.signal ? { signal: input.signal } : {}),
+            ...(!input.sessionId && input.machineId ? {
+                readAdmission: createMachineRpcReadAdmission([
+                    RPC_METHODS.DAEMON_BROWSER_VIEW_LIST,
+                    input.machineId,
+                    input.serverId,
+                    input.accountId ?? null,
+                    input.browserSessionId,
+                ]),
+            } : {}) });
         const failure = readControlFailure(raw);
         if (failure) return failure;
         const parsed = DaemonBrowserViewListResponseV1Schema.safeParse(raw);

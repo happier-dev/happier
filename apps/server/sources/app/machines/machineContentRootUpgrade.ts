@@ -150,7 +150,7 @@ export async function machineContentRootUpgradeInTx(
     if (slot && !sameRequest) return conflict;
 
     const write = async (value: MachineContentRootUpgradeSlotV1): Promise<Result> => {
-        await tx.machine.update({ where: { id: machineId }, data: { contentRootUpgradeV1: value } });
+        await tx.machine.update({ where: { id: machineId }, data: { contentRootUpgradeV1: value }, select: { id: true } });
         await markAccountChanged(tx, { accountId, kind: "machine", entityId: machineId, hint: { contentRootUpgradePhase: value.phase } });
         if (value.phase === "ready" && isInitialAccountPqBindingProof(enrollment)) await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
         return { status: 200, phase: value.phase };

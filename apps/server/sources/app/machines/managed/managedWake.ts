@@ -659,7 +659,23 @@ export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{
         assignments: readonly Readonly<{ machineId: string }>[];
     }>;
 }>): Promise<void> {
-    const run = input.prefetchedRun ?? await tx.automationRun.findUnique({ where: { id: input.runId }, include: { assignments: true } });
+    const run = input.prefetchedRun ?? await tx.automationRun.findUnique({
+        where: { id: input.runId },
+        select: {
+            id: true,
+            accountId: true,
+            state: true,
+            claimedByMachineId: true,
+            revision: true,
+            automationId: true,
+            scheduledAt: true,
+            startedAt: true,
+            finishedAt: true,
+            updatedAt: true,
+            attempt: true,
+            assignments: { select: { machineId: true } },
+        },
+    });
     if (!run || run.accountId !== input.accountId || run.state !== 'queued' || run.claimedByMachineId !== null) return;
     const targets = await resolveManagedWakeTargetsInTx(tx, run.assignments.map(({ machineId }) => ({
         actorAccountId: run.accountId, machineId,
@@ -671,8 +687,9 @@ export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{
         } else if (controllerAccountId) {
             const cursor = await publishManagedWakeChangeInTx(tx, target, controllerAccountId);
             const { machineId } = target.controller;
+            const queuedRun = { ...run, state: 'queued' as const };
             afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({ accountId: controllerAccountId,
-                machineId, run, cursor: cursor.resolveCursor(), managedWakeTargetV1: target }));
+                machineId, run: queuedRun, cursor: cursor.resolveCursor(), managedWakeTargetV1: target }));
         }
     }
 }

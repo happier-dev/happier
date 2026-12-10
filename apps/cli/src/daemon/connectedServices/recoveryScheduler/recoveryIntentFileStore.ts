@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -152,7 +152,10 @@ export function createRecoveryIntentFileStore<TIntent>(
   }
 
   async function enqueueMutation<TResult>(
-    mutation: (freshState: RecoveryIntentFileState) => Promise<TResult>,
+    mutation: (
+      freshState: RecoveryIntentFileState,
+      writeIfChanged: (nextPayload: RecoveryIntentFilePayload) => Promise<void>,
+    ) => Promise<TResult>,
   ): Promise<TResult> {
     let result!: TResult;
     const run = writeQueue
@@ -164,8 +167,26 @@ export function createRecoveryIntentFileStore<TIntent>(
           staleAfterMs: 30_000,
           errorCode: 'recovery_intent_file_store_lock_timeout',
         }, async () => {
-          state = createState(readPayload(filePath));
-          return await mutation(state);
+          let beforeModeOk = false;
+          let beforeSerialized: string | null = null;
+          const initialPayload = readPayload(filePath);
+          if (existsSync(filePath)) {
+            try {
+              const stats = lstatSync(filePath);
+              beforeModeOk = stats.isFile() && (process.platform === 'win32' || (stats.mode & 0o077) === 0);
+              beforeSerialized = JSON.stringify(initialPayload);
+            } catch {
+              beforeModeOk = false;
+            }
+          }
+          state = createState(initialPayload);
+          const writeIfChanged = async (nextPayload: RecoveryIntentFilePayload): Promise<void> => {
+            if (beforeModeOk && beforeSerialized !== null && JSON.stringify(nextPayload) === beforeSerialized) {
+              return;
+            }
+            await writePayload(filePath, nextPayload);
+          };
+          return await mutation(state, writeIfChanged);
         });
       });
     writeQueue = run.catch(() => undefined);
@@ -188,16 +209,19 @@ export function createRecoveryIntentFileStore<TIntent>(
     },
     readAll: () => Object.entries(ensureState().intentsBySessionId),
     write: async (sessionId, intent) => {
-      await enqueueMutation(async (freshState) => {
+      await enqueueMutation(async (freshState, writeIfChanged) => {
         freshState.intentsBySessionId[sessionId] = intent;
-        await writePayload(filePath, createPayloadSnapshot(freshState));
+        await writeIfChanged(createPayloadSnapshot(freshState));
       });
     },
     remove: async (sessionId) => {
-      await enqueueMutation(async (freshState) => {
+      await enqueueMutation(async (freshState, writeIfChanged) => {
+        if (!(sessionId in freshState.intentsBySessionId) && !(sessionId in freshState.effectClaimsByRecoveryKey)) {
+          return;
+        }
         delete freshState.intentsBySessionId[sessionId];
         delete freshState.effectClaimsByRecoveryKey[sessionId];
-        await writePayload(filePath, createPayloadSnapshot(freshState));
+        await writeIfChanged(createPayloadSnapshot(freshState));
       });
     },
     prune: async (predicate) => await enqueueMutation(async (freshState) => {
@@ -213,16 +237,16 @@ export function createRecoveryIntentFileStore<TIntent>(
       }
       return prunedSessionIds;
     }),
-    transact: async (sessionId, transaction) => await enqueueMutation(async (freshState) => {
+    transact: async (sessionId, transaction) => await enqueueMutation(async (freshState, writeIfChanged) => {
       const next = transaction({
         intent: (freshState.intentsBySessionId[sessionId] as TIntent | undefined) ?? null,
         effectClaimToken: freshState.effectClaimsByRecoveryKey[sessionId] ?? null,
       });
       applyEntryMutation(freshState, { sessionId, ...next });
-      await writePayload(filePath, createPayloadSnapshot(freshState));
+      await writeIfChanged(createPayloadSnapshot(freshState));
       return next.result;
     }),
-    transactKeys: async (sessionIds, transaction) => await enqueueMutation(async (freshState) => {
+    transactKeys: async (sessionIds, transaction) => await enqueueMutation(async (freshState, writeIfChanged) => {
       const uniqueSessionIds = [...new Set(sessionIds)];
       const allowedSessionIds = new Set(uniqueSessionIds);
       const currentBySessionId = new Map(uniqueSessionIds.map((sessionId) => [
@@ -251,7 +275,7 @@ export function createRecoveryIntentFileStore<TIntent>(
         applyEntryMutation(freshState, mutation);
       }
       if (next.mutations.length > 0) {
-        await writePayload(filePath, createPayloadSnapshot(freshState));
+        await writeIfChanged(createPayloadSnapshot(freshState));
       }
       return next.result;
     }),

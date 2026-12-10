@@ -1,4 +1,5 @@
 import { chmod, lstat, mkdir, readFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { dirname, join } from 'node:path';
 
 import { ProviderRuntimeStateFileV1Schema, createEmptyProviderRuntimeStateFileV1, normalizeProviderRuntimeStateFileForStartupV1, parseProviderRuntimeStateFileV1 } from '@happier-dev/protocol/providers/runtimeState/v1';
@@ -113,6 +114,7 @@ export function createProviderRuntimeStateStore(input: Readonly<{
   let memory: ProviderRuntimeStateFileV1 | undefined;
   let durableMemory: ProviderRuntimeStateFileV1 | undefined;
   let durableVersion: string | undefined;
+  let durableDiskClean = false;
   let tail: Promise<void> = Promise.resolve();
 
   function enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -154,7 +156,7 @@ export function createProviderRuntimeStateStore(input: Readonly<{
       if (!file.isFile()) return undefined;
       // Canonical writers replace the file atomically. Timestamps also
       // invalidate the snapshot when an operator edits the file in place.
-      return `${file.dev}:${file.ino}:${file.mtimeNs}:${file.ctimeNs}:${file.size}`;
+      return `${file.dev}:${file.ino}:${file.mtimeNs}:${file.ctimeNs}:${file.size}:${file.mode & 0o777n}`;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
       throw error;
@@ -176,12 +178,14 @@ export function createProviderRuntimeStateStore(input: Readonly<{
       bytes = await readFile(path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      durableDiskClean = false;
       return createEmptyProviderRuntimeStateFileV1(machineId);
     }
     let raw: unknown;
     try {
       raw = JSON.parse(bytes.toString('utf8')) as unknown;
     } catch {
+      durableDiskClean = false;
       diagnostic('malformed');
       return createEmptyProviderRuntimeStateFileV1(machineId);
     }
@@ -189,9 +193,11 @@ export function createProviderRuntimeStateStore(input: Readonly<{
       expectedMachineId: machineId,
     });
     if (!parsed.ok) {
+      durableDiskClean = false;
       diagnostic(parsed.diagnostic.reason);
       return parsed.state;
     }
+    durableDiskClean = true;
     return normalizeProviderRuntimeStateFileForStartupV1(parsed.state);
   }
 
@@ -203,8 +209,20 @@ export function createProviderRuntimeStateStore(input: Readonly<{
     }
     const parsed = ProviderRuntimeStateFileV1Schema.parse(candidate);
     const durable = normalizeProviderRuntimeStateFileForStartupV1(parsed);
+    if (
+      durableDiskClean
+      && durableVersion !== undefined
+      && durableVersion !== 'missing'
+      && durableMemory !== undefined
+      && isDeepStrictEqual(durable, durableMemory)
+      && (process.platform === 'win32' || durableVersion.endsWith(`:${0o600}`))
+    ) {
+      memory = parsed;
+      return memory;
+    }
     await writeJsonAtomic(path, durable);
     if (process.platform !== 'win32') await chmod(path, 0o600).catch(() => {});
+    durableDiskClean = true;
     memory = parsed;
     durableMemory = durable;
     // The durable write already succeeded. An unavailable stat leaves the

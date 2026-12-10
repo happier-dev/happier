@@ -205,6 +205,7 @@ describe('local service public-preview machine RPC client', () => {
                 sessionId: 'session_1',
                 previewId: 'preview_1',
             },
+            readAdmission: expect.objectContaining({ run: expect.any(Function) }),
         });
     });
 

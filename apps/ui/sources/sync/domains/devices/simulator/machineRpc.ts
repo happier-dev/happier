@@ -9,6 +9,7 @@ import {
     type SimulatorPreviewSnapshotClientResult as ProtocolPreviewSnapshotResult,
 } from '@happier-dev/protocol/devices/simulator/runtimeActionClient';
 
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { projectMachineActionRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 
@@ -25,6 +26,20 @@ const callMachineRpc: SimulatorMachineRpcCallV1 = async ({ machineId, serverId, 
     return raw;
 };
 
+const callReadMachineRpc: SimulatorMachineRpcCallV1 = async ({ machineId, serverId, method, payload, signal }) => {
+    const raw = await machineRpcWithServerScope<unknown, unknown>({
+        machineId,
+        serverId,
+        method,
+        payload,
+        signal,
+        readAdmission: createMachineRpcReadAdmission([method, machineId, serverId ?? null, payload ?? null]),
+    });
+    const refusal = projectMachineActionRpcFailure(raw);
+    if (refusal) throw createActionExecuteFailureError(refusal);
+    return raw;
+};
+
 function projectTransportFailure(error: unknown): SimulatorPreviewRouteFailure {
     return { ok: false, ...projectMachineActionRpcFailure(error), reason: 'request_failed' };
 }
@@ -36,7 +51,7 @@ export async function fetchSimulatorPreviewSnapshotViaMachineRpc(
         return { ok: false, reason: 'request_failed' };
     }
     try {
-        return await fetchSimulatorPreviewSnapshotV1(callMachineRpc, input);
+        return await fetchSimulatorPreviewSnapshotV1(callReadMachineRpc, input);
     } catch (error) {
         return projectTransportFailure(error);
     }

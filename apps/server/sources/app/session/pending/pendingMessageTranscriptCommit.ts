@@ -41,7 +41,7 @@ async function carryPendingCustodyFactsInTx(tx: Tx, sessionId: string, localId: 
         const progress = SessionMessageReplyProgressV1Schema.parse(pending.replyProgress);
         await tx.sessionMessage.update({ where: { id: messageId }, data: { replyProgress: progress,
             replyDisposition: progress.disposition, replyTargetMachineId: pending.replyTargetMachineId,
-            replySourceSessionId: progress.sourceSession?.sourceSessionId ?? null, replySourceTurnId: progress.sourceSession?.sourceTurnId ?? null } });
+            replySourceSessionId: progress.sourceSession?.sourceSessionId ?? null, replySourceTurnId: progress.sourceSession?.sourceTurnId ?? null }, select: { id: true } });
     }
     if (pending?.turnStartWitnessId) {
         await tx.sessionMessage.updateMany({ where: { id: messageId, turnStartWitnessId: null },

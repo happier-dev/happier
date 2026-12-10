@@ -147,9 +147,9 @@ export async function changeDeliveryMute(input: Readonly<{
         const next = nextKeyed.map(entry => entry.scope);
         const deliveryMutes = JSON.stringify(next);
         if (input.receiver.kind === 'account') {
-            await tx.account.update({ where: { id: input.accountId }, data: { deliveryMutes } });
+            await tx.account.update({ where: { id: input.accountId }, data: { deliveryMutes }, select: { id: true } });
         } else {
-            await tx.session.update({ where: { id: input.receiver.sessionId }, data: { deliveryMutes } });
+            await tx.session.update({ where: { id: input.receiver.sessionId }, data: { deliveryMutes }, select: { id: true } });
         }
         await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });
         return { ok: true, value: { changed: true, disposition } } as const;

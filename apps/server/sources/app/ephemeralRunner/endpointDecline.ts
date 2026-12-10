@@ -9,7 +9,7 @@ import { inTx } from "@/storage/inTx";
 import { publishRunnerActivationChangedInTx } from "./activationChanges";
 import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx } from "./activationCurrentness";
 import { closeEphemeralRunnerActivationInTx } from "./activationLifecycle";
-import { verifyRunnerEndpointProjectionProofAgainstRow } from "./endpointProjection";
+import { RUNNER_ENDPOINT_PROJECTION_PREFLIGHT_SELECT, verifyRunnerEndpointProjectionProofAgainstRow } from "./endpointProjection";
 import { acquireRunnerActivationLockInTx } from './activationLock';
 
 export type DeclineEphemeralRunnerActivationResult = RunnerEndpointDeclineResponseV1;
@@ -23,7 +23,7 @@ export async function declineEphemeralRunnerActivationByEndpoint(params: Readonl
     if (!request.success || request.data.payload.activationId !== params.activationId) {
         return { status: "conflict", reason: "proof_mismatch" };
     }
-    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId }, select: RUNNER_ENDPOINT_PROJECTION_PREFLIGHT_SELECT });
     if (!preflight || !verifyRunnerEndpointProjectionProofAgainstRow(preflight, request.data)) {
         return { status: "conflict", reason: "proof_mismatch" };
     }

@@ -241,6 +241,7 @@ export async function bindMachineRegistrationCredentialInTx(
     await tx.machine.update({
         where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
         data: { signInId, installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
+        select: { id: true },
     });
 }
 

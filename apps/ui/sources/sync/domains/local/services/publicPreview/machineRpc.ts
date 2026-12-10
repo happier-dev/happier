@@ -18,6 +18,7 @@ import {
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
+import { createMachineRpcReadAdmission, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { readLocalServiceRpcFailure } from '../rpcFailure';
 
@@ -63,6 +64,7 @@ async function callPublicPreviewRpc(
     method: string,
     payload: Readonly<{ machineId: string }>,
     route: 'home' | 'temporary' | 'either' = 'either',
+    readAdmission?: MachineRpcReadAdmission,
 ): Promise<Readonly<{ ok: true; raw: unknown }> | Extract<LocalServicePublicPreviewStatusClientResult, { ok: false }>> {
     if (input.signal?.aborted) return { ok: false, reason: 'request_failed' };
     const features = await getServerFeaturesSnapshot({ serverId: input.serverId ?? undefined, signal: input.signal });
@@ -76,6 +78,7 @@ async function callPublicPreviewRpc(
     const raw = await machineRpcWithServerScope<unknown, typeof payload>({
         machineId: payload.machineId, serverId: input.serverId, method, payload, signal: input.signal,
         accountId: input.accountId,
+        ...(readAdmission ? { readAdmission } : {}),
     });
     return readRpcFailure(raw) ?? { ok: true, raw };
 }
@@ -88,7 +91,7 @@ export async function fetchLocalServicePublicPreviewStatusViaMachineRpc(
     }
     try {
         const payload = DaemonLocalServicePublicPreviewStatusRequestV1Schema.parse(input.request);
-        const result = await callPublicPreviewRpc(input, RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS, payload);
+        const result = await callPublicPreviewRpc(input, RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS, payload, 'either', createMachineRpcReadAdmission([RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS, payload.machineId, input.serverId ?? null, input.accountId ?? null, payload]));
         if (!result.ok) return result;
         const parsed = DaemonLocalServicePublicPreviewStatusResponseV1Schema.safeParse(result.raw);
         return parsed.success && isPublicPreviewSnapshotForRequest(parsed.data.snapshot, payload)

@@ -15,6 +15,7 @@ import {
 
 import { readLocalServiceRpcFailure } from '../rpcFailure';
 
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 
 import {
@@ -79,6 +80,12 @@ export async function fetchLocalServicePreviewSnapshotViaMachineRpc(
             accountId: input.accountId,
             payload,
             signal: input.signal,
+            readAdmission: createMachineRpcReadAdmission([
+                RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT,
+                input.machineId,
+                input.serverId ?? null,
+                input.accountId ?? null,
+            ]),
         });
         if (isRpcMethodNotFoundResult(raw)) {
             return { ok: false, reason: 'unavailable', ...readLocalServiceRpcFailure(raw) };

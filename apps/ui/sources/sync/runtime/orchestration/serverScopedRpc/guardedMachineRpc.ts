@@ -1,3 +1,4 @@
+import type { MachineRpcReadAdmission } from './machineRpcReadAdmission';
 import { machineRpcWithServerScope } from './serverScopedMachineRpc';
 import { resolveMachineRpcTargetServerId } from './resolveMachineRpcTargetServerId';
 
@@ -14,6 +15,7 @@ export async function callGuardedMachineRpcWithPolicy<R, A>(params: Readonly<{
     operationTimeoutMs?: null;
     signal?: AbortSignal;
     preferScoped?: boolean;
+    readAdmission?: MachineRpcReadAdmission;
 }>): Promise<R> {
     const targetServerId = resolveMachineRpcTargetServerId(params.serverId);
 
@@ -28,5 +30,6 @@ export async function callGuardedMachineRpcWithPolicy<R, A>(params: Readonly<{
         ...(params.operationTimeoutMs === null ? { operationTimeoutMs: null } : {}),
         signal: params.signal,
         ...(params.preferScoped ? { preferScoped: true } : null),
+        ...(params.readAdmission ? { readAdmission: params.readAdmission } : null),
     });
 }

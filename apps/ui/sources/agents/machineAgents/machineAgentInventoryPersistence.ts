@@ -73,7 +73,9 @@ export function createMachineAgentInventoryPersistence(storage: MachineAgentInve
         },
         write(scope: ServerAccountScope, machineId: string, snapshot: PersistedMachineAgentInventory): boolean {
             try {
-                storage.set(key(scope, machineId), JSON.stringify(compact(snapshot)));
+                const storageKey = key(scope, machineId);
+                const serialized = JSON.stringify(compact(snapshot));
+                if (storage.getString(storageKey) !== serialized) storage.set(storageKey, serialized);
                 return true;
             } catch {
                 // Last-known device hints are optional; a storage failure must not withdraw live inventory.

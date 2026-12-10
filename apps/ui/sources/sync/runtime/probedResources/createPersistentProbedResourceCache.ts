@@ -81,6 +81,7 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
     }
 
     function writePersistedString(value: string): void {
+        if (readPersistedString() === value) return;
         if (isWebRuntime) {
             try {
                 if (typeof window?.localStorage?.setItem === 'function') window.localStorage.setItem(params.persistKey, value);
@@ -97,6 +98,7 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
     }
 
     function deletePersistedString(): void {
+        if (readPersistedString() === null) return;
         if (isWebRuntime) {
             try {
                 if (typeof window?.localStorage?.removeItem === 'function') window.localStorage.removeItem(params.persistKey);

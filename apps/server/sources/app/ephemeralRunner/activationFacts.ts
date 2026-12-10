@@ -6,7 +6,7 @@ import { inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { publishRunnerActivationChangedInTx } from './activationChanges';
 import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx } from './activationCurrentness';
-import { runnerActivationBinding } from './activationService';
+import { RUNNER_ACTIVATION_BINDING_SELECT, runnerActivationBinding } from './activationService';
 import { acquireRunnerActivationLockInTx } from './activationLock';
 
 export type StoreRunnerEndpointFactsResult =
@@ -18,7 +18,7 @@ export async function storeRunnerEndpointFacts(
     params: Readonly<{ activationId: string; endpointFacts: unknown }>,
     options: Readonly<{ homeServerIdentityId: string }>,
 ): Promise<StoreRunnerEndpointFactsResult> {
-    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId }, select: { ...RUNNER_ACTIVATION_BINDING_SELECT, claim: true } });
     if (!preflight || preflight.homeServerIdentityId !== options.homeServerIdentityId
         || !verifyRunnerEndpointFactsV1({ endpointFacts: params.endpointFacts, claim: preflight.claim, expectedBinding: runnerActivationBinding(preflight) })) {
         return { status: 'unavailable' };
@@ -43,7 +43,7 @@ export async function storeRunnerEndpointFacts(
         if (!isStoredJsonContentEnvelopeModeCompatible(current.endpointFactsRecipient.mode, facts.payload.content)) return { status: 'content_mode_mismatch' };
         if (row.endpointFacts !== null && pluginJsonValuesEqual(row.endpointFacts, facts)) return { status: 'stored', endpointFacts: facts };
         if (row.state !== 'claimed' || row.review !== null) return { status: 'conflict' };
-        await tx.ephemeralRunnerActivation.update({ where: { id: row.id }, data: { endpointFacts: facts } });
+        await tx.ephemeralRunnerActivation.update({ where: { id: row.id }, data: { endpointFacts: facts }, select: { id: true } });
         await publishRunnerActivationChangedInTx(tx, { creatorAccountId: row.creatorAccountId });
         return { status: 'stored', endpointFacts: facts };
     });

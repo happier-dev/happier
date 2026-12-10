@@ -645,7 +645,7 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
     const { approvalState, pinnedBodyVersions, ...revision } = input;
     const revisionRetentionCount = retainedRevisionCount(readArtifactStorageEnv(process.env).revisionRetentionCount, approvalState);
     if (revisionRetentionCount > 0 || pinnedBodyVersions.includes(input.bodyVersion)) {
-        await tx.artifactRevision.create({ data: { ...revision, body: Buffer.from(input.body), provenance: input.provenance ? Buffer.from(input.provenance) : null } });
+        await tx.artifactRevision.create({ data: { ...revision, body: Buffer.from(input.body), provenance: input.provenance ? Buffer.from(input.provenance) : null }, select: { artifactId: true } });
     }
     if (revisionRetentionCount === 0) {
         await deleteArtifactRevisionsOutsideKeepSetInTx(tx, input.artifactId, pinnedBodyVersions);

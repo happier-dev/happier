@@ -120,6 +120,7 @@ export async function setMachineMaintenancePolicyInTx(
     await tx.machine.update({
         where: { id: machine.id },
         data: { maintenancePolicyV1: policy as Prisma.InputJsonValue },
+        select: { id: true },
     });
     return {
         ok: true,

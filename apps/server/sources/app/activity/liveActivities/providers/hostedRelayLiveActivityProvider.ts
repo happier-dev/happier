@@ -91,6 +91,7 @@ async function recordSuccess(
             lastFailureCode: null,
             diagnostics,
         },
+        select: { id: true },
     });
 }
 

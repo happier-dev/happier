@@ -519,7 +519,8 @@ export async function removeOtherAccountFollow(input: Readonly<{
             create: { ...key, ...raw, following: false, hasPersistentFollow: true,
                 includeInVoice: false, followPolicy: serializeFollowPolicyV1({ preset: 'quiet' }), notifyOnce: null },
             update: { following: false, hasPersistentFollow: true,
-                includeInVoice: false, followPolicy: serializeFollowPolicyV1({ preset: 'quiet' }), notifyOnce: null } });
+                includeInVoice: false, followPolicy: serializeFollowPolicyV1({ preset: 'quiet' }), notifyOnce: null },
+            select: { id: true } });
         await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });
         return { ok: true, value: { changed: true } };
     });
@@ -633,7 +634,7 @@ export async function removeAccountSessionFollow(input: Readonly<{ accountId: st
         if (existing && existing.hasPersistentFollow && !existing.following && existing.notifyOnce === null) return { ok: true, value: { changed: false } };
         const { notificationLevel: _notificationLevel, ...unfollowState } = EXPLICIT_SESSION_UNFOLLOW_STATE_V1;
         const suppressed = { ...unfollowState, hasPersistentFollow: true, followPolicy: null, notifyOnce: null, voiceDeliveredFrontier: null };
-        await tx.accountSessionFollow.upsert({ where: { accountId_sessionId: key }, create: { ...key, ...suppressed }, update: suppressed });
+        await tx.accountSessionFollow.upsert({ where: { accountId_sessionId: key }, create: { ...key, ...suppressed }, update: suppressed, select: { id: true } });
         await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });
         return { ok: true, value: { changed: true } };
     });
@@ -916,7 +917,7 @@ export async function setSessionAutoFollowPreferences(input: Readonly<{
             await tx.account.update({ where: { id: input.accountId }, data: {
                 sessionAutoFollowAssigned: preferences.assigned, sessionAutoFollowDirect: preferences.direct,
                 sessionAutoFollowTeam: preferences.team, sessionAutoFollowGroup: preferences.group,
-            } });
+            }, select: { id: true } });
         }
         if (relationshipsChanged || creation.changed) await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });
         return { ok: true, value: { ...preferences, ...creation.policies } };

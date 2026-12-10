@@ -36,7 +36,24 @@ export type CreateEphemeralRunnerActivationResult =
 
 export type ActivationRow = NonNullable<Awaited<ReturnType<Tx['ephemeralRunnerActivation']['findUnique']>>>;
 
-export function runnerActivationBinding(row: ActivationRow): RunnerActivationBindingV1 {
+export const RUNNER_ACTIVATION_BINDING_SELECT = {
+    id: true,
+    homeServerIdentityId: true,
+    creatorAccountId: true,
+    creatorTokenEpoch: true,
+    activationExpiresAt: true,
+    workspacePolicy: true,
+    sessionId: true,
+    machineId: true,
+    activationSigningPublicKey: true,
+    authoringCommitment: true,
+    artifact: true,
+    endpointFactsRecipient: true,
+} as const;
+
+export type RunnerActivationBindingRow = Pick<ActivationRow, keyof typeof RUNNER_ACTIVATION_BINDING_SELECT>;
+
+export function runnerActivationBinding(row: RunnerActivationBindingRow): RunnerActivationBindingV1 {
     return RunnerActivationBindingV1Schema.parse({
         activationId: row.id, homeServerIdentityId: row.homeServerIdentityId,
         creatorAccountId: row.creatorAccountId, creatorTokenEpoch: row.creatorTokenEpoch,

@@ -13,8 +13,12 @@ export function createPluginDeviceState(storage: PluginDeviceStorage, namespace:
     return (request: PluginUiDeviceStateRequestV1): PluginUiDeviceStateResultV1 => {
         const shared = request.operation !== 'remove' && request.scope === 'plugin';
         const key = storageKeyFor(shared ? namespace : contributionNamespace, request.key);
-        if (request.operation === 'write') storage.set(key, JSON.stringify(request.value));
-        else if (request.operation === 'remove') storage.delete(key);
+        if (request.operation === 'write') {
+            const serialized = JSON.stringify(request.value);
+            if (storage.getString(key) !== serialized) storage.set(key, serialized);
+        } else if (request.operation === 'remove') {
+            if (storage.getString(key) !== undefined) storage.delete(key);
+        }
         else {
             const current = storage.getString(key);
             const saved = current ?? (shared ? storage.getString(storageKeyFor(contributionNamespace, request.key)) : undefined);

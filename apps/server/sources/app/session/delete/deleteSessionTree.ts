@@ -192,7 +192,7 @@ export async function deleteSessionTranscriptChildren(
             throw new Error('Materialized ephemeral Runner Machine disappeared during Session deletion');
         }
         revokedRunnerAccessKeys = revokedRunner.deletedAccessKeys;
-        await tx.ephemeralRunnerActivation.delete({ where: { id: runnerActivation.id } });
+        await tx.ephemeralRunnerActivation.delete({ where: { id: runnerActivation.id }, select: { id: true } });
         await tx.machine.deleteMany({ where: {
             id: runnerActivation.machineId,
             accountId: runnerActivation.creatorAccountId,
