@@ -110,6 +110,12 @@ describe('Action failure presentation', () => {
         const say = (failure: Record<string, unknown>) => resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback');
         expect(say({ errorCode: 'requester_credential_disclosure_required', error: 'requester_credential_disclosure_required' }))
             .toBe(t('errors.requesterCredentialDisclosureRequired'));
+        // Restricted Team access: the Home or sealer refused before any effect, the same reason through a wrapped cause.
+        const restricted = { errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false };
+        const unnamed = t('errors.requesterAccountMaterialUnavailable', { machine: t('machines.sharing.accessClass.thisMachine') });
+        expect(say(restricted)).toBe(unnamed);
+        expect(say({ errorCode: 'session_input_target_unavailable', failureCause: { phase: 'session.message.send',
+            errorClass: 'Error', errorCode: 'requester_account_material_unavailable', httpStatus: null } })).toBe(unnamed);
         // A Send held by a person's Stop: the sender's receipt carries the hold as its cause.
         expect(say({ errorCode: 'held_by_person' })).toBe(t('errors.sessionHeldByPerson'));
         expect(say({ errorCode: 'session_input_target_unavailable', failureCause: { phase: 'session.message.send',

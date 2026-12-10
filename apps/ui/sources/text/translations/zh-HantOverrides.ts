@@ -7125,6 +7125,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineSuspended: '那台機器已暫停。請等它運作後再試。',
         machineSuspendedNamed: ({ machine }: { machine: string }) => `${machine} 已暫停。請等它運作後再試。`,
         requesterCredentialDisclosureRequired: "尚不支援設定同步到他人的機器，或將服務移到他人的機器。未傳送任何內容。",
+        requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `這需要你的帳戶金鑰，而${machine}對你是受限的，所以 Happier 沒有傳送它。沒有執行任何內容。請在你自己的電腦上執行，或改為在${machine}上啟動一個 Session。`,
         sessionHeldByPerson: "有人停止了此工作階段。訊息會等待，直到有人繼續它。",
         sessionHeldByManager: "管理此工作階段的工作階段停止了它。訊息會等待，直到該工作階段繼續它。",
         custodianOnly: "只有這台機器的擁有者才能在這裡執行此操作。",

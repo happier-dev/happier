@@ -318,6 +318,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'agent_isolation_unavailable') return t('errors.agentIsolationUnavailable');
     // Sync and Service moves to another person's Machine wait for an owner-decided consent step; none exists yet.
     if (code === 'requester_credential_disclosure_required') return t('errors.requesterCredentialDisclosureRequired');
+    // Restricted access on another person's Machine: the Account never reaches it, so work that needs it is refused unsent.
+    if (code === 'requester_account_material_unavailable') return t('errors.requesterAccountMaterialUnavailable', {
+        machine: options?.serviceCommand?.machine ?? t('machines.sharing.accessClass.thisMachine') });
     const heldCause = describeSessionInputHeldCause(code);
     if (heldCause) return heldCause;
     if (code === 'sandbox_unavailable') return resolveReasonCopy({ kind: 'browserFrame', reasonCode: code }).body;

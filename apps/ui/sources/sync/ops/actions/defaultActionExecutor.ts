@@ -274,6 +274,8 @@ import { captureLazyActionAccountContext, captureApprovalSettlementAccount, with
 import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
+import { askBeforeFirstFullUse } from '@/sync/ops/account/requesterMachineNotice';
+import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createUiArtifactAction, type ArtifactViewCapture } from './artifactActionDeps';
 import { createReviewLinkMaterialRegistry, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { createUiCloudSocialPostAction } from './cloudSocialPostActionDeps';
@@ -1140,9 +1142,24 @@ function deferActionPort<T>(create: () => T): () => T {
       const disposition = scopedController ? null : await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
         machineId: executionTarget.machineId, publishedAccess: machine?.access,
         readAccess: () => machineAccessAction!({ actionId: 'machines.access.grants.list',
-          input: { serverId, machineId: executionTarget.machineId }, context: context ?? {}, ...(signal ? { signal } : {}) }) });
+          input: { serverId, machineId: executionTarget.machineId, includeAccessClass: true }, context: context ?? {}, ...(signal ? { signal } : {}) }) });
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
+      // The first Full use of a teammate's Machine is asked about in the app; Restrict narrows the person's own share first.
+      if (disposition?.kind === 'requester' && disposition.accessClass?.effective === 'full' && context.surface === 'ui') {
+        const answer = await askBeforeFirstFullUse(accountContext, { serverId, machineId: executionTarget.machineId,
+          owner: disposition.disclosure.custodian.displayName || disposition.disclosure.custodian.accountId });
+        accountContext.assertCurrent();
+        if (answer === 'dismissed') return { type: 'error' as const, code: 'cancelled' as const, retryable: false as const };
+        if (answer === 'restrict') for (const principal of disposition.accessClass.restrictableTeamSources) {
+          const restricted = await machineAccessAction!({ actionId: 'machines.access.grant.set',
+            input: { serverId, machineId: executionTarget.machineId, principal, restrictSelf: true }, context: context ?? {}, ...(signal ? { signal } : {}) });
+          accountContext.assertCurrent();
+          if (MachineAccessMutationResultV1Schema.safeParse(restricted).data?.kind !== 'saved') {
+            return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
+          }
+        }
+      }
       const managedContinuation = context?.invocationServices?.managedContinuation;
       // Home admission owns runtime demand even for an owned guest absent from
       // the warm inventory. It prepares managed wake before dispatching spawn.

@@ -17,6 +17,9 @@ import type { MachineShareGrantRow, useMachineShareController } from './useMachi
 import { MachineShareTrustDisclosure } from './MachineShareTrustDisclosure';
 import { MachineSeparateUsersOffer } from './MachineSeparateUsersOffer';
 import { describeMachineShareTrust } from './machineShareTrust';
+import { accessClassLabel } from './useMachineShareController';
+import { Switch } from '@/components/ui/forms/Switch';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 /** Domain meaning only. ShareSheet retains list, picker, focus, Back and removal anatomy. */
 export function createMachineShareAdapter(input: Readonly<{
@@ -84,6 +87,9 @@ export function createMachineShareAdapter(input: Readonly<{
                 && !row.audience.some(member => member.reason === 'recipient_encryption_incompatible') ? <Text style={styles.detail}>
                 {t('machines.sharing.incompatibleHelp', { person: row.principal.displayName })}
             </Text> : null}
+            {row.viewer ? <OwnAccessClassDetails controller={controller} machine={machine} idPrefix={context.idPrefix} /> : null}
+            {!row.viewer && row.accessClass && controller.model.editable ? <TeamAccessClassDetails row={row} accessClass={row.accessClass}
+                controller={controller} machine={machine} idPrefix={context.idPrefix} /> : null}
             {row.viewer && row.removal.kind !== 'blocked' ? controller.inherited.map(source => <Text style={styles.detail} key={JSON.stringify(source.principal)}>
                 {t('machines.sharing.inherited', { audience: source.displayName
                     ?? t(source.principal.kind === 'group' ? 'shareSheet.group' : 'shareSheet.team') })}
@@ -109,12 +115,22 @@ export function createMachineShareAdapter(input: Readonly<{
             }] }];
             // Access that comes through a Team or Group names it; direct access needs no line.
             const through = own ? controller.inherited[0] : undefined;
+            // Full or Restricted leads the subtitle as its own fact; Use or Manage stays the row's level control.
+            const ownClass = controller.accessClass.own;
+            const ownSubtitle = [
+                ...(ownClass ? [accessClassLabel(ownClass)] : []),
+                ...(through ? [t('machines.sharing.through', { audience: through.displayName
+                    ?? t(through.principal.kind === 'group' ? 'shareSheet.group' : 'shareSheet.team') })] : []),
+            ].join(' · ');
             if (own && !context.directoryKind) leading.push({ kind: 'static', id: 'machine-own-access', title: t('machines.sharing.yourAccess'), options: [{
                 id: 'machine-viewer-access', testID: `${context.idPrefix}machine-share-your-access`, label: own.principal.displayName,
                 // The same person mark as the rows under it, so the card keeps one leading edge.
                 icon: () => <SharePrincipalVisual host={SHARE_SHEET_HOST} principal={own.principal} testID={`${context.idPrefix}machine-share-your-access-visual`} />,
-                ...(through ? { subtitle: t('machines.sharing.through', { audience: through.displayName
-                    ?? t(through.principal.kind === 'group' ? 'shareSheet.group' : 'shareSheet.team') }) } : {}),
+                ...(ownSubtitle ? { subtitle: ownSubtitle } : {}),
+                ...(ownClass ? { subtitleContent: () => <Text style={styles.detail} numberOfLines={1}
+                    testID={`${context.idPrefix}machine-share-own-access-class`} accessibilityLabel={accessClassLabel(ownClass)}>
+                    {ownSubtitle}
+                </Text> } : {}),
                 onSelect: () => context.onExpand('machine-viewer-access'),
                 rightAccessoryOutsidePressable: true,
                 rightAccessory: () => <ShareLevelControl useHost={useShareGrantRowPresentation} row={own} adapter={adapter} actions={controller.actions}
@@ -158,6 +174,57 @@ export function createMachineShareAdapter(input: Readonly<{
     return adapter;
 }
 
+/**
+ * The member's own Full or Restricted access: why it is Restricted when someone else decided it, and their own
+ * "Restricted for me" toggle, which they can turn off again (owner 12-10). A Home that does not project the class
+ * hides the control and says who must update.
+ */
+function OwnAccessClassDetails(props: Readonly<{ controller: ReturnType<typeof useMachineShareController>; machine: string; idPrefix: string }>) {
+    const { accessClass, response } = props.controller;
+    if (!accessClass.own) {
+        const teamAccess = response?.ownAccessSources.some(source => source.principal.kind === 'team');
+        return teamAccess ? <Text style={styles.detail}>{t('machines.sharing.upgradeRequired', { machine: props.machine })}</Text> : null;
+    }
+    const operation = accessClass.toggleOperation;
+    const title = t('machines.sharing.accessClass.restrictedForMe');
+    const detail = t('machines.sharing.accessClass.restrictedForMeDetail', { machine: props.machine });
+    return <>
+        {accessClass.reason ? <Text style={styles.detail} testID={`${props.idPrefix}machine-share-access-class-reason`}>{accessClass.reason}</Text> : null}
+        {accessClass.canChooseRestrictedForMe ? <View style={styles.toggle}>
+            <View style={styles.toggleText}>
+                <Text style={styles.toggleTitle}>{title}</Text>
+                <Text style={styles.detail}>{detail}</Text>
+            </View>
+            <Switch testID={`${props.idPrefix}machine-share-restricted-for-me`} accessibilityLabel={title} accessibilityHint={detail}
+                value={accessClass.restrictedForMe} disabled={operation.kind === 'saving'}
+                onValueChange={accessClass.setRestrictedForMe} />
+        </View> : null}
+        {operation.kind === 'error' ? <Text style={styles.detail} accessibilityLiveRegion="polite">{operation.error.message}</Text> : null}
+    </>;
+}
+
+/** The sharer's default for a Team grant (Teammates' Account access), beside its Use/Manage level. */
+function TeamAccessClassDetails(props: Readonly<{ row: MachineShareGrantRow; accessClass: 'full' | 'restricted';
+    controller: ReturnType<typeof useMachineShareController>; machine: string; idPrefix: string }>) {
+    const { row, controller } = props;
+    const [open, setOpen] = React.useState(false);
+    const testID = `${props.idPrefix}machine-share-team-access-class:${row.principal.key}`;
+    if (controller.accessClass.machineRestricted) return <Text style={styles.detail} testID={testID}>
+        {t('machines.sharing.accessClass.reasonMachine', { machine: props.machine })}
+    </Text>;
+    return <DropdownMenu testID={`${testID}-field`} open={open} onOpenChange={setOpen} selectedId={props.accessClass}
+        items={[
+            { id: 'full', testID: `${testID}:full`, title: t('machines.sharing.accessClass.full'),
+                subtitle: t('machines.sharing.accessClass.teamFullDetail', { machine: props.machine }), checked: props.accessClass === 'full' },
+            { id: 'restricted', testID: `${testID}:restricted`, title: t('machines.sharing.accessClass.restricted'),
+                subtitle: t('machines.sharing.accessClass.teamRestrictedDetail'), checked: props.accessClass === 'restricted' },
+        ]}
+        footerNote={{ icon: 'info', text: t('machines.sharing.accessClass.teamExistingFull') }}
+        onSelect={id => { if (id === 'full' || id === 'restricted') controller.accessClass.setTeamDefault(row.grant, id); }}
+        itemTrigger={{ title: t('machines.sharing.accessClass.teamLabel'),
+            itemProps: { testID, disabled: row.operation.kind === 'saving' || row.operation.kind === 'removing' } }} />;
+}
+
 /** A cause someone else must fix is not a failure: reserved to the owner reads as denied, waiting on the owner as unavailable. */
 function refusedKind(code: string): SurfaceStateKind | null {
     if (code === 'custodian_only') return 'denied';
@@ -171,5 +238,12 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default(),
         ...happierPageTextMetrics('rowDescription'),
         color: theme.colors.text.secondary,
+    },
+    toggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingVertical: theme.space.s4 },
+    toggleText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+    toggleTitle: {
+        ...Typography.default(),
+        ...happierPageTextMetrics('rowTitle'),
+        color: theme.colors.text.primary,
     },
 }));

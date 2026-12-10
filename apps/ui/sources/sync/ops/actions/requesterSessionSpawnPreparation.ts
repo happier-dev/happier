@@ -1,12 +1,18 @@
 import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { deriveRecoveryContentKey, type AuthCredentials } from '@/auth/storage/tokenStorage';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
 type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
-    | Readonly<{ kind: 'requester'; disclosure: ReturnType<typeof projectRequesterSessionCredentialDisclosure> & Readonly<{ custodian: Readonly<{ accountId: string; displayName?: string | null }> }> }>
+    | Readonly<{ kind: 'requester'; disclosure: ReturnType<typeof projectRequesterSessionCredentialDisclosure> & Readonly<{ custodian: Readonly<{ accountId: string; displayName?: string | null }> }>;
+        /**
+         * Full lets whoever controls the Machine read the requester's Account; present only when the Home projects it.
+         * `restrictableTeamSources` are the Team shares whose "Restricted for me" the requester can still turn on.
+         */
+        accessClass?: Readonly<{ effective: MachineAccessClassV1; restrictableTeamSources: readonly PrincipalRefV1[] }> }>
     | Readonly<{ kind: 'refused'; result: Extract<SessionSpawnNewResultV1, { type: 'error' }> }>;
 
 /** The inventory owner already classifies a known own Machine; uncertain custody still needs access. */
@@ -38,10 +44,13 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
     if (access.access.accessState !== 'ready') return { kind: 'refused', result: {
         type: 'error', code: access.access.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied', retryable: false,
     } };
+    const effective = access.access.effectiveAccessClass;
     return access.custodian.accountId === params.accountId ? { kind: 'own' } : { kind: 'requester', disclosure: {
         ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: params.accountId, machineId: params.machineId }),
         custodian: access.custodian,
-    } };
+    }, ...(effective ? { accessClass: { effective, restrictableTeamSources: access.ownAccessSources
+        .filter(source => source.principal.kind === 'team' && source.accessClass !== undefined && source.selfRestricted !== true)
+        .map(source => source.principal) } } : {}) };
 }
 
 /**

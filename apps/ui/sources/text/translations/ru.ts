@@ -8129,6 +8129,7 @@ export const ru: TranslationStructure = {
     machineSuspended: 'Эта машина приостановлена. Повторите, когда она снова заработает.',
     machineSuspendedNamed: ({ machine }: { machine: string }) => `Машина ${machine} приостановлена. Повторите, когда она снова заработает.`,
     requesterCredentialDisclosureRequired: "Настройка синхронизации на машину другого человека или перенос туда сервиса пока недоступны. Ничего не отправлено.",
+    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Для этого нужен ключ вашего аккаунта, а ${machine} для вас ограничена, поэтому Happier его не отправил. Ничего не запущено. Запустите это на своём компьютере или начните Session на ${machine}.`,
     sessionHeldByPerson: "Человек остановил этот сеанс. Сообщение ждёт, пока кто-нибудь его не возобновит.",
     sessionHeldByManager: "Управляющий сеанс остановил этот сеанс. Сообщение ждёт, пока тот сеанс его не возобновит.",
     custodianOnly: "Здесь это может сделать только владелец этой машины.",

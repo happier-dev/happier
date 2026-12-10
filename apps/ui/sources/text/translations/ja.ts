@@ -8690,6 +8690,7 @@ localTailscale: {
     machineSuspended: 'そのマシンは一時停止中です。稼働したらもう一度お試しください。',
     machineSuspendedNamed: ({ machine }: { machine: string }) => `${machine} は一時停止中です。稼働したらもう一度お試しください。`,
     requesterCredentialDisclosureRequired: "別の人のマシンへの同期の設定や、そこへのサービスの移動はまだ利用できません。何も送信されていません。",
+    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `これにはアカウントキーが必要ですが、${machine}はあなたに対して制限付きのため、Happierは送信しませんでした。何も実行されていません。自分のコンピューターで実行するか、代わりに${machine}でSessionを開始してください。`,
     sessionHeldByPerson: "このセッションは人によって停止されました。誰かが再開するまでメッセージは待機します。",
     sessionHeldByManager: "このセッションは管理元のセッションによって停止されました。そのセッションが再開するまでメッセージは待機します。",
     custodianOnly: "ここでこれを行えるのはこのマシンの所有者だけです。",

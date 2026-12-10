@@ -20,6 +20,7 @@ import { createExistingSessionDirectoryPreflightResult, createSessionFixture } f
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { storage } from '@/sync/domains/state/storage';
+import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -27,9 +28,14 @@ installHomeGovernanceBoundaries(harness);
 // capture, C41 reads, preview construction and Artifact custody stay real.
 const machineDispatch = vi.hoisted(() => vi.fn());
 const requesterConsent = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
+// The person's answer to a choice dialog: the button they press, or none (dismissed).
+const choiceAnswer = vi.hoisted(() => ({ text: null as string | null, titles: [] as string[] }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { confirm: requesterConsent } }).module;
+    return createModalModuleMock({ spies: { confirm: requesterConsent, alertAsync: async (title, _message, buttons) => {
+        choiceAnswer.titles.push(title);
+        buttons?.find(button => button.text === choiceAnswer.text)?.onPress?.();
+    } } }).module;
 });
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: machineDispatch,
@@ -53,6 +59,7 @@ const { createDaemonApprovalExecutionOriginCurrentness } = await vi.importActual
 describe('requester credential disclosure at the human Action front door', () => {
     beforeEach(async () => {
         await harness.reset(); machineDispatch.mockReset(); requesterConsent.mockReset().mockResolvedValue(false);
+        choiceAnswer.text = null; choiceAnswer.titles = [];
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.show).mockClear();
         machineDispatch.mockImplementation(async request => {
@@ -358,6 +365,73 @@ describe('requester credential disclosure at the human Action front door', () =>
             type: 'pending', retryWithSameCreationKey: true, outcome: response === 'accepted' ? 'accepted' : 'unknown',
         }) });
         // The receiving Home owns foreign spawn preparation; the app forwards once.
+        expect(machineDispatch).not.toHaveBeenCalled();
+    });
+
+    it.each(['restricted', 'full', 'dismissed', 'told'] as const)('discloses Full before the first use of a teammate Machine and offers Restricted (%s)', async choice => {
+        const homeId = 'srv_teammate_full_use';
+        const serverId = await harness.addHome({ name: 'Team Home', serverUrl: 'https://teammate-full-use.test',
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['ui'] } },
+        } }, version: 1 } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const team = { kind: 'team' as const, teamId: 'team' };
+        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
+            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
+        harness.answer(serverId, '/v1/machines', { body: [machine] });
+        harness.answer(serverId, '/v1/machines/alice-machine', { body: { machine } });
+        let selfRestricted = false;
+        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
+            machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: selfRestricted ? 'restricted' : 'full' },
+            ownAccessSources: [{ principal: team, displayName: 'Teammates', accessClass: 'full', selfRestricted }],
+        } }) });
+        const restrictWrites: unknown[] = [];
+        harness.answer(serverId, 'PUT /v1/machines/alice-machine/access', { select: body => {
+            restrictWrites.push(body);
+            selfRestricted = true;
+            return { body: { kind: 'saved', grant: { machineId: 'alice-machine', principal: team, level: 'view', accessClass: 'full' },
+                readiness: 'ready', canPrepareKeys: false } };
+        } });
+        // The told-once row is Account KV, so a first use on another device already counts.
+        const noticeKey = requesterMachineNoticeKey('alice-machine');
+        if (choice === 'told') harness.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [{ key: noticeKey, version: 1,
+            value: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: true }))) }] } });
+        harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'teammate-full-root', binding: {
+                accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
+                machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
+                accountEncryptionMode: 'plain', actionId: 'session.spawn_new', requestId: mint.envelope.requestId,
+                target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
+            } }) };
+        } });
+        let spawned = 0;
+        harness.answer(serverId, '/v1/actions/session.spawn_new', { select: body => {
+            const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            spawned += 1;
+            return { body: { v: 1, actionId: 'session.spawn_new', requestId: carried.envelope.requestId,
+                execution: { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } } } };
+        } });
+        const { t } = await import('@/text');
+        choiceAnswer.text = choice === 'restricted' ? t('machines.sharing.accessClass.firstUseRestrict')
+            : choice === 'full' ? t('machines.sharing.accessClass.firstUseContinue') : null;
+        const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+            executionTarget: { serverId: homeId, machineId: 'alice-machine' },
+            directory: { kind: 'path', path: '/workspace/project' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }), { surface: 'ui', serverId, actionRequestId: `teammate-full-${choice}` });
+        // Told once already on any device: no second disclosure. Otherwise it leads the first use.
+        expect(choiceAnswer.titles).toHaveLength(choice === 'told' ? 0 : 1);
+        expect(restrictWrites).toEqual(choice === 'restricted' ? [{ principal: team, restrictSelf: true }] : []);
+        expect(spawned).toBe(choice === 'dismissed' ? 0 : 1);
+        if (choice === 'dismissed') expect(result).toMatchObject({ ok: true, result: { type: 'error', code: 'cancelled' } });
         expect(machineDispatch).not.toHaveBeenCalled();
     });
 

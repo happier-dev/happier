@@ -6,6 +6,11 @@ import {
 } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 
+import { Modal } from '@/modal';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storageStore';
+import { t } from '@/text';
+import { keepHyphenatedNameTogether, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { presentRequesterMachineNotice } from '@/components/machines/managed/requesterDisclosureNotice';
 import { kvList } from '@/sync/api/account/apiKv';
 import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -33,6 +38,36 @@ export function tellRequesterMachineUseOnce(
             presentRequesterMachineNotice({ serverId: account.serverId, serverIdentityId, machineId });
         }
     })().catch(() => { /* The next use can claim an unwritten notice. */ });
+}
+
+/**
+ * Before the first Full use of a teammate's Machine, say what Full means and offer Restricted (owner ruling 12-10,
+ * wording 3.11–3.13). The Account KV told-once row is the memory, so an answer on any device counts. Continue records
+ * it, which also keeps the later told-once notice from repeating the same news; Restrict leaves it unrecorded, so
+ * widening back to Full still asks first. An unreadable row asks rather than skipping.
+ */
+export async function askBeforeFirstFullUse(account: NoticeAccount, params: Readonly<{
+    serverId: string; machineId: string; owner: string;
+}>): Promise<'told' | 'continue' | 'restrict' | 'dismissed'> {
+    const { encryption } = await account.resolveAccountEncryption();
+    const transport = createAccountKvJsonTransport({ credentials: account.credentials, request: account.request,
+        shouldContinue: account.accountLifetime.isCurrent, encryption, key: requesterMachineNoticeKey(params.machineId) });
+    const row = await transport.read().catch(() => null);
+    if (row?.value === true) return 'told';
+    const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
+    const machine = keepHyphenatedNameTogether(readDisplayedMachineName(record) ?? params.machineId);
+    let answer: 'continue' | 'restrict' | 'dismissed' = 'dismissed';
+    await Modal.alertAsync(
+        t('machines.sharing.accessClass.firstUseTitle', { owner: params.owner }),
+        t('machines.sharing.accessClass.firstUseBody', { owner: params.owner, machine }),
+        [
+            { text: t('common.cancel'), style: 'cancel' },
+            { text: t('machines.sharing.accessClass.firstUseRestrict'), onPress: () => { answer = 'restrict'; } },
+            { text: t('machines.sharing.accessClass.firstUseContinue'), onPress: () => { answer = 'continue'; } },
+        ],
+    );
+    if (answer === 'continue') await recordRequesterMachineNotice(transport.compareAndSet).catch(() => false);
+    return answer;
 }
 
 /** Deliver Agent-originated notices through the existing Account push and catch-up stream. */

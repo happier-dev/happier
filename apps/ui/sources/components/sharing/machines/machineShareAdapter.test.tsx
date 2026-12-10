@@ -1095,6 +1095,107 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         } finally { await home.dispose(); }
     });
 
+    describe('Team Machine access class', () => {
+        const team = { kind: 'team' as const, teamId: 'team' };
+        const accessPath = '/v1/machines/machine/access';
+        const projects = (request: Readonly<{ url: URL }>) => request.url.searchParams.get('includeAccessClass') === '1';
+        function Surface(props: Readonly<{ scope: { serverId: string; accountId: string } }>) {
+            const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope: props.scope });
+            return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
+                adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
+                presentation="full" testID="machine-share-editor" />;
+        }
+
+        it('shows a member their effective access apart from Use and lets them turn Restricted for me on and off', async () => {
+            let selfRestricted = false;
+            const snapshot = (): MachineAccessGrantsListResponseV1 => ({ ...initial, canManage: false, grants: [], ownDirectGrant: false,
+                access: { ...initial.access, role: 'use', effectiveAccessClass: selfRestricted ? 'restricted' : 'full' },
+                ownAccessSources: [{ principal: team, displayName: 'Teammates', accessClass: 'full', selfRestricted }] });
+            const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-member-class.test', accountId: 'bob', settings: {
+                actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } },
+            } }], route: request => {
+                if (request.path !== accessPath) return undefined;
+                if (request.method === 'GET') return Response.json(projects(request) ? snapshot() : { ...initial, canManage: false, grants: [],
+                    access: { ...initial.access, role: 'use' }, ownAccessSources: [{ principal: team, displayName: 'Teammates' }] });
+                if (request.method === 'PUT') {
+                    selfRestricted = (request.body as { restrictSelf: boolean }).restrictSelf;
+                    return Response.json({ kind: 'saved', grant: { machineId: 'machine', principal: team, level: 'view', accessClass: 'full' },
+                        readiness: 'ready', canPrepareKeys: false });
+                }
+                return undefined;
+            } });
+            try {
+                const screen = await renderScreen(<Surface scope={{ serverId: home.homes.machine!.id, accountId: 'bob' }} />);
+                await vi.waitFor(() => expect(screen.findByTestId('machine-share-own-access-class')).not.toBeNull());
+                expect(screen.findByTestId('machine-share-own-access-class')?.props.accessibilityLabel).toBe(t('machines.sharing.accessClass.full'));
+                // Use or Manage stays its own fact beside the access class.
+                expect(screen.findByTestId('machine-share-own-level')).not.toBeNull();
+                await screen.pressByTestIdAsync('machine-share-your-access');
+                const toggle = () => screen.findByTestId('machine-share-restricted-for-me');
+                expect(toggle()?.props.value).toBe(false);
+                await act(async () => { toggle()!.props.onValueChange(true); });
+                await vi.waitFor(() => expect(screen.findByTestId('machine-share-own-access-class')?.props.accessibilityLabel)
+                    .toBe(t('machines.sharing.accessClass.restricted')));
+                expect(toggle()?.props.value).toBe(true);
+                // The member can undo their own choice; the one-time Full disclosure guards the next Full use, not this toggle.
+                await act(async () => { toggle()!.props.onValueChange(false); });
+                await vi.waitFor(() => expect(screen.findByTestId('machine-share-own-access-class')?.props.accessibilityLabel)
+                    .toBe(t('machines.sharing.accessClass.full')));
+                expect(home.requests.filter(request => request.method === 'PUT').map(request => request.body))
+                    .toEqual([{ principal: team, restrictSelf: true }, { principal: team, restrictSelf: false }]);
+            } finally { await home.dispose(); }
+        });
+
+        it('offers no access class and no Restricted choice when the Home does not project them', async () => {
+            const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-member-legacy.test', accountId: 'bob' }],
+                route: request => request.path === accessPath && request.method === 'GET' ? Response.json({ ...initial, canManage: false, grants: [],
+                    access: { ...initial.access, role: 'use' }, ownAccessSources: [{ principal: team, displayName: 'Teammates' }] }) : undefined });
+            try {
+                const screen = await renderScreen(<Surface scope={{ serverId: home.homes.machine!.id, accountId: 'bob' }} />);
+                await vi.waitFor(() => expect(screen.findByTestId('machine-share-your-access')).not.toBeNull());
+                await screen.pressByTestIdAsync('machine-share-your-access');
+                expect(screen.findByTestId('machine-share-own-access-class')).toBeNull();
+                expect(screen.findByTestId('machine-share-restricted-for-me')).toBeNull();
+                expect(screen.getTextContent()).toContain(t('machines.sharing.upgradeRequired', { machine: 'Devbox' }));
+                expect(home.requests.find(request => request.method === 'GET' && request.path === accessPath)?.url.searchParams.get('includeAccessClass')).toBe('1');
+            } finally { await home.dispose(); }
+        });
+
+        it('lets the sharer choose the teammates\' Account access beside the Team\'s Use level', async () => {
+            let accessClass: 'full' | 'restricted' = 'full';
+            const snapshot = (): MachineAccessGrantsListResponseV1 => ({ ...initial, access: { ...initial.access, effectiveAccessClass: 'full' }, grants: [{
+                machineId: 'machine', principal: team, level: 'view', accessClass, display: { name: 'Teammates' }, readiness: 'ready',
+                audience: [
+                    { accountId: 'bob', displayName: 'Bob', readiness: 'ready', reason: null, canPrepareKeys: false, effectiveAccessClass: accessClass },
+                    { accountId: 'cara', displayName: 'Cara', readiness: 'ready', reason: null, canPrepareKeys: false, effectiveAccessClass: 'restricted' },
+                ],
+                removal: { losesAccessAccountIds: ['bob', 'cara'] } }] });
+            const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-sharer-class.test', accountId: 'alice', settings: {
+                actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } },
+            } }], route: request => {
+                if (request.path !== accessPath) return undefined;
+                if (request.method === 'GET') return Response.json(snapshot());
+                if (request.method === 'PUT') {
+                    accessClass = (request.body as { accessClass: typeof accessClass }).accessClass;
+                    return Response.json({ kind: 'saved', grant: { machineId: 'machine', principal: team, level: 'view', accessClass },
+                        readiness: 'ready', canPrepareKeys: false });
+                }
+                return undefined;
+            } });
+            try {
+                const screen = await renderScreen(<Surface scope={{ serverId: home.homes.machine!.id, accountId: 'alice' }} />);
+                await vi.waitFor(() => expect(screen.findByTestId('machine-share-grant-team:team')).not.toBeNull());
+                await screen.pressByTestIdAsync('machine-share-grant-team:team');
+                const field = () => screen.findByTestId('machine-share-team-access-class:team:team-field');
+                expect(field()?.props.selectedId).toBe('full');
+                await act(async () => { field()!.props.onSelect('restricted'); });
+                await vi.waitFor(() => expect(home.requests.filter(request => request.method === 'PUT').map(request => request.body))
+                    .toEqual([{ principal: team, level: 'view', accessClass: 'restricted' }]));
+                await vi.waitFor(() => expect(field()?.props.selectedId).toBe('restricted'));
+            } finally { await home.dispose(); }
+        });
+    });
+
     it('leaves the only direct access on one press without opening a review', async () => {
         const snapshot: MachineAccessGrantsListResponseV1 = { ...initial, canManage: false, grants: [], ownDirectGrant: true,
             access: { ...initial.access, role: 'use' }, ownAccessSources: [{ principal: bob, displayName: 'Bob' }] };

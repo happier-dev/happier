@@ -7,6 +7,7 @@ export const machineSharing = createMachineSharingTranslations({
     revoked: '{owner} 已停止共享 {machine}。你無法在這裡開始新工作。已接受的任務可以執行完畢；開啟的終端機會關閉。工作階段仍保留在歷史記錄中。',
     recipientEncryptionIncompatible: '這台端對端加密機器需要使用端對端加密帳戶。',
     destinations: { yours: '你的機器', created: '由 Happier 建立', shared: '共享給你 · {team}', sharedWithoutOwner: '共享給你', owner: '{owner} 的機器 · {platform}', ownerOnly: "{owner} 的機器", pendingKey: '正在等候安全存取', sharedPurposeUnsupported: '此工作需要使用你自己的機器。' },
+    accessClass: { full: "完整", restricted: "受限", teamLabel: "隊友的帳戶存取", teamFullDetail: "他們在這裡的工作可以使用整個帳戶。你以及任何控制{machine}的人都可能讀取它。", teamRestrictedDetail: "他們在這裡的工作只取得他們啟動的 Sessions 和他們選擇的密鑰。某些 Actions 在這裡不會為他們執行。", teamExistingFull: "在此變更之前你共享過的 Teams 仍保持完整存取。", restrictedForMe: "對我受限", restrictedForMeDetail: "{machine}不會取得你的帳戶金鑰。Sessions 仍可使用；某些 Actions 在這裡不會執行。", reasonMachine: "受限，因為{machine}是受限 Machine。", reasonTeam: "受{team}的共享設定限制。", reasonThrough: "透過{audience}受限。適用更嚴格的共享。", firstUseTitle: "在{owner}的 Machine 上使用你的帳戶？", firstUseBody: "{machine}對你是完整存取，所以它會取得你的帳戶金鑰。{owner}或任何其他控制{machine}的人都可能讀取你的帳戶資料，而不只是這些 Sessions。", firstUseContinue: "繼續", firstUseRestrict: "對我限制", thisMachine: "這台 Machine" },
     title: '共享', description: '新增的人員和團隊可以在 {machine} 的工作區啟動工作階段、執行指令碼和開啟終端機。',
     recipientDescription: "{machine} 已與你共享。你可以在其工作區中啟動工作階段、執行指令碼和開啟終端機。",
     recipientTrustLead: "只向你信任的 {machine} 擁有者交付資料。",
