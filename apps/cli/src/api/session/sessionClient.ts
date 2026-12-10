@@ -5752,7 +5752,18 @@ export class ApiSessionClient extends EventEmitter {
         // same idempotent settlement. Neither permits provider redelivery.
         await this.reofferPendingProviderInputSettlements(null);
         if (this.closed) return false;
-        const localIds = this.readPendingProviderInputCustodyLocalIds();
+        let localIds = this.readPendingProviderInputCustodyLocalIds();
+        if (opts?.pushedPendingVersion !== undefined && !opts.beforeClaim
+            && localIds.length > 0 && this.terminalPendingSettlementWrites.size === localIds.length
+            && localIds.every(localId => this.terminalPendingSettlementLocalIdsInFlight.has(localId)
+                && this.terminalPendingSettlementLocalIds.get(localId)?.kind === 'accepted')) {
+            // Home publishes the terminal version before returning its exact settlement ACK.
+            // Let these held inputs settle through that owner before reading any residual custody.
+            const connectionEpoch = this.sessionConnectionEpoch;
+            await Promise.allSettled(this.terminalPendingSettlementWrites);
+            if (this.closed || connectionEpoch !== this.sessionConnectionEpoch) return false;
+            localIds = this.readPendingProviderInputCustodyLocalIds();
+        }
         if (localIds.length === 0) return true;
         if (opts?.beforeClaim === true && !this.hasUnsettledPendingProviderInputCustody(opts.retainedFollowWakeLocalIds)) return true;
         // A live baseline and monotonic Pending pushes stay current during a tuple refresh.
