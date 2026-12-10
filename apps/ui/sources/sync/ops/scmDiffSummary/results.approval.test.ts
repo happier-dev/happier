@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { applyScmReviewedMarkIntent, buildScmReviewScopeId, buildScmReviewedMarksKey, type ScmComparison } from '@happier-dev/protocol/scm';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 
 const rpc = vi.hoisted(() => vi.fn());
 const machineRpc = vi.hoisted(() => vi.fn());
@@ -97,7 +98,9 @@ describe('commit proposal approval through the default Action executor', () => {
       value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: applyScmReviewedMarkIntent(comparison, null, ['exact'], true) }),
     }] }]);
   });
-  it('holds a no-Session manual commit behind its configured Action approval before dispatch', async () => {
+  // An Ask from the person's own control confirms in place and creates no Inbox Artifact; the dispatch that
+  // follows carries that admitted confirmation to the SCM host.
+  it('holds a no-Session manual commit behind its configured Action confirmation before dispatch', async () => {
     const serverId = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example',
       accountId: 'account', serverIdentityId: 'srv_stable-home-a' });
     harness.answer(serverId, '/v1/account/encryption/currentness', { body: {
@@ -106,19 +109,36 @@ describe('commit proposal approval through the default Action executor', () => {
     await harness.requireUiApproval(serverId, 'scm.commit.create');
     machineRpc.mockResolvedValue({ success: true, commitSha: 'a'.repeat(40) });
     const { machineScmCommitCreate } = await import('@/sync/ops/scm/machineScm');
-    expectReceipt(await machineScmCommitCreate('machine', { cwd: '/repo', message: 'Intentional commit' }, {
+    const commit = () => machineScmCommitCreate('machine', { cwd: '/repo', message: 'Intentional commit' }, {
       serverId, accountId: 'account',
-    })).toMatchObject({ success: false, awaitingApproval: true, approvalArtifactId: expect.any(String) });
+    });
+    const declined = holdNativeConfirmation();
+    const declinedReceipt = commit();
+    await waitForHomeGovernance(() => expect(declined.presented).toHaveLength(1));
     expect(machineRpc).not.toHaveBeenCalled();
-    expect(harness.artifacts(serverId).list()).toHaveLength(1);
+    declined.settle(false);
+    expectReceipt(await declinedReceipt).toMatchObject({ success: false });
+    expect(machineRpc).not.toHaveBeenCalled();
+    const confirmed = holdNativeConfirmation();
+    const confirmedReceipt = commit();
+    await waitForHomeGovernance(() => expect(confirmed.presented).toHaveLength(1));
+    expect(machineRpc).not.toHaveBeenCalled();
+    confirmed.settle(true);
+    expectReceipt(await confirmedReceipt).toMatchObject({ success: true, commitSha: 'a'.repeat(40) });
+    expect(machineRpc).toHaveBeenCalledTimes(1);
+    expect(harness.artifacts(serverId).list()).toHaveLength(0);
   });
-  it.each(['accept', 'includeHookChanges'] as const)('creates a genuine approval before %s can mutate', async (operation) => {
+  it.each(['accept', 'includeHookChanges'] as const)('confirms in place before %s can mutate', async (operation) => {
     const serverId = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example',
       accountId: 'account', serverIdentityId: 'srv_stable-home-a' });
     harness.answer(serverId, '/v1/account/encryption/currentness', { body: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     } });
     await harness.requireUiApproval(serverId, `scm.diffSummary.commitPlan.${operation}`);
+    // A Session-bound request reaches its host through the Session's Machine, so the Session carries one.
+    storage.setState({ sessions: { session: createSessionFixture({ id: 'session', serverId,
+      metadata: { path: '/repo', machineId: 'machine', host: 'fixture', homeDir: '/home/fixture' } }) } });
+    machineRpc.mockResolvedValue({ success: false, errorCode: 'result_unavailable', error: 'No saved narration exists' });
     const ops = createScmDiffSummaryResultOperations({ sessionId: 'session', serverId, accountId: 'account',
       shouldContinue: () => true });
     const control = { cwd: '/repo', resultId: 'saved', expectedRevision: 1 };
@@ -127,13 +147,21 @@ describe('commit proposal approval through the default Action executor', () => {
         expectedHeadOid: 'a'.repeat(40), expectedRef: 'refs/heads/main',
         groups: [{ id: 'one', message: 'First', rationale: '', changeRefs: ['exact'] }], leftOutChangeRefs: [] } })
       : ops.includeCommitPlanHookChanges({ ...control, groupId: 'one', beforeTreeOid: 'a'.repeat(40), afterTreeOid: 'b'.repeat(40) });
-    const first = await request();
-    expectReceipt(first).toMatchObject({ success: false, errorCode: 'approval_required', approvalArtifactId: expect.any(String) });
-    expect(harness.artifacts(serverId).list()).toHaveLength(1);
-    const second = await request();
-    expect(second).toMatchObject({ success: false, errorCode: 'approval_required', approvalArtifactId: expect.any(String) });
-    expect(second).not.toEqual(first);
-    expect(harness.artifacts(serverId).list()).toHaveLength(2);
-    expect(rpc).not.toHaveBeenCalled();
+    const declined = holdNativeConfirmation();
+    const declinedReceipt = request();
+    await waitForHomeGovernance(() => expect(declined.presented).toHaveLength(1));
+    expect(machineRpc).not.toHaveBeenCalled();
+    declined.settle(false);
+    expectReceipt(await declinedReceipt).toMatchObject({ success: false });
+    expect(machineRpc).not.toHaveBeenCalled();
+    const confirmed = holdNativeConfirmation();
+    const confirmedReceipt = request();
+    await waitForHomeGovernance(() => expect(confirmed.presented).toHaveLength(1));
+    expect(machineRpc).not.toHaveBeenCalled();
+    confirmed.settle(true);
+    // The Session host's own typed refusal reaches the person unchanged.
+    expectReceipt(await confirmedReceipt).toMatchObject({ success: false, errorCode: 'result_unavailable' });
+    expect(machineRpc).toHaveBeenCalledTimes(1);
+    expect(harness.artifacts(serverId).list()).toHaveLength(0);
   });
 });
