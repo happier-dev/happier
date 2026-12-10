@@ -95,7 +95,7 @@ import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDa
 import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
-import { assertPlainHostedDataViewAlertInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
+import { assertPlainHostedDataViewDeliveryInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
 import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEntitlement';
@@ -292,7 +292,7 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
             || marker.data.templateVersion !== params.expectedTemplateVersion) {
             throw new AutomationValidationError("Observation-only definition must match the next template version");
         }
-        await assertPlainHostedDataViewAlertInTx(params.tx, {
+        await assertPlainHostedDataViewDeliveryInTx(params.tx, {
             accountId: params.accountId, accountMode: accountCurrentness.mode,
             target: params.cloudDataView, observation: marker.data,
         });
@@ -1202,7 +1202,7 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
     if (!automationMatchesCurrentCreateInput(existing, params.input)) {
         throw new AutomationDefinitionCreateConflictError();
     }
-    await assertPlainHostedDataViewAlertInTx(params.tx, {
+    await assertPlainHostedDataViewDeliveryInTx(params.tx, {
         accountId: params.accountId, accountMode: fence.account.currentness.encryptionMode,
         target: params.input.cloudDataView, observation: params.input.observationOnly,
     });

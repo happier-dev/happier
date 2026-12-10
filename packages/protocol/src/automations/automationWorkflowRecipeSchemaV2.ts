@@ -46,17 +46,29 @@ export const AutomationManagedTargetV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type AutomationManagedTargetV1 = z.infer<typeof AutomationManagedTargetV1Schema>;
 
-/** Non-executable Event enrollment, stored by the existing Definition revision owner. */
-export const AutomationObservationOnlyDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
+const observationFields = () => ({
   kind: z.literal('observationOnly'),
-  templateVersion: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
   deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
   hostedDataViewAlert: z.optional(z.strictObject({
     condition: WorkflowSeriesConditionV1Schema,
     // The Channels owner parses its registered destination on receipt at Home.
     destination: StrictJsonValueSchema.check(z.refine(isJsonObject)),
   })),
-}));
+  hostedDataViewDigest: z.optional(z.strictObject({
+    destination: StrictJsonValueSchema.check(z.refine(isJsonObject)),
+  })),
+});
+const hasSingleViewDelivery = (value: { hostedDataViewDigest?: unknown; hostedDataViewAlert?: unknown }) =>
+  value.hostedDataViewDigest === undefined || value.hostedDataViewAlert === undefined;
+
+export const AutomationObservationOnlyDraftV1Schema = lazyZodSchema(() =>
+  z.strictObject(observationFields()).check(z.refine(hasSingleViewDelivery)));
+
+/** Non-executable Event enrollment, stored by the existing Definition revision owner. */
+export const AutomationObservationOnlyDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
+  ...observationFields(),
+  templateVersion: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
+}).check(z.refine(hasSingleViewDelivery)));
 export type AutomationObservationOnlyDefinitionV1 = z.infer<typeof AutomationObservationOnlyDefinitionV1Schema>;
 
 export function parseAutomationObservationOnlyDefinitionV1(serialized: unknown): AutomationObservationOnlyDefinitionV1 | null {

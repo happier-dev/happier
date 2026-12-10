@@ -31,6 +31,7 @@ interface HostedDatabaseViewSourceInput {
     readonly signal: AbortSignal;
     readonly leaseExpiresAt: Date;
     readonly alertSeries?: HostedViewAlertSeriesRequest;
+    readonly digestScheduledFor?: number;
     /** Internal self-host policy only; never derived from the query or Saved Secret. */
     readonly networkPolicy?: TcpPolicy;
     /** Deployment-owned trust anchor for a verified private database endpoint. */
@@ -82,8 +83,10 @@ export async function runHostedDatabaseViewSource(input: HostedDatabaseViewSourc
         statement = DatabaseStatementV1Schema.parse(content.statement);
         connectionRef = DatabaseConnectionRefV1Schema.parse('connectionRef' in content ? content.connectionRef : undefined);
         if (connectionRef.ownerAccountId !== view.accountId) return refuse(409, 'data_view_source_unavailable');
-        if (input.alertSeries) {
-            if (!('series' in content) || content.series === undefined) return refuse(409, 'period_measure_mapping_required');
+        const hasSeries = 'series' in content && content.series !== undefined;
+        if (input.alertSeries && !hasSeries) return refuse(409, 'period_measure_mapping_required');
+        const scheduledFor = input.alertSeries?.scheduledFor ?? input.digestScheduledFor;
+        if (scheduledFor !== undefined && hasSeries) {
             const definition = HostedDatabaseViewDefinitionSchema.parse(content);
             const ref = view.sourceRef;
             if (!definition.series || !ref || typeof ref !== 'object' || Array.isArray(ref)
@@ -94,7 +97,7 @@ export async function runHostedDatabaseViewSource(input: HostedDatabaseViewSourc
             const queryRef = SavedDatabaseQueryRefV1Schema.parse({
                 ownerAccountId: ref.ownerAccountId, rowId: ref.rowId, revision: ref.revision,
             });
-            const range = deriveMetricSeriesRange(input.alertSeries.scheduledFor, definition.series.granularity, input.alertSeries.seasonality);
+            const range = deriveMetricSeriesRange(scheduledFor, definition.series.granularity, input.alertSeries?.seasonality ?? 'none');
             const rebound = bindSavedDatabaseQueryParametersV1({ range, parameters: statement.parameters },
                 { connectionRef, sql: statement.sql, parameters: definition.parameters });
             statement = rebound.statement;

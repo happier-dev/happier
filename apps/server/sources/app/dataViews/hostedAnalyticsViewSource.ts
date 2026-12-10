@@ -22,6 +22,7 @@ interface HostedAnalyticsViewSourceInput {
     readonly signal: AbortSignal;
     readonly leaseExpiresAt: Date;
     readonly alertSeries?: HostedViewAlertSeriesRequest;
+    readonly digestScheduledFor?: number;
 }
 
 interface HostedAnalyticsViewSourceSuccess {
@@ -66,11 +67,14 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
 
     let query = source.input;
     let projectionInput: Omit<Parameters<typeof projectNativeAnalyticsTrendSeries>[0], 'result'> | undefined;
-    if (input.alertSeries) {
-        if (source.operation !== 'trend' || source.measure === undefined) return refuse(409, 'period_measure_mapping_required');
+    if (input.alertSeries && (source.operation !== 'trend' || source.measure === undefined)) {
+        return refuse(409, 'period_measure_mapping_required');
+    }
+    const scheduledFor = input.alertSeries?.scheduledFor ?? input.digestScheduledFor;
+    if (scheduledFor !== undefined && source.operation === 'trend' && source.measure !== undefined) {
         const trend = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.input.safeParse(source.input);
         if (!trend.success) return refuse(409, 'data_view_source_unavailable');
-        const to = input.alertSeries.scheduledFor;
+        const to = scheduledFor;
         const from = Math.max(0, to - (trend.data.until - trend.data.since));
         query = { ...trend.data, since: from, until: to };
         projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision },

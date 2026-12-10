@@ -26,7 +26,7 @@ import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protoco
 import { decideWorkflowMetricAlertObservation, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
-import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewAlertInTx } from './automationArmingGrant';
+import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewDeliveryInTx, readPlainHostedDataViewDeliverySubject } from './automationArmingGrant';
 
 export const CLOUD_AUTOMATION_LEASE_MS = 30_000;
 
@@ -418,7 +418,7 @@ const hostedAlertRetryEvent = 'hosted_data_view_alert_retry';
 const hostedAlertRetryKeyPath = (accountId: string, runId: string) =>
     ['storage', 'dataViews', accountId, 'alert-retry', runId];
 
-export async function readHostedDataViewAlertForClaim(input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>) {
+export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>) {
     const { claim } = input;
     const { runId, automationId, requesterAccountId: accountId, dataViewId, dataViewRevision } = claim;
     return inTx(async tx => {
@@ -426,7 +426,7 @@ export async function readHostedDataViewAlertForClaim(input: Readonly<{ claim: C
         const now = new Date();
         const run = await tx.automationRun.findFirst({
             where: activeCloudDataViewRunWhere({ ...input, now }),
-            select: { automation: { select: { templateVersion: true, templateCiphertext: true } } },
+            select: { dataViewResultCiphertext: true, automation: { select: { templateVersion: true, templateCiphertext: true } } },
         });
         if (!run?.automation) return hostedViewCustodyRequired;
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
@@ -435,18 +435,25 @@ export async function readHostedDataViewAlertForClaim(input: Readonly<{ claim: C
         const { templateVersion, templateCiphertext } = run.automation;
         const ready = await (async () => {
             if (fence.account.currentness.encryptionMode === 'plain') {
-                const alert = parseAutomationObservationOnlyDefinitionV1(templateCiphertext)?.hostedDataViewAlert;
-                return alert ? readCurrentPlainHostedDataViewAlertInTx(tx, {
-                    accountId, target: { dataViewId, revision: dataViewRevision }, alert,
+                const subject = readPlainHostedDataViewDeliverySubject(parseAutomationObservationOnlyDefinitionV1(templateCiphertext));
+                return subject ? readCurrentPlainHostedDataViewDeliveryInTx(tx, {
+                    accountId, target: { dataViewId, revision: dataViewRevision }, subject,
                 }) : { kind: 'sourceOnly' } as const;
             }
             const binding = await readHostedDataViewDeliveryBindingInTx(tx, { accountId, dataViewId, dataViewRevision });
             if (!binding) return { kind: 'sourceOnly' } as const;
             const arm = await readCurrentHostedChannelsArmInTx(tx, { accountId, automationId, dataViewId, dataViewRevision, now });
-            return arm?.custody ? { condition: arm.condition, destination: arm.destination } : null;
+            if (!arm?.custody) return null;
+            return arm.intent === 'alert'
+                ? { intent: arm.intent, condition: arm.condition, destination: arm.destination }
+                : { intent: arm.intent, destination: arm.destination };
         })();
         if (!ready) return hostedViewCustodyRequired;
         if ('kind' in ready) return ready;
+        if (ready.intent === 'digest') {
+            return { kind: 'ready' as const, templateVersion, ...ready,
+                retry: claim.attempt > 1 ? run.dataViewResultCiphertext ?? undefined : undefined };
+        }
 
         const priorAttempt = claim.attempt > 1 ? await tx.automationRunEvent.findFirst({
             where: { runId, type: hostedAlertRetryEvent }, select: { payload: true },
@@ -458,7 +465,9 @@ export async function readHostedDataViewAlertForClaim(input: Readonly<{ claim: C
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-view-alert' });
 }
 
-export type ArmedHostedDataViewAlert = Extract<Awaited<ReturnType<typeof readHostedDataViewAlertForClaim>>, { kind: 'ready' }>;
+type ArmedHostedDataViewDelivery = Extract<Awaited<ReturnType<typeof readHostedDataViewDeliveryForClaim>>, { kind: 'ready' }>;
+export type ArmedHostedDataViewAlert = Extract<ArmedHostedDataViewDelivery, { intent: 'alert' }>;
+export type ArmedHostedDataViewDigest = Extract<ArmedHostedDataViewDelivery, { intent: 'digest' }>;
 
 const hostedAlertObservationEvent = 'hosted_data_view_alert_observation';
 const hostedAlertObservationKeyPath = (accountId: string, runId: string) =>

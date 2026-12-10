@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
-import { ReportSnapshotV1Schema } from './reportSnapshotV1.js';
+import { BoardReportSnapshotV1Schema } from './reportSnapshotV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 const id = z.string().check(z.trim(), z.minLength(1));
@@ -16,7 +16,7 @@ export const ReportSnapshotRenderRequestV1Schema = lazyZodSchema(() => z.strictO
   artifactId: id,
   oneTimeSnapshot: z.optional(z.strictObject({
     consent: z.literal('machine_discloses_snapshot_for_one_time_home_render'),
-    snapshot: ReportSnapshotV1Schema,
+    snapshot: BoardReportSnapshotV1Schema,
   })),
 }));
 export type ReportSnapshotRenderRequestV1 = z.infer<typeof ReportSnapshotRenderRequestV1Schema>;

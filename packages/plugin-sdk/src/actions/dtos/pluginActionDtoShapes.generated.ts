@@ -14576,6 +14576,15 @@ export type ActionDtoShape_3d47706b5b7172eb = [
         containerName: string;
     }
 ][0];
+export type ActionDtoShape_3d4b7ea67c894311 = [
+    {
+        templateVersion: number;
+        kind: 'observationOnly';
+        deploymentEnvironment?: ActionDtoShape_52a84a02529948b0;
+        hostedDataViewAlert?: ActionDtoShape_5e7af8bd109bbcf2;
+        hostedDataViewDigest?: ActionDtoShape_402e5dfa0b6e447c;
+    }
+][0];
 export type ActionDtoShape_3d618f20d09cda76 = [
     {
         surface: 'agent' | 'cli' | 'mcp' | 'session_agent' | 'system' | 'voice';
@@ -15136,6 +15145,11 @@ export type ActionDtoShape_40264aa754cc74ae = [
         message: string;
     }
 ][0];
+export type ActionDtoShape_402e5dfa0b6e447c = [
+    undefined | {
+        destination: JsonValue;
+    }
+][0];
 export type ActionDtoShape_4031f7d971a5031f = [
     {
         v: 1;
@@ -15342,9 +15356,6 @@ export type ActionDtoShape_414def84b4fe154d = [
         component: 'daemon' | 'server';
         reason: 'session_initial_access_update_required';
     }
-][0];
-export type ActionDtoShape_41649cacfc8c67fc = [
-    undefined | ActionDtoShape_8a1c7b96f70ee056
 ][0];
 export type ActionDtoShape_4170f083c1011d00 = [
     {
@@ -32022,14 +32033,6 @@ export type ActionDtoShape_8a1736715a196aea = [
     {
         args: string[];
         signedOutExitCodes: number[];
-    }
-][0];
-export type ActionDtoShape_8a1c7b96f70ee056 = [
-    {
-        kind: 'observationOnly';
-        templateVersion: number;
-        deploymentEnvironment?: ActionDtoShape_52a84a02529948b0;
-        hostedDataViewAlert?: ActionDtoShape_5e7af8bd109bbcf2;
     }
 ][0];
 export type ActionDtoShape_8a2502ec1da022a9 = [
@@ -49873,6 +49876,9 @@ export type ActionDtoShape_d8387373128eeb7e = [
 ][0];
 export type ActionDtoShape_d840b96a9c0f0f19 = [
     undefined | ActionDtoShape_b0434159135b5d23
+][0];
+export type ActionDtoShape_d85236416dda8647 = [
+    undefined | ActionDtoShape_3d4b7ea67c894311
 ][0];
 export type ActionDtoShape_d85d44ad3e93c6d4 = [
     {

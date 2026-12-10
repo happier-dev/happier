@@ -1,6 +1,6 @@
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { ReportSnapshotV1Schema } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { BoardReportSnapshotV1Schema } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { renderReportSnapshotHtml } from './reportHtmlRenderer';
 
@@ -22,7 +22,7 @@ export async function renderReportSnapshotArtifact(input: Readonly<{
   try {
     const envelope = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(input.body));
     if (typeof envelope.body !== 'string') return { kind: 'unavailable', errorCode: 'report_snapshot_unavailable' };
-    const snapshot = ReportSnapshotV1Schema.parse(JSON.parse(envelope.body));
+    const snapshot = BoardReportSnapshotV1Schema.parse(JSON.parse(envelope.body));
     const rendered = await renderReportSnapshotHtml(snapshot);
     return { kind: 'rendered', ...rendered };
   } catch {

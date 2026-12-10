@@ -29,7 +29,7 @@ import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchem
   AutomationCheckpointedPullObservationSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationRunLifecycleTriggerSchema } from '../../automations/automationRunLifecycle.js';
 import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationStoredWorkflowDefinitionV2Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
+import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { TriggerTargetV1Schema } from './triggerTargetV1.js';
@@ -363,7 +363,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
 export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
     typeof WorkflowTriggerExecutableAddRequestV1Schema,
     z.ZodMiniObject<{
-        observationOnly: ReturnType<typeof z.omit<typeof AutomationObservationOnlyDefinitionV1Schema, { templateVersion: true }>>;
+        observationOnly: typeof AutomationObservationOnlyDraftV1Schema;
         cloudDataView: z.ZodMiniOptional<typeof AutomationCloudDataViewTargetSchema>;
         includeEventDefinition: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
         name: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -377,7 +377,7 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
 ]> = lazyZodSchema(() => z.union([
   WorkflowTriggerExecutableAddRequestV1Schema,
   z.strictObject({
-    observationOnly: z.omit(AutomationObservationOnlyDefinitionV1Schema, { templateVersion: true }),
+    observationOnly: AutomationObservationOnlyDraftV1Schema,
     ...triggerArmingFields(),
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     /** Return the retained private Event definition, including when enrollment rejoins an existing source. */

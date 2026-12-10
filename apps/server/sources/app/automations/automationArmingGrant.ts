@@ -95,31 +95,41 @@ function matchesHostedDeliveryDestination(
         && computeSha256HexDigest(createCanonicalJsonSigningInput(destination)) === pin.destinationDigest;
 }
 
-export async function readCurrentPlainHostedDataViewAlertInTx(tx: Tx, input: Readonly<{
+type HostedDataViewDeliverySubject =
+    | (NonNullable<AutomationObservationOnlyDefinitionV1['hostedDataViewAlert']> & Readonly<{ intent: 'alert' }>)
+    | (NonNullable<AutomationObservationOnlyDefinitionV1['hostedDataViewDigest']> & Readonly<{ intent: 'digest' }>);
+
+export function readPlainHostedDataViewDeliverySubject(observation: AutomationObservationOnlyDefinitionV1 | null | undefined): HostedDataViewDeliverySubject | null {
+    if (observation?.hostedDataViewAlert) return { intent: 'alert', ...observation.hostedDataViewAlert };
+    if (observation?.hostedDataViewDigest) return { intent: 'digest', ...observation.hostedDataViewDigest };
+    return null;
+}
+
+export async function readCurrentPlainHostedDataViewDeliveryInTx(tx: Tx, input: Readonly<{
     accountId: string;
     target: HostedDataViewPin;
-    alert: NonNullable<AutomationObservationOnlyDefinitionV1['hostedDataViewAlert']>;
+    subject: HostedDataViewDeliverySubject;
 }>) {
-    const destination = ConversationNotificationDestinationV1Schema.safeParse(input.alert.destination);
+    const destination = ConversationNotificationDestinationV1Schema.safeParse(input.subject.destination);
     if (!destination.success) return null;
     const binding = await readHostedDataViewDeliveryBindingInTx(tx, {
         accountId: input.accountId, dataViewId: input.target.dataViewId, dataViewRevision: input.target.revision,
     });
-    if (!binding || !matchesHostedDeliveryDestination(destination.data, binding)
+    if (!binding || binding.intent !== input.subject.intent || !matchesHostedDeliveryDestination(destination.data, binding)
         || !await readCurrentHostedChannelsConnectionPinInTx(tx, input.accountId, binding)) return null;
-    return { condition: input.alert.condition, destination: destination.data };
+    return { ...input.subject, destination: destination.data };
 }
 
-export async function assertPlainHostedDataViewAlertInTx(tx: Tx, input: Readonly<{
+export async function assertPlainHostedDataViewDeliveryInTx(tx: Tx, input: Readonly<{
     accountId: string;
     accountMode: 'plain' | 'e2ee';
     target: HostedDataViewPin | undefined;
     observation: AutomationObservationOnlyDefinitionV1 | undefined;
 }>) {
-    const alert = input.observation?.hostedDataViewAlert;
-    if (!alert) return;
+    const subject = readPlainHostedDataViewDeliverySubject(input.observation);
+    if (!subject) return;
     if (input.accountMode !== 'plain' || !input.target
-        || !await readCurrentPlainHostedDataViewAlertInTx(tx, { accountId: input.accountId, target: input.target, alert })) {
+        || !await readCurrentPlainHostedDataViewDeliveryInTx(tx, { accountId: input.accountId, target: input.target, subject })) {
         throw new AutomationValidationError('automation_resource_consent_required');
     }
 }
@@ -193,9 +203,10 @@ function readHostedDeliveryMaterial(plaintext: Uint8Array, pin: HostedDeliveryPi
         const material = HostedTelegramDeliveryMaterialV1Schema.safeParse(JSON.parse(new TextDecoder().decode(plaintext)));
         if (!material.success || material.data.connection.connectionId !== pin.connectionId
             || !matchesHostedDeliveryDestination(material.data.destination, pin)) return null;
+        if ('intent' in material.data) return material.data;
         const condition = WorkflowConditionSchema.safeParse(material.data.condition);
         if (!condition.success || !isWorkflowSeriesCondition(condition.data)) return null;
-        return { ...material.data, condition: condition.data };
+        return { ...material.data, intent: 'alert' as const, condition: condition.data };
     } catch {
         return null;
     }
@@ -229,7 +240,7 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     if (!binding) return null;
     return await useHostedEscrowContent(arm, async (plaintext, rowSeed) => {
         const material = readHostedDeliveryMaterial(plaintext, pin);
-        if (!material) return null;
+        if (!material || material.intent !== binding.intent) return null;
         const armIdentity = computeSha256HexDigest(arm.sealedContent);
         let scopedCustody: { rowId: string; resourceDataKey: Uint8Array; routingIdentityKey: string } | undefined;
         if (input.selectCustodyRow && material.custody) {
@@ -245,14 +256,16 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
 }
 
 async function prepareHostedEscrowContent(tx: Tx, grant: HostedEscrowRequest, accountId: string,
-    account: Readonly<{ tokenEpoch: number; recipientBindingDigest: string }>, retainedGrant: unknown): Promise<HostedEscrowArm> {
+    account: Readonly<{ tokenEpoch: number; recipientBindingDigest: string }>, retainedGrant: unknown,
+    deliveryIntent?: 'alert' | 'digest'): Promise<HostedEscrowArm> {
     const { hostedMaterial, delegateSigningSeed, ...requestFields } = grant;
     const fields = { ...requestFields, ...account, accountId };
     const delegateSeed = delegateSigningSeed ? decodeBase64(delegateSigningSeed, 'base64url') : undefined;
     const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput(hostedMaterial));
     try {
         if (fields.hostedDelivery) {
-            if (!readHostedDeliveryMaterial(plaintext, fields.hostedDelivery)) {
+            const material = readHostedDeliveryMaterial(plaintext, fields.hostedDelivery);
+            if (!material || material.intent !== deliveryIntent) {
                 throw new AutomationValidationError('automation_rearm_required');
             }
         } else {
@@ -519,10 +532,12 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
         if (!pqcWriterActivationEnabled || !hasActiveServerSealingKey()) {
             throw new AutomationValidationError('automation_rearm_required');
         }
+        let deliveryIntent: 'alert' | 'digest' | undefined;
         if (delivery) {
             if (delivery.expiresAtMs <= Date.now()) throw new AutomationValidationError('automation_rearm_required');
             const binding = await readCurrentHostedDeliveryBindingInTx(tx, { accountId, pin: delivery, resources: grant.resources });
             if (!binding) throw new AutomationValidationError('automation_resource_consent_required');
+            deliveryIntent = binding.intent;
             const pin = await readOwnedHostedCredentialPinInTx(tx, {
                 requesterAccountId: accountId, resourceId: binding.credentialResourceId, purpose: 'telegram_automation_result',
             });
@@ -543,7 +558,7 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
         await acceptHostedTermsOptInInTx(tx, { accountId, context: 'hosted_secret_delegation',
             acceptance: input.termsAcceptance, env: process.env });
         return await prepareHostedEscrowContent(tx, grant, accountId, { tokenEpoch: account.tokenEpoch,
-            recipientBindingDigest: account.recipientBindingDigest }, input.retainedGrant);
+            recipientBindingDigest: account.recipientBindingDigest }, input.retainedGrant, deliveryIntent);
     }
     return { ...grant, accountId, tokenEpoch: account.tokenEpoch };
 }

@@ -1,6 +1,6 @@
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
-import { decideHostedDataViewAlertObservation, type ArmedHostedDataViewAlert,
+import { decideHostedDataViewAlertObservation, type ArmedHostedDataViewAlert, type ArmedHostedDataViewDigest,
     type CloudAutomationRunOutcome, type CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
@@ -24,6 +24,8 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import type { PluginWebhookTelegramStatusNoticeBindingV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { inTx, type Tx } from "@/storage/inTx";
 import { warn } from '@/utils/logging/log';
+import type { HostedDataViewReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { renderReportSnapshotHtml } from '@/app/reports/reportHtmlRenderer';
 
 type ConnectionWorkerSecretPurpose = "webhook_ingress" | "channel_status_notice";
 type AlwaysOnSecretResult = HostedWorkerSavedSecretResult
@@ -138,19 +140,20 @@ class HostedTelegramCredentialRefusal extends Error {
     }
 }
 
-type HostedDataViewAlertDeliveryResult =
+type HostedDataViewDeliveryResult =
     | Awaited<ReturnType<typeof import('@happier-dev/plugins-channels').deliverHostedScheduledAutomationResult>>
     | Extract<Awaited<ReturnType<typeof acquireHostedChannelsDelivery>>, { kind: 'refused' }>;
 
-/** Deliver an alert for the original leased View Run, through Channels outward custody. */
-export async function runHostedDataViewAlertDelivery(input: Readonly<{
+/** Deliver an admitted result for the original leased View Run, through Channels outward custody. */
+export async function runHostedDataViewDelivery(input: Readonly<{
     claim: CloudDataViewClaim;
     workerId: string;
     templateVersion?: number;
     destination: ConversationNotificationDestinationV1;
     resultId: string;
     signal: AbortSignal;
-}> & (Readonly<{ text: string }> | Readonly<{ replay: true }>), fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewAlertDeliveryResult> {
+}> & (Readonly<{ text: string }> | Readonly<{ replay: true }>) & Readonly<{ report?: HostedDataViewReportSnapshotV1 }>,
+fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryResult> {
     const { claim, signal, resultId } = input;
     const grant = await acquireHostedChannelsDelivery(input, input);
     if (grant.kind === 'refused') return grant;
@@ -188,12 +191,14 @@ export async function runHostedDataViewAlertDelivery(input: Readonly<{
                 return credential;
             }
             try {
+                const report = input.report ? await renderHostedDataViewAttachment(input.report) : undefined;
                 const credential = await readCredential();
                 return await telegram.deliverLeasedTelegramMessage({
                     ...connection, endpoint: obligation.endpoint, content: obligation.content,
                     deliveryKey: obligation.deliveryKey, linkPreviewPolicy: obligation.linkPreviewPolicy,
                 }, {
                     signal: effectSignal,
+                    ...(report ? { report } : {}),
                     async assertHostedCredentialCurrent() {
                         if (await readCredential() !== credential) {
                             throw new HostedTelegramCredentialRefusal(currentnessUnavailable);
@@ -219,7 +224,7 @@ export async function runHostedDataViewAlertDelivery(input: Readonly<{
             }
         },
     };
-    let result: HostedDataViewAlertDeliveryResult;
+    let result: HostedDataViewDeliveryResult;
     if ('replay' in input) {
         const retained = await grant.readRetained();
         if (retained.kind !== 'rejoined') return custodyRequired;
@@ -276,24 +281,53 @@ export async function runArmedHostedDataViewAlert(input: Readonly<{
         message = { text };
     }
     signal.throwIfAborted();
-    const result = await runHostedDataViewAlertDelivery({
+    const result = await runHostedDataViewDelivery({
         claim, workerId, templateVersion: alert.templateVersion,
         destination: alert.destination, resultId: claim.runId, ...message, signal,
     }, fetchProvider);
-    if (result.kind === 'refused') return { kind: 'failed', errorCode: result.code };
-    if (result.kind === 'settled' && result.custody.state === 'delivered') {
-        return { kind: 'succeeded', deliveryOutcome: 'delivered',
-            alertObservation: { ...observation, lastDeliveredAt: Date.now() } };
+    const outcome = settleHostedDataViewDelivery(result, 'alert');
+    if (outcome.kind === 'succeeded') {
+        return { ...outcome, alertObservation: { ...observation, lastDeliveredAt: Date.now() } };
     }
+    return outcome.kind === 'retry' && !alert.retry ? { ...outcome, alertObservation: observation } : outcome;
+}
+
+async function renderHostedDataViewAttachment(snapshot: HostedDataViewReportSnapshotV1) {
+    const rendered = await renderReportSnapshotHtml(snapshot);
+    let html = rendered.html;
+    // The existing renderer returns mail CIDs. Telegram downloads one standalone document.
+    for (const attachment of rendered.attachments) {
+        html = html.replace(`src="cid:${attachment.cid}"`,
+            `src="data:${attachment.mime};base64,${Buffer.from(attachment.bytes).toString('base64')}"`);
+    }
+    return { filename: 'data-view-digest.html', mime: 'text/html', bytes: new TextEncoder().encode(html) };
+}
+
+export async function runArmedHostedDataViewDigest(input: Readonly<{
+    claim: CloudDataViewClaim; workerId: string; digest: ArmedHostedDataViewDigest;
+    report: HostedDataViewReportSnapshotV1; signal: AbortSignal;
+}>): Promise<CloudAutomationRunOutcome> {
+    const { claim, workerId, digest, report, signal } = input;
+    const outcome = await runHostedDataViewDelivery({
+        claim, workerId, templateVersion: digest.templateVersion, destination: digest.destination,
+        signal, report, resultId: claim.runId,
+        ...(digest.retry ? { replay: true } : { text: 'Scheduled Data View digest' }),
+    });
+    return settleHostedDataViewDelivery(outcome, 'digest');
+}
+
+function settleHostedDataViewDelivery(result: HostedDataViewDeliveryResult, intent: 'alert' | 'digest'): CloudAutomationRunOutcome {
+    if (result.kind === 'refused') return { kind: 'failed', errorCode: result.code };
+    if (result.kind === 'settled' && result.custody.state === 'delivered') return { kind: 'succeeded', deliveryOutcome: 'delivered' };
     if (result.kind === 'settled' && result.custody.state === 'retryDue' && result.custody.retryNotBefore !== undefined) {
-        return { kind: 'retry', dueAt: result.custody.retryNotBefore, ...(alert.retry ? {} : { alertObservation: observation }) };
+        return { kind: 'retry', dueAt: result.custody.retryNotBefore };
     }
     if (result.kind === 'settlementPending' || (result.kind === 'notAttempted' && result.reason === 'attemptInProgress')
         || (result.kind === 'settled'
         && (result.custody.state === 'partial' || result.custody.state === 'outcomeUnknown'))) {
-        return { kind: 'outcome_uncertain', errorCode: 'hosted_data_view_alert_outcome_uncertain' };
+        return { kind: 'outcome_uncertain', errorCode: `hosted_data_view_${intent}_outcome_uncertain` };
     }
-    return { kind: 'failed', errorCode: 'hosted_data_view_alert_not_delivered' };
+    return { kind: 'failed', errorCode: `hosted_data_view_${intent}_not_delivered` };
 }
 
 /** deployment_worker executes an admitted Git API operation from the deployment environment owner. */

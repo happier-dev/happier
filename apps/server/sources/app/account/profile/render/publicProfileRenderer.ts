@@ -78,8 +78,14 @@ export type ReportSnapshotBodyInput = Readonly<{ snapshot: ReportSnapshotV1; cha
 /** The server's RNW renderer owns report markup so mail never needs a browser or client renderer. */
 export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readonly<{ markup: string; css: string; chartSvg?: string }> {
     const charts: ReportChart[] = [];
-    const widgets = input.snapshot.widgets.map((widget, index) => createElement('section', {
-        key: `${widget.ref.instanceId}-${index}`, style: { borderTop: '1px solid #e6e3ea', padding: '16px 0' },
+    const { snapshot } = input;
+    const source = 'board' in snapshot ? snapshot.board : snapshot.view;
+    const title = 'board' in snapshot ? snapshot.board.name ?? source.id : 'Data View digest';
+    const sections = 'board' in snapshot
+        ? snapshot.widgets.map(widget => ({ ...widget, key: widget.ref.instanceId }))
+        : [{ kind: 'snapshot' as const, key: source.id, title: 'Hosted Data View', preview: snapshot.preview }];
+    const widgets = sections.map((widget, index) => createElement('section', {
+        key: `${widget.key}-${index}`, style: { borderTop: '1px solid #e6e3ea', padding: '16px 0' },
     },
     createElement('h2', { style: { margin: '0 0 12px', fontSize: 18 } }, widget.title),
     widget.kind === 'failure'
@@ -91,7 +97,7 @@ export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readon
             renderReportNode(widget.preview.document.root, charts))));
     const content = createElement('main', { style: { maxWidth: 720, margin: '0 auto', padding: 24, color: '#1c1b1f', backgroundColor: '#ffffff', fontFamily: 'Inter, Arial, sans-serif' } },
         createElement('header', { style: { marginBottom: 20 } },
-            createElement('h1', { style: { margin: 0, fontSize: 24 } }, input.snapshot.board.name ?? input.snapshot.board.id),
+            createElement('h1', { style: { margin: 0, fontSize: 24 } }, title),
             createElement('p', { style: { margin: '6px 0 0', color: '#5f5d64', fontSize: 13 } }, `Captured ${input.snapshot.asOf}`)),
         charts.length ? createElement('img', { src: `cid:${input.chartCid}`, alt: 'Frozen report charts', style: { display: 'block', width: '100%', height: 'auto', marginBottom: 20 } }) : null,
         widgets);
@@ -103,7 +109,7 @@ export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readon
                 platform: { platform: 'web', colorScheme: 'light' },
                 insets: { safeArea: { top: 0, right: 0, bottom: 0, left: 0 } } },
             children: createElement(HappierUiTypographyProvider, { typography: PUBLIC_PROFILE_TYPOGRAPHY, children: content }),
-        }), { identifierPrefix: `report-${input.snapshot.board.id}-` }),
+        }), { identifierPrefix: `report-${source.id}-` }),
         css: StyleSheet.getSheet().textContent,
         ...(charts.length ? { chartSvg: renderReportChartsSvg(charts) } : {}),
     };

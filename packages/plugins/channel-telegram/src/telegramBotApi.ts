@@ -170,9 +170,12 @@ export type TelegramBotApi = Readonly<{
     replyToMessageId?: string;
     messageThreadId?: string;
   }>, options?: TelegramRequestOptions): Promise<TelegramSendMessageResult>;
-  sendPhoto(input: Readonly<{ chatId: string; filename: string; mime: string; bytes: Uint8Array;
-    messageThreadId?: string }>, options?: TelegramRequestOptions): Promise<TelegramSendMessageResult>;
+  sendPhoto(input: TelegramAttachment, options?: TelegramRequestOptions): Promise<TelegramSendMessageResult>;
+  sendDocument(input: TelegramAttachment, options?: TelegramRequestOptions): Promise<TelegramSendMessageResult>;
 }>;
+
+type TelegramAttachment = Readonly<{ chatId: string; filename: string; mime: string; bytes: Uint8Array;
+  messageThreadId?: string; caption?: string }>;
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -527,21 +530,30 @@ export function createTelegramBotApi(input: Readonly<{
     return envelope.result === true ? { kind } : { kind: 'outcomeUnknown' };
   }
 
+  async function sendAttachment(method: 'sendPhoto' | 'sendDocument', sendInput: TelegramAttachment,
+    options?: TelegramRequestOptions): Promise<TelegramSendMessageResult> {
+    if (!sendInput.chatId || !sendInput.filename || !sendInput.mime) return { kind: 'notSent', retry: 'never' };
+    const field = method === 'sendPhoto' ? 'photo' : 'document';
+    const form = new FormData();
+    form.set('chat_id', sendInput.chatId);
+    if (sendInput.messageThreadId !== undefined) form.set('message_thread_id', sendInput.messageThreadId);
+    if (sendInput.caption !== undefined) form.set('caption', sendInput.caption);
+    form.set(field, new Blob([Uint8Array.from(sendInput.bytes).buffer], { type: sendInput.mime }), sendInput.filename);
+    const envelope = await request(method, form, options);
+    if (!envelope) return { kind: 'outcomeUnknown' };
+    if (!envelope.ok) return mapSendFailure(envelope);
+    const result = isRecord(envelope.result) ? envelope.result : null;
+    const messageId = result ? readSafeInteger(result.message_id) : null;
+    return messageId === null ? { kind: 'outcomeUnknown' } : { kind: 'sent', messageId: String(messageId) };
+  }
+
   return {
     async sendPhoto(sendInput, options) {
-      if (!sendInput.chatId || !sendInput.filename || !sendInput.mime || !sendInput.mime.startsWith('image/')) {
-        return { kind: 'notSent', retry: 'never' };
-      }
-      const form = new FormData();
-      form.set('chat_id', sendInput.chatId);
-      if (sendInput.messageThreadId !== undefined) form.set('message_thread_id', sendInput.messageThreadId);
-      form.set('photo', new Blob([Uint8Array.from(sendInput.bytes).buffer], { type: sendInput.mime }), sendInput.filename);
-      const envelope = await request('sendPhoto', form, options);
-      if (!envelope) return { kind: 'outcomeUnknown' };
-      if (!envelope.ok) return mapSendFailure(envelope);
-      const result = isRecord(envelope.result) ? envelope.result : null;
-      const messageId = result ? readSafeInteger(result.message_id) : null;
-      return messageId === null ? { kind: 'outcomeUnknown' } : { kind: 'sent', messageId: String(messageId) };
+      if (!sendInput.mime.startsWith('image/')) return { kind: 'notSent', retry: 'never' };
+      return sendAttachment('sendPhoto', sendInput, options);
+    },
+    async sendDocument(sendInput, options) {
+      return sendAttachment('sendDocument', sendInput, options);
     },
     async downloadFile(file, options) {
       options?.signal?.throwIfAborted();

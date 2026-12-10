@@ -1,7 +1,7 @@
 import type { NotificationsNotifyMeInputV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { WorkBoardArtifactRevisionV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
-import { ReportSnapshotV1Schema, type ReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { BoardReportSnapshotV1Schema, type BoardReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { captureWidgetDeclarativeSnapshotV1 } from '@happier-dev/protocol/widgets/widgetDeclarativeSnapshotCaptureV1';
 import type { WidgetDefinitionV1 } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -32,8 +32,8 @@ export type BoardDigestPreparationRequest = Readonly<{
     Promise<InstalledDigestWidgetDescriptor | Readonly<{ ok: false; errorCode: string }> | null>;
   readResource(input: Readonly<{ path: string; ref: WidgetInstanceRefV1; resource: PluginContributionIdentityV1; input: Readonly<Record<string, JsonValue>> }>):
     Promise<Readonly<{ kind: 'success'; output: unknown }> | Readonly<{ kind: 'failure'; errorCode: string }>>;
-  persistSnapshot(snapshot: ReportSnapshotV1): Promise<Readonly<{ kind: 'success'; artifactId: string }> | Readonly<{ kind: 'failure'; errorCode: string }>>;
-  renderArtifact(artifactId: string, snapshot: ReportSnapshotV1): Promise<Readonly<{ kind: 'success'; html: string; attachments: NonNullable<NotificationsNotifyMeInputV1['attachments']> }>
+  persistSnapshot(snapshot: BoardReportSnapshotV1): Promise<Readonly<{ kind: 'success'; artifactId: string }> | Readonly<{ kind: 'failure'; errorCode: string }>>;
+  renderArtifact(artifactId: string, snapshot: BoardReportSnapshotV1): Promise<Readonly<{ kind: 'success'; html: string; attachments: NonNullable<NotificationsNotifyMeInputV1['attachments']> }>
     | Readonly<{ kind: 'failure'; errorCode: string }>>;
 }>;
 
@@ -61,8 +61,8 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
     return pending;
   };
 
-  const widgets: ReportSnapshotV1['widgets'] = await Promise.all(
-    (access.board.widgets ?? []).map(async (placement): Promise<ReportSnapshotV1['widgets'][number]> => {
+  const widgets: BoardReportSnapshotV1['widgets'] = await Promise.all(
+    (access.board.widgets ?? []).map(async (placement): Promise<BoardReportSnapshotV1['widgets'][number]> => {
       const definition = await readDefinition(placement.instance, readArtifactDefinition);
       const installedSurface = placement.instance.definition.kind === 'installed' ? placement.instance.definition.surface
         : definition?.body.kind === 'installed' ? definition.body.surface : null;
@@ -89,7 +89,7 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
         : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode };
     }),
   );
-  const snapshot = ReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, name: access.board.name, revision: access.revision }, asOf: request.asOf, widgets });
+  const snapshot = BoardReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, name: access.board.name, revision: access.revision }, asOf: request.asOf, widgets });
   const persisted = await request.persistSnapshot(snapshot);
   if (persisted.kind === 'failure') return persisted;
   const rendered = await request.renderArtifact(persisted.artifactId, snapshot);

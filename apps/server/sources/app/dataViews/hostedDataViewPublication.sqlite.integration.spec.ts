@@ -278,7 +278,7 @@ describe('hosted Data View publication', () => {
             const readDeliveryBinding = () => inTx(tx => readHostedDataViewDeliveryBindingInTx(tx, {
                 accountId: owner.id, dataViewId: id, dataViewRevision: 1,
             }));
-            expect(await readDeliveryBinding()).toEqual(deliveryBinding);
+            expect(await readDeliveryBinding()).toEqual({ ...deliveryBinding, intent: 'alert' });
             const metadata = await readHostedDataView({ actorAccountId: owner.id, id });
             expect(metadata.ok && metadata.view.sourceRef).toEqual({ kind: 'analytics_view' });
 

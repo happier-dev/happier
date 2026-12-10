@@ -58,7 +58,8 @@ export async function readHostedDataViewRunResult(input: Readonly<{
         );
         if (!stored) return unavailable;
         return HostedDataViewReadResultSuccessV1Schema.safeParse({
-            ...stored, ok: true, runId: input.runId, viewId: cloudDataViewId,
+            sourceKind: stored.sourceKind, projection: stored.projection,
+            ok: true, runId: input.runId, viewId: cloudDataViewId,
             viewRevision: Number(cloudDataViewRevision), rowCount: Number(dataViewResultRowCount),
         }).data ?? unavailable;
     } catch {

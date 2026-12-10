@@ -14,7 +14,7 @@ const boardRevision = z.strictObject({
 const workBoardWidgetRef = WidgetInstanceRefV1Schema.check(z.refine(ref => ref.surface.owner.kind === 'workBoard'));
 
 /** Immutable, machine-captured input to the server's report renderer. */
-export const ReportSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+export const BoardReportSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   board: z.strictObject({ id, name: z.optional(id), revision: boardRevision }),
   asOf: z.iso.datetime(),
@@ -29,8 +29,21 @@ export const ReportSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
     }
   }
 })));
+export type BoardReportSnapshotV1 = z.infer<typeof BoardReportSnapshotV1Schema>;
+export const HostedDataViewReportSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  asOf: z.iso.datetime(),
+  view: z.strictObject({ id, revision: z.number().check(z.int(), z.positive()) }),
+  preview: WidgetSnapshotPreviewV1Schema,
+}));
+export type HostedDataViewReportSnapshotV1 = z.infer<typeof HostedDataViewReportSnapshotV1Schema>;
+
+/** One Home renderer accepts the frozen result of either report producer. */
+export const ReportSnapshotV1Schema = lazyZodSchema(() => z.union([
+  BoardReportSnapshotV1Schema, HostedDataViewReportSnapshotV1Schema,
+]));
 export type ReportSnapshotV1 = z.infer<typeof ReportSnapshotV1Schema>;
 
-export function buildReportSnapshotArtifactHeaderV1(snapshot: ReportSnapshotV1): Readonly<Record<string, unknown>> {
+export function buildReportSnapshotArtifactHeaderV1(snapshot: BoardReportSnapshotV1): Readonly<Record<string, unknown>> {
   return { kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1, v: 1, title: `${snapshot.board.name ?? snapshot.board.id} digest` };
 }

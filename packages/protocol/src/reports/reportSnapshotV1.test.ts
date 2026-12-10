@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ReportSnapshotV1Schema } from './reportSnapshotV1.js';
+import { BoardReportSnapshotV1Schema, ReportSnapshotV1Schema } from './reportSnapshotV1.js';
 
 const widget = (boardId: string, instanceId = 'sales') => ({
   kind: 'snapshot',
@@ -12,7 +12,7 @@ const widget = (boardId: string, instanceId = 'sales') => ({
 
 describe('ReportSnapshotV1', () => {
   it('binds every widget snapshot to the one captured Board revision', () => {
-    const snapshot = ReportSnapshotV1Schema.parse({
+    const snapshot = BoardReportSnapshotV1Schema.parse({
       v: 1,
       board: { id: 'revenue', revision: { headerVersion: 4, bodyVersion: 7 } },
       asOf: '2026-12-07T10:00:00.000Z',

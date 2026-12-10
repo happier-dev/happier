@@ -1106,17 +1106,21 @@ export async function deliverTelegramMessage(input: unknown, context: PluginInvo
   return deliverTelegramHostMessage(input, context);
 }
 
-/** Deliver a leased alert using the host's check at the first provider effect. */
+/** Deliver a leased notification using the host's check at the first provider effect. */
 export function deliverLeasedTelegramMessage(input: unknown, context: TelegramBotInvocationContext & Readonly<{
   assertHostedCredentialCurrent: () => Promise<void>;
+  report?: TelegramNotificationAttachment;
 }>): Promise<ConversationDeliveryResultV1> {
-  return deliverTelegramHostMessage(input, context, undefined, () => context.assertHostedCredentialCurrent());
+  return deliverTelegramHostMessage(input, context, undefined, () => context.assertHostedCredentialCurrent(), context.report);
 }
+
+type TelegramNotificationAttachment = Readonly<{ filename: string; mime: string; bytes: Uint8Array }>;
 
 /** Shared transport for deliveries already admitted by their caller. */
 async function deliverTelegramHostMessage(input: unknown, context: TelegramBotInvocationContext,
-  attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[],
+  attachments?: readonly TelegramNotificationAttachment[],
   assertHostedCredentialCurrent?: () => Promise<void>,
+  report?: TelegramNotificationAttachment,
 ): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
   if (attachments?.some(attachment => !attachment.mime.startsWith('image/'))) return { kind: 'notReady', reason: 'unsupported' };
@@ -1187,26 +1191,36 @@ async function deliverTelegramHostMessage(input: unknown, context: TelegramBotIn
     const result = await sendTelegramText({ api, request, chatId,
       messageThreadId: created.messageThreadId, signal: context.signal });
     if (result.kind !== 'delivered') return { kind: 'outcomeUnknown', endpoint };
-    const withPhotos = await sendTelegramNotificationPhotos(api, result, chatId, created.messageThreadId, attachments, context.signal);
+    const withPhotos = attachments?.length ? await sendTelegramNotificationAttachments({
+      api, chatId, messageThreadId: created.messageThreadId, signal: context.signal,
+    }, attachments, result.providerMessageIds) : result;
     return withPhotos.kind === 'delivered' ? { ...withPhotos, endpoint } : { kind: 'outcomeUnknown', endpoint };
   }
-  const textResult = await sendTelegramText({ api, request, chatId, messageThreadId, signal: context.signal });
-  return sendTelegramNotificationPhotos(api, textResult, chatId, messageThreadId, attachments, context.signal);
+  const send = { api, chatId, messageThreadId, signal: context.signal };
+  if (report) return sendTelegramNotificationAttachments(send, [report], [], request.content.text);
+  const textResult = await sendTelegramText({ ...send, request });
+  return textResult.kind === 'delivered' && attachments?.length
+    ? sendTelegramNotificationAttachments(send, attachments, textResult.providerMessageIds)
+    : textResult;
 }
 
-async function sendTelegramNotificationPhotos(api: TelegramBotApi, textResult: ConversationDeliveryResultV1,
-  chatId: string, messageThreadId: string | undefined,
-  attachments: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[] | undefined,
-  signal: AbortSignal): Promise<ConversationDeliveryResultV1> {
-  if (textResult.kind !== 'delivered' || !attachments?.length) return textResult;
-  const providerMessageIds = [...textResult.providerMessageIds];
+async function sendTelegramNotificationAttachments(input: Readonly<{
+  api: TelegramBotApi; chatId: string; messageThreadId?: string; signal: AbortSignal;
+}>, attachments: readonly TelegramNotificationAttachment[], previousMessageIds: readonly string[], caption?: string): Promise<ConversationDeliveryResultV1> {
+  const { api, chatId, messageThreadId, signal } = input;
+  const providerMessageIds = [...previousMessageIds];
   for (const [index, attachment] of attachments.entries()) {
-    let photo: Awaited<ReturnType<TelegramBotApi['sendPhoto']>>;
-    try { photo = await api.sendPhoto({ chatId, filename: attachment.filename, mime: attachment.mime,
-      bytes: attachment.bytes, ...(messageThreadId === undefined ? {} : { messageThreadId }) }, { signal }); }
-    catch { return { kind: 'partial', providerMessageIds, failedChunk: index + 1 }; }
-    if (photo.kind !== 'sent') return { kind: 'partial', providerMessageIds, failedChunk: index + 1 };
-    providerMessageIds.push(photo.messageId);
+    const send = attachment.mime.startsWith('image/') ? api.sendPhoto : api.sendDocument;
+    let result: Awaited<ReturnType<TelegramBotApi['sendPhoto']>>;
+    try { result = await send({ chatId, ...attachment, messageThreadId, caption }, { signal }); }
+    catch { result = { kind: 'outcomeUnknown' }; }
+    if (result.kind === 'sent') {
+      providerMessageIds.push(result.messageId);
+      continue;
+    }
+    if (providerMessageIds.length) return { kind: 'partial', providerMessageIds, failedChunk: index + 1 };
+    return result.kind === 'notSent' ? { kind: 'notDelivered', retry: result.retry,
+      ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }) } : result;
   }
   return { kind: 'delivered', providerMessageIds };
 }

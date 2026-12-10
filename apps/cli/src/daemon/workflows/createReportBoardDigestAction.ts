@@ -5,7 +5,7 @@ import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocat
 import { logger } from '@/ui/logger';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
-import { buildReportSnapshotArtifactHeaderV1, type ReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { buildReportSnapshotArtifactHeaderV1, type BoardReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, type ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderResponseV1Schema, ReportSnapshotRenderUnavailableV1Schema } from '@happier-dev/protocol/reports/reportRenderV1';
 import type { WorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
@@ -86,7 +86,7 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
             return { kind: 'failure', errorCode: failureCode(error, 'widget_resource_unavailable') } as const;
           }
         },
-        persistSnapshot: async (snapshot: ReportSnapshotV1) => {
+        persistSnapshot: async (snapshot: BoardReportSnapshotV1) => {
           try {
             const created = await effectiveHost.artifactStore.create({ creationSource: createdReportSource(context),
               header: buildReportSnapshotArtifactHeaderV1(snapshot), body: JSON.stringify(snapshot),

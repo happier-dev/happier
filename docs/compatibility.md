@@ -12227,12 +12227,12 @@ host consumes the correlation before publishing the boundary. Existing
 provider-turn events and persisted checkpoints keep their shapes.
 
 In unreleased 0.3, the hosted Data View publication Action accepts an optional
-`deliveryIntent`. The `alert` intent requires the person's `consent.deliveryBinding`
-for the selected connection and destination on the exact View revision. The
+`deliveryIntent`. The `alert` and `digest` intents require the person's `consent.deliveryBinding`
+for the selected connection and destination on the exact hosted View revision. The
 binding carries connection and Saved Secret revisions and the destination digest.
 Home keeps those pins private and exposes the ordinary source reference through
-the metadata route. An alert with only source consent and any `digest` intent
-return `needs_machine_or_cloud_delivery_consent`. Source-only requests omit both
+the metadata route. A delivery intent with only source consent returns
+`needs_machine_or_cloud_delivery_consent`. Source-only requests omit both
 delivery fields. Use matching Protocol and Home builds for the new binding because
 older strict request readers reject it.
 
@@ -12278,6 +12278,15 @@ Channels outcome returns the same Run to the existing dispatch queue at the
 Channels retry deadline. The next lease uses the retained alert observation
 and the original Channels payload. Ambiguous provider outcomes require
 resolution through Channels custody.
+
+A hosted digest uses the same scheduled Run and debits one Always-On event.
+It reads its hosted source under the same revision and requester authority
+and freezes a `ReportSnapshotV1` for the existing Home renderer. Home sends
+one HTML attachment with the rendered chart embedded when the View has an
+available series. Digest retries use the previously retained snapshot and
+Channels obligation. The raw View result keeps its existing API shape.
+Use a Home build that supports the new sealed snapshot field when reading
+a digest occurrence's retained result.
 
 In unreleased 0.3, the observation-only `workflow.trigger.add` request and
 the `workflow.trigger.update` patch accept an optional `cloudDataView` pin.

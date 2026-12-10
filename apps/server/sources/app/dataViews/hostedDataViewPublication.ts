@@ -62,15 +62,16 @@ export async function readHostedDataViewDeliveryBindingInTx(tx: Tx, input: Reado
     if (!view?.consentedAt || !view.sourceRef || typeof view.sourceRef !== 'object'
         || Array.isArray(view.sourceRef) || !('deliveryBinding' in view.sourceRef)) return null;
     const binding = HostedDataViewDeliveryBindingV1Schema.safeParse(view.sourceRef.deliveryBinding);
-    return binding.success ? binding.data : null;
+    return binding.success ? {
+        ...binding.data, intent: view.sourceRef.deliveryIntent === 'digest' ? 'digest' as const : 'alert' as const,
+    } : null;
 }
 
 /** Publishes a client-admitted definition to the Cloud after its explicit consent. */
 export async function publishHostedDataView(input: PublishHostedDataViewInput, env = process.env): Promise<PublicationResult> {
     if (!input.id) return { ok: false, code: 'data_view_invalid_request' };
     const deliveryBinding = input.consent.deliveryBinding;
-    if (input.deliveryIntent === 'digest'
-        || (input.deliveryIntent === 'alert') !== (deliveryBinding !== undefined)) {
+    if ((input.deliveryIntent !== undefined) !== (deliveryBinding !== undefined)) {
         return { ok: false, code: 'needs_machine_or_cloud_delivery_consent' };
     }
     if (!input.consent.cloudMayReadSource || (input.source.kind === 'database_query' && !input.consent.cloudMayReadDatabaseLogin)) {
@@ -91,6 +92,7 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
             ? { kind: 'saved_database_query', ...input.source.savedQuery }
             : { kind: 'analytics_view' }),
         ...(deliveryBinding === undefined ? {} : { deliveryBinding }),
+        ...(input.deliveryIntent === 'digest' ? { deliveryIntent: 'digest' } : {}),
     };
     return inTx(async tx => {
         const confirmPublication = async (): Promise<PublicationResult> => {
@@ -178,7 +180,7 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
 
 function publicHostedDataViewSourceRef(sourceRef: Awaited<ReturnType<typeof db.dataView.findUniqueOrThrow>>['sourceRef']) {
     if (!sourceRef || typeof sourceRef !== 'object' || Array.isArray(sourceRef) || !('deliveryBinding' in sourceRef)) return sourceRef;
-    const { deliveryBinding: _deliveryBinding, ...publicSourceRef } = sourceRef;
+    const { deliveryBinding: _deliveryBinding, deliveryIntent: _deliveryIntent, ...publicSourceRef } = sourceRef;
     return publicSourceRef;
 }
 
