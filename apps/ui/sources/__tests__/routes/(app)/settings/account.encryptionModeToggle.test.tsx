@@ -843,6 +843,10 @@ async function mountCurrentEncryptionHome(params: Readonly<{
     const { renderSettingsView: renderCurrentSettings } = await import('@/dev/testkit');
     const { Modal } = await import('@/modal');
     const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    // The person's own switch confirms the conversion in place (a4a360ea3cc): a plain confirm, or the review
+    // card when the Action carries a preview. Approve whichever the presenter shows, through the testkit owner.
+    const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+    holdNativeConfirmation().settle(true);
     const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue();
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue('current plain password');
     const { TokenStorage: currentTokens } = await import('@/auth/storage/tokenStorage');
