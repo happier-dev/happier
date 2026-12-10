@@ -71,8 +71,8 @@ import {
 import {
     createUnavailableManagedServices,
     type ManagedServiceCredentialFileOwner,
-    type ManagedProviderRuntimeInvocationBinding,
     type ManagedProviderRuntimeOperationBinding,
+    type ManagedServicesInvocationBindingContext,
     type ManagedServicesInvocationOwner,
 } from './managedServicesAdapter';
 import type { StablePluginMcpHost } from './mcp';
@@ -293,6 +293,14 @@ type PluginInvocationServiceDescriptorContext = Readonly<{
     deploymentSource: PluginServices['deploymentSource'] | null;
     deploymentExecEnv: PluginServices['deploymentExecEnv'] | null;
 }>;
+
+function projectManagedProviderServiceBinding(
+    operation: ManagedProviderRuntimeOperationBinding | null,
+): Pick<ManagedServicesInvocationBindingContext, 'managedProvider' | 'requestAuth'> {
+    if (!operation) return { managedProvider: null, requestAuth: null };
+    const { requestAuth, ...managedProvider } = operation;
+    return { managedProvider: Object.freeze(managedProvider), requestAuth };
+}
 
 /** Pair materialized handles and environment ports inside one admitted invocation. */
 function createDeploymentInvocationServices(seed: PluginInvocationServicesSeed): Readonly<{
@@ -708,28 +716,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                     declaredSecretReadPort:
                         params.managedServiceDeclaredSecretReadPort?.bind(seed)
                         ?? null,
-                    managedProvider: managedProviderRuntime
-                        ? Object.freeze({
-                            realm: managedProviderRuntime.realm,
-                            providerLocalId:
-                                managedProviderRuntime.providerLocalId,
-                            ...(managedProviderRuntime.operationClaimId
-                                === undefined
-                                ? {}
-                                : {
-                                    operationClaimId:
-                                        managedProviderRuntime
-                                            .operationClaimId,
-                                }),
-                            isCurrent:
-                                managedProviderRuntime.isCurrent,
-                            ...(managedProviderRuntime.sharedGateway ? { sharedGateway: managedProviderRuntime.sharedGateway } : {}),
-                            ...(managedProviderRuntime.isPhysicalOccurrenceCurrent
-                                ? { isPhysicalOccurrenceCurrent: managedProviderRuntime.isPhysicalOccurrenceCurrent } : {}),
-                        })
-                        : null,
-                    requestAuth:
-                        managedProviderRuntime?.requestAuth ?? null,
+                    ...projectManagedProviderServiceBinding(managedProviderRuntime),
                 }))
                     ?? params.managedServices.bind(seed)
                 : null;
@@ -1055,17 +1042,7 @@ export function createPluginInvocationServicesFromDescriptors(
         && seed.contribution.qualifiedId
             === `${seed.plugin.id}/providers/${configuredManagedProvider.providerLocalId}`
         ? Object.freeze({
-            realm: 'managedProviderStart' as const,
-            providerLocalId: configuredManagedProvider.providerLocalId,
-            ...(configuredManagedProvider.sharedGateway ? { sharedGateway: configuredManagedProvider.sharedGateway } : {}),
-            ...(configuredManagedProvider.isPhysicalOccurrenceCurrent
-                ? { isPhysicalOccurrenceCurrent: configuredManagedProvider.isPhysicalOccurrenceCurrent } : {}),
-            ...(configuredManagedProvider.operationClaimId === undefined
-                ? {}
-                : {
-                    operationClaimId:
-                        configuredManagedProvider.operationClaimId,
-                }),
+            ...configuredManagedProvider,
             requestAuth: configuredManagedProvider.requestAuth
                 ? Object.freeze({
                     ...configuredManagedProvider.requestAuth,

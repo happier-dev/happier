@@ -2102,6 +2102,12 @@ describe('managed-services SVC09 owner', () => {
         const executable = { kind: 'packaged-runtime-binary', directorySegments: ['tools'], executableBaseName: 'gateway' } as const;
         const gateway = { homeId: 'home', accountId, connectionId: 'connection', machineId: 'machine', consumerId };
         const capabilityPath = join(directory, consumerId + '.capability');
+        const requestAuthUses = gatewayRequestAuthUses();
+        const modelCatalogs = [{
+            purpose: requestAuthUses.qualifiedRequestAuthUses[0]!.purpose,
+            sourceRevision: 'observed-source',
+            models: [{ id: 'vendor/observed-model' }],
+        }];
         const owners = createProductionPluginInvocationServiceOwners({
             loggerSink: { write() {} }, managedServices: owner,
             exec: {
@@ -2126,10 +2132,11 @@ describe('managed-services SVC09 owner', () => {
             managedProviderRuntime: {
                 realm: 'managedProviderStart', providerLocalId: 'gateway', operationClaimId: consumerId,
                 sharedGateway: gateway,
+                modelCatalogs,
                 isPhysicalOccurrenceCurrent: () => true,
                 isCurrent: () => true,
                 requestAuth: { realm: 'managedProviderStart', capabilityPath, isCurrent: () => true,
-                    ...gatewayRequestAuthUses() },
+                    ...requestAuthUses },
             },
         });
         let service: ManagedServiceHandle | undefined;
@@ -2145,7 +2152,7 @@ describe('managed-services SVC09 owner', () => {
                              const { consumers } = JSON.parse(fs.readFileSync(process.env.CONSUMER_ACCESS_PATH, 'utf8'));
                              const consumer = consumers.find(row => req.headers.authorization === 'Bearer ' + row.token);
                              if (!consumer) { res.statusCode = 403; return res.end(); }
-                             return res.end(consumer.capabilityPath);
+                             return res.end(JSON.stringify({ capabilityPath: consumer.capabilityPath, modelCatalogs: consumer.modelCatalogs }));
                          }
                          res.end();
                      }).listen(Number(process.env.PORT), '127.0.0.1');`,
@@ -2162,7 +2169,7 @@ describe('managed-services SVC09 owner', () => {
             }
             const response = await service.request({ pathAndQuery: '/v1/models' });
             expect(response.status).toBe(200);
-            expect(await readManagedServiceResponseText(response)).toBe(capabilityPath);
+            expect(await readManagedServiceResponseJson(response)).toEqual({ capabilityPath, modelCatalogs });
             const processResponse = await service.request({ pathAndQuery: '/process' });
             const processInfo = JSON.parse(await readManagedServiceResponseText(processResponse)) as { pid: number; uid?: number; cwd: string };
             expect(processInfo.uid).toBe(process.getuid?.());
