@@ -29,7 +29,7 @@ import { resolveOwnServerDeploymentIdentityForHost } from './ownServer/paths';
 import { readDeploymentSourceIntentForHost } from '../readDeploymentSourceIntentForHost';
 import { configuration } from '@/configuration';
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
-import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { hasInstalledRuntimeAccountCustody, isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveQualifiedConnectedAccountAtomicV4Negotiation } from '@/api/client/qualifiedConnectedAccountApi';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createRequesterConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
@@ -177,6 +177,14 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     let qualifiedV4SupportPromise: Promise<ReturnType<typeof resolveQualifiedConnectedAccountAtomicV4Negotiation>> | undefined;
     const readConnectedAccountPurposes: NonNullable<DeploymentTargetRoleAdmissionHost['readConnectedAccountPurposes']> = async retainCleanup => {
         if (!config.connectedAccountRuntimeRegistry) return null;
+        // The installed purpose owner already carries Account custody for this
+        // daemon. Use it when ingress proved the requester is that custodian.
+        if (!saved && sameAccountApiToken && isSameCapturedAccount && captured?.connectedAccountPurposes
+            && authorization?.binding.machineId === machineId
+            && hasInstalledRuntimeAccountCustody(context.machineAdmission, authorization)) {
+            await assertCurrent(context);
+            return captured.connectedAccountPurposes;
+        }
         let operationContext = saved;
         const binding = authorization?.binding;
         const database = binding?.deploymentReadAdmission;

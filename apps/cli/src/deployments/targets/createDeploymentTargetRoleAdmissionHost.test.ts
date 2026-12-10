@@ -1388,12 +1388,6 @@ it.each<readonly [string, 'plain' | 'e2ee', NonNullable<ActionExecutorContext['e
                 credentials: { token, encryption: null },
                 serverUrl: origin,
                 serverIdentityId,
-                savedSecretOperationContext: {
-                    credentials: { token, encryption: null },
-                    machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, role: 'owner' },
-                    readSnapshot: () => ({ source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never),
-                    isCurrent: async () => true,
-                } as never,
                 connectedAccountPurposes: daemonPurposes,
                 isCurrent: async () => true,
             },
@@ -1409,6 +1403,7 @@ it.each<readonly [string, 'plain' | 'e2ee', NonNullable<ActionExecutorContext['e
 
         // Revoked PAT fails closed with authorityChanged on subsequent reads.
         patCurrent = false;
+        await expect(host!.readConnectedAccountPurposes?.()).rejects.toMatchObject({ code: 'authorityChanged' });
         await expect(admitDeploymentTargetRoleForHost(patRequest, host!)).rejects.toMatchObject({ code: 'authorityChanged' });
     } finally {
         releaseAccess?.();

@@ -109,8 +109,8 @@ export function createExternalMcpServer(params: Readonly<{
   );
   // A PAT has no Account E2EE material. Keep its MCP presentation narrowed to
   // Actions the public API can admit, then delegate their execution to the
-  // daemon that owns the selected machine/Session. Plugin tools have no public
-  // Action-id admission path yet, so do not advertise a local PAT bypass.
+  // daemon that owns the selected machine/Session. Qualified contributed
+  // Actions use the public Action dispatcher through the generic MCP tool.
   const pluginToolCatalog = usesApiToken ? Object.freeze([]) : params.pluginToolCatalog;
   const actionsSettingsProvider = createMcpActionSettingsProvider({ credentials: params.credentials });
   const actionsSettings = actionsSettingsProvider.getActionsSettings();
@@ -141,15 +141,26 @@ export function createExternalMcpServer(params: Readonly<{
     return { ok: false as const, errorCode: 'daemon_unavailable', error: 'daemon_unavailable' };
   };
   const executor = usesApiToken
-    ? createCliActionExecutorFromCredentials({
-        credentials: params.credentials,
-        actionsSettingsProvider,
-        serverId,
-        serverApiUrl: serverHttpBaseUrl,
-        ...(params.machineId ? { machineId: params.machineId } : {}),
-        ...(serverIdentityId ? { serverIdentityId } : {}),
-        resolveServerFeaturesSnapshot,
-      })
+    ? (() => {
+        const patExecutor = createCliActionExecutorFromCredentials({
+          credentials: params.credentials,
+          actionsSettingsProvider,
+          serverId,
+          serverApiUrl: serverHttpBaseUrl,
+          ...(params.machineId ? { machineId: params.machineId } : {}),
+          ...(serverIdentityId ? { serverIdentityId } : {}),
+          resolveServerFeaturesSnapshot,
+        });
+        return {
+          execute: (...args: Parameters<typeof patExecutor.execute>) => {
+            const [actionId, input, context] = args;
+            const action = parseQualifiedPluginActionId(actionId);
+            return action
+              ? patExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input }, context)
+              : patExecutor.execute(...args);
+          },
+        };
+      })()
     : (() => {
         const cryptoContext = resolveSessionMetadataCryptoFromCredentials(params.credentials);
         // The command captured these credentials; each Action's signal owns cancellation.

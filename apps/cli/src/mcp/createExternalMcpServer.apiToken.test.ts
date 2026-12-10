@@ -69,4 +69,43 @@ describe('createExternalMcpServer with an API token', () => {
       await app.close();
     }
   });
+
+  it.each([
+    ['happier.database/actions/targets/connect', { label: 'Workbench', savedSecretRef: 'fixture-secret' }, { kind: 'approval_request_created', artifactId: 'fixture-review', actionId: 'action.invoke' }],
+    ['happier.deploy.neon/actions/branches-list-read', { credentialRef: { service: { pluginId: 'happier.deploy.neon', localId: 'neon' }, accountId: 'neon-account' } }, { branches: [] }],
+  ] as const)('passes %s through the public Action API on the selected Machine', async (actionId, input, receipt) => {
+    const token = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);
+    const machineId = 'machine-tool-target';
+    const split = actionId.indexOf('/actions/');
+    const action = { pluginId: actionId.slice(0, split), localId: actionId.slice(split + '/actions/'.length) };
+    const app = Fastify();
+    const requests: unknown[] = [];
+    // The local HTTP peer stands in for Home. All MCP and SDK dispatch stays real.
+    app.post('/v1/actions/action.invoke', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      const envelope = ExternalActionRequestEnvelopeSchema.parse(request.body);
+      requests.push(envelope);
+      expect(envelope).toMatchObject({ v: 1, target: { kind: 'machine', machineId }, input: { action, input } });
+      return { v: 1, actionId: 'action.invoke', requestId: envelope.requestId, execution: { ok: true, result: receipt } };
+    });
+    const endpoint = await app.listen({ port: 0, host: '127.0.0.1' });
+    const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
+      credentials: { token, encryption: null, credentialProvenance: 'api_token' },
+    }));
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'pat-mcp-test', version: '1' });
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      const response = await client.callTool({ name: 'action_execute', arguments: { actionId, input, machineId } });
+      expect(response.isError, JSON.stringify(response)).not.toBe(true);
+      const text = response.content.find(content => content.type === 'text');
+      expect(text?.type === 'text' ? JSON.parse(text.text) : null).toEqual(receipt);
+      expect(requests).toHaveLength(1);
+    } finally {
+      await client.close();
+      await mcp.close();
+      await app.close();
+    }
+  });
 });

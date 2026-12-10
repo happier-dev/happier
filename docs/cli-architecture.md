@@ -7437,6 +7437,13 @@ continuation. A compound `hapc_v1` credential contains process-local wrapping
 material and is rejected before any child is spawned rather than reduced to its
 bearer. Whole-Action protected transport remains an in-process SDK capability.
 
+In 0.3 development, external MCP's generic `action_execute` accepts a
+qualified contributed Action ID with an API token. It sends the contribution
+identity and its input through `action.invoke`. Home admits the Action and
+selected Machine under the token's grant. An admitted Action on the requester's
+own Machine can use that installation's Connected Account purpose bindings for
+the declared operation.
+
 Genuinely local, interactive, streaming and multi-step commands — authentication,
 installation, daemon lifecycle, transcript follow, provider configuration — stay
 dedicated. They are not turned into synthetic Actions.
