@@ -176,6 +176,11 @@
       "types": "./dist/session/state/metadataReaders.d.ts",
       "default": "./dist/session/state/metadataReaders.js"
     },
+    "./session/state/projectCurrentAgentSessionView": {
+      "happier-source": "./src/session/state/projectCurrentAgentSessionView.ts",
+      "types": "./dist/session/state/projectCurrentAgentSessionView.d.ts",
+      "default": "./dist/session/state/projectCurrentAgentSessionView.js"
+    },
     "./session/state/types": {
       "happier-source": "./src/session/state/_types.ts",
       "types": "./dist/session/state/_types.d.ts",

@@ -3,15 +3,15 @@ import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
+import { readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import {
   evaluateVendorResumeEligibility,
-  normalizeBundledAgentRoutingId,
-  projectCurrentAgentSessionView,
-  readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata,
   resolveAgentNativeResumeIdentityFromSessionMetadata,
   resolveAgentNativeTranscriptPathFromSessionMetadata,
-  type AgentId,
-} from '@happier-dev/agents';
+} from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { projectCurrentAgentSessionView } from '@happier-dev/agents/session/state/projectCurrentAgentSessionView';
+import type { AgentId } from '@happier-dev/agents/types';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { AgentNativeResumeIdentityV1 } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import {

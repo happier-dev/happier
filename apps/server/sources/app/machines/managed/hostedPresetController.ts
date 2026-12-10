@@ -122,20 +122,22 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
     }
-    const account = await tx.account.findUnique({
-        where: { id: input.requesterAccountId },
-        select: { id: true, status: true },
-    });
+    const [account, hostedPreset] = await Promise.all([
+        tx.account.findUnique({
+            where: { id: input.requesterAccountId },
+            select: { id: true, status: true },
+        }),
+        tx.managedMachinePreset.findFirst({
+            where: {
+                id: input.presetId, homeId: input.homeId, custodianAccountId: input.requesterAccountId,
+                teamId: null, controllerMachineId: null, controllerInstallationId: null, archivedAt: null,
+            },
+            select: { launch: true },
+        }),
+    ]);
     if (!account || account.status !== 'active') {
         throw new ManagedMachineError('permission_denied');
     }
-    const hostedPreset = await tx.managedMachinePreset.findFirst({
-        where: {
-            id: input.presetId, homeId: input.homeId, custodianAccountId: input.requesterAccountId,
-            teamId: null, controllerMachineId: null, controllerInstallationId: null, archivedAt: null,
-        },
-        select: { launch: true },
-    });
     let hostedEscrowArmingGrantId: string | undefined;
     if (hostedPreset && readAdmittedOpaquePresetLaunch(hostedPreset.launch).contentEncryptionMode === 'e2ee') {
         const grant = await readCurrentHostedArmedWorkflowGrantInTx(tx, {
@@ -345,9 +347,9 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         || !hostedArmId && (input.hostedInstallation || retained.data?.t === 'encrypted')) {
         throw new ManagedMachineError('admission_unavailable');
     }
-    const hostedPlacement = hostedArmId ? await readHostedPresetPlacementPinInTx(tx, {
+    const hostedPlacement = hostedArmId ? await readHostedPresetPlacementPinCoreInTx(tx, {
         homeId: job.homeId, managedId: row.id, runId: job.requestId, escrowJob: job,
-    }) : null;
+    }, { loadedManaged: row, homeIdVerified: true }) : null;
     if (hostedArmId && !hostedPlacement) throw new ManagedMachineError('automation_rearm_required');
     const nativeResult = retained.data?.t === 'plain' ? retained.data.v.nativeResult : undefined;
     const resource = hostedPlacement?.nativeResource ?? (nativeResult?.kind === 'bound' ? nativeResult.resource.value : undefined);
@@ -571,7 +573,15 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     if (updated.count !== 1) {
         throw new ManagedMachineError('intent_changed');
     }
-    const refreshed = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+    // `invalidateManagedMachineInTx` reads current rows itself inside the publication fence;
+    // pass the exact post-update row without an extra findUniqueOrThrow round-trip.
+    const refreshed: StoredManagedMachine = {
+        ...row,
+        enrolledMachineId: machineId,
+        allocation: 'bound',
+        ...(resource === undefined ? { resource: input.nativeResource as StoredManagedMachine['resource'] } : {}),
+        intentRevision: row.intentRevision + 1,
+    };
     await invalidateManagedMachineInTx(tx, refreshed);
     return {
         managedId: row.id,
@@ -630,9 +640,24 @@ export async function readHostedPresetPlacementPinInTx(tx: Tx, input: Readonly<{
     runId: string;
     escrowJob?: HostedPresetControllerJobCapability;
 }>): Promise<HostedPlacementPinV1 | null> {
-    if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
+    return readHostedPresetPlacementPinCoreInTx(tx, input);
+}
+
+async function readHostedPresetPlacementPinCoreInTx(
+    tx: Tx,
+    input: Readonly<{
+        homeId: string;
+        managedId: string;
+        runId: string;
+        escrowJob?: HostedPresetControllerJobCapability;
+    }>,
+    preloaded?: Readonly<{ loadedManaged?: StoredManagedMachine; homeIdVerified?: boolean }>,
+): Promise<HostedPlacementPinV1 | null> {
+    if (!preloaded?.homeIdVerified && await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
     const [managed, run] = await Promise.all([
-        tx.managedMachine.findUnique({ where: { id: input.managedId } }),
+        preloaded?.loadedManaged
+            ? Promise.resolve(preloaded.loadedManaged)
+            : tx.managedMachine.findUnique({ where: { id: input.managedId } }),
         tx.automationRun.findUnique({
             where: { id: input.runId },
             select: {
@@ -978,9 +1003,25 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         checkPlanLapse: !input.fundedLease,
     });
     if (!selection || selection.eligible.length === 0) return null;
-    if (selection.fundingSource === 'happier_compute_pool' && !input.fundedLease) {
-        // Pool-billed sandboxes MUST carry a verified reserved billed lease; never reuse unbilled.
-        return null;
+    let verifiedLeaseManagedMachineId: string | null = null;
+    if (selection.fundingSource === 'happier_compute_pool') {
+        if (!input.fundedLease) {
+            // Pool-billed sandboxes MUST carry a verified reserved billed lease; never reuse unbilled.
+            return null;
+        }
+        const lease = await tx.hostedSandboxLease.findUnique({
+            where: { id: input.fundedLease.leaseId },
+            select: { managedMachineId: true, accountId: true, status: true, fenceToken: true },
+        });
+        if (
+            !lease
+            || lease.accountId !== input.requesterAccountId
+            || lease.status !== 'reserved'
+            || lease.fenceToken !== input.fundedLease.fenceToken
+        ) {
+            return null;
+        }
+        verifiedLeaseManagedMachineId = lease.managedMachineId;
     }
     await acceptHostedTermsOptInInTx(tx, { accountId: input.requesterAccountId, context: 'cloud_machine', env: process.env });
 
@@ -1000,20 +1041,8 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     });
     for (const candidate of selection.eligible) {
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) continue;
-        if (selection.fundingSource === 'happier_compute_pool') {
-            const lease = await tx.hostedSandboxLease.findUnique({
-                where: { id: input.fundedLease!.leaseId },
-                select: { managedMachineId: true, accountId: true, status: true, fenceToken: true },
-            });
-            if (
-                !lease
-                || lease.managedMachineId !== candidate.id
-                || lease.accountId !== input.requesterAccountId
-                || lease.status !== 'reserved'
-                || lease.fenceToken !== input.fundedLease!.fenceToken
-            ) {
-                continue;
-            }
+        if (verifiedLeaseManagedMachineId !== null && verifiedLeaseManagedMachineId !== candidate.id) {
+            continue;
         }
         const {
             currentAdmission: _clearedAdmission,

@@ -25,28 +25,33 @@ export interface SessionCreationPublicationAudience {
 
 /** Pure census for ordinary and composed birth, before an Account or resource fence. */
 export async function readLayout1SessionCreatePublicationAudienceInTx(tx: Tx, input: SessionCreationPublicationInput): Promise<SessionCreationPublicationAudience> {
-    const incumbent = await tx.session.findUnique({
-        where: { accountId_tag: { accountId: input.accountId, tag: input.tag } }, select: { id: true, active: true, archivedAt: true },
-    });
-    const initialAccessAccountIds = await readInitialSessionAccessFenceAccountIdsInTx(tx, input);
-    const accounts = new Set([input.accountId, ...initialAccessAccountIds]);
-    if (input.discussionParticipant) {
-        for (const accountId of await resolveDiscussionAudienceInTx(tx, input.discussionParticipant.discussionId)) accounts.add(accountId);
-    }
-    for (const accountId of await readManagedWakePublicationAccountIdsInTx(tx, {
-        machineTargets: (input.initialTriggers ?? []).flatMap(trigger => (trigger.assignments ?? []).filter(assignment => assignment.enabled !== false).map(assignment => ({
-            accountId: input.accountId, machineId: assignment.machineId,
-        }))), sessionIds: [],
-    })) accounts.add(accountId);
+    const triggerMachineTargets = (input.initialTriggers ?? []).flatMap(trigger =>
+        (trigger.assignments ?? [])
+            .filter(assignment => assignment.enabled !== false)
+            .map(assignment => ({ accountId: input.accountId, machineId: assignment.machineId })),
+    );
+    const [incumbent, initialAccessAccountIds, discussionAccountIds, wakeAccountIds, workflow] = await Promise.all([
+        tx.session.findUnique({
+            where: { accountId_tag: { accountId: input.accountId, tag: input.tag } }, select: { id: true, active: true, archivedAt: true },
+        }),
+        readInitialSessionAccessFenceAccountIdsInTx(tx, input),
+        input.discussionParticipant
+            ? resolveDiscussionAudienceInTx(tx, input.discussionParticipant.discussionId)
+            : Promise.resolve<readonly string[]>([]),
+        triggerMachineTargets.length > 0
+            ? readManagedWakePublicationAccountIdsInTx(tx, { machineTargets: triggerMachineTargets, sessionIds: [] })
+            : Promise.resolve<readonly string[]>([]),
+        // Retaining a Run's produced Session publishes to the Workflow's audience,
+        // including viewers of its attached definition, without granting Session access.
+        input.originRunId
+            ? getWorkflowPublicationAudienceInTx(tx, {
+                accountId: input.accountId, runWhere: { id: input.originRunId, accountId: input.accountId },
+            })
+            : Promise.resolve({ sessionIds: [] as string[], accountIds: [] as string[] }),
+    ]);
+    const accounts = new Set([input.accountId, ...initialAccessAccountIds, ...discussionAccountIds, ...wakeAccountIds]);
     const lifecycle = incumbent && (!incumbent.active || incumbent.archivedAt !== null)
         ? await getSessionLifecycleAutomationPublicationAudienceInTx(tx, [incumbent.id])
-        : { sessionIds: [], accountIds: [] };
-    // Retaining a Run's produced Session publishes to the Workflow's audience,
-    // including viewers of its attached definition, without granting Session access.
-    const workflow = input.originRunId
-        ? await getWorkflowPublicationAudienceInTx(tx, {
-            accountId: input.accountId, runWhere: { id: input.originRunId, accountId: input.accountId },
-        })
         : { sessionIds: [], accountIds: [] };
     const seedSessionIds = [
         ...(incumbent ? [incumbent.id] : []),

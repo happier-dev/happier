@@ -157,6 +157,19 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         })
       : null;
     void prefetchedAgentPromise?.catch(() => undefined);
+    // When multi-provider pool cannot apply, connected-services inventory depends
+    // only on the resolved Agent target, not on memberSnapshot; overlap it too.
+    const prefetchedConnectedServicesPromise = prefetchedAgentPromise && input.connectedServicesAuthIntent
+      ? prefetchedAgentPromise.then((agent) => agent
+          ? resolveSessionSpawnConnectedServices(
+              { connectedServicesAuthIntent: input.connectedServicesAuthIntent },
+              agent.agentId,
+              (args) => inventory.spawnConnectedServicesList(args, context),
+              agent.connectedAccountServiceIds,
+            )
+          : null)
+      : null;
+    void prefetchedConnectedServicesPromise?.catch(() => undefined);
     let memberSnapshot = !needsPrivateMemberSnapshot ? null
       : custody.operation ? custody.operation.readSnapshot() : null;
     if (memberSnapshotPromise) {
@@ -205,8 +218,10 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       model: { value: null, updatedAtMs: modelSelectionInput.updatedAt, selectionSource: 'explicit' as const },
     } : input.configuration;
     const connectedServices = connectedServicesAuthIntent && resolvedAgent
-      ? await resolveSessionSpawnConnectedServices({ connectedServicesAuthIntent }, resolvedAgent.agentId,
-        args => inventory.spawnConnectedServicesList(args, context), resolvedAgent.connectedAccountServiceIds)
+      ? prefetchedConnectedServicesPromise !== null
+        ? await prefetchedConnectedServicesPromise
+        : await resolveSessionSpawnConnectedServices({ connectedServicesAuthIntent }, resolvedAgent.agentId,
+          args => inventory.spawnConnectedServicesList(args, context), resolvedAgent.connectedAccountServiceIds)
       : null;
     // The reviewed child already names this Machine in executionTarget. Keep
     // its operand intact when defaults only repeat that same explicit choice.

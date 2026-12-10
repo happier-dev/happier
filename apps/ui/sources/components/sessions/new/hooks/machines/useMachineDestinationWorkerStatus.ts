@@ -40,7 +40,13 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
     const purpose = params.purpose === 'finite' || params.purpose === 'service-start' ? params.purpose : null;
     const request = purpose ? params.workerPlacement : undefined;
     const { binding } = useServerCredentialAccountScopeBinding(request?.workspace.serverId);
+    const bindingRef = React.useRef(binding);
+    bindingRef.current = binding;
+    const bindingKey = binding ? `${binding.serverId}\u0000${binding.accountId}\u0000${binding.revision}` : '';
     const scope = binding?.isCurrent() ? binding.scope : null;
+    const scopeRef = React.useRef(scope);
+    scopeRef.current = scope;
+    const scopeKey = scope ? `${scope.serverId}\u0000${scope.accountId}` : '';
     const machines = params.groups.flatMap(group => request && group.serverId === request.workspace.serverId
         && !group.loading && !group.signedOut && !group.error ? group.machines : []);
     const machinesById = new Map<string, WorkerStatusMachine>();
@@ -69,36 +75,47 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
     const presenceIdSetRef = React.useRef<ReadonlySet<string>>(new Set());
     presenceIdSetRef.current = new Set(presenceIds);
     const subscribePresence = React.useCallback((listener: () => void) => {
-        if (!scope || presenceIdsKey.length === 0) return () => {};
+        const currentScope = scopeRef.current;
+        if (!currentScope || presenceIdsKey.length === 0) return () => {};
         const ids = presenceIdSetRef.current;
         return subscribeMachineRequestReachability(change => {
-            if (change && (change.scope.serverId !== scope.serverId || change.scope.accountId !== scope.accountId
+            if (change && (change.scope.serverId !== currentScope.serverId || change.scope.accountId !== currentScope.accountId
                 || change.machineIds && !change.machineIds.some(id => ids.has(id)))) return;
             listener();
         });
-    }, [scope, presenceIdsKey]);
+    }, [scopeKey, presenceIdsKey]);
+    let renderedSelectableById: Map<string, boolean> | null = null;
     const readPresence = () => {
+        const nextSelectable = renderedSelectableById === null ? new Map<string, boolean>() : null;
         let signature = '';
         for (const [id, machine] of presenceMachines) {
-            signature += `${id}:${resolveMachinePickerPresence(machine, undefined, scope).selectable ? '1' : '0'}|`;
+            const selectable = resolveMachinePickerPresence(machine, undefined, scope).selectable;
+            nextSelectable?.set(id, selectable);
+            signature += `${id}:${selectable ? '1' : '0'}|`;
         }
+        if (nextSelectable !== null) renderedSelectableById = nextSelectable;
         return signature;
     };
     // Request observations are qualified by this demand. A global revision is
     // not a change to any candidate's admission facts.
     React.useSyncExternalStore(subscribePresence, readPresence, readPresence);
+    const isSelectableInRender = (id: string, machine: MachineDisplayRenderable): boolean => {
+        const cached = renderedSelectableById?.get(id);
+        if (cached !== undefined) return cached;
+        return resolveMachinePickerPresence(machine, undefined, scope).selectable;
+    };
     const wakes = new Map<string, 'asleep' | 'starting'>();
     if (purpose === 'finite' && binding?.isCurrent() && params.managedMachines) {
         for (const managed of params.managedMachines) {
             const controllerPair = managed.controller;
             if (!controllerPair || !managed.enrolledMachineId || !managed.wakeOnAcceptedMessage) continue;
             const guest = machinesById.get(managed.enrolledMachineId);
-            if (!guest || resolveMachinePickerPresence(guest, undefined, scope).selectable) continue;
+            if (!guest || isSelectableInRender(managed.enrolledMachineId, guest)) continue;
             const candidateController = controllersById.get(controllerPair.machineId);
             const controller = candidateController
                 && candidateController.installationId === controllerPair.installationId
                 && !candidateController.revokedAt && !candidateController.replacedByMachineId
-                && resolveMachinePickerPresence(candidateController, undefined, scope).selectable
+                && isSelectableInRender(candidateController.id, candidateController)
                 && (candidateController.isShared !== true
                     || candidateController.access?.role === 'manage' && candidateController.access.accessState === 'ready')
                 ? candidateController
@@ -111,7 +128,7 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
     // custodian-only, and the Move or Run's own admission and review decide at the point of effect.
     const candidates = new Map<string, WorkerStatusMachine>();
     for (const [id, machine] of machinesById) {
-        if (machine.isShared !== true && resolveMachinePickerPresence(machine, undefined, scope).selectable) {
+        if (machine.isShared !== true && isSelectableInRender(id, machine)) {
             candidates.set(id, machine);
         }
     }
@@ -120,9 +137,11 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
     const candidateIdsRef = React.useRef<readonly string[]>(candidateIds);
     candidateIdsRef.current = candidateIds;
     const hasRequest = Boolean(request);
-    const subscribeOperations = React.useCallback((listener: () => void) => scope && hasRequest
-        ? actionOperationStore.subscribeWorkerStatus(scope, candidateIdsRef.current, listener) : () => {},
-    [scope, hasRequest, candidateIdsKey]);
+    const subscribeOperations = React.useCallback((listener: () => void) => {
+        const currentScope = scopeRef.current;
+        return currentScope && hasRequest
+            ? actionOperationStore.subscribeWorkerStatus(currentScope, candidateIdsRef.current, listener) : () => {};
+    }, [scopeKey, hasRequest, candidateIdsKey]);
     const readOperationRevision = () => scope
         ? candidateIds.reduce((sum, id) => sum + actionOperationStore.readWorkerStatusRevision(scope, id), 0) : 0;
     React.useSyncExternalStore(subscribeOperations, readOperationRevision, readOperationRevision);
@@ -149,25 +168,27 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
     const requests = React.useRef(new Map<string, { demandKey: string; cancel: () => void }>());
 
     React.useEffect(() => {
+        const currentBinding = bindingRef.current;
         const cancel = () => {
-            for (const request of requests.current.values()) request.cancel();
+            for (const activeRequest of requests.current.values()) activeRequest.cancel();
             requests.current.clear();
         };
-        const retirement = binding?.onRetire(() => { cancel(); setProjection(new Map()); });
+        const retirement = currentBinding?.onRetire(() => { cancel(); setProjection(new Map()); });
         return () => { cancel(); retirement?.dispose(); };
-    }, [binding]);
+    }, [bindingKey]);
 
     React.useEffect(() => {
-        for (const [machineId, request] of requests.current) {
-            if (request.demandKey === demandKeys.get(machineId)) continue;
-            request.cancel();
+        const currentBinding = bindingRef.current;
+        for (const [machineId, activeRequest] of requests.current) {
+            if (activeRequest.demandKey === demandKeys.get(machineId)) continue;
+            activeRequest.cancel();
             requests.current.delete(machineId);
         }
         setProjection(previous => {
             const retained = new Map([...previous].filter(([id, status]) => status.demandKey === demandKeys.get(id)));
             return retained.size === previous.size ? previous : retained;
         });
-        if (!purpose || !request || !binding || !binding.isCurrent()) return;
+        if (!purpose || !request || !currentBinding || !currentBinding.isCurrent()) return;
         for (const [machineId, machineDemandKey] of demandKeys) {
             if (requests.current.get(machineId)?.demandKey === machineDemandKey) continue;
             let current = true;
@@ -181,8 +202,8 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
             });
             void executeProjectWorkerActionV1('projects.worker.status', {
                 ...request, destination: { kind: 'machine', machineId }, purpose,
-            }, { expectedAccountId: binding.accountId, signal: controller.signal }).then(worker => {
-                if (!current || !binding.isCurrent()) return;
+            }, { expectedAccountId: currentBinding.accountId, signal: controller.signal }).then(worker => {
+                if (!current || !currentBinding.isCurrent()) return;
                 setProjection(previous => {
                     const statuses = new Map(previous);
                     statuses.set(machineId, { demandKey: machineDemandKey, worker });
@@ -192,7 +213,7 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
                 // Failed reads establish neither eligibility nor zero load. The
                 // canonical model retains its status-unavailable refusal and
                 // stops saying it is still checking.
-                if (!current || !binding.isCurrent()) return;
+                if (!current || !currentBinding.isCurrent()) return;
                 setProjection(previous => {
                     const statuses = new Map(previous);
                     statuses.set(machineId, { demandKey: machineDemandKey, failed: true });
@@ -202,14 +223,15 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
         }
         // Domain values and the exact credential revision, not wrapper identities, own a demand.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [demandKey, binding]);
+    }, [demandKey, bindingKey]);
 
     const wakeKey = JSON.stringify([...wakes]);
     return React.useCallback((machine: MachineDisplayRenderable, serverId: string): MachineDestinationPlacementFacts => {
+        const currentBinding = bindingRef.current;
         const status = projection.get(machine.id);
-        const current = binding?.isCurrent() && request?.workspace.serverId === serverId
+        const current = currentBinding?.isCurrent() && request?.workspace.serverId === serverId
             && status?.demandKey === demandKeys.get(machine.id) ? status : null;
-        const managedWake = binding?.isCurrent() && request?.workspace.serverId === serverId && !resolveMachinePickerPresence(machine, undefined, scope).selectable
+        const managedWake = currentBinding?.isCurrent() && request?.workspace.serverId === serverId && !resolveMachinePickerPresence(machine, undefined, scope).selectable
             ? wakes.get(machine.id) : undefined;
         const worker = current?.worker;
         const failed = current?.failed === true;
@@ -217,5 +239,5 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
             ...(worker ? { worker } : failed ? { workerStatusFailed: true } : {}) };
         // Exact semantic power/controller changes, not inventory array identities, refresh the callback.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [binding, demandKey, projection, request?.workspace.serverId, scope, wakeKey]);
+    }, [bindingKey, demandKey, projection, request?.workspace.serverId, scopeKey, wakeKey]);
 }

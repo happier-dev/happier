@@ -79,11 +79,11 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
     }), [params.backendTarget, params.runtimeCarrierAgentId]);
     const behaviorAgentId = params.runtimeCarrierAgentId?.trim()
         || resolveCatalogAgentIdForBackendTarget(operationalBackendTarget);
-    const runtimeSettingsKeys = getAgentUiSettingsKeys({
+    const runtimeSettingsKeys = React.useMemo(() => getAgentUiSettingsKeys({
         agentIds: behaviorAgentId ? [behaviorAgentId] : [],
         machineId: params.selectedMachineId,
         domain: 'runtime',
-    });
+    }), [behaviorAgentId, params.selectedMachineId]);
     const capabilityProbeContext = useSettingsSelector(React.useCallback((settings) => {
         if (!probesEnabled) return null;
         return resolveNewSessionCapabilityProbeContext({
@@ -111,6 +111,15 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         });
     }, [effectivePluginSettings, params.backendTarget, params.connectedServicesBindingsPayload, params.connectedServicesModelProbeCacheIdentity, params.modelId, params.runtimeCarrierAgentId, params.selectedMachineId, params.selectedProfileId, probesEnabled]), runtimeSettingsKeys);
 
+    const modelProbeContext = React.useMemo(
+        () => withNewSessionConfigOptionOverrides(modelCapabilityProbeContext, params.configOptionOverrides),
+        [modelCapabilityProbeContext, params.configOptionOverrides],
+    );
+    const sharedCapabilityProbeContext = React.useMemo(
+        () => withNewSessionConfigOptionOverrides(capabilityProbeContext, params.configOptionOverrides),
+        [capabilityProbeContext, params.configOptionOverrides],
+    );
+
     const {
         usesNativeCatalog, connectedAccountSelected, preflightModels, preflightModelsTargetKey,
         unavailableConfiguredDefaultModel, modelOptions, probe: modelOptionsProbe,
@@ -121,7 +130,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         capabilityServerId: params.capabilityServerId,
         cwd: params.cwd,
         includeConfiguredDefaultModel: params.includeConfiguredDefaultModel,
-        probeContext: withNewSessionConfigOptionOverrides(modelCapabilityProbeContext, params.configOptionOverrides),
+        probeContext: modelProbeContext,
         selectedTeamCredentialModel: params.selectedTeamCredentialModel,
         enabled: machineProbesEnabled,
     });
@@ -132,7 +141,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
             selectedMachineId: params.selectedMachineId,
             capabilityServerId: params.capabilityServerId,
             cwd: params.cwd,
-            probeContext: withNewSessionConfigOptionOverrides(capabilityProbeContext, params.configOptionOverrides),
+            probeContext: sharedCapabilityProbeContext,
             enabled: machineProbesEnabled,
         });
     const { configOptions: acpConfigOptions, unavailable: acpConfigOptionsUnavailable, modelConfigOptionId: acpModelConfigOptionId, probe: acpConfigOptionsProbe } = useNewSessionPreflightConfigOptionsState({
@@ -141,9 +150,16 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         selectedMachineId: params.selectedMachineId,
         capabilityServerId: params.capabilityServerId,
         cwd: params.cwd,
-        probeContext: withNewSessionConfigOptionOverrides(capabilityProbeContext, params.configOptionOverrides),
+        probeContext: sharedCapabilityProbeContext,
         enabled: machineProbesEnabled && usesNativeCatalog,
     });
+    const acpSessionModeProbeState = React.useMemo<AcpSessionModeProbeState>(
+        () => ({
+            phase: acpSessionModeProbe.phase,
+            onRefresh: acpSessionModeProbe.onRefresh,
+        }),
+        [acpSessionModeProbe.onRefresh, acpSessionModeProbe.phase],
+    );
 
     return {
         connectedAccountSelected,
@@ -154,10 +170,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         modelOptionsProbeState: modelOptionsProbe,
         preflightSessionModes,
         acpSessionModeOptions,
-        acpSessionModeProbeState: {
-            phase: acpSessionModeProbe.phase,
-            onRefresh: acpSessionModeProbe.onRefresh,
-        },
+        acpSessionModeProbeState,
         acpConfigOptions,
         acpConfigOptionsUnavailable,
         acpModelConfigOptionId,

@@ -113,22 +113,28 @@ export function useTemporaryComputerAvailability(input: Readonly<{
         eligibility,
         generation,
     ].join('\u0000');
+    const profileRef = React.useRef(input.profile);
+    profileRef.current = input.profile;
+    const accountScopeRef = React.useRef(input.accountScope);
+    accountScopeRef.current = input.accountScope;
     const [loaded, setLoaded] = React.useState<Readonly<{
         contextKey: string;
         result: Exclude<TemporaryComputerAvailability, { status: 'loading' }>;
     }> | null>(null);
 
     React.useEffect(() => {
-        if (input.enabled === false || eligibility !== 'eligible' || !input.serverId || !input.profile || !input.accountScope) return;
+        const profile = profileRef.current;
+        const accountScope = accountScopeRef.current;
+        if (input.enabled === false || eligibility !== 'eligible' || !input.serverId || !profile || !accountScope) return;
         // A superseded Home or an unmounted picker cancels its safe projection
         // read at the transport: a canceled read is not a typed unavailability.
         const abortController = new AbortController();
         const endpointRequest = createServerFetchAtEndpoint({
-            endpointUrl: input.profile.serverUrl,
+            endpointUrl: profile.serverUrl,
             serverId: input.serverId,
         });
         const client = createRunnerActivationClient(createServerRequestForServerAccountScope({
-            scope: input.accountScope,
+            scope: accountScope,
             activeRequest: endpointRequest,
         }));
         void client.listArtifacts(abortController.signal).then((projection) => {
@@ -149,10 +155,21 @@ export function useTemporaryComputerAvailability(input: Readonly<{
         return () => {
             abortController.abort(new Error('runner_artifact_projection_read_superseded'));
         };
-    }, [eligibility, input.accountScope?.accountId, input.accountScope?.serverId, input.enabled, input.profile, input.serverId, projectionContextKey, retry]);
+    }, [eligibility, input.enabled, input.serverId, projectionContextKey, retry]);
 
-    if (eligibility === 'loading') return { status: 'loading', retry };
-    if (eligibility !== 'eligible') return { status: 'unavailable', reason: eligibility, retry };
-    if (!loaded || loaded.contextKey !== projectionContextKey) return { status: 'loading', retry };
+    const loadingAvailability = React.useMemo<TemporaryComputerAvailability>(
+        () => ({ status: 'loading', retry }),
+        [retry],
+    );
+    const unavailableAvailability = React.useMemo<TemporaryComputerAvailability | null>(
+        () => (eligibility !== 'loading' && eligibility !== 'eligible'
+            ? { status: 'unavailable', reason: eligibility, retry }
+            : null),
+        [eligibility, retry],
+    );
+
+    if (eligibility === 'loading') return loadingAvailability;
+    if (unavailableAvailability) return unavailableAvailability;
+    if (!loaded || loaded.contextKey !== projectionContextKey) return loadingAvailability;
     return loaded.result;
 }

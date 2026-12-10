@@ -132,11 +132,32 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
         };
     }, [fetchEnabled, input.machineHomeDir, input.machinePlatform, target]);
 
-    React.useEffect(() => {
-        return refreshSnapshot();
+    const sameCommitRefreshRef = React.useRef<typeof refreshSnapshot | null>(null);
+    const runCoalescedRefresh = React.useCallback(() => {
+        if (sameCommitRefreshRef.current === refreshSnapshot) {
+            sameCommitRefreshRef.current = null;
+            return undefined;
+        }
+        sameCommitRefreshRef.current = refreshSnapshot;
+        queueMicrotask(() => {
+            if (sameCommitRefreshRef.current === refreshSnapshot) {
+                sameCommitRefreshRef.current = null;
+            }
+        });
+        const cleanup = refreshSnapshot();
+        return () => {
+            if (sameCommitRefreshRef.current === refreshSnapshot) {
+                sameCommitRefreshRef.current = null;
+            }
+            cleanup();
+        };
     }, [refreshSnapshot]);
 
-    useFocusEffect(refreshSnapshot);
+    React.useEffect(() => {
+        return runCoalescedRefresh();
+    }, [runCoalescedRefresh]);
+
+    useFocusEffect(runCoalescedRefresh);
 
     React.useEffect(() => {
         if (!fetchEnabled || input.enrichWorktrees === false || !enrichmentSource || enrichmentSource.target !== target) return;

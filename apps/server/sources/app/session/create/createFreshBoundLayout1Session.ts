@@ -84,24 +84,22 @@ export async function createFreshBoundLayout1SessionInTx(
         return { kind: "rejected", rejection: invariants.rejection };
     }
 
-    const reservedIdentityHolder = await tx.session.findUnique({
-        where: { id: sessionId },
-        select: { id: true },
-    });
-    if (reservedIdentityHolder) {
-        return { kind: "rejected", rejection: { reason: "session-id-taken" } };
-    }
-
-    const tagHolder = await tx.session.findUnique({
+    // Check both reserved identity and (accountId, tag) uniqueness in one portable read,
+    // preserving exact refusal precedence (session-id-taken before session-tag-taken).
+    const existingConflicts = await tx.session.findMany({
         where: {
-            accountId_tag: {
-                accountId: prepared.accountId,
-                tag: prepared.tag,
-            },
+            OR: [
+                { id: sessionId },
+                { accountId: prepared.accountId, tag: prepared.tag },
+            ],
         },
         select: { id: true },
+        take: 2,
     });
-    if (tagHolder) {
+    if (existingConflicts.some((row) => row.id === sessionId)) {
+        return { kind: "rejected", rejection: { reason: "session-id-taken" } };
+    }
+    if (existingConflicts.length > 0) {
         return { kind: "rejected", rejection: { reason: "session-tag-taken" } };
     }
 
