@@ -27,7 +27,7 @@ export function ownServerReadOnlyRoleGuardSql(engine: 'postgresql' | 'mysql',
 export const ownServerMysqlWriteRolePrivileges = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'SHOW VIEW',
     'CREATE', 'ALTER', 'DROP', 'INDEX', 'REFERENCES'] as const;
 
-/** P3 R14 bounds DML and DDL to the exact app database. */
+/** P3 §10 grants MySQL writes and DDL on the app database only. */
 export function ownServerWriteRoleGuardSql(engine: 'postgresql' | 'mysql',
     options: Readonly<{ database?: string; beforeGrant?: true }> = {}): string {
     if (engine === 'postgresql') return postgresqlWriteRoleGuardSql;
