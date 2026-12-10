@@ -164,6 +164,7 @@ patchedDependencies:
   "@react-navigation/elements@2.9.17": patches/@react-navigation__elements@2.9.17.patch
   "@socket.io/redis-streams-adapter@0.3.1": patches/@socket.io__redis-streams-adapter@0.3.1.patch
   expo-crypto@58.0.9: patches/expo-crypto@58.0.9.patch
+  expo-modules-core@58.2.1: patches/expo-modules-core@58.2.1.patch
   expo-notifications@58.1.11: patches/expo-notifications@58.1.11.patch
   expo-router@58.0.35: patches/expo-router@58.0.35.patch
   expo-speech-recognition@3.1.0: patches/expo-speech-recognition@3.1.0.patch

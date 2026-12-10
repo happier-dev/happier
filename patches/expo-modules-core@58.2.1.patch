@@ -1,0 +1,10 @@
+--- a/build/ts-declarations/global.js
++++ b/build/ts-declarations/global.js
+@@ -1,6 +1 @@
+-import { EventEmitter } from './EventEmitter';
+-import { NativeModule } from './NativeModule';
+-import { SharedObject } from './SharedObject';
+-import { SharedRef } from './SharedRef';
+-
+-//# sourceMappingURL=global.js.map
++export {};
