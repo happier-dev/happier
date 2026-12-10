@@ -1,6 +1,7 @@
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
+import { projectActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { CheckpointCodeRollbackActionRequestSchema } from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
 import { SessionCheckpointRequestV1Schema, SessionRestoreRequestV1Schema } from '@happier-dev/protocol/sessions/control/checkpoints/v1';
@@ -92,20 +93,16 @@ export function registerSessionRollbackRpcHandler(
           if (!runtimeFacet?.sessionCheckpoint) {
             return {
               ok: false,
-              errorCode: 'checkpoint_source_unavailable',
-              error: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-            } satisfies SessionCheckpointResultV1;
+              errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+              error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
+            } satisfies ActionExecuteFailure;
           }
           return await runtimeFacet.sessionCheckpoint(request as SessionCheckpointRequestV1);
         },
       }),
     });
     if (!dispatched.ok) {
-      return {
-        ok: false,
-        errorCode: 'checkpoint_failed',
-        error: dispatched.errorCode,
-      } satisfies SessionCheckpointResultV1;
+      return projectActionExecuteFailure(dispatched);
     }
     return dispatched.result as SessionCheckpointResultV1;
   });
@@ -130,20 +127,16 @@ export function registerSessionRollbackRpcHandler(
           if (!runtimeFacet?.sessionRestore) {
             return {
               ok: false,
-              errorCode: 'restore_target_missing',
-              error: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-            } satisfies SessionRestoreResultV1;
+              errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+              error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
+            } satisfies ActionExecuteFailure;
           }
           return await runtimeFacet.sessionRestore(request as SessionRestoreRequestV1);
         },
       }),
     });
     if (!dispatched.ok) {
-      return {
-        ok: false,
-        errorCode: 'restore_target_missing',
-        error: dispatched.errorCode,
-      } satisfies SessionRestoreResultV1;
+      return projectActionExecuteFailure(dispatched);
     }
     return dispatched.result as SessionRestoreResultV1;
   });

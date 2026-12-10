@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import {
+  SessionCheckpointResultV1Schema,
+  SessionRestoreResultV1Schema,
+} from '@happier-dev/protocol/sessions/control/checkpoints/v1';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 
 import {
@@ -62,7 +69,7 @@ describe('registerSessionRollbackRpcHandler', () => {
   });
 
   it('routes product checkpoint and restore RPCs through the active runtime facet', async () => {
-    const { handlers, registrar } = createRegistrar();
+    const rpc = new RpcHandlerManager({ scopePrefix: 'session-1', encryptionMode: 'plain', logger: () => {} });
     const sessionCheckpoint = vi.fn(async () => ({
       ok: true as const,
       status: 'succeeded' as const,
@@ -77,11 +84,12 @@ describe('registerSessionRollbackRpcHandler', () => {
       receipts: [],
     }));
 
-    registerSessionRollbackRpcHandler(registrar, () => ({
+    let active = true;
+    registerSessionRollbackRpcHandler(rpc, () => active ? {
       rollbackConversation: vi.fn(async () => ({ ok: true as const, target: { type: 'latest_turn' as const } })),
       sessionCheckpoint,
       sessionRestore,
-    }));
+    } : null);
 
     const checkpointRequest = {
       v: 1,
@@ -102,32 +110,16 @@ describe('registerSessionRollbackRpcHandler', () => {
       confirmation: { sourceChoiceConfirmed: true },
     };
 
-    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_CHECKPOINT)?.(checkpointRequest)).resolves.toMatchObject({ ok: true });
-    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_RESTORE)?.(restoreRequest)).resolves.toMatchObject({ ok: true });
+    const checkpointCall = { method: `session-1:${SESSION_RPC_METHODS.SESSION_CHECKPOINT}`, params: checkpointRequest };
+    const restoreCall = { method: `session-1:${SESSION_RPC_METHODS.SESSION_RESTORE}`, params: restoreRequest };
+    expect(SessionCheckpointResultV1Schema.parse(await rpc.handleRequest(checkpointCall))).toMatchObject({ ok: true });
+    expect(SessionRestoreResultV1Schema.parse(await rpc.handleRequest(restoreCall))).toMatchObject({ ok: true });
     expect(sessionCheckpoint).toHaveBeenCalledWith({ ...checkpointRequest, timing: 'idle' });
     expect(sessionRestore).toHaveBeenCalledWith(restoreRequest);
-  });
 
-  it('fails closed when restore is unavailable on the active runtime facet', async () => {
-    const { handlers, registrar } = createRegistrar();
-
-    registerSessionRollbackRpcHandler(registrar, () => ({
-      rollbackConversation: vi.fn(async () => ({ ok: true as const, target: { type: 'latest_turn' as const } })),
-    }));
-
-    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_RESTORE)?.({
-      v: 1,
-      sessionId: 'session-1',
-      scopes: ['workspace'],
-      candidate: {
-        source: 'happier_scm',
-        checkpointRef: 'refs/happier/checkpoints/scope/turn-final/turn-1',
-      },
-      confirmation: { sourceChoiceConfirmed: true },
-    })).resolves.toEqual({
-      ok: false,
-      errorCode: 'restore_target_missing',
-      error: 'RPC_METHOD_NOT_AVAILABLE',
-    });
+    active = false;
+    const refusals = await Promise.all([rpc.handleRequest(checkpointCall), rpc.handleRequest(restoreCall)]);
+    expect(refusals.map(result => ActionExecuteFailureSchema.parse(result).errorCode))
+      .toEqual([RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_AVAILABLE]);
   });
 });
