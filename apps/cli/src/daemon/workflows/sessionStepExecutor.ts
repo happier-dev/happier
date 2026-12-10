@@ -218,11 +218,13 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       throw new WorkflowSessionCompositionError('target_unavailable');
     }
     if (launch) {
+      if (readAgentSessionCloudProviderSelectionV1(launch.configuration?.providerSessionResume)) {
+        throw new WorkflowSessionCompositionError('cloud_placement_unsupported');
+      }
       const sameHome = launch.executionTarget.serverId === deps.serverId
         || await isServerProfileHomeIdentity(deps.serverId, launch.executionTarget.serverId);
       if (!sameHome || launch.executionTarget.machineId !== deps.machineId
         || launch.directory.kind !== 'path'
-        || readAgentSessionCloudProviderSelectionV1(launch.configuration?.providerSessionResume)
         || launch.checkoutCreationDraft != null) {
         throw new WorkflowSessionCompositionError('target_unavailable');
       }

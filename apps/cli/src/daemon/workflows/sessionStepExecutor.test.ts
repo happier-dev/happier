@@ -4013,6 +4013,25 @@ describe('workflow Session step executor', () => {
     expect(launches).toEqual([]);
   });
 
+  it('refuses Cloud placement in a Workflow before spawn', async () => {
+    const launches = installSessionCreationTransport();
+    const create = createProductionFreshWorkflowSessionConversation({
+      credentials: { token: 'token', encryption: null }, serverId: 'server-1', machineId: 'machine-1',
+      workDepth: 0, originRunId: 'run-model', machineAdmissionTransport: vi.fn(),
+    });
+    await expect(create({ selection: {}, launch: { executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+      configuration: {
+        mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+        providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'test-environment' },
+      },
+      directory: { kind: 'managed' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      creationKey: 'workflow:run-model:inv-2' })).rejects.toMatchObject({ code: 'cloud_placement_unsupported' });
+    expect(launches).toEqual([]);
+  });
+
   it('resolves fresh Team resource defaults through the current paginated Home catalog', async () => {
     const launches = installSessionCreationTransport();
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null, credentialProvenance: 'stored_session' as const };
