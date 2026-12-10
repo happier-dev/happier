@@ -30,6 +30,8 @@ it('keeps server and client HTTP stacks out of the Runner start graph', async ()
     }
   }
   const startupUnrelatedEntries = [
+    'src/daemon/agentIsolation/agentIsolationNativeIdentity.ts',
+    'src/rpc/handlers/fileSystem/filesystemEffectChannel.ts',
     'src/mcp/startHappyServer.ts',
     'src/rpc/handlers/sessionLifecycle.ts',
     'src/agent/runtime/session/follow/discussionFollowInput.ts',

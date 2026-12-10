@@ -1,4 +1,4 @@
-import { readAgentIsolationNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
+import type { readAgentIsolationNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { requireAgentIsolationMaterialNativeIdentity } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { AgentRuntimeRunnerBootstrapLaunchV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
@@ -47,7 +47,8 @@ export async function resolveSessionMcpNativeLaunchMaterial({ launch, source, ho
     }
     // The daemon already selected shared versus member placement in this
     // protected carrier. Requester separation is not another native policy.
-    const nativeIdentity = await readAgentIsolationNativeIdentity(signal);
+    const native = await import('@/daemon/agentIsolation/agentIsolationNativeIdentity');
+    const nativeIdentity = await native.readAgentIsolationNativeIdentity(signal);
     if (runtimeHome && !isCanonicalAbsolutePathInsideRoot(nativeIdentity.home, runtimeHome)) {
       return refuseMcpExecutionSource('requester_authority_unavailable');
     }

@@ -7,8 +7,7 @@ import { createSupervisedMcpStdioTransport, type AdmittedMcpStdioRuntime } from 
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { resolveInstalledMachineEffectCli } from '@/machines/adminAccess/machineEffectCli';
-import { createFilesystemEffectChannel, initializeFilesystemEffectChannel,
-  type FilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
+import type { FilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
 import type { FilesystemEffectConfiguration } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
 
 /** The Session's incumbent Exec binding owns both selected MCP processes and
@@ -79,6 +78,8 @@ export function createSessionMcpStdioRuntime(input: Readonly<{
   });
   const prepareFilesystemEffect = async (configuration: FilesystemEffectConfiguration,
     signal?: AbortSignal): Promise<FilesystemEffectChannel> => {
+    const { createFilesystemEffectChannel, initializeFilesystemEffectChannel } = await import(
+      '@/rpc/handlers/fileSystem/filesystemEffectChannel');
     const { process, release, signal: lifetime } = await openNativeProcess({
       command: resolveInstalledMachineEffectCli(), args: ['filesystem-effect'],
       environment: { HOME: input.nativeIdentity.home,
