@@ -38,12 +38,16 @@ describe('FoundMachineGroup failed machine', () => {
     const screen = await renderFailed('RPC_TRANSPORT_UNAVAILABLE');
     expect(screen.getTextContent()).toContain('It didn’t answer, or the connection dropped before it did.');
     expect(screen.getTextContent()).toContain('Try again');
-    expect(screen.findByTestId('found.failed.m1-diagnostic-RPC_TRANSPORT_UNAVAILABLE')).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain('RPC_TRANSPORT_UNAVAILABLE');
+    await screen.pressByTestIdAsync('found.failed.m1-details-toggle');
+    expect(screen.getTextContent()).toContain('RPC_TRANSPORT_UNAVAILABLE');
   });
 
   it('keeps an unrecognised cause out of the sentence, behind Details only', async () => {
     const screen = await renderFailed('invalid_action_output');
     expect(screen.getTextContent()).not.toContain('It didn’t answer');
-    expect(screen.findByTestId('found.failed.m1-diagnostic-invalid_action_output')).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain('invalid_action_output');
+    await screen.pressByTestIdAsync('found.failed.m1-details-toggle');
+    expect(screen.getTextContent()).toContain('invalid_action_output');
   });
 });

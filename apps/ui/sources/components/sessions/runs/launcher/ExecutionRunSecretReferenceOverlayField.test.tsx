@@ -178,11 +178,15 @@ describe('ExecutionRunSecretReferenceOverlayField', () => {
         const { entry, onChange, screen } = await setup();
         await screen.pressByTestIdAsync('execution-run-secret-overlay-edit');
         const modal = vi.mocked(Modal.show).mock.calls.at(-1)![0];
-        expect(modal.component).toBe(ConnectSheetContent);
+        if (!modal.component) throw new Error('Expected the Connect dialog');
         expect(modal.chrome).toMatchObject({ kind: 'card', phonePresentation: 'sheet' });
         const content = modal.props as ConnectSheetContentProps;
         expect(content.request).toMatchObject({ scope: home!.scope, service: { kind: 'key', suggestedName: 'OPENAI_API_KEY' } });
-        await act(async () => content.onResult({ kind: 'selected', secretRef: entry.ref }));
+        const dialog = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: () => modal.onRequestClose?.() }));
+        await vi.waitFor(() => expect(dialog.findByTestId('connect-key-sheet:mode:saved')).not.toBeNull());
+        await dialog.pressByTestIdAsync('connect-key-sheet:mode:saved');
+        await dialog.pressByTestIdAsync(`connect-key-sheet:saved:${entry.ref}`);
+        await dialog.pressByTestIdAsync('connect-key-sheet:use');
         expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ overlay: {
             v: 1, bindings: { OPENAI_API_KEY: { ref: entry.ref, revision: entry.revision } },
         } }));

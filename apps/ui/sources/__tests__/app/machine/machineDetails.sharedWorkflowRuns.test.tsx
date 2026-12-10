@@ -25,9 +25,10 @@ import {
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import {
-  createMachineFixture,
+  createHydratedPlainMachineFixture,
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 
 const { route, confirm, alert } = vi.hoisted(() => ({
@@ -104,8 +105,8 @@ installSessionActionRpcBoundary((request) => {
 const { loadSyncSingletonForTests } =
   await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
-const { MachinePageScreen } =
-  await import('@/components/machines/page/MachinePageScreen');
+const { WorkspaceRouteBody: MachineRunsPage } =
+  await import('@/app/(app)/machines/[id]/[page]');
 const { AppPaneProvider } =
   await import('@/components/appShell/panes/AppPaneProvider');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -275,12 +276,10 @@ beforeEach(async () => {
     request: homes.request,
   });
   await sync.awaitBootstrapForegroundAcquisition();
-  const machine = createMachineFixture({ activeAt: Date.now() });
-  getStorage().setState({
-    machines: { [machine.id]: machine },
-    machineListByServerId: { [serverId]: [machine] },
-  });
-  route.params = { id: 'machine-1' };
+  await publishMachineInventoryForTest({ serverId, accountId: 'machine-owner' }, [
+    createHydratedPlainMachineFixture({ id: 'machine-1', accountId: 'machine-owner', machine: { activeAt: Date.now() } }),
+  ]);
+  route.params = { id: 'machine-1', page: 'runs' };
 });
 afterEach(async () => {
   standardCleanup();
@@ -293,7 +292,7 @@ afterEach(async () => {
 });
 
 async function renderPage() {
-  const screen = await renderScreen(<MachinePageScreen />);
+  const screen = await renderScreen(<MachineRunsPage />);
   await waitForHomeGovernance(() =>
     expect(listReads().length).toBeGreaterThan(0),
   );
