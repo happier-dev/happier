@@ -252,7 +252,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
         }
     });
 
-    it("refuses a PAT before an encryption migration control operation", async () => {
+    it.each(["pat", "machine"] as const)("refuses %s credentials before an encryption migration control operation", async kind => {
         const account = await db.account.create({
             data: {
                 publicKey: null,
@@ -260,11 +260,21 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
             },
             select: { id: true },
         });
-        const pat = await auth.createApiToken({
-            accountId: account.id,
-            tokenId: crypto.randomUUID(),
-            label: await preparePlainAccountApiTokenLabel(account.id, "Encryption migration regression"),
-        });
+        const machineId = kind === "machine" ? crypto.randomUUID() : null;
+        let token: string;
+        if (machineId !== null) {
+            const signIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "terminal" } });
+            token = await auth.createToken(account.id, undefined, { signIn: { existing: signIn.id }, kind: "terminal", authority: "account_automation" });
+            await db.machine.create({ data: { id: machineId, accountId: account.id, signInId: signIn.id, metadata: "{}" } });
+        } else {
+            const pat = await auth.createApiToken({
+                accountId: account.id,
+                tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(account.id, "Encryption migration regression"),
+            });
+            token = pat.token;
+        }
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1" });
         const app = createTestApp();
         await app.ready();
 
@@ -273,7 +283,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
                 method: "POST",
                 url: "/v1/account/encryption/migrate/transition/prepare",
                 headers: {
-                    authorization: `Bearer ${pat.token}`,
+                    authorization: `Bearer ${token}`,
                     "content-type": "application/json",
                     ...buildAccountStoredContentCompatibilityHttpHeadersV1({
                         v: 1,
@@ -288,13 +298,18 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
                 },
             });
 
-            expect(response.statusCode).toBe(403);
+            const mode = await app.inject({ method: "PATCH", url: "/v1/account/encryption",
+                headers: { authorization: `Bearer ${token}` }, payload: { mode: "plain" } });
+            expect.soft(mode.statusCode, mode.body).toBe(403);
+            expect.soft(mode.json()).toEqual({ error: "present_user_required" });
+            expect(response.statusCode, response.body).toBe(403);
             expect(response.json()).toEqual({ error: "present_user_required" });
             await expect(db.accountEncryptionTransition.count({
                 where: { accountId: account.id },
             })).resolves.toBe(0);
         } finally {
             await app.close();
+            if (machineId !== null) await db.machine.delete({ where: { id: machineId } });
         }
     });
 

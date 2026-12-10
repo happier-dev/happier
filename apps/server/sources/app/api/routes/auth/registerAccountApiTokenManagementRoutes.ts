@@ -265,7 +265,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
 
     app.post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
-        preHandler: [app.authenticate, requirePresentUser], attachValidation: true,
+        preHandler: [app.authenticate, requireAccountSecurityMutation], attachValidation: true,
         schema: { body: AccountApiTokensUpdateHttpInputV1Schema, response: {
             200: AccountApiTokensUpdateActionOutputV1Schema, 400: AccountApiTokensServerErrorV1Schema,
             401: AccountApiTokenIntrospectionSubjectFailureV1Schema, 403: z.union([PresentUserRequiredResponseSchema, AccountApiTokensServerErrorV1Schema]),

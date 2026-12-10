@@ -37,6 +37,7 @@ import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentness
 import {
     isPresentUserAuthTokenKind,
     PresentUserRequiredResponseSchema,
+    requireAccountSecurityMutation,
     requireNonMachinePresentUserSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
@@ -224,7 +225,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/reseal/complete",
         {
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireAccountSecurityMutation],
             schema: {
                 body: AccountScopedResealCompletionRequestSchema,
                 response: {
@@ -254,7 +255,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                     }
                 },
                 app.authenticate,
-                requirePresentUser,
+                requireAccountSecurityMutation,
             ],
             schema: {
                 body: z.union([AccountEncryptionModeUpdateRequestSchema, AccountPqEnrollmentMutationRequestV1Schema]),

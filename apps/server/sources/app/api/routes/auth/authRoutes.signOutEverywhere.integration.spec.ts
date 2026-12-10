@@ -3,7 +3,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { io as ioClient } from "socket.io-client";
 import { AccountSessionsSignOutEverywhereServerOutputV1Schema } from "@happier-dev/protocol/auth/accountSessions";
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
+import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountErasure";
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1 } from "@happier-dev/protocol/auth/accountSecurity";
 import { encodeBase64 } from "@happier-dev/protocol";
@@ -242,11 +243,12 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
         });
         try {
             const label = await preparePlainAccountApiTokenLabel(account.id, "Account Security policy");
+            const tokenId = crypto.randomUUID();
             const interactive = await app.inject({
                 method: "POST",
                 url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
                 headers: { authorization: `Bearer ${ownerToken}` },
-                payload: { tokenId: crypto.randomUUID(), label },
+                payload: { tokenId, label },
             });
             expect(interactive.statusCode).toBe(200);
             const machinePing = await app.inject({
@@ -262,8 +264,10 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
                 post(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId: crypto.randomUUID(), label }),
                 post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, { signInId: ownerSignIn.id }),
                 post(ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, {}),
+                post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { tokenId, label }),
+                post(ACCOUNT_ERASURE_HTTP_PATH_V1, {}),
             ]);
-            expect(responses.map((response) => response.statusCode)).toEqual([403, 403, 403, 403, 403]);
+            expect(responses.map((response) => response.statusCode)).toEqual(responses.map(() => 403));
             expect(responses.map((response) => response.json())).toEqual(
                 Array.from({ length: responses.length }, () => ({ error: "present_user_required" })),
             );
