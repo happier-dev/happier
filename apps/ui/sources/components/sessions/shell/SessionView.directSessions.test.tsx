@@ -1458,9 +1458,11 @@ describe('SessionView (direct sessions)', () => {
         expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1?.mutationId).not.toBe(capturedModeRevision);
       }
       expect(readArm()?.submission?.input.meta.permissionMode).toBe('read-only');
+      const patchesBefore = homes.requests.filter(({ input }) => SessionMetadataTuplePatchV1Schema.safeParse(input).success).length;
       await publishCustody(localId);
       expect(storage.getState().sessions.s1.permissionMode).toBe('yolo');
-      expect(homes.requests.filter(({ input }) => SessionMetadataTuplePatchV1Schema.safeParse(input).success)).toEqual([]);
+      // Owner display maintenance patches the Session as it mounts; consuming the custody must add none.
+      expect(homes.requests.filter(({ input }) => SessionMetadataTuplePatchV1Schema.safeParse(input).success).length).toBe(patchesBefore);
 
       expect(readArm()).toBeNull();
       const retainedMode = readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1;
@@ -1560,11 +1562,13 @@ describe('SessionView (direct sessions)', () => {
       const dispatch = externalRpcRequests.find((request) => request.method === RPC_METHODS.SESSION_AGENT_TRANSITION);
       expect(requireTransitionInput(SessionAgentTransitionRequestV1Schema.parse(dispatch?.payload)).meta.permissionMode).toBe('read-only');
       expect(readArm()?.submission).toMatchObject({ localId, input: { meta: { permissionMode: 'read-only' } } });
+      const patchesBefore = homes.requests.filter(({ input }) => SessionMetadataTuplePatchV1Schema.safeParse(input).success).length;
       await publishCustody(localId);
       expect(readArm()).toBeNull();
       expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1).toBeUndefined();
       expect(readComposerText(findAgentInput(screen))).toBe('');
-      expect(homes.requests.filter(({ input }) => SessionMetadataTuplePatchV1Schema.safeParse(input).success)).toEqual([]);
+      // Owner display maintenance patches the Session as it mounts; consuming the custody must add none.
+      expect(homes.requests.filter(({ input }) => SessionMetadataTuplePatchV1Schema.safeParse(input).success).length).toBe(patchesBefore);
       const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
       expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)?.permissionMode).toBe('default');
     });
