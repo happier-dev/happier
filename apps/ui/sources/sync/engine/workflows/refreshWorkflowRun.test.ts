@@ -183,7 +183,8 @@ describe('refreshWorkflowRunById through the real Account summary and store owne
         await serveRun({ title: 'Restored release check' });
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
         const entries = [{ key: 'inactive-run', ref: { kind: 'workflowRun', params: { runId: run.id } }, fallbackTitle: 'Previously known title' }];
-        expect(readDestinationInstanceTitle(catalog, entries[0]!.ref, entries[0])).toBe('Previously known title');
+        expect(readDestinationInstanceTitle(catalog, entries[0]!.ref, entries[0])).toBe('Loading…');
+        expect(home.requestsFor(route)).toEqual([]);
         const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
         await vi.waitFor(() => expect(hook.getCurrent().get('inactive-run')).toBe('Restored release check'));
         expect(home.requestsFor(route).map(request => request.input)).toEqual([
