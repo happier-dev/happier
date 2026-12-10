@@ -168,9 +168,10 @@ function ControlledStorageTab(props: Readonly<{ serverId: string; initial: React
 }
 async function mount(params: React.ComponentProps<typeof MachineStorageTab>['params'], overrides: Partial<Machine> = {},
     answer?: (rpc: Rpc) => unknown, controlled = false, listHost: MachinePageListHost | null = null,
-    frame: (page: React.ReactElement) => React.ReactElement = (page) => page, presence: 'answered' | 'pending' = 'answered') {
+    frame: (page: React.ReactElement) => React.ReactElement = (page) => page, presence: 'answered' | 'pending' = 'answered',
+    currentAccount = false) {
     const serverId = await home.addHome({ name: 'Storage Home', serverUrl: `https://storage-tab-${Math.random().toString(36).slice(2)}.test`,
-        serverIdentityId: 'srv_storage_tab', accountId: 'owner' });
+        serverIdentityId: 'srv_storage_tab', accountId: 'owner', currentAccount });
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
     // Chart tests exercise admitted view changes; approval policy stays real and this person permits Settings writes.
     const settings = settingsParse({
@@ -2265,6 +2266,8 @@ describe('MachineStorageTab', () => {
     });
 
     it('empties the Trash from its row after one confirmation that says it can’t be undone', async () => {
+        // Load the real review card before the press so the wait measures presentation, not module loading.
+        await import('@/components/approvals/ActionConfirmationReview');
         const withTrash = { ...SUMMARY, categories: [...SUMMARY.categories,
             { categoryId: 'trash' as const, size: size(34.5 * GB), canGoBytes: 0, count: 6, detailFacts: {} }],
             trash: { count: 6, allocatedBytes: 34.5 * GB, emptiesNextAt: Date.UTC(2026, 9, 17) } };
@@ -2275,17 +2278,19 @@ describe('MachineStorageTab', () => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return withTrash;
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY) return { outcomes: [], freedBytes: 34.5 * GB };
             return undefined;
-        }, false, null, page => <ModalProvider>{page}</ModalProvider>);
+        }, false, null, page => <ModalProvider>{page}</ModalProvider>, 'answered', true);
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-category-trash-empty')).not.toBeNull(); });
+        const emptyRequests = () => calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY);
         await act(async () => { screen.pressByTestId('machine-storage-category-trash-empty'); });
         await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-reject')).not.toBeNull());
         expect(screen.getTextContent()).toContain(t('approvals.irreversibleNote'));
         await screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
-        expect(calls.some(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY)).toBe(false);
+        expect(emptyRequests()).toHaveLength(0);
         await act(async () => { screen.pressByTestId('machine-storage-category-trash-empty'); });
         await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(emptyRequests()).toHaveLength(0);
         await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
-        await act(async () => { await vi.waitFor(() => expect(calls.some(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY)).toBe(true)); });
+        await vi.waitFor(() => expect(emptyRequests()).toHaveLength(1));
     });
 
     it('lists a few thousand suggestions through one recycler: a window of rows is mounted, every row stays reachable', async () => {
