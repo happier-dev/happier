@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { SignKeyPair } from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -89,10 +89,8 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
         privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
     const project = await server.createDeploymentProjectSource();
-    const document = 'services: {}';
     const content = DeploymentEnvironmentContentV1Schema.parse({ name: 'Pages observer', retainPreviousDeployments: 1,
-        definition: { kind: 'stored', document, contentRevision: 1,
-            composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: [] },
+        definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [], primaryService: 'app' } },
         bindings: [], ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true } });
     const artifact = await server.createDeploymentArtifact({ header: { kind: 'deployment-environment.v1', title: content.name },
         body: JSON.stringify(content) });
@@ -103,6 +101,9 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
     const created = DeploymentEnvironmentCreateResultV1Schema.parse(await createdResponse.json());
     if (!created.ok) throw new Error(created.error);
 
+    const cloudflareDaemonEntry = cloudflare.manifest.entrypoints?.daemon;
+    const machineServicesDaemonEntry = machineServices.manifest.entrypoints?.daemon;
+    if (!cloudflareDaemonEntry || !machineServicesDaemonEntry) throw new Error('Both fixture plugins require a daemon entry');
     const mounted = await runWithServerHttpBaseUrl(server.baseUrl, async () => createAuthoredAdmittedPluginRuntimeFixture({
         runtimeOptions: {
             scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
@@ -111,10 +112,10 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: server.homeId, machineId: machine.id }),
         },
         plugins: [{ manifest: cloudflare.manifest, includeAvailability: true,
-            files: { '.happier-plugin/daemon.js': 'export function activate() {}' },
+            files: { [cloudflareDaemonEntry]: 'export function activate() {}' },
             instantiateCommittedModule: () => ({ activate: cloudflare.activate }) },
         { manifest: machineServices.manifest, includeAvailability: true,
-            files: { '.happier-plugin/daemon.js': 'export function activate() {}',
+            files: { [machineServicesDaemonEntry]: 'export function activate() {}',
                 ...Object.fromEntries(await Promise.all((machineServices.manifest.contributes.resources ?? [])
                     .filter(resource => resource.kind === 'asset').map(async resource => [resource.path,
                         await readFile(new URL(`../../../plugins/machine-services/${resource.path}`, import.meta.url))]))) },
@@ -245,8 +246,11 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     if (!result.ok) throw new Error(result.errorCode);
     const linked = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(result.result);
-    expect(linked).toMatchObject({ ok: true, environmentId: created.environmentId });
-    expect(linked).not.toHaveProperty('failureObserver');
+    expect(linked).toMatchObject({ ok: true, environmentId: created.environmentId, failureObserver: {
+        status: 'enrolled', execution: 'observationOnly', deploymentEnvironment: {
+            serverId, environmentId: created.environmentId, projectSourceId: project.projectSourceId,
+        },
+    } });
     if (!linked.ok) throw new Error(linked.error);
     const response = await fetch(`${server.baseUrl}/v3/automations`, { headers });
     expect(response.status).toBe(200);
@@ -258,8 +262,8 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
         return AutomationDefinitionDetailSchema.parse(await detailResponse.json());
     }));
     expect(enrolled).toEqual(expect.arrayContaining(Object.values(DEPLOYMENT_RECEIPT_EVENT_REFS_V1).map(eventRef =>
-        expect.objectContaining({ observationOnly: { kind: 'observationOnly', deploymentEnvironment: {
-            serverId, environmentId: created.environmentId, projectSourceId: project.projectSourceId } }, triggers: [expect.objectContaining({
+        expect.objectContaining({ observationOnly: expect.objectContaining({ kind: 'observationOnly', deploymentEnvironment: {
+            serverId, environmentId: created.environmentId, projectSourceId: project.projectSourceId } }), triggers: [expect.objectContaining({
             kind: 'pluginEvent', enabled: true, eventRef,
             observation: { kind: 'checkpointedPull', watcher: { machineId: machine.id,
                 machineInstallationId: machine.installationId, pluginId: machineServices.manifest.id,
