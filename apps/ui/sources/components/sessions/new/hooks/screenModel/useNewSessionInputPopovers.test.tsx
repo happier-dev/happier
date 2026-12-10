@@ -203,6 +203,42 @@ function createParams(overrides: Partial<HookParams> = {}): HookParams {
 }
 
 describe('useNewSessionInputPopovers', () => {
+    it('mounts the two Where modes without an eager controller probe', async () => {
+        const { useNewSessionInputPopovers } = await import('./useNewSessionInputPopovers');
+        const inspect = vi.fn();
+        const onSelectCloud = vi.fn();
+        function Controller() {
+            React.useEffect(() => { inspect(); }, []);
+            return null;
+        }
+        const cloudWhere = {
+            selected: false, label: 'In the vendor workspace', controllerName: 'MacBook Pro', content: <Controller />,
+            onSelect: onSelectCloud, onSelectMachine: vi.fn(),
+        };
+        const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), {
+            initialProps: createParams({ cloudWhere }),
+        });
+        expect(inspect).not.toHaveBeenCalled();
+        function Picker({ config }: { config: AgentInputContentPopoverConfig }) {
+            const render = config.renderContent;
+            return <>{typeof render === 'function' ? render({ maxHeight: 420, requestClose: vi.fn() }) : render}</>;
+        }
+        const screen = await renderScreen(<Picker config={hook.getCurrent().machinePopover} />);
+        try {
+            expect(screen.getTextContent()).toContain('On a Machine');
+            expect(screen.getTextContent()).toContain('In the vendor workspace');
+            expect(inspect).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('new-session-where-mode:cloud');
+            expect(onSelectCloud).toHaveBeenCalledTimes(1);
+            await hook.rerender(createParams({ cloudWhere: { ...cloudWhere, selected: true } }));
+            await screen.update(<Picker config={hook.getCurrent().machinePopover} />);
+            expect(inspect).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
+            await hook.unmount();
+        }
+    });
+
     beforeEach(() => {
         observedMachineContentProps.length = 0;
         resumeIdPickerModal.open.mockReset();

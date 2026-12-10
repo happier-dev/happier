@@ -1791,7 +1791,11 @@ describe('useCreateNewSession permission seeding', () => {
         expect(routerReplace).not.toHaveBeenCalledWith('/automations');
     });
 
-    it('keeps vendor resume and the first message in the strict Action request', async () => {
+    it.each(['local', 'cloud'] as const)('keeps %s provider configuration and the first message in the strict Action request', async source => {
+        const isCloud = source === 'cloud';
+        const providerSessionResume = { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'env/Ab+1=' } as const;
+        const controller = { machineId: 'm1', serverId: 'server-a' };
+        const sessionPlacement = { kind: 'machine', target: controller, projectFiles: { kind: 'none' } } as const;
         const {
             useCreateNewSession,
             captured,
@@ -1837,7 +1841,17 @@ describe('useCreateNewSession permission seeding', () => {
                 draftId,
                 router: { push: vi.fn(), replace: routerReplace },
                 selectedMachineId: 'm1',
-                selectedPath: '/tmp',
+                selectedPath: isCloud ? '' : '/tmp',
+                ...(isCloud ? {
+                    directoryKind: 'managed' as const,
+                    authoringDraft: {
+                        ...buildAutomationAuthoringDraft({ prompt: 'PROMPT', modelMode: 'default' as ModelMode,
+                            permissionMode: 'default' as PermissionMode, automation: createScheduleAutomationDraft({ name: 'Cloud' }) }),
+                        automation: null, directoryKind: 'managed' as const, checkoutIntent: undefined,
+                        executionTarget: { kind: 'machine' as const, target: controller },
+                        sessionPlacement, providerSessionResume,
+                    },
+                } : {}),
                 selectedMachine: createMachineFixture({ id: 'm1' }),
                 setIsCreating: vi.fn(),
                 setIsResumeSupportChecking: vi.fn(),
@@ -1849,7 +1863,7 @@ describe('useCreateNewSession permission seeding', () => {
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
                 promptStore: createNewSessionPromptStore('PROMPT'),
-                resumeSessionId: 'sess_old',
+                resumeSessionId: isCloud ? '' : 'sess_old',
                 agentNewSessionOptions: null,
                 machineEnvPresence,
                 secrets: [],
@@ -1878,12 +1892,12 @@ describe('useCreateNewSession permission seeding', () => {
         expect(captured.value).toEqual(expect.objectContaining({
             initialInput: { text: 'PROMPT' },
             configuration: expect.objectContaining({
-                providerSessionResume: {
-                    kind: 'provider_session.v1',
-                    providerSessionId: 'sess_old',
+                providerSessionResume: isCloud ? providerSessionResume : {
+                    kind: 'provider_session.v1', providerSessionId: 'sess_old',
                 },
             }),
         }));
+        if (isCloud) expect(captured.value).toMatchObject({ directory: { kind: 'managed' }, sessionPlacement });
         expect(syncSendMessageSpy).not.toHaveBeenCalled();
     });
 

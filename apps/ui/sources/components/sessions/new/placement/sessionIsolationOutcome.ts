@@ -20,6 +20,7 @@ export type SessionIsolationOutcomeInput = Readonly<{
     placementPreset?: Readonly<{ presetId: string }> | null;
     configuredSandbox?: ConfiguredSandboxSelection;
     remoteWorkspace?: RemoteWorkspaceOutcomeProps | null;
+    agentEnvironment?: Readonly<{ text: string; textOnlyReason?: string }>;
     sharedMachine?: Pick<RequesterDisclosureModel, 'owner' | 'machine'>;
     approval?: NewSessionLaunchApprovalNoticeState | null;
     worktree?: Readonly<{ kind: 'new' | 'existing'; name: string }>;
@@ -27,6 +28,7 @@ export type SessionIsolationOutcomeInput = Readonly<{
 
 type SpokenOutcome =
     | { kind: 'approval'; approval: NewSessionLaunchApprovalNoticeState }
+    | { kind: 'agentEnvironment'; text: string }
     | { kind: 'absent'; text: string; inRemoteWorkspace?: true }
     | { kind: 'offline' | 'directOnce'; machine: string; inRemoteWorkspace?: true }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
@@ -46,6 +48,7 @@ const QUIET = { speaks: false } as const;
 export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeInput): SessionIsolationOutcome {
     const { approval, machineName, snapshot, outcome, managedPresence, remoteWorkspace, placementPreset, sharedMachine } = input;
     if (approval) return { speaks: true, kind: 'approval', approval };
+    if (input.agentEnvironment) return { speaks: true, kind: 'agentEnvironment', text: input.agentEnvironment.text };
 
     const machine = remoteWorkspace?.controllerName ?? machineName;
     const absent = managedPresence?.offline;

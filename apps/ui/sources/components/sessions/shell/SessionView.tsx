@@ -15,6 +15,7 @@ import type { AttachmentDraft } from "@/components/sessions/attachments/attachme
 import { useSessionFileUploadAvailability } from "@/components/sessions/files/useSessionFileUploadAvailability";
 import { SessionViewLiveStatusPaneHeader } from "@/components/sessions/shell/view/SessionViewLiveStatusPaneHeader";
 import { SESSION_HEADER_MENU_OPEN_BROWSER_ID, SESSION_HEADER_MENU_OPEN_TERMINAL_ID } from "@/components/sessions/shell/view/resolveSessionViewHeaderActionItems";
+import { sessionUsesCodexCloud } from '@/sync/domains/session/sessionUsesCodexCloud';
 import { useSessionTerminalAction } from "@/components/sessions/terminal/useSessionTerminalAction";
 import { useFeatureDecision } from "@/hooks/server/useFeatureDecision";
 import { getRightSidebarBuiltinTab } from "@/components/appShell/rightSidebar/rightSidebarTabRegistry";
@@ -1143,6 +1144,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const ownerMetadata = session
         ? readSessionOwnerMetadataView(session)
         : null;
+    const cloudSession = sessionUsesCodexCloud(ownerMetadata);
     const embedded = readEmbeddedSessionPresentation(props.presentation);
     const isDataReady = useIsDataReady();
     const { theme } = useUnistyles();
@@ -1298,7 +1300,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionId,
         serverId: session?.serverId ?? currentSessionRouteServerId,
         paneScopeId,
-        sessionPath: ownerMetadata?.path ?? null,
+        sessionPath: cloudSession ? null : ownerMetadata?.path ?? null,
         sessionAccepted: session != null,
     });
     const { messages: pendingMessages, isLoaded: pendingMessagesLoaded, readState: pendingReadState } = useSessionPendingMessages(sessionId);
@@ -1330,8 +1332,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         [currentSessionMachineId, ownerMetadata],
     );
     const attachmentsUploadsFeatureEnabled = useFeatureEnabled('attachments.uploads');
-    const attachmentsUploadsTransferAvailable = useSessionFileUploadAvailability(acceptedSessionId, currentSessionRouteServerId, 'attachment');
-    const attachmentsUploadsEnabled = attachmentsUploadsFeatureEnabled
+    const attachmentsUploadsTransferAvailable = useSessionFileUploadAvailability(cloudSession ? '' : acceptedSessionId, currentSessionRouteServerId, 'attachment');
+    const attachmentsUploadsEnabled = !cloudSession && attachmentsUploadsFeatureEnabled
         && resolveEmbeddedComposerControls(embedded)?.attachments !== false;
     const attachmentsUploadsAvailable = attachmentsUploadsEnabled && attachmentsUploadsTransferAvailable;
     const sessionBrowserContextRuntime = useSessionBrowserContextRuntime({

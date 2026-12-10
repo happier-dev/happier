@@ -73,6 +73,10 @@ export function useNewSessionAuthoringState(params: Readonly<{
     memoryEnabled?: SessionAuthoringDraft['memoryEnabled'];
     isolationOverride?: SessionAuthoringDraft['isolationOverride'];
     sessionPlacement?: SessionAuthoringDraft['sessionPlacement'];
+    agentEnvironment?: Readonly<{
+        placement: SessionAuthoringDraft['sessionPlacement'];
+        providerSessionResume: SessionAuthoringDraft['providerSessionResume'];
+    }>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
     promptStore: NewSessionPromptStore;
     /** Compatibility-only bundled identity for persisted legacy draft fields. */
@@ -160,6 +164,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
     // dependency: typing must not rebuild the authoring draft, but every build (render-time
     // or imperative, e.g. persist/submit) must see the current text.
     const promptStore = params.promptStore;
+    const { agentEnvironment } = params;
+    const launchDirectoryKind = agentEnvironment ? 'managed' : params.directoryKind;
     const buildCurrentAuthoringDraft = React.useCallback((effectiveAutomationDraft: NewSessionAutomationDraft) => {
         const sessionPrompt = promptStore.getPrompt();
         return buildNewSessionAuthoringDraftFromResolvedInputs({
@@ -169,12 +175,13 @@ export function useNewSessionAuthoringState(params: Readonly<{
         initialSessionFacts: params.initialSessionFacts,
         memoryEnabled: params.memoryEnabled,
         isolationOverride: params.isolationOverride,
-        sessionPlacement: params.sessionPlacement,
+        sessionPlacement: agentEnvironment ? agentEnvironment.placement : params.sessionPlacement,
+        providerSessionResume: agentEnvironment?.providerSessionResume,
         executionTarget: params.executionTarget,
         temporaryComputerActivationRef: params.temporaryComputerActivationRef,
-        directory: params.selectedPath,
-        directoryKind: params.directoryKind,
-        checkoutCreationDraft: params.checkoutCreationDraft,
+        directory: agentEnvironment ? '' : params.selectedPath,
+        directoryKind: launchDirectoryKind,
+        checkoutCreationDraft: agentEnvironment ? null : params.checkoutCreationDraft,
         organizationPlacement: params.organizationPlacement,
         access: params.access,
         primaryTeamId: params.primaryTeamId,
@@ -189,7 +196,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         approvalProfileId: params.approvalProfileId,
         multiProviderPoolId: params.multiProviderPoolId,
         environmentVariables: null,
-        resumeSessionId: params.resumeSessionId,
+        resumeSessionId: agentEnvironment ? null : params.resumeSessionId,
         permissionMode: params.permissionMode,
         permissionModeUpdatedAt: null,
         modelSelection: params.modelSelection,
@@ -217,6 +224,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         automation: effectiveAutomationDraft.enabled ? effectiveAutomationDraft : null,
         });
     }, [
+        agentEnvironment,
         params.getSessionName,
         params.getInstructionsDraft,
         params.getInstructionsPromptStack,
@@ -239,7 +247,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.resumeSessionId,
         params.selectedMachineId,
         params.selectedPath,
-        params.directoryKind,
+        launchDirectoryKind,
         params.executionTarget,
         params.organizationPlacement,
         params.access,
@@ -267,10 +275,10 @@ export function useNewSessionAuthoringState(params: Readonly<{
         hostBoundMachineId: params.hostBoundMachineId,
         selectedMachineSpawnReadiness: params.selectedMachineSpawnReadiness ?? null,
         selectedPath: params.selectedPath,
-        directoryKind: params.directoryKind,
+        directoryKind: launchDirectoryKind,
         buildDraft: buildCurrentAuthoringDraft,
     }), [
-        params.directoryKind,
+        launchDirectoryKind,
         buildCurrentAuthoringDraft,
         params.automationDraft,
         params.automationFeatureEnabled,
@@ -291,6 +299,17 @@ export function useNewSessionAuthoringState(params: Readonly<{
         // Rebuild from the live composer text rather than the last-rendered draft: the model
         // no longer re-renders per keystroke, so `currentAuthoringDraft` can lag the input.
         let draft = buildCurrentAuthoringDraft(effectiveAutomationDraft);
+        if (agentEnvironment) {
+            draft = {
+                ...draft,
+                directory: params.selectedPath,
+                directoryKind: params.directoryKind,
+                checkoutCreationDraft: params.checkoutCreationDraft,
+                sessionPlacement: params.sessionPlacement,
+                resumeSessionId: params.resumeSessionId,
+                providerSessionResume: undefined,
+            };
+        }
         if (params.modelSelectionForPersistence) {
             const selection = params.modelSelectionForPersistence.value;
             const otherBindings = draft.teamCredentialBindings?.filter((binding) => binding.slot.kind !== 'provider_model');
@@ -351,8 +370,13 @@ export function useNewSessionAuthoringState(params: Readonly<{
             }),
         };
     }, [
+        agentEnvironment,
         buildCurrentAuthoringDraft,
         effectiveAutomationDraft,
+        params.checkoutCreationDraft,
+        params.directoryKind,
+        params.resumeSessionId,
+        params.sessionPlacement,
         params.staticAgentId,
         params.backendNewSessionOptionStateByTargetKey,
         params.composerAttachments,

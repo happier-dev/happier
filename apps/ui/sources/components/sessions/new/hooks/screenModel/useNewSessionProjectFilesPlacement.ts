@@ -61,8 +61,10 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     hydratedPlacement?: SessionPlacementSelectionV1;
     projectFilesSource?: SessionProjectFilesSourceV1;
     controllerAgent?: ControllerAgentSupport;
+    agentEnvironmentSelected?: boolean;
 }>): Readonly<{
     sessionPlacement: SessionPlacementSelectionV1 | undefined;
+    localSessionPlacement: SessionPlacementSelectionV1 | undefined;
     projectFilesOverride: SessionProjectFilesV1 | undefined;
     projectFilesOutcome: NewSessionProjectFilesOutcome;
     managedProjectPlacement?: ManagedProjectPlacementModel;
@@ -187,6 +189,9 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
             ...(projectFilesOverride ? { projectFiles: projectFilesOverride } : {}),
         };
     }, [currentEdit?.sourceOverride, inPlace, input.projectFilesSource, managedProject, matchingHydrated, placement, projectFilesOverride]);
+    const cloudPlacement = React.useMemo<SessionPlacementSelectionV1 | undefined>(() =>
+        input.agentEnvironmentSelected && placement ? { ...placement, projectFiles: { kind: 'none' } } : undefined,
+    [input.agentEnvironmentSelected, placement]);
     const projectFilesOutcome = React.useMemo<NewSessionProjectFilesOutcome>(() => ({
         placementKind: inPlace?.kind ?? placement?.kind ?? null,
         ...(sessionPlacement?.projectFilesSource ? { source: sessionPlacement.projectFilesSource } : {}),
@@ -194,7 +199,9 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
             : { origin: 'override' as const, choice: projectFilesOverride }),
     }), [inPlace?.kind, placement?.kind, projectFilesOverride, sessionPlacement?.projectFilesSource]);
     return {
-        sessionPlacement: inPlace ?? sessionPlacement, projectFilesOverride, projectFilesOutcome, onProjectFilesChange,
+        sessionPlacement: cloudPlacement ?? inPlace ?? sessionPlacement,
+        localSessionPlacement: inPlace ?? sessionPlacement,
+        projectFilesOverride, projectFilesOutcome, onProjectFilesChange,
         managedProjectPlacement, selectCloudRepository, selectCloudFolder, selectCloudBranch, selectCloudNoFolder,
     };
 }

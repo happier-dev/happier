@@ -383,6 +383,10 @@ import {
     settlePersistedMaterializedTemporaryComputerSession,
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
 import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { AgentSessionCloudProviderSelectionV1Schema, readAgentSessionCloudProviderSelectionV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { resolveAgentCloudUi, type AgentCloudControllerProps } from '@/agents/registry/agentCloudUi';
+import type { CloudWhereChoice } from '../placement/remoteWorkspacePlacementPresentation';
 import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupSheet';
 
 // New Session reads its Machine's projection for the composer host, the Agent
@@ -1627,6 +1631,40 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [canonicalAgentTarget, currentProjectionInputs?.pluginProjectionV2]);
 
     const agentOptionState = backendNewSessionOptionStateByTargetKey[selectedBackendTargetKey] ?? null;
+    const cloudUi = canonicalAgentTarget && !directoryIntentFixed && executionTarget?.kind !== 'temporary_computer'
+        ? resolveAgentCloudUi(resolveBundledAgentIdFromContributionIdentity(canonicalAgentTarget.identity))
+        : undefined;
+    const hydratedCloudSelection = React.useMemo(() => hydratedTempBackendTarget
+        && resolveBackendTargetKeyV2(hydratedTempBackendTarget) === selectedBackendTargetKey
+        ? readAgentSessionCloudProviderSelectionV1(hydratedTempAuthoringDraft?.providerSessionResume)
+        : undefined, [hydratedTempAuthoringDraft?.providerSessionResume, hydratedTempBackendTarget, selectedBackendTargetKey]);
+    const cloudSelected = Boolean(cloudUi && (agentOptionState?.cloudSelected === true
+        || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
+    const cloudSelection = React.useMemo(() => {
+        if (agentOptionState?.providerSessionResume === undefined) return hydratedCloudSelection;
+        const parsed = AgentSessionCloudProviderSelectionV1Schema.safeParse(agentOptionState.providerSessionResume);
+        return parsed.success ? parsed.data : undefined;
+    }, [agentOptionState?.providerSessionResume, hydratedCloudSelection]);
+    const cloudEnvironmentId = cloudSelection && 'savedEnvironmentId' in cloudSelection ? cloudSelection.savedEnvironmentId : '';
+    const selectCloudMode = React.useCallback((selected: boolean) => {
+        setBackendNewSessionOptionStateByTargetKey(previous => ({
+            ...previous,
+            [selectedBackendTargetKey]: { ...previous[selectedBackendTargetKey], cloudSelected: selected },
+        }));
+    }, [selectedBackendTargetKey, setBackendNewSessionOptionStateByTargetKey]);
+    const setCloudEnvironmentId = React.useCallback((savedEnvironmentId: string) => {
+        const selection = AgentSessionCloudProviderSelectionV1Schema.safeParse({
+            kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId,
+        });
+        setBackendNewSessionOptionStateByTargetKey(previous => ({
+            ...previous,
+            [selectedBackendTargetKey]: {
+                ...previous[selectedBackendTargetKey],
+                providerSessionResume: selection.success ? selection.data : null,
+            },
+        }));
+    }, [selectedBackendTargetKey, setBackendNewSessionOptionStateByTargetKey]);
+    const launchDirectoryKind = cloudSelected ? 'managed' : directoryKind;
     const selectedBackendEntry = React.useMemo(() => {
         return resolvedBackendEntries.find((entry) => entry.backendTargetKey === selectedBackendTargetKey) ?? null;
     }, [resolvedBackendEntries, selectedBackendTargetKey]);
@@ -1921,7 +1959,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         path: selectedPath,
         machineHomeDir: selectedMachineHomeDir,
         machinePlatform: selectedMachine?.metadata?.platform ?? null,
-        enabled: backgroundDetailsDemanded && !isCreating,
+        enabled: backgroundDetailsDemanded && !isCreating && !cloudSelected,
         enrichWorktrees: checkoutPickerOpen && !reviewingPullRequest,
     });
     const {
@@ -2011,7 +2049,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineProbesEnabled: backgroundDetailsDemanded,
         selectedMachineId,
         selectedMachine,
-        projectDirectory: directoryKind === 'managed' ? null : selectedPath,
+        projectDirectory: launchDirectoryKind === 'managed' ? null : selectedPath,
         capabilityServerId,
         externalSessionsFeatureEnabled,
         settings: availabilitySettings,
@@ -2433,11 +2471,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         hydratedPlacement: hydratedSessionPlacement,
         projectFilesSource,
         controllerAgent: controllerAgentSupport,
+        agentEnvironmentSelected: cloudSelected,
     });
     const { sessionPlacement } = projectFilesPlacement;
-    const newSessionComposerFileScope = React.useMemo(() => resolveNewSessionFileSuggestionScope({
+    const newSessionComposerFileScope = React.useMemo(() => cloudSelected ? null : resolveNewSessionFileSuggestionScope({
         targetServerId, selectedMachineId, selectedMachineHomeDir, selectedPath, sessionPlacement,
-    }), [selectedMachineHomeDir, selectedMachineId, selectedPath, sessionPlacement, targetServerId]);
+    }), [cloudSelected, selectedMachineHomeDir, selectedMachineId, selectedPath, sessionPlacement, targetServerId]);
     const clearBackendTargetRouteParamsAfterExplicitSelection = React.useCallback(() => {
         // Prompt-link aliases describe the unchanged offer. Choosing an agent must not create a new offer.
         if (linkedPrompt) return;
@@ -3073,7 +3112,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         });
     }, [router, setManagedMachineTarget, targetServerId]);
     // Read as the configurator opens, never subscribed: a drafted prompt makes its receipt "Create and start a session".
-    const managedMachineStartsSession = React.useCallback(() => promptStore.getPrompt().trim().length > 0, [promptStore]);
+    const managedMachineStartsSession = React.useCallback(() =>
+        (!cloudSelected || cloudSelection !== undefined) && promptStore.getPrompt().trim().length > 0,
+    [cloudSelected, cloudSelection, promptStore]);
     const useManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, options?: NewSessionData['managedMachineUseOptions']) => {
         selectManagedMachine(draft, undefined, options);
     }, [selectManagedMachine]);
@@ -3222,6 +3263,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         experimentalConfirmation: confirmExperimentalProviderModel,
     });
 
+    const cloudAuthoringPlacement = React.useMemo(() => ({
+        placement: sessionPlacement, providerSessionResume: cloudSelection,
+    }), [cloudSelection, sessionPlacement]);
     // A Bot draft's face is drawn from the draft's own seed until another is chosen; birth carries the same seed.
     const hydratedInitialSessionFacts = hydratedTempAuthoringDraft?.initialSessionFacts ?? hydratedPersistedAuthoringDraft?.initialSessionFacts;
     const [isolationEdit, setIsolationEdit] = React.useState<Readonly<{
@@ -3257,7 +3301,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         initialSessionFacts: draftInitialSessionFacts,
         memoryEnabled: hydratedTempAuthoringDraft?.memoryEnabled ?? hydratedPersistedAuthoringDraft?.memoryEnabled,
         isolationOverride,
-        sessionPlacement: projectFilesPlacement.sessionPlacement,
+        sessionPlacement: projectFilesPlacement.localSessionPlacement,
+        agentEnvironment: cloudSelected ? cloudAuthoringPlacement : undefined,
         approvalProfileId,
         multiProviderPoolId,
         authoringOrigin: persistedDraft?.authoringOrigin,
@@ -3432,8 +3477,44 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onChangeBranch: projectFilesPlacement.selectCloudBranch,
             onSelectNoFolder: () => { projectFilesPlacement.selectCloudNoFolder(); selectNoFolder(); },
         } : undefined;
+    const cloudControllerName = selectedMachineSentenceName ?? managedPlacementPresetRecord.state.value?.name ?? null;
+    const openCloudControllerSetup = React.useCallback(() => {
+        if (!selectedMachineId || !targetServerId) return;
+        const href = machinePageHref({ door: 'rail', target: { machineId: selectedMachineId, serverId: targetServerId }, page: 'agents' });
+        navigateWithBlurOnWeb(() => router.push(href));
+    }, [router, selectedMachineId, targetServerId]);
+    const cloudScope = targetAccountScopeResolution.kind === 'bound' ? targetAccountScopeResolution.scope : null;
+    const awaitingCloudController = Boolean(managedMachineSelection || managedPlacementPreset) && !selectedMachineId;
+    const cloudControllerProps = React.useMemo<AgentCloudControllerProps>(() => ({
+        machineId: selectedMachineId,
+        scope: cloudScope,
+        targetKey: selectedBackendTargetKey,
+        controller: selectedMachineSpawnReadiness?.status ?? 'missing',
+        awaitingWake: Boolean(managedWake),
+        awaitingPreparation: awaitingCloudController,
+        openAgentSetup: openCloudControllerSetup,
+    }), [awaitingCloudController, cloudScope, managedWake, openCloudControllerSetup, selectedBackendTargetKey,
+        selectedMachineId, selectedMachineSpawnReadiness?.status]);
+    const cloudWhere = React.useMemo<CloudWhereChoice | undefined>(() => cloudUi ? {
+        selected: cloudSelected,
+        label: cloudUi.label(),
+        controllerName: cloudControllerName,
+        onSelect: () => selectCloudMode(true),
+        onSelectMachine: () => selectCloudMode(false),
+        content: <cloudUi.Readiness {...cloudControllerProps} />,
+    } : undefined, [cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, selectCloudMode]);
+    const cloudEnvironment = React.useMemo<Parameters<typeof useNewSessionInputPopovers>[0]['cloudEnvironment']>(() => cloudSelected && cloudUi ? {
+        header: { title: t('newSession.cloudWhere.environment'), placement: 'label' },
+        renderContent: <cloudUi.Environment {...cloudControllerProps} value={cloudEnvironmentId} onChange={setCloudEnvironmentId} />,
+        keyboardShouldPersistTaps: 'handled',
+    } : undefined, [cloudControllerProps, cloudEnvironmentId, cloudSelected, cloudUi, setCloudEnvironmentId]);
+    const cloudWhereChipLabel = cloudSelected && cloudUi
+        ? [cloudUi.title(), cloudControllerName].filter(Boolean).join(' · ')
+        : null;
     const { pathPopover: composerPathPopover, machinePopover, resumePopover } = useNewSessionInputPopovers({
-        cloudCode,
+        cloudWhere,
+        cloudEnvironment,
+        cloudCode: cloudSelected ? undefined : cloudCode,
         remoteWorkspaceWhere: remoteWorkspacePlacement.popover,
         isolationWorkKind,
         managedPlacementPreset,
@@ -4444,19 +4525,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
         router,
         selectedMachineId,
         onResolvedPoolMachine: selectMachinePoolTarget,
-        selectedPath: rememberedPath,
+        selectedPath: cloudSelected ? '' : rememberedPath,
         managedMachineSelection,
         managedMachineAcquisition,
         managedMachinePrewarm,
         onManagedMachineAcquisitionChange,
         onManagedMachineEnrolled,
         onManagedMachineDeleteRequested: retireManagedMachineCreationDraft,
-        directoryKind,
-        getRequestedPath,
+        directoryKind: launchDirectoryKind,
+        getRequestedPath: cloudSelected ? undefined : getRequestedPath,
         selectedMachine,
         setIsCreating,
         setIsResumeSupportChecking,
-        checkoutCreationDraft,
+        checkoutCreationDraft: cloudSelected ? null : checkoutCreationDraft,
         transcriptStorage,
         pluginSettings: effectiveAgentPluginSettings,
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
@@ -4490,7 +4571,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         promptStore,
         getSessionName: sessionNameStore.getPrompt,
         setSessionPrompt,
-        resumeSessionId,
+        resumeSessionId: cloudSelected ? '' : resumeSessionId,
         agentNewSessionOptions,
         currentAuthoringDraft: effectiveCurrentAuthoringDraft,
         getInstructionsDraft,
@@ -4593,13 +4674,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ready: canCreateFromAuthoring,
             hasTarget: Boolean(selectedMachineId || managedMachineSelection),
             hasMachine,
-            needsFolder: directoryKind !== 'managed' && !selectedPath.trim(),
+            needsFolder: launchDirectoryKind !== 'managed' && !selectedPath.trim(),
             placedPresetReason: managedPlacementPreset && !managedMachineSelection
                 ? t('newSession.reviewPresetToStart', { name: managedPlacementPresetRecord.state.value?.name ?? t('managedMachines.picker.newMachine') })
                 : null,
             translate: t,
         }),
-        { ready: directoryPreflight.ready,
+        { ready: !cloudSelected || cloudSelection !== undefined, reason: cloudUi?.environmentRequired() ?? null },
+        { ready: cloudSelected || directoryPreflight.ready,
             reason: directoryPreflight.code === 'invalid_directory' ? t('errors.permissionDenied')
                 : directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading') },
         { ready: (poolMaySupplyLaunchRoute && !authoredBackendTarget)
@@ -4688,7 +4770,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         showInitialTriggers: automationFeatureEnabled,
         initialTriggers,
         onInitialTriggersChange: setInitialTriggers,
-        repoScmSnapshot,
+        repoScmSnapshot: cloudSelected ? null : repoScmSnapshot,
         checkoutChipModel,
         organizationPlacementActionChips: organizationPlacementState.actionChips,
         sessionAccess: accessDraftState.chip,
@@ -4747,7 +4829,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // availability; a fixed intent (embed) renders no folder control at all.
     const pathPopover = directoryIntentFixed ? undefined : composerPathPopover;
     const machineUnavailableReason = connectionStatus?.recovery === 'machine' ? connectionStatus.text : null;
-    const folderChipState = React.useMemo(() => cloudCode ? { kind: 'code' as const,
+    const folderChipState = React.useMemo(() => cloudSelected ? { kind: 'environment' as const, id: cloudEnvironmentId || null } :
+        cloudCode ? { kind: 'code' as const,
         repository: cloudCode.selected?.source.repository.nameWithOwner
             ?? (cloudCode.selectedFolder && 'directory' in cloudCode.selectedFolder ? cloudCode.selectedFolder.directory : null) } : resolveNewSessionFolderChipState({
         directoryKind,
@@ -4757,8 +4840,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineUnavailableReason,
         directoryReadFailure: !managedWake && ownIsolation.failed ? t('newSession.requesterFoldersFailed') : null,
         launchPreparable: ownIsolation.launchPreparable,
-    }), [cloudCode, directoryKind, displayedMachineHomeDir, machineUnavailableReason, managedWake, ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, selectedPath]);
-    const removeFolder = offersNoFolder ? selectNoFolder : undefined;
+    }), [cloudCode, cloudEnvironmentId, cloudSelected, directoryKind, displayedMachineHomeDir, machineUnavailableReason, managedWake, ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, selectedPath]);
+    const removeFolder = offersNoFolder && !cloudSelected ? selectNoFolder : undefined;
 
     // Auto-persist watches the composer text out of render: a keystroke re-arms the debounce
     // through the store subscription instead of re-running this model.
@@ -4874,7 +4957,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     );
     const composerBottomContent = React.useMemo(() => <>
         {input?.composerBottomContent}
-        {targetServerId && selectedMachineId && selectedPath && !managedMachineSelection && !managedPlacementPreset && !managedWake
+        {!cloudSelected && targetServerId && selectedMachineId && selectedPath && !managedMachineSelection && !managedPlacementPreset && !managedWake
             ? <SameFolderWorktreeHint key={draftId} serverId={targetServerId} machineId={selectedMachineId}
                 path={selectedPath} machineHomeDir={selectedMachineHomeDir}
                 machinePlatform={selectedMachine?.metadata?.platform ?? null} snapshot={repoScmSnapshot}
@@ -4882,7 +4965,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 sameFolderSelectedRef={sameFolderSelectedRef} /> : null}
         {draftScope && hasActionDefault ? <NewSessionActionDefaults key={draftId} scope={draftScope} draftId={draftId}
             getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
-    </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, draftId, draftScope,
+    </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedWake,
         repoScmSnapshot, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
         setSelectedProfileId, targetServerId]);
@@ -5157,8 +5240,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             pathPopover,
             folderChipState,
             onRemoveFolder: removeFolder,
-            resumeSessionId,
-            resumePopover,
+            resumeSessionId: cloudSelected ? '' : resumeSessionId,
+            resumePopover: cloudSelected ? undefined : resumePopover,
             isResumeSupportChecking,
             sessionPromptInputMaxHeight,
             agentInputExtraActionChips: composerExtraActionChips,
@@ -5264,7 +5347,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             managedMachineSelection,
             managedPlacementPreset,
             managedPlacementPresetName: managedPlacementPresetRecord.state.value?.name ?? null,
-            remoteWorkspaceChipLabel: remoteWorkspacePlacement.chipLabel,
+            remoteWorkspaceChipLabel: cloudWhereChipLabel ?? remoteWorkspacePlacement.chipLabel,
             hasMachine,
             executionTarget,
             destination: {
@@ -5279,8 +5362,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             pathPopover,
             folderChipState,
             onRemoveFolder: removeFolder,
-            showResumePicker,
-            resumeSessionId,
+            showResumePicker: !cloudSelected && showResumePicker,
+            resumeSessionId: cloudSelected ? '' : resumeSessionId,
             resumePopover,
             isResumeSupportChecking,
         },
@@ -5313,6 +5396,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setSpaceMembership: organizationPlacementState.setSpaceMembership,
         sessionIsolation: { snapshot: isolationSnapshot, proposedOutcome: proposedIsolationOutcome,
             sharedMachine: requesterDisclosure, worktree,
+            agentEnvironment: cloudSelected && cloudUi ? {
+                text: cloudUi.consequence(cloudControllerName), textOnlyReason: cloudUi.textOnlyReason?.(),
+            } : undefined,
             serverId: targetServerId ?? null, machineName: simplePanelProps.machineName ?? null,
             offline: selectedMachineReachability !== 'unknown' && selectedMachineOnline === false,
             managedPresence: selectedMachineManagedPresence,

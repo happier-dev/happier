@@ -25,6 +25,12 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getSessionAvatarId, getSessionName, getSessionStatus, getSessionSubtitle, resolveLockedSessionTitle } from '@/utils/sessions/sessionUtils';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
+import { resolveAgentCloudUi } from '@/agents/registry/agentCloudUi';
+import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { getAgentSessionId } from '@/agents/runtime/resumeCapabilities';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { isVoiceConversationCustodySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -191,6 +197,8 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     }>;
 }>;
 
+const executeHeaderAction = createFrontDoorActionExecute();
+
 const LOADING_HEADER_PROPS: SessionViewHeaderProps = {
     title: '',
     subtitle: undefined,
@@ -250,7 +258,12 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     // A Voice conversation names where it lives (Global Voice and its service); a no-folder session names
     // where it runs (its machine). Neither shows its private folder.
     const voiceConversation = isVoiceConversationCustodySessionMetadata(ownerMetadata);
-    const locationSubtitle = voiceConversation
+    const runtimeDescriptor = readRuntimeDescriptorV1FromMetadata(ownerMetadata);
+    const cloudUi = resolveAgentCloudUi(runtimeDescriptor?.agentId);
+    const cloud = runtimeDescriptor ? cloudUi?.readHeader(runtimeDescriptor, getAgentSessionId(ownerMetadata)) : null;
+    const locationSubtitle = cloud
+        ? cloudUi?.title()
+        : voiceConversation
         ? input.voiceConversationSubtitle
         : readSessionDirectoryKind(ownerMetadata) === 'managed'
             ? getSessionSubtitle(session)
@@ -263,17 +276,26 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     // part so a narrow header cuts the folder or machine name, never the state.
     const machinePower = voiceConversation ? null : input.machinePower ?? null;
     const machineName = machinePower?.machineName;
+    const controllerName = cloud ? machineName ?? ownerMetadata?.host : undefined;
     const subtitleParts = [
-        placeSubtitle,
-        machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined,
+        cloud ? locationSubtitle : placeSubtitle,
+        controllerName ?? (machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined),
     ].filter((part): part is string => typeof part === 'string' && part.length > 0);
     const subtitle = subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined;
-    const subtitleState = machinePower?.word || undefined;
     const subtitleEllipsizeMode = subtitle
         ? voiceConversation ? 'tail' as const : input.workspaceSubtitleEllipsizeMode ?? 'head' as const
         : undefined;
     const avatarId = getSessionAvatarId(session);
     const { botFace, botActivity, isConnected } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
+    const externalRuntime = input.externalSessionRuntime;
+    const cloudOffline = (externalRuntime ? externalRuntime.controlConnectivity === 'offline' : !isConnected);
+    const cloudAcceptsInputInVendor = externalRuntime?.externalAgent.state === 'waiting'
+        || (session.lastRuntimeIssue?.agentTurnId === session.latestTurnId
+            && session.lastRuntimeIssue?.failureCause?.providerErrorCode === 'approval_context_unavailable');
+    const subtitleState = !cloud ? machinePower?.word || undefined
+        : cloudAcceptsInputInVendor ? cloud.waiting
+            : cloudOffline ? cloud.paused(Boolean(session.latestTurnId && session.latestTurnStatus === 'in_progress'))
+                : undefined;
     const liveStatusSource: SessionViewHeaderLiveStatusSource = { session, managedWakeProjection: input.managedWakeProjection };
     const agentId = readSessionPresentationAgentId(session);
     const flavor = agentId;
@@ -323,7 +345,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         destinationsInMenu,
         workAvailable: input.shouldShowSubagentsButton || (input.runningWorkCount ?? 0) > 0 || (input.workSummary?.outstanding ?? 0) > 0,
         workCount: input.runningWorkCount ?? 0,
-        terminalAvailable: !input.mobileTerminalTabAvailable,
+        terminalAvailable: !cloud && !input.mobileTerminalTabAvailable,
         browserAvailable: input.browserMenuEntryAvailable === true,
         showAutomations: input.showAutomations,
         actionIconColor: input.actionIconColor,
@@ -381,6 +403,11 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const workspaceSyncAttentionBadgeCount = input.workspaceSyncAttention?.conflictedLinkCount
         || input.workspaceSyncAttention?.unknownLinkCount || 0;
 
+    const headerActionScope = { ...(session.serverId ? { serverId: session.serverId } : {}) };
+    const copyVendorValue = (value: string) => writeClipboardStringFromUi(value, (actionId, params) =>
+        executeHeaderAction(actionId, params, {
+            ...headerActionScope, surface: 'ui', actionCaller: { kind: 'host' },
+        }));
     const next: SessionViewHeaderProps = {
         title,
         titleAccessory: roleId ? <SessionHeaderRoleChip
@@ -403,6 +430,25 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
                     externalAgent={input.externalSessionRuntime?.externalAgent}
                     color={input.actionIconColor}
                 />
+                {cloud?.navigation ? (
+                    <SessionHeaderActionButton
+                        testID="session-header-agent-cloud-open"
+                        accessibilityLabel={cloud.navigation.label}
+                        onPress={() => { void requestOpenExternalUrl(cloud.navigation!.url, headerActionScope); }}
+                    >
+                        <SessionHeaderGlyph name="arrow-square-out" />
+                    </SessionHeaderActionButton>
+                ) : null}
+                {cloud?.copy.map(action => (
+                    <SessionHeaderActionButton
+                        key={action.id}
+                        testID={`session-header-agent-cloud-copy-${action.id}`}
+                        accessibilityLabel={action.label}
+                        onPress={() => { void copyVendorValue(action.value); }}
+                    >
+                        <SessionHeaderGlyph name={action.id === 'resume' ? 'terminal' : 'copy'} />
+                    </SessionHeaderActionButton>
+                ))}
                 {workspaceSyncAttentionLabel && input.onOpenWorkspaceSyncConflicts ? (
                     <SessionHeaderActionButton
                         onPress={input.onOpenWorkspaceSyncConflicts}

@@ -92,6 +92,7 @@ function buildDetachedComposerSnapshotMetaOverrides(input: Readonly<{
 export function useNewSessionAttachmentsController(params: Readonly<{
     /** `false` removes the attachment affordance (a host's creation profile). Default `true`. */
     attachmentsAllowed?: boolean;
+    textOnlyReason?: string;
     flowId?: string | null;
     isCreating: boolean;
     promptStore: NewSessionPromptStore;
@@ -126,7 +127,8 @@ export function useNewSessionAttachmentsController(params: Readonly<{
 }> {
     const hostCreatesSession = useNewSessionHostSpawnExecutor() !== undefined;
     // A creation profile can only remove attachments, never enable them past the feature.
-    const attachmentsUploadsEnabled = useFeatureEnabled('attachments.uploads') && params.attachmentsAllowed !== false;
+    const attachmentsUploadsEnabled = useFeatureEnabled('attachments.uploads')
+        && params.attachmentsAllowed !== false && !params.textOnlyReason;
     const reviewCommentsFeatureEnabled = useFeatureEnabled('files.reviewComments');
     const attachmentsUploadConfig = useAttachmentsUploadConfig();
     const normalizedFlowId = React.useMemo(() => {
@@ -312,6 +314,10 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     const latestParamsRef = React.useRef(params);
     latestParamsRef.current = params;
     const handleSend = React.useCallback((options?: NewSessionAgentInputSendOptions) => {
+        if (params.textOnlyReason && (getDraftsSnapshot().length > 0 || hasReviewCommentDrafts)) {
+            Modal.alert(t('common.error'), params.textOnlyReason);
+            return;
+        }
         const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
         let launchOwnsAttachmentDrafts = false;
         fireAndForget((async () => {
@@ -338,6 +344,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         // the current presentation only for the same draft and launch target.
         if (documentAtPress && (!documentAtPress.isCurrent() || !composerDocument
             || !composerRefsV1Equal(documentAtPress.ref, composerDocument.ref)
+            || latest.textOnlyReason !== params.textOnlyReason
             || latest.selectedMachineId !== params.selectedMachineId
             || latest.targetServerId !== params.targetServerId)) {
             if (documentAtPress.isCurrent()) showComposerSubmissionUnavailable();
@@ -599,6 +606,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         params.selectedMachineId,
         params.isTemporaryComputer,
         params.targetServerId,
+        params.textOnlyReason,
     ]);
 
     return {

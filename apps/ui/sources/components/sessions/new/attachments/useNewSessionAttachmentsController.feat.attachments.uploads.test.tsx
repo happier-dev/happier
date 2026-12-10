@@ -1102,6 +1102,42 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         }
     });
 
+    it('refuses to send staged local files from the text-only Cloud choice and keeps the local draft', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const handleCreateSession = vi.fn();
+        const promptStore = createNewSessionPromptStore('Investigate this issue');
+        let textOnlyReason: string | undefined;
+        const hook = await renderHook(() => useNewSessionAttachmentsController({
+            flowId: 'flow-codex-cloud-text', isCreating: false, promptStore,
+            handleCreateSession, selectedProfileId: null, targetServerId: 'server-b', textOnlyReason,
+        }));
+        try {
+            await act(async () => {
+                hook.getCurrent().addPickedAttachments([{
+                    kind: 'native', uri: 'file:///tmp/note.txt', name: 'note.txt', sizeBytes: 12, mimeType: 'text/plain',
+                }]);
+                await flushHookEffects({ cycles: 1, turns: 1 });
+            });
+            textOnlyReason = 'Codex Cloud accepts text only';
+            await hook.rerender();
+            await act(async () => {
+                hook.getCurrent().handleSend();
+                await flushHookEffects({ cycles: 1, turns: 1 });
+            });
+            expect(handleCreateSession).not.toHaveBeenCalled();
+            expect(hook.getCurrent().drafts).toEqual([expect.objectContaining({ status: 'pending' })]);
+            expect(hook.getCurrent().attachmentsUploadsEnabled).toBe(false);
+
+            textOnlyReason = undefined;
+            await hook.rerender();
+            await act(async () => {
+                hook.getCurrent().handleSend();
+                await flushHookEffects({ cycles: 1, turns: 1 });
+            });
+            expect(handleCreateSession).toHaveBeenCalledWith(expect.objectContaining({ initialMessage: 'skip' }));
+        } finally { await hook.unmount(); }
+    });
+
     it('triggers the web file picker exactly once when the attachment chip is pressed', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const originalOs = Platform.OS;

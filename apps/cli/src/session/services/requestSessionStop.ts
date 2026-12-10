@@ -503,6 +503,9 @@ export async function requestSessionStop(params: Readonly<{
     if (controlIntent === 'unauthorized') {
       return { ok: false, errorCode: 'unsupported_action', error: 'target_outside_led_subtree', code: 'unsupported_action' };
     }
+    if (params.stopIntent === 'explicit_stop' && owningMachine.observerOnly) {
+      return { ok: false, code: 'unsupported_action', errorCode: 'unsupported_action', error: 'unsupported_action:session.stop' };
+    }
     phase = 'write_stop_intent';
     await recordSessionStopIntent({
       credentials: params.credentials,

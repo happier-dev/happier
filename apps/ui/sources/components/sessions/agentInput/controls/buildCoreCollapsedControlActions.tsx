@@ -164,7 +164,10 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         // The menu entry mirrors the folder chip (one state owner), and offers removal as its own row.
         const folderState = resolveAgentInputFolderChipState(opts.currentPath, opts.folderChipState);
         const labelState = folderState.kind === 'machine_unavailable' ? folderState.label : folderState;
-        const pathLabel = labelState.kind === 'folder'
+        const pathLabel = labelState.kind === 'environment'
+            ? labelState.id ? `${t('newSession.codexCloud.environment')} · ${labelState.id}` : t('newSession.codexCloud.environment')
+            : labelState.kind === 'code' ? labelState.repository ?? t('projects.pages.code')
+            : labelState.kind === 'folder'
             ? labelState.path
             : labelState.kind === 'none' || labelState.kind === 'failed'
                 ? t('newSession.folder.addFolder')
@@ -177,7 +180,7 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
             id: 'path',
             label: pathLabel,
             ...(folderState.kind === 'failed' ? { subtitle: folderState.reason } : {}),
-            icon: <Icon name={labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder'} size={16} color={opts.tint} />,
+            icon: <Icon name={labelState.kind === 'environment' ? 'cloud' : labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder'} size={16} color={opts.tint} />,
             disabled: folderState.kind === 'machine_unavailable' || folderState.kind === 'machine_required',
             onPress: () => {
                 hapticsLight();

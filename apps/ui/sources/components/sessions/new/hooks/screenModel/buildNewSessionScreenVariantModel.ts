@@ -119,6 +119,7 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
             // The wizard draws the requester's folder hint with its launch notices, as the composer does.
             footer: {
                 ...params.wizardFooterProps,
+                textOnlyReason: params.sessionIsolation?.agentEnvironment?.textOnlyReason,
                 creationReviewSummary,
                 onReviewCredentialVisibility: params.creationReview?.onReviewCredentialVisibility,
                 requesterIsolation: params.requesterIsolation,

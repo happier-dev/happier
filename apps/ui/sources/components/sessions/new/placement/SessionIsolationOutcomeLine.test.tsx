@@ -72,6 +72,16 @@ describe('session isolation outcome line', () => {
         ]);
     });
 
+    it('explains Cloud work and controller relay when a local sandbox has also been chosen', async () => {
+        const { text } = await render({
+            snapshot: stored,
+            outcome: proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined,
+            agentEnvironment: { text: 'Work runs in Codex Cloud using your Codex allowance. devbox relays live updates.' },
+        });
+        expect(text).toContain('Work runs in Codex Cloud using your Codex allowance. devbox relays live updates.');
+        expect(text).not.toContain('machineDetailPage.isolation.outcome.fresh');
+    });
+
     it('keeps a direct run on the selected Machine quiet', async () => {
         const { text, link } = await render({ outcome: proposeMachineIsolationOutcome(unset, 'sessions') ?? undefined });
         expect(text).toBe('');

@@ -69,6 +69,20 @@ describe('sessionAbort', () => {
     expect(after?.optimisticThinkingAt ?? null).toBeNull();
   });
 
+  it('returns a typed refusal and leaves Cloud thinking state untouched', async () => {
+    const sessionId = 'cloud-turn';
+    storage.getState().applySessions([{ ...buildSession(sessionId), metadata: {
+      path: '/private/controller', host: 'controller',
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+    } }]);
+    storage.getState().markSessionOptimisticThinking(sessionId);
+    await expect(sessionAbort(sessionId)).resolves.toMatchObject({
+      ok: false, errorCode: 'unsupported_action',
+    });
+    expect(mockSessionRpcWithPreferredSessionScope).not.toHaveBeenCalled();
+    expect(storage.getState().sessions[sessionId]?.optimisticThinkingAt).not.toBeNull();
+  });
+
   it('reports unavailable encryption and still recovers local thinking state', async () => {
     const sessionId = 'sid-encryption-missing';
     storage.getState().applySessions([buildSession(sessionId)]);

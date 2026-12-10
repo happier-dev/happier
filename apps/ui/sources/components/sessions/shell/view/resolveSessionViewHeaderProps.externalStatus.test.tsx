@@ -70,6 +70,46 @@ function input(externalSessionRuntime: ExternalSessionRuntimePresentation) {
 }
 
 describe('resolveSessionViewHeaderProps external Agent status', () => {
+  it('keeps Cloud navigation visible offline and distinguishes an accepted turn from a created thread', async () => {
+    const offline = { ...input(runtime({
+      state: 'unknown', labelKey: 'status.externalStatusUnknown', tone: 'muted',
+      indicator: 'none', nextExpiryAtMs: null,
+    })), externalSessionRuntime: { ...runtime({
+      state: 'unknown', labelKey: 'status.externalStatusUnknown', tone: 'muted',
+      indicator: 'none', nextExpiryAtMs: null,
+    }), controlConnectivity: 'offline' as const } };
+    const session = createSessionFixture({
+      id: 'codex-cloud',
+      serverId: 'home',
+      metadata: {
+        path: '/private/controller',
+        host: 'MacBook Pro',
+        runtimeDescriptorV1: {
+          v: 1, agentId: 'codex', agent: {
+            backendMode: 'appServer', appServerTransport: 'cloud',
+            providerSessionId: 'f4955236-ac12-4410-9b67-fb8411b246db',
+          },
+        },
+      },
+    });
+    const created = resolveSessionViewHeaderProps({ ...offline, session });
+    expect(created.subtitle).toBe('Codex Cloud · MacBook Pro');
+    expect(created.subtitleState).toBe('Live updates paused · Check Codex for status');
+    const actions = (created.rightElement as React.ReactElement<{ children: React.ReactNode }>).props.children;
+    const vendorActions = React.Children.toArray(actions).filter(child => React.isValidElement<{ testID?: string }>(child)
+      && child.props.testID?.startsWith('session-header-agent-cloud-'));
+    const screen = await renderScreen(<>{vendorActions}</>);
+    try {
+      expect(screen.findByTestId('session-header-agent-cloud-open')?.props.accessibilityLabel).toBe('Open in Codex');
+      expect(screen.findByTestId('session-header-agent-cloud-copy-id')).not.toBeNull();
+      expect(screen.findByTestId('session-header-agent-cloud-copy-resume')).not.toBeNull();
+    } finally { await screen.unmount(); }
+    const accepted = resolveSessionViewHeaderProps({ ...offline, session: {
+      ...session, latestTurnId: 'accepted-turn', latestTurnStatus: 'in_progress',
+    } });
+    expect(accepted.subtitleState).toBe('Still running in Codex Cloud · Live updates paused');
+  });
+
   it('shows an observed external Agent state and says nothing when there is no current evidence', async () => {
     const working = resolveSessionViewHeaderProps(
       input(

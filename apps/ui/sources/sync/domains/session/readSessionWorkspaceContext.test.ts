@@ -24,6 +24,16 @@ describe('readSessionWorkspaceContext', () => {
         });
     });
 
+    it('withholds the controller cwd and linked Project workspace from Cloud Sessions', () => {
+        expect(readSessionWorkspaceContext({
+            sessions: { cloud: { metadata: {
+                path: '/private/controller', host: 'controller',
+                runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+            } } },
+            getProjectForSession: () => ({ key: { machineId: 'controller', rootPath: '/private/project' } }),
+        }, 'cloud')).toEqual({ workspacePath: null, projectPath: null, projectMachineId: null });
+    });
+
     it('falls back to project path and machine when session metadata path is unavailable', () => {
         const context = readSessionWorkspaceContext({
             sessions: {

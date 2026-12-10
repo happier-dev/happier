@@ -1,3 +1,4 @@
+import { sessionUsesCodexCloud } from '@/sync/domains/session/sessionUsesCodexCloud';
 import { resolveSessionReadStateAction } from '@/sync/domains/session/readState/sessionReadState';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -82,8 +83,9 @@ export function createSessionActionTarget(params: Readonly<{
         && terminalControlServiceability === undefined;
     const contentAvailability = readSessionContentAvailability(session);
     const hasSettledUnavailableEncryptedContent = readBlockedSessionContentAvailability(contentAvailability) !== null;
-    const canStop = session.access?.capabilities.stopSession === true;
-    const canArchive = session.access?.capabilities.archiveSession === true && !isArchived && (!isActive || canStop);
+    const canRetireRunner = session.access?.capabilities.stopSession === true;
+    const canStop = canRetireRunner && !sessionUsesCodexCloud(deleteOwnerMetadata);
+    const canArchive = session.access?.capabilities.archiveSession === true && !isArchived && (!isActive || canRetireRunner);
     const hasWriteAccess = session.access?.capabilities.submitAgentInput === true;
     const canResume = !isActive
         && hasWriteAccess
@@ -120,7 +122,7 @@ export function createSessionActionTarget(params: Readonly<{
         canResume,
         canStopAndDelete: serverId !== null
             && session.access?.capabilities.deleteSession === true
-            && canStop
+            && canRetireRunner
             && (isActive || (params.isConnected ?? isActive) || hasRecoverableTerminalHost),
         canDelete:
             session.access?.capabilities.deleteSession === true

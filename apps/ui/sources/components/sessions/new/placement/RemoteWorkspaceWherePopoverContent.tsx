@@ -16,7 +16,7 @@ import {
 } from '@/sync/domains/machines/projectFiles/projectFilesOptions';
 import { t } from '@/text';
 
-import type { RemoteWorkspaceWherePopoverProps } from './remoteWorkspacePlacementPresentation';
+import type { CloudWhereChoice, RemoteWorkspaceWherePopoverProps } from './remoteWorkspacePlacementPresentation';
 import { RemoteWorkspaceProviderMark } from './RemoteWorkspaceProviderMark';
 
 /** Approved lab width for the focused remote-workspace Where popover (`NOTES.md` §2). */
@@ -76,13 +76,15 @@ export function RemoteWorkspaceWherePopoverContent(
     props: RemoteWorkspaceWherePopoverProps & Readonly<{
         presentation?: 'popover' | 'sheet';
         onRequestClose: () => void;
+        cloudWhere?: CloudWhereChoice;
     }>,
 ): React.ReactElement {
     const { theme } = useUnistyles();
     const { width: windowWidth } = useWindowDimensions();
     const isPhoneHeader = props.presentation === 'sheet' || isMobileLayoutWidth(windowWidth);
     const workspaceLabel = props.workspaceName?.trim() || null;
-    const inPlaceSelected = props.selected === 'in_place';
+    const cloudWhere = props.cloudWhere;
+    const inPlaceSelected = !cloudWhere?.selected && props.selected === 'in_place';
 
     return (
         <View testID="new-session-remote-where-popover" style={styles.container}>
@@ -163,10 +165,29 @@ export function RemoteWorkspaceWherePopoverContent(
                     </View>
                 )}
                 onPress={() => {
+                    cloudWhere?.onSelectMachine?.();
                     props.onSelectInPlace();
                     props.onRequestClose();
                 }}
             />
+
+            {cloudWhere ? (
+                <>
+                    <SelectableRow
+                        testID="new-session-where-agent-cloud"
+                        presentation="menu"
+                        accessibilityRole="radio"
+                        accessibilityChecked={cloudWhere.selected}
+                        selected={cloudWhere.selected}
+                        title={cloudWhere.label}
+                        subtitle={cloudWhere.controllerName
+                            ? t('newSession.cloudWhere.controller', { machine: cloudWhere.controllerName })
+                            : t('newSession.cloudWhere.controllerRequired')}
+                        onPress={cloudWhere.onSelect}
+                    />
+                    {cloudWhere.selected ? cloudWhere.content : null}
+                </>
+            ) : null}
 
             <View testID="new-session-remote-where-copy-group" style={styles.groupHeader}>
                 <Text style={styles.groupTitle} numberOfLines={1}>
@@ -175,7 +196,7 @@ export function RemoteWorkspaceWherePopoverContent(
             </View>
 
             {PROJECT_FILES_OPTIONS.map((option) => {
-                const isSelected = props.selected === 'copy' && props.copyOptionId === option.id;
+                const isSelected = !cloudWhere?.selected && props.selected === 'copy' && props.copyOptionId === option.id;
                 const isAdvanced = option.mark === 'advanced';
                 const subtitle = formatCopyModeSubtitle(option, {
                     rootPath: props.rootPath,
@@ -213,6 +234,7 @@ export function RemoteWorkspaceWherePopoverContent(
                                 </View>
                             ) : undefined}
                             onPress={() => {
+                                cloudWhere?.onSelectMachine?.();
                                 props.onSelectCopyOption(option.id);
                                 props.onRequestClose();
                             }}

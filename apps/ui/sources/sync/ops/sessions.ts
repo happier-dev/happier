@@ -83,6 +83,7 @@ import {
     isProviderSafeDaemonSessionMethodAbsent,
     requiresProviderSafeSessionRpc,
 } from './providerDaemonSessionCompatibility';
+import { sessionUsesCodexCloud } from '@/sync/domains/session/sessionUsesCodexCloud';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -923,10 +924,18 @@ function applySessionThinkingDecisionRecovery(
     storage.getState().applySessions([{ ...session, thinking: false, updatedAt: nowServerMs() }], 'projection');
 }
 
+function readCloudSessionForControl(sessionId: string, serverId: string | null | undefined): boolean {
+    const session = selectHomeQualifiedSession(storage.getState(), sessionId, serverId ?? undefined, getActiveServerSnapshot().serverId);
+    return session !== null && sessionUsesCodexCloud(readSessionOwnerMetadataView(session));
+}
+
 export async function sessionAbort(sessionId: string, options?: Readonly<{ serverId?: string; signal?: AbortSignal }>): Promise<unknown> {
     const recoveryScope = getActiveServerAccountScope();
-    const serverId = options?.serverId ?? resolvePreferredServerIdForSessionId(sessionId)
-        ?? getActiveServerSnapshot().serverId;
+    const preferredServerId = options?.serverId ?? resolvePreferredServerIdForSessionId(sessionId);
+    const serverId = preferredServerId ?? getActiveServerSnapshot().serverId;
+    if (readCloudSessionForControl(sessionId, preferredServerId)) {
+        return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
+    }
     let acknowledgement: unknown;
     try {
         acknowledgement = await sessionRpcWithPreferredSessionScope<unknown, { reason: string }>({
@@ -941,7 +950,7 @@ export async function sessionAbort(sessionId: string, options?: Readonly<{ serve
     } catch (error) {
         if (!(error instanceof Error)) throw error;
         const errorCode = readSessionRpcErrorCode(error);
-        if (errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
+        if (errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || errorCode === 'unsupported_action') {
             return { ok: false, errorCode, error: error.message };
         }
         if (errorCode !== 'scoped_session_encryption_unavailable' && errorCode !== 'session_encryption_not_found') {
@@ -951,6 +960,9 @@ export async function sessionAbort(sessionId: string, options?: Readonly<{ serve
         // but let the Action report that the abort could not be delivered.
         acknowledgement = { ok: false, errorCode, error: error.message };
     }
+
+    if (acknowledgement && typeof acknowledgement === 'object' && 'errorCode' in acknowledgement
+        && acknowledgement.errorCode === 'unsupported_action') return acknowledgement;
 
     if (!options?.signal?.aborted) {
         // Best-effort recovery belongs only to the Account and Home captured before issuance.
@@ -1370,6 +1382,10 @@ export async function sessionStopWithServerScope(
         actionContext?: ActionExecutorContext;
     }>,
 ): Promise<SessionStopResponse> {
+    if (opts.stopIntent === 'explicit_stop' && readCloudSessionForControl(sessionId, opts.serverId ?? opts.scope?.serverId)) {
+        return { ok: false, sessionId, stopped: false, success: false,
+            errorCode: 'unsupported_action', message: t('newSession.codexCloud.vendorControl') };
+    }
     let accountContext: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
     let stopResult: Awaited<ReturnType<typeof stopSessionUsingCanonicalStrategy>>;
     let holdFailure: SessionMetadataMutationFailureCodeV1 | undefined;

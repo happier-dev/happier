@@ -6,6 +6,27 @@ import { ManagedCreationSelectionV1Schema } from '@happier-dev/protocol/machines
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 describe('Project files authoring in the current placement', () => {
+    it('submits the same preset with explicit no files in Cloud and restores the local choice', async () => {
+        const source = { target: { serverId: 'home', machineId: 'laptop' }, directory: '/old/repo' };
+        const selection = ManagedCreationSelectionV1Schema.parse({
+            kind: 'preset', homeId: 'home', id: 'sandbox', revision: 1,
+        });
+        const hook = await renderHook((cloud: boolean) => useNewSessionProjectFilesPlacement({
+            draftKey: 'project', executionTarget: null,
+            managedMachineSelection: { selection },
+            projectFilesSource: source, agentEnvironmentSelected: cloud,
+        }), { initialProps: false });
+        try {
+            await act(async () => hook.getCurrent().selectCloudFolder(source));
+            await hook.rerender(true);
+            expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'preset', homeId: 'home', presetId: 'sandbox',
+                projectFiles: { kind: 'none' } });
+            await hook.rerender(false);
+            expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'preset', homeId: 'home', presetId: 'sandbox',
+                projectFiles: { kind: 'copy_once' }, projectFilesSource: source });
+        } finally { await hook.unmount(); }
+    });
+
     it('copies a chosen local non-repository folder to a cloud preset from its exact Machine', async () => {
         const source = { target: { serverId: 'home', machineId: 'laptop' }, directory: '/notes' };
         const hook = await renderHook(() => useNewSessionProjectFilesPlacement({

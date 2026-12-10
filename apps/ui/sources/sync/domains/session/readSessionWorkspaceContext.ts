@@ -1,3 +1,4 @@
+import { sessionUsesCodexCloud } from '@/sync/domains/session/sessionUsesCodexCloud';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from './readSessionOwnerMetadataView';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
@@ -33,6 +34,7 @@ export function readSessionWorkspaceContext(
             ownerMetadataView: session.ownerMetadataView,
         })
         : null;
+    if (sessionUsesCodexCloud(metadata)) return { workspacePath: null, projectPath: null, projectMachineId: null };
     const sessionPath = normalizeNonEmptyString(metadata?.path);
     const project = typeof state.getProjectForSession === 'function' ? state.getProjectForSession(sessionId) : null;
     const projectPath = normalizeNonEmptyString(project?.key?.rootPath);

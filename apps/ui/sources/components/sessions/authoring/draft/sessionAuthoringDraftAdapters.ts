@@ -441,6 +441,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
 }
 
 type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
+    providerSessionResume?: SessionAuthoringDraft['providerSessionResume'];
     sessionName?: SessionAuthoringDraft['sessionName'];
     initialSessionFacts?: SessionAuthoringDraft['initialSessionFacts'];
     memoryEnabled?: SessionAuthoringDraft['memoryEnabled'];
@@ -494,6 +495,7 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         memoryEnabled: params.memoryEnabled,
         isolationOverride: params.isolationOverride,
         sessionPlacement: params.sessionPlacement,
+        providerSessionResume: params.providerSessionResume,
         promptStack: params.promptStack,
         instructionsDraft: params.instructionsDraft,
         executionTarget: params.executionTarget ?? null,

@@ -22,6 +22,15 @@ export type RemoteWorkspaceOutcomeProps = Readonly<{
     gitBranch?: string | null;
 }>;
 
+export type CloudWhereChoice = Readonly<{
+    selected: boolean;
+    label: string;
+    controllerName: string | null;
+    onSelect: () => void;
+    onSelectMachine?: () => void;
+    content: import('react').ReactNode;
+}>;
+
 export type RemoteWorkspaceWherePopoverProps = Readonly<{
     workspaceName: string | null;
     projectName: string;

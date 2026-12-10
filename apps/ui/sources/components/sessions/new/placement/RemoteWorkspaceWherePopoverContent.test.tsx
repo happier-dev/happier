@@ -105,6 +105,48 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
         }
     });
 
+    it('presents Cloud beside remote in-place and file copy and keeps the selected controller', async () => {
+        const onSelectCopyOption = vi.fn();
+        const inspect = vi.fn();
+        function Picker({ open }: { open: boolean }) {
+            const [selected, setSelected] = React.useState(false);
+            return open ? (
+                <RemoteWorkspaceWherePopoverContent
+                    {...baseProps}
+                    presentation="sheet"
+                    onSelectCopyOption={onSelectCopyOption}
+                    cloudWhere={{
+                        selected,
+                        label: 'In the vendor workspace',
+                        controllerName: baseProps.controllerName,
+                        onSelect: () => setSelected(true),
+                        content: <CloudController inspect={inspect} />,
+                    }}
+                />
+            ) : null;
+        }
+        function CloudController(props: { inspect: () => void }) {
+            React.useEffect(() => props.inspect(), [props.inspect]);
+            return null;
+        }
+        const screen = await renderScreen(<Picker open={false} />);
+        try {
+            expect(inspect).not.toHaveBeenCalled();
+            await screen.update(<Picker open />);
+            expect(inspect).not.toHaveBeenCalled();
+            expect(screen.findByTestId('new-session-machine-managed-project-in-place')?.props.accessibilityState.checked).toBe(true);
+            expect(screen.getTextContent()).toContain('In the vendor workspace');
+            await screen.pressByTestIdAsync('new-session-where-agent-cloud');
+            expect(screen.findByTestId('new-session-where-agent-cloud')?.props.accessibilityState.checked).toBe(true);
+            expect(screen.getTextContent()).toContain(baseProps.controllerName);
+            expect(onSelectCopyOption).not.toHaveBeenCalled();
+            expect(inspect).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
+            await standardCleanup();
+        }
+    });
+
     it('renders the tight sheet header with close control on phone presentation', async () => {
         const onRequestClose = vi.fn();
         const screen = await renderScreen(

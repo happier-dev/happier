@@ -156,6 +156,7 @@ import { useAskHappierOpener } from "@/components/sessions/bots/useAskHappierOff
 import { useResumeCapabilityOptions } from "@/agents/hooks/useResumeCapabilityOptions";
 import { Session } from "@/sync/domains/state/storageTypes";
 import { type Metadata } from "@happier-dev/session-core/state";
+import { sessionUsesCodexCloud } from '@/sync/domains/session/sessionUsesCodexCloud';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
 import { registerSessionPendingMessageEdit } from "@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime";
 import { usePendingMessageEditDrainHold } from "./usePendingMessageEditDrainHold";
@@ -753,6 +754,7 @@ export function useSessionComposerController({
     }, [activeComposerRef]);
     const { theme } = useUnistyles();
     const ownerMetadata = readSessionOwnerMetadataView(session);
+    const cloudSession = sessionUsesCodexCloud(ownerMetadata);
     const composerOptionsInput = session.composerOptionsInput === undefined ? ownerMetadata : session.composerOptionsInput;
     const externalSessionOperationPresentation = React.useMemo(
         () => readExternalSessionOperationPresentationFromMetadata(
@@ -8876,7 +8878,7 @@ export function useSessionComposerController({
                     || composerInputEffects.composerInputLock !== null
                 }
                 onAbort={handleAgentInputAbort}
-                showAbortButton={shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)}
+                showAbortButton={!cloudSession && shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)}
                 onFileViewerPress={openFileViewer}
                 // Autocomplete configuration
                 autocompleteKinds={SESSION_COMPOSER_SUGGESTION_KINDS}

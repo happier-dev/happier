@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { View } from 'react-native';
+
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 
 import { useModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
@@ -24,7 +27,7 @@ import {
     REMOTE_WORKSPACE_WHERE_POPOVER_WIDTH_PX,
     RemoteWorkspaceWherePopoverContent,
 } from '@/components/sessions/new/placement/RemoteWorkspaceWherePopoverContent';
-import type { RemoteWorkspaceWherePopoverProps } from '@/components/sessions/new/placement/remoteWorkspacePlacementPresentation';
+import type { CloudWhereChoice, RemoteWorkspaceWherePopoverProps } from '@/components/sessions/new/placement/remoteWorkspacePlacementPresentation';
 import { useSessionMachineChoicePopover, useSessionPathChoicePopover, type SessionMachineChoiceParams } from '@/components/sessions/new/placement/sessionPlacementPopovers';
 import { type ManagedMachineSelectionDraft, type ManagedMachineSelectionOffer, type ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { NewSessionMachinePickerInventory } from './useNewSessionMachinePickerInventory';
@@ -34,6 +37,8 @@ import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm
 type ExternalSessionBrowseLockContext = Parameters<typeof resolveExternalSessionBrowseLockedSource>[0];
 
 export function useNewSessionInputPopovers(params: Readonly<{
+    cloudWhere?: CloudWhereChoice;
+    cloudEnvironment?: AgentInputContentPopoverConfig;
     cloudCode?: Parameters<typeof useSessionPathChoicePopover>[0]['cloudCode'];
     selectedMachine: Machine | null;
     selectedMachineId: string | null;
@@ -122,7 +127,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
 }> {
     const modalPortalTarget = useModalPortalTarget();
     const accountProfile = useAccountProfile();
-    const pathPopover = useSessionPathChoicePopover({
+    const standardPathPopover = useSessionPathChoicePopover({
         cloudCode: params.cloudCode,
         selectedMachine: params.selectedMachine,
         targetServerId: params.targetServerId,
@@ -140,13 +145,16 @@ export function useNewSessionInputPopovers(params: Readonly<{
         favoriteDirectories: params.favoriteDirectories,
         setFavoriteDirectories: params.setFavoriteDirectories,
     });
+    const { cloudWhere } = params;
+    const cloudSelected = cloudWhere?.selected === true;
+    const pathPopover = cloudSelected && params.cloudEnvironment ? params.cloudEnvironment : standardPathPopover;
     const temporaryComputers = React.useMemo(() => ({
         availability: params.temporaryComputerAvailability,
         launchBlock: params.temporaryComputerLaunchBlock,
         select: params.selectTemporaryComputer,
     }), [params.selectTemporaryComputer, params.temporaryComputerAvailability, params.temporaryComputerLaunchBlock]);
     const standardMachinePopover = useSessionMachineChoicePopover({
-        repository: params.cloudCode?.selected ? normalizeScmHostingRepositoryIdentity({
+        repository: !cloudSelected && params.cloudCode?.selected ? normalizeScmHostingRepositoryIdentity({
             kind: params.cloudCode.selected.source.provider.kind,
             deployment: params.cloudCode.selected.source.provider.baseUrl,
             repository: params.cloudCode.selected.source.repository.nameWithOwner,
@@ -175,13 +183,36 @@ export function useNewSessionInputPopovers(params: Readonly<{
         managedPlacementSourceLabel: params.managedPlacementSourceLabel,
         onSelectManagedMachine: params.onSelectManagedMachine,
         managedMachineStartsSession: params.managedMachineStartsSession,
-        temporaryComputers,
+        temporaryComputers: cloudSelected ? undefined : temporaryComputers,
         onOpenMachinePresets: params.onOpenMachinePresets,
         onOpenAddMachine: params.onOpenAddMachine,
         onOpen: params.onMachinePickerOpen,
         measureWebPickerReady: true,
         isolationWorkKind: params.isolationWorkKind,
     });
+    const ordinaryWherePopover = React.useMemo<AgentInputContentPopoverConfig>(() => {
+        if (!cloudWhere) return standardMachinePopover;
+        const tabs = [
+            { id: 'machine', label: t('newSession.cloudWhere.onMachine') },
+            { id: 'cloud', label: cloudWhere.label },
+        ] as const;
+        return {
+            ...standardMachinePopover,
+            header: { title: t('newSession.remoteWorkspaceWhere.title'), placement: 'label' },
+            renderContent: props => (
+                <>
+                    <View>
+                        <SegmentedTabBar tabs={tabs} activeTabId={cloudSelected ? 'cloud' : 'machine'}
+                            role="radiogroup" compact testIDPrefix="new-session-where-mode"
+                            onSelectTab={id => id === 'cloud' ? cloudWhere.onSelect() : cloudWhere.onSelectMachine?.()} />
+                    </View>
+                    {cloudSelected ? cloudWhere.content : null}
+                    {typeof standardMachinePopover.renderContent === 'function'
+                        ? standardMachinePopover.renderContent(props) : standardMachinePopover.renderContent}
+                </>
+            ),
+        };
+    }, [cloudSelected, cloudWhere, standardMachinePopover]);
     const remoteWorkspaceWhere = params.remoteWorkspaceWhere;
     const remoteWorkspaceWhereRef = React.useRef(remoteWorkspaceWhere);
     remoteWorkspaceWhereRef.current = remoteWorkspaceWhere;
@@ -208,12 +239,21 @@ export function useNewSessionInputPopovers(params: Readonly<{
                 title: t('newSession.remoteWorkspaceWhere.title'),
                 placement: 'label',
             },
-            renderContent: ({ requestClose, presentation }) => {
+            renderContent: (props) => {
+                const { requestClose, presentation } = props;
                 const current = remoteWorkspaceWhereRef.current;
                 if (!current) return null;
                 return (
                     <RemoteWorkspaceWherePopoverContent
                         {...current}
+                        cloudWhere={cloudWhere?.selected ? {
+                            ...cloudWhere,
+                            content: <>
+                                {cloudWhere.content}
+                                {typeof standardMachinePopover.renderContent === 'function'
+                                    ? standardMachinePopover.renderContent(props) : standardMachinePopover.renderContent}
+                            </>,
+                        } : cloudWhere}
                         presentation={presentation}
                         onRequestClose={requestClose}
                     />
@@ -224,8 +264,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
             scrollEnabled: true,
             keyboardShouldPersistTaps: 'handled',
         };
-    }, [remoteWorkspaceWhereSignature]);
-    const machinePopover = remoteWorkspacePopover ?? standardMachinePopover;
+    }, [cloudWhere, remoteWorkspaceWhereSignature, cloudSelected ? standardMachinePopover : null]);
+    const machinePopover = remoteWorkspacePopover ?? ordinaryWherePopover;
 
     const resumePopover = React.useMemo<AgentInputContentPopoverConfig>(() => {
         const browseEnabled = params.externalSessionsFeatureEnabled

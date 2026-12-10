@@ -44,6 +44,7 @@ import { AGENT_INPUT_ACTION_CHIP_STYLE } from '../components/agentInputChromeSty
  */
 export type AgentInputFolderChipState =
     | Readonly<{ kind: 'code'; repository: string | null }>
+    | Readonly<{ kind: 'environment'; id: string | null }>
     | Readonly<{ kind: 'folder'; path: string }>
     | Readonly<{ kind: 'none' }>
     | Readonly<{ kind: 'resolving'; lastKnownPath: string | null }>
@@ -103,6 +104,8 @@ function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string
     switch (state.kind) {
         case 'code':
             return state.repository ? `${t('projects.pages.code')}: ${state.repository}` : t('projects.pages.code');
+        case 'environment':
+            return state.id ? `${t('newSession.codexCloud.environment')} · ${state.id}` : t('newSession.codexCloud.environment');
         case 'folder':
             return t('newSession.folder.a11y.folder', { path: formatPathRelativeToHome(state.path, undefined, {
                 homeLabel: t('workspacePresentation.homeFolder'),
@@ -215,8 +218,8 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
 
     const labelState = state.kind === 'machine_unavailable' ? state.label : state;
     const foreground = disabled ? theme.colors.text.tertiary : props.tint;
-    const glyph = labelState.kind === 'code' ? 'code' : labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder';
-    const labelText = labelState.kind === 'code' ? labelState.repository ?? t('projects.pages.code') : labelState.kind === 'folder'
+    const glyph = labelState.kind === 'environment' ? 'cloud' : labelState.kind === 'code' ? 'code' : labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder';
+    const labelText = labelState.kind === 'environment' ? resolveChipAccessibilityLabel(labelState) : labelState.kind === 'code' ? labelState.repository ?? t('projects.pages.code') : labelState.kind === 'folder'
         ? formatPathRelativeToHome(labelState.path, undefined, { homeLabel: t('workspacePresentation.homeFolder') })
         : labelState.kind === 'none' || labelState.kind === 'failed'
             ? t('newSession.folder.addFolder')

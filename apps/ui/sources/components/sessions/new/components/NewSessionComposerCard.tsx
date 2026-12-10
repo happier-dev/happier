@@ -80,6 +80,7 @@ export function NewSessionComposerCard(input: Readonly<{
         handleSend,
     } = useNewSessionAttachmentsController({
         attachmentsAllowed: input.attachments !== false,
+        textOnlyReason: props.sessionIsolation?.agentEnvironment?.textOnlyReason,
         flowId: props.attachmentFlowId,
         isCreating: props.isCreating,
         promptStore: props.promptStore,

@@ -63,6 +63,19 @@ describe('session action availability', () => {
         expect(listVisibleSessionActionIds({ target: shared, surface })).not.toContain(SESSION_ACTION_DELETE_ID);
     });
 
+    it('hides direct Cloud Stop across menus while preserving reviewed deletion', () => {
+        const session = createOwnedRawSession({ active: true, ownerMetadataView: {
+            path: '/private/controller', host: 'controller',
+            runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+        } });
+        const target = createSessionActionTarget({ session, serverId: 'home', isConnected: true });
+        for (const surface of ['sessionInfo', 'sessionHeader', 'rowMenu', 'nativeContextMenu'] as const) {
+            const ids = listVisibleSessionActionIds({ target, surface });
+            expect(ids).not.toContain(SESSION_ACTION_STOP_ID);
+            expect(ids).toContain(SESSION_ACTION_DELETE_ID);
+        }
+    });
+
     it('uses readable archived owner-row metadata without weakening explicit terminal preservation', () => {
         const row = createSessionListRenderableSessionFixture({ archivedAt: 42, active: false,
             metadataLayoutVersion: 1, metadata: { path: '/repo', host: 'tester.local' } });

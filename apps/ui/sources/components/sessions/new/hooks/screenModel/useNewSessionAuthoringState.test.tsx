@@ -77,6 +77,27 @@ describe('useNewSessionAuthoringState', () => {
             expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({
                 executionTarget: params.executionTarget, directory: '/workspace',
             });
+            const providerSessionResume = { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'env/Ab+1=' } as const;
+            const localPlacement = { ...rawTarget, projectFiles: { kind: 'copy_once' } } as const;
+            const cloudPlacement = { ...rawTarget, projectFiles: { kind: 'none' } } as const;
+            const agentOptions = { cloudSelected: true, providerSessionResume };
+            params = { ...params, sessionPlacement: localPlacement,
+                agentEnvironment: { placement: cloudPlacement, providerSessionResume },
+                backendNewSessionOptionStateByTargetKey: { 'selected-codex': agentOptions } };
+            await hook.rerender();
+            expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({
+                directoryKind: 'managed', sessionPlacement: cloudPlacement, providerSessionResume,
+            });
+            expect(hook.getCurrent().buildCurrentPersistedDraft()).toMatchObject({
+                sessionPlacement: localPlacement, selectedPath: '/chosen',
+                backendNewSessionOptionStateByTargetKey: { 'backend:selected-codex': agentOptions },
+            });
+            expect(hook.getCurrent().buildCurrentPersistedDraft().directoryKind).toBeUndefined();
+            params = { ...params, agentEnvironment: undefined };
+            await hook.rerender();
+            expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({ directory: '/workspace', sessionPlacement: localPlacement });
+            expect(hook.getCurrent().currentAuthoringDraft.directoryKind).toBeUndefined();
+            expect(hook.getCurrent().currentAuthoringDraft.providerSessionResume).toBeUndefined();
         } finally { await hook.unmount(); }
     });
 

@@ -591,6 +591,33 @@ describe('requestSessionStop machine transport', () => {
     expect(issuedMethods).toEqual(installedMachineId === 'owning-machine' ? [] : ['owning-machine:stop-session']);
   });
 
+  it('refuses remote Cloud Stop and turn cancel while preserving authorized observer cleanup', async () => {
+    boundary.mode = 'stopped';
+    sessionMetadata.ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+      material: { type: 'legacy', secret },
+      ownerMetadata: { v: 1, workspace: { machineId: 'owning-machine' }, nativeSession: {
+        runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+      } },
+      randomBytes: length => new Uint8Array(length).fill(17),
+    });
+    const context = { surface: 'cli', authority: 'present_user' } as const;
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null });
+    await expect(deps.sessionStop!({ sessionId, stopIntent: 'explicit_stop', context })).resolves.toMatchObject({
+      ok: false, errorCode: 'unsupported_action',
+    });
+    await expect(deps.sessionTurnCancel!({ sessionId, context })).resolves.toMatchObject({
+      ok: false, errorCode: 'unsupported_action',
+    });
+    expect(issuedMethods).toEqual([]);
+    expect(readPersistedStop()).toBeNull();
+
+    await expect(deps.sessionStop!({ sessionId, stopIntent: 'lifecycle_control', context })).resolves.toMatchObject({
+      ok: true, stopped: true,
+    });
+    expect(issuedMethods).toEqual(['owning-machine:stop-session']);
+    expect(readPersistedStop()).toBeNull();
+  });
+
   it('retains owning-machine retirement diagnostics through the encrypted Stop transport', async () => {
     boundary.mode = 'retirement_failed';
     const result = requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId });

@@ -1864,6 +1864,7 @@ export function useCreateNewSession(params: Readonly<{
                 memoryEnabled: current.authoringDraft?.memoryEnabled,
                 isolationOverride: current.authoringDraft?.isolationOverride,
                 sessionPlacement: current.authoringDraft?.sessionPlacement,
+                providerSessionResume: current.authoringDraft?.providerSessionResume,
                 ...(submittedPromptStack !== undefined ? { promptStack: submittedPromptStack } : {}),
                 executionTarget: selectedMachineId ? {
                     kind: 'machine',
