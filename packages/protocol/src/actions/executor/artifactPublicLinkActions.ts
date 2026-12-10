@@ -79,7 +79,6 @@ const signedInLinkOpenedArtifactSchema = lazyZodSchema(() => z.pick(ArtifactDocu
 export type ArtifactSignedInLinkOpenedArtifactV1 = z.infer<typeof signedInLinkOpenedArtifactSchema>;
 export type ArtifactSignedInLinkOpenedV1 = Readonly<{
   artifact: ArtifactSignedInLinkOpenedArtifactV1;
-  documentInfo?: ArtifactSignedInLinkJoinReadV1['documentInfo'];
   source: Readonly<{ authorAccountId: string; artifactId: string }>;
   follow: boolean;
 }>;
@@ -146,7 +145,7 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
     if (committed.artifactId !== read.artifactId || committed.ownerAccountId !== read.authorAccountId) {
       throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
     }
-    await params.onOpened({ artifact, ...(read.documentInfo ? { documentInfo: read.documentInfo } : {}), source, follow: true });
+    await params.onOpened({ artifact, source, follow: true });
     return ArtifactActionOutputSchemasV1['artifact.public_link.join'].parse({ ...source, follow: true });
   };
 }
