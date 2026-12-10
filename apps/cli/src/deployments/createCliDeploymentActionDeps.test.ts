@@ -27,6 +27,10 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/pro
 import { DEPLOYMENT_ACTION_IDS_V1, isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DeploymentReceiptResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeDeploymentEnvironmentUpdateInputDigestV1,
+    projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -490,7 +494,23 @@ it('admits build placement from current private content without publishing repla
     const originalRevision = environment.revision;
     let current = environment;
     let issuedMutations = 0;
-    const context = { onTransportIssued() { issuedMutations += 1; } };
+    const actionId = 'deployments.environments.update';
+    const target = { kind: 'machine' as const, machineId: 'controller' };
+    const placement = {
+        serverId: environment.serverId, environmentId: environment.id, expectedRevision: environment.revision,
+        contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
+        contentBodyVersion: environment.contentBodyVersion, patch: { buildMachineId: 'future-builder' },
+    };
+    const envelope = { v: 1 as const, requestId: 'builder-update', target, input: placement };
+    const native = projectDeploymentNativeAdmissionV1(actionId, placement);
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+        actionId, accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+        custodianAccountId: 'owner', serverIdentityId: environment.serverId, machineId: target.machineId,
+        installationId: 'installation', target, requestId: envelope.requestId, environmentId: environment.id,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), deploymentNativeAdmission: native,
+    } });
+    const context = { externalActionExecutionAuthorization: authorization,
+        onTransportIssued() { issuedMutations += 1; } };
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
     const authorizedActions: string[] = [];
     const resolveRequestHeaders = async (_context: unknown, actionId: string) => {
@@ -514,7 +534,6 @@ it('admits build placement from current private content without publishing repla
         if (request.method === 'GET') return { status: 200, data: { ok: true, environment: current,
             targetLinks: targetLinks.map(item => item.targetLink) } };
         expect(request.method).toBe('PATCH');
-        expect(request.data).toMatchObject({ patch: { buildMachineId: 'future-builder' } });
         current = { ...current, revision: current.revision + 1 };
         return { status: 200, data: { ok: true, environmentId: environment.id, revision: current.revision } };
     });
@@ -523,14 +542,16 @@ it('admits build placement from current private content without publishing repla
         prepareEnvironment: createPrepareEnvironmentContentForHost({ credentials, serverHttpBaseUrl: 'https://home.test', resolveRequestHeaders }),
         async dispatchReceipt() { throw new Error('A placement edit cannot dispatch a receipt'); },
     });
-    await expect(deps.deploymentAction!('deployments.environments.update', {
-        serverId: environment.serverId, environmentId: environment.id, expectedRevision: environment.revision,
-        contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
-        contentBodyVersion: environment.contentBodyVersion, patch: { buildMachineId: 'future-builder' },
-    }, context)).resolves.toEqual({ ok: true, environmentId: environment.id, revision: originalRevision + 1 });
+    await expect(deps.deploymentAction!(actionId, placement, context)).resolves.toEqual({ ok: true, environmentId: environment.id, revision: originalRevision + 1 });
     expect(bodyReads).toHaveBeenCalled();
     expect(contentWrites).not.toHaveBeenCalled();
-    expect(requests.mock.calls.filter(([request]) => request.method === 'PATCH')).toHaveLength(1);
+    const patches = requests.mock.calls.filter(([request]) => request.method === 'PATCH');
+    expect(patches).toHaveLength(1);
+    const [patchRequest] = patches[0]!;
+    expect(patchRequest.data).toMatchObject(placement);
+    expect(patchRequest.data).not.toHaveProperty('authoredInputDigest');
+    expect(computeDeploymentEnvironmentUpdateInputDigestV1(patchRequest.data))
+        .toBe(computeDeploymentEnvironmentUpdateInputDigestV1(placement));
     expect(issuedMutations, 'metadata preparation cannot claim mutation custody').toBe(1);
     // Supplying new private content alongside the placement edit still needs
     // content admission; placement is not a bypass around a locked definition.

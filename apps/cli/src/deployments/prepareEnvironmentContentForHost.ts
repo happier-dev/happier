@@ -285,7 +285,8 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 const { previewWatcher: _watcher, ...storageInput } = preparedInput;
                 return { input: { ...storageInput, patch: storagePatch ?? {} },
                     ...(loadedUpdate && currentContent ? { bindingContent: { loaded: loadedUpdate, currentContent, nextContent: candidate.content } } : {}),
-                    ...(isDeploymentEnvironmentUpdateNativeAdmissionV1(native) ? { authoredInputDigest: native.inputDigest } : {}) };
+                    ...(preparedContent && binding && isDeploymentEnvironmentUpdateNativeAdmissionV1(native)
+                        ? { authoredInputDigest: native.inputDigest } : {}) };
             }
             return null;
         } catch (error) {
