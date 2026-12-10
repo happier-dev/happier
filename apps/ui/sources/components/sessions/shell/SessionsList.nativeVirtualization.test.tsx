@@ -86,6 +86,8 @@ const [
     { resolveWarmCacheAccountScope, setWarmCacheAccountScope },
     { listServerProfiles, resolveServerProfileScopeId },
     { resetServerFeaturesClientForTests, primeServerFeaturesSnapshot },
+    { captureActiveServerAccountScopeLifetime },
+    { workflowTriggerQueryKey },
 ] = await Promise.all([
     import('./search/useSessionListViewFilters'),
     import('./sessionListPaneRetention'),
@@ -93,6 +95,8 @@ const [
     import('@/sync/domains/state/warmCachePersistence'),
     import('@/sync/domains/server/serverProfiles'),
     import('@/sync/api/capabilities/serverFeaturesClient'),
+    import('@/sync/domains/scope/activeServerAccountScope'),
+    import('@/sync/domains/workflows/workflowTriggerQuery'),
 ]);
 let homeA: string;
 const organizationBatchPath = '/v2/session-organization/batch';
@@ -574,6 +578,15 @@ describe('SessionsList (native virtualization)', () => {
             expect(state.profileScope).toEqual({ serverId: 'srv_server_a', accountId: 'account-a' });
             expect(state.profile.id).toBe('account-a');
             expect(state.isDataReady).toBe(true);
+        });
+        // This fixture has no scheduled workflows. Publish the settled empty
+        // Account read, so list assertions start after the scheduled skeleton.
+        const accountLifetime = expectPresent(captureActiveServerAccountScopeLifetime(), 'expected an active Account lifetime');
+        const automationState = realStorage.getState();
+        automationState.applyWorkflowTriggerSetPage({
+            queryKey: workflowTriggerQueryKey({ scope: 'account_all' }),
+            sets: [],
+            focusedAccountRead: automationState.beginFocusedAccountTriggerRead(accountLifetime),
         });
         fetchMoreSessionsMock.mockClear();
         hydrateSessionListRowsMock.mockClear();
