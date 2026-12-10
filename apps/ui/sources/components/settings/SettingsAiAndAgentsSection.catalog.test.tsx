@@ -56,10 +56,9 @@ describe('SettingsAiAndAgentsSection catalog projection', () => {
             />,
         );
 
-        expect(screen.findAllByProps({ title: 'settingsAgents.title' })).toHaveLength(1);
-        const providers = screen.findAllByProps({ title: 'settingsProviders.title' });
-        expect(providers).toHaveLength(1);
-        providers[0]?.props.onPress();
+        expect(screen.findAllHostsByTestId('settings-catalog-page-item.agents')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('settings-catalog-page-item.providers')).toHaveLength(1);
+        await screen.pressByTestIdAsync('settings-catalog-page-item.providers');
         expect(push).toHaveBeenCalledWith('/settings/providers');
     });
 
@@ -72,7 +71,7 @@ describe('SettingsAiAndAgentsSection catalog projection', () => {
             />,
         );
 
-        expect(screen.findAllByProps({ title: 'settingsProviders.title' })).toHaveLength(0);
+        expect(screen.findAllHostsByTestId('settings-catalog-page-item.providers')).toHaveLength(0);
     });
 
     it('delegates Voice catalog navigation to the host navigation owner', async () => {
@@ -87,7 +86,7 @@ describe('SettingsAiAndAgentsSection catalog projection', () => {
             />,
         );
 
-        screen.findAllByProps({ title: 'settings.voiceAssistant' })[0]?.props.onPress();
+        await screen.pressByTestIdAsync('settings-catalog-page-item.voice');
 
         expect(onNavigate).toHaveBeenCalledWith('/settings/voice');
         expect(push).not.toHaveBeenCalled();
