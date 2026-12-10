@@ -1,7 +1,8 @@
-import { PlansConfigV1Schema, type AccountLimitsV1, type PlansConfigV1 } from './accountPlanV1.js';
+import { PlansConfigV1Schema, SERVER_MONITOR_ADD_ON_PACK_SIZE, type AccountLimitsV1, type PlansConfigV1 } from './accountPlanV1.js';
 
 const GB = 1_000_000_000;
 const MB = 1_000_000;
+const CLOUD_PRO_PLAN_ID = 'pro';
 const CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH = 500_000;
 export const HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT = 5;
 
@@ -12,7 +13,7 @@ export const HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT = 5;
 export const HAPPIER_CLOUD_FREE_LIMITS_V1: Readonly<AccountLimitsV1> = Object.freeze({
   sessionRetentionDays: 60,
   subagentRetentionDays: 7,
-  toolOutputRetentionDays: 7,
+  toolOutputRetentionDays: 30,
   pinnedSessions: 50,
   artifactStorageBytes: 500 * MB,
   registeredPersistentMachinesMax: 15,
@@ -45,7 +46,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
       limits: {
         sessionRetentionDays: 90,
         subagentRetentionDays: 14,
-        toolOutputRetentionDays: 14,
+        toolOutputRetentionDays: 30,
         pinnedSessions: 100,
         artifactStorageBytes: GB,
         registeredPersistentMachinesMax: 20,
@@ -90,7 +91,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
       prices: [{ interval: 'month', amountMinor: 699, currency: 'usd' }],
     },
     {
-      id: 'pro',
+      id: CLOUD_PRO_PLAN_ID,
       name: 'Pro · Always-On',
       limits: {
         sessionRetentionDays: 365,
@@ -117,7 +118,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
   ],
   teams: {
     freeSeats: 3,
-    limitsFromPlanId: 'pro',
+    limitsFromPlanId: CLOUD_PRO_PLAN_ID,
     hostedAnalyticsEventsPerMonthPooled: CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH,
     seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }],
   },
@@ -139,6 +140,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
 export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
   currency: 'usd' as const,
   billingInterval: 'month' as const,
+  alwaysOnPlanId: CLOUD_PRO_PLAN_ID,
   free: Object.freeze({
     id: 'free' as const,
     name: 'Cloud Free' as const,
@@ -178,6 +180,12 @@ export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
       interval: 'month' as const,
       currency: 'usd' as const,
       unitsPerPack: 1,
+    }),
+    extraServerMonitors: Object.freeze({
+      amountMinor: 500,
+      interval: 'month' as const,
+      currency: 'usd' as const,
+      unitsPerPack: SERVER_MONITOR_ADD_ON_PACK_SIZE,
     }),
     voicePack: Object.freeze({
       minutes: 200,

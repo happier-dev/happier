@@ -1,11 +1,56 @@
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { voicePackExpirySchema } from '../voice/hostedVoice.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { SupporterKindV1Schema } from './supporterV1.js';
 
 /** Account change entity for the plan and supporter read model. */
 export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
+
+export const ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH = '/v1/billing/plan-switch/estimate';
+export const AccountPlanSwitchEstimateV1Schema = lazyZodSchema(() => z.object({
+  estimate: z.nullable(z.object({
+    amountMinor: z.int().check(z.minimum(0)),
+    currency: z.string().check(z.regex(/^[a-z]{3}$/)),
+  })),
+}));
+export type AccountPlanSwitchEstimateV1 = z.infer<typeof AccountPlanSwitchEstimateV1Schema>;
+
+export const CUSTOMER_REFERRAL_LINK_PATH = '/v1/account/referral-link';
+export const CUSTOMER_REFERRAL_CLAIM_PATH = '/v1/account/referral-code';
+export const CUSTOMER_REFERRAL_LINK_PARAM = 'via';
+export const NATIVE_REFERRAL_OFFER_PATH = '/v1/billing/referral-offer';
+export const NativeReferralOfferInputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ planId: z.string().check(z.minLength(1)), store: z.enum(['app_store', 'play_store']) }),
+  z.strictObject({ purpose: z.literal('reward'), store: z.literal('app_store') }),
+]));
+export type NativeReferralOfferInputV1 = z.infer<typeof NativeReferralOfferInputV1Schema>;
+export const NativeReferralOfferV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('none') }),
+  z.strictObject({ kind: z.literal('web_discount') }),
+  z.strictObject({ kind: z.literal('apple_offer_code'), appId: z.string().check(z.regex(/^\d+$/)), code: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('play_offer'), productId: z.string(), basePlanId: z.string(), offerId: z.string() }),
+]));
+export type NativeReferralOfferV1 = z.infer<typeof NativeReferralOfferV1Schema>;
+
+export const CustomerReferralCodeV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(191)));
+export const CustomerReferralLinkV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.uuid(),
+  url: z.url({ protocol: /^https$/ }),
+}));
+export const CustomerReferralClaimInputV1Schema = lazyZodSchema(() => z.strictObject({
+  referralCode: CustomerReferralCodeV1Schema,
+}));
+export const CustomerReferralClaimResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+export const CustomerReferralUnavailableV1Schema = lazyZodSchema(() => z.strictObject({ error: z.literal('referral_unavailable') }));
+export const CustomerReferralAlreadyAttributedV1Schema = lazyZodSchema(() => z.strictObject({ error: z.literal('referral_already_attributed') }));
+export const CustomerReferralProviderUnavailableV1Schema = lazyZodSchema(() => z.strictObject({ error: z.literal('provider_unavailable') }));
+export const CustomerReferralFailureV1Schema = lazyZodSchema(() => z.union([
+  CustomerReferralUnavailableV1Schema,
+  CustomerReferralAlreadyAttributedV1Schema,
+  CustomerReferralProviderUnavailableV1Schema,
+]));
 
 export const BACKUP_VAULT_CHECKOUT_EMAIL_PATH = '/v1/billing/backup-vault/checkout/:checkoutId';
 export const BACKUP_VAULT_CHECKOUT_RETURN_PARAM = 'vaultCheckoutId';
@@ -127,6 +172,8 @@ export type PlanDefinitionV1 = z.infer<typeof PlanDefinitionV1Schema>;
 export const SupporterOfferV1Schema = lazyZodSchema(() => z.object({
   ...supporterOfferShape(),
   presets: z.object(supporterPresetsShape()),
+  /** Availability of a signed-in Account web checkout for each interval. */
+  accountCheckoutAvailable: z.optional(z.object({ monthly: z.boolean(), once: z.boolean() })),
 }));
 export type SupporterOfferV1 = z.infer<typeof SupporterOfferV1Schema>;
 
@@ -159,6 +206,8 @@ const alwaysOnMachineId = () => z.string().check(z.trim(), z.minLength(1), z.max
 export const AlwaysOnServerEnrollmentSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: alwaysOnMachineId(),
   enabled: z.boolean(),
+  /** Explicit Remote Host repair access opt-in; absence keeps ordinary enrollment unchanged. */
+  requestRepairAccess: z.optional(z.boolean()),
   termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 export const AlwaysOnServerEnrollmentSetResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -166,6 +215,7 @@ export const AlwaysOnServerEnrollmentSetResultV1Schema = lazyZodSchema(() => z.s
   machineId: alwaysOnMachineId(),
   enabled: z.boolean(),
   canControlPower: z.boolean(),
+  repairPublicKey: z.optional(z.string().check(z.regex(/^ssh-ed25519 [A-Za-z0-9+/]+={0,2}$/u))),
 }));
 export const AlwaysOnServerEnrollmentSetFailureV1Schema = lazyZodSchema(() => z.union([
   AlwaysOnLimitFailureV1Schema,
@@ -175,6 +225,7 @@ export const AlwaysOnServerEnrollmentSetFailureV1Schema = lazyZodSchema(() => z.
 export const AlwaysOnAddOnSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   addOn: AlwaysOnAddOnV1Schema,
   units: z.int().check(z.minimum(0)),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 
 export const AlwaysOnAddOnSetResultV1Schema = lazyZodSchema(() => z.union([
@@ -184,7 +235,7 @@ export const AlwaysOnAddOnSetResultV1Schema = lazyZodSchema(() => z.union([
 
 export const AlwaysOnAddOnSetFailureV1Schema = lazyZodSchema(() => z.union([
   AlwaysOnLimitFailureV1Schema,
-  z.strictObject({ ok: z.literal(false), error: z.enum(['always_on_unavailable', 'provider_unavailable']) }),
+  z.strictObject({ ok: z.literal(false), error: z.enum(['always_on_unavailable', 'provider_unavailable', 'terms_acceptance_required', 'add_on_change_pending']) }),
 ]));
 
 export const AlwaysOnOfferV1Schema = lazyZodSchema(() => {
@@ -203,10 +254,13 @@ export const AlwaysOnOfferV1Schema = lazyZodSchema(() => {
     managedServers: z.object({
       ...allowance,
       unitPriceCents: z.nullable(count),
+      /** Present on Cloud Homes with the dedicated Remote Host repair setup flow. */
+      repairAccessSupported: z.optional(z.literal(true)),
       /** Absent on older Homes. An empty list means no Machines are enrolled. */
       enrolledMachines: z.optional(z.readonly(z.array(z.strictObject({
         machineId: alwaysOnMachineId(),
         canControlPower: z.boolean(),
+        repairSetupStatus: z.optional(z.enum(['ready', 'needs_setup'])),
       })))),
     }),
     serverMonitors: z.object({ ...allowance, addOnPackSize: z.literal(SERVER_MONITOR_ADD_ON_PACK_SIZE), packPriceCents: z.nullable(count) }),
@@ -266,6 +320,9 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
       }
     }
   });
+  if (config.teams && !seen.has(config.teams.limitsFromPlanId)) {
+    ctx.addIssue({ code: 'custom', path: ['teams', 'limitsFromPlanId'], message: 'must name a configured plan' });
+  }
   if (config.alwaysOn) {
     const plan = config.plans.find(({ id }) => id === config.alwaysOn?.planId);
     if (!plan?.prices.some(({ interval }) => interval === 'month')) {
@@ -317,6 +374,7 @@ export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
     granted: z.int().check(z.minimum(0)),
     limit: z.nullable(z.int().check(z.minimum(0))),
     remaining: z.nullable(z.int().check(z.minimum(0))),
+    packNextExpiry: z.optional(voicePackExpirySchema),
   })),
 }));
 export type AccountPlanQuotaV1 = z.infer<typeof AccountPlanQuotaV1Schema>;
@@ -336,6 +394,7 @@ export const PlanResetRedeemResultV1Schema = z.object({
   meter: z.string(),
   period: z.string(),
   expiresAt: z.iso.datetime(),
+  quota: z.optional(AccountPlanQuotaV1Schema),
 });
 
 export const TeamUsageResponseV1Schema = lazyZodSchema(() => z.object({
@@ -375,6 +434,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   }),
   /** Present only for an explicit quota request, never on launch reads. */
   quota: z.optional(AccountPlanQuotaV1Schema),
+  customerReferralsAvailable: z.optional(z.literal(true)),
   /** A future reduction on this Account's current plan, for an inline Plans notice. */
   upcomingChange: z.optional(z.object({
     effectiveAt: z.iso.datetime(),
@@ -405,6 +465,11 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   discordAvailable: z.optional(z.boolean()),
   /** Configuration of each Wallet issuer on this server. */
   walletAvailable: z.optional(z.object({ apple: z.boolean(), google: z.boolean() })),
+  /** A previous repository was retired at the start of irreversible Vault deletion. */
+  backupVaultReplacement: z.optional(z.object({
+    previousDeletedAt: z.iso.datetime(),
+    renewed: z.boolean(),
+  })),
   /** Absent parts follow the `plans` and `supporter` bits. */
   offers: z.optional(z.object({
     /** The base tier (no plan), so a plan ladder can show it to people on a plan. Null with `plans` off. */
@@ -419,6 +484,12 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     supporter: z.nullable(SupporterOfferV1Schema),
     portalUrl: z.nullable(z.string()),
     alwaysOn: z.optional(AlwaysOnOfferV1Schema),
+    backupVault: z.optional(z.array(z.object({
+      offerId: z.string().check(z.minLength(1)),
+      storageBytes: z.int().check(z.positive()),
+      amountMinor: z.int().check(z.positive()),
+      currency: z.string().check(z.regex(/^[a-z]{3}$/)),
+    }))),
     /** Which reference this server can settle. Missing on older servers. */
     billingReference: z.optional(z.enum(['account', 'supporter_code'])),
   })),
