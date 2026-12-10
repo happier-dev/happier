@@ -60,7 +60,7 @@ export function createHomeIrohRealIntegrationPlan({
           '--isolate',
           '-c',
           'vitest.integration.config.ts',
-          'sources/app/iroh/homeIrohEndpoint.real.integration.test.ts',
+          'sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts',
         ],
         cwd: selectedServerDir,
         env: {

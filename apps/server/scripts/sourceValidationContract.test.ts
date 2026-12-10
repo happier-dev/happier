@@ -44,7 +44,7 @@ describe('server source validation', () => {
 
     it('keeps the source-built Home Iroh test out of the ordinary integration lane', () => {
         expect(integrationConfig.test?.exclude).toContain(
-            'sources/app/iroh/homeIrohEndpoint.real.integration.test.ts',
+            'sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts',
         );
     });
 });

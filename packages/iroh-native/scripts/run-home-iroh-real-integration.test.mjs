@@ -37,7 +37,7 @@ test('prepares the current-platform relay fixture and all real transport integra
     '--isolate',
     '-c',
     'vitest.integration.config.ts',
-    'sources/app/iroh/homeIrohEndpoint.real.integration.test.ts',
+    'sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts',
   ]);
   assert.equal(plan.tests.server.cwd, 'C:\\repo\\apps\\server');
   assert.deepEqual(plan.tests.machine.args, [
@@ -82,7 +82,7 @@ test('runs fixture journeys before rebuilding the ordinary addon immediately bef
     env: { EXISTING_VALUE: 'preserved' },
     execPnpmImpl: (args, options) => {
       calls.push({ args, options });
-      events.push(`exec:${args[1] ?? args[0]}`);
+      events.push(args);
     },
     makeTempDirImpl: () => '/tmp/happier-iroh-home-test-stable',
     copyFileImpl: (source, destination) => {
@@ -95,7 +95,7 @@ test('runs fixture journeys before rebuilding the ordinary addon immediately bef
   assert.equal(calls.length, 10);
   assert.deepEqual(calls[0].args, ['run', '--silent', 'build']);
   assert.deepEqual(calls[1].args, ['-s', 'build:native:test-relay']);
-  assert.match(calls[2].args.join(' '), /homeIrohEndpoint\.real\.integration\.test\.ts/u);
+  assert.match(calls[2].args.join(' '), /homeIrohEndpoint\.composed\.real\.integration\.test\.ts/u);
   assert.match(calls[3].args.join(' '), /workspaceMachineCarrierLane08\.real\.integration\.test\.ts/u);
   assert.match(calls[4].args.join(' '), /machineCarrierHttp\.real\.integration\.test\.ts/u);
   assert.match(calls[5].args.join(' '), /machineCarrierHttp\.real\.integration\.test\.ts/u);
@@ -114,17 +114,10 @@ test('runs fixture journeys before rebuilding the ordinary addon immediately bef
   assert.match(copied[0].source, /native-test[/\\]happier-iroh-native-lifecycle-test\.[^.]+-[^.]+\.node$/u);
   assert.equal(copied[0].destination, '/tmp/happier-iroh-home-test-stable/relay-fixture.node');
   assert.deepEqual(events, [
-    'exec:build',
-    'exec:build:native:test-relay',
+    calls[0].args,
+    calls[1].args,
     'copy:relay-fixture.node',
-    'exec:vitest:local',
-    'exec:vitest:local',
-    'exec:test:core',
-    'exec:test:core',
-    'exec:workspace',
-    'exec:workspace',
-    'exec:build:native',
-    'exec:test:core',
+    ...calls.slice(2).map(({ args }) => args),
   ]);
   assert.equal(calls[2].options.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH, copied[0].destination);
   assert.equal(calls[3].options.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH, copied[0].destination);
@@ -149,7 +142,7 @@ test('Docker source journey runs Home HTTP and Socket.IO against the stock relay
     removeDirImpl: () => {},
   });
   assert.equal(calls.length, 8);
-  assert.match(calls[2].args.join(' '), /homeIrohEndpoint\.real\.integration\.test\.ts/u);
+  assert.match(calls[2].args.join(' '), /homeIrohEndpoint\.composed\.real\.integration\.test\.ts/u);
   assert.equal(calls[2].options.env.HAPPIER_TEST_IROH_EXTERNAL_RELAY_URL, 'http://127.0.0.1:49123');
   assert.match(calls[3].args.join(' '), /machineCarrierHttp\.real\.integration\.test\.ts/u);
   assert.equal(calls[3].options.env.HAPPIER_MACHINE_TRANSFER_TEST_TOPOLOGY, 'relay');

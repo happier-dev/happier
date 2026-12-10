@@ -9,7 +9,7 @@ import { workspacePackageSourcesPlugin as cliWorkspacePackageSourcesPlugin } fro
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const homeIrohRealIntegrationTest = 'sources/app/iroh/homeIrohEndpoint.real.integration.test.ts';
+const homeIrohRealIntegrationTest = 'sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts';
 
 export default defineConfig({
   server: { fs: { allow: [resolve(__dirname, '../..')] } },
