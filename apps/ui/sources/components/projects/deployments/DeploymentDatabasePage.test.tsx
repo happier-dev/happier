@@ -2069,6 +2069,8 @@ describe('Environment → Data → Add (P10)', () => {
         expect(screen.findByTestId('project-deployments.add.back')).toBeNull();
         expect(screen.findByTestId('project-deployments.add.done')).not.toBeNull();
         expect(screen.getTextContent()).toContain('DB_PASSWORD');
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).toContain(t('projects.deployments.deployEnvironmentSaved', { name: detail.content.name }));
         const { DeploymentPartialProgress } = await import('./DeploymentPartialProgress');
         expect(screen.findByType(DeploymentPartialProgress)?.props.progress).toMatchObject({
           environmentId: detail.environment.id, revision: 2, targetLinkId: link.id,

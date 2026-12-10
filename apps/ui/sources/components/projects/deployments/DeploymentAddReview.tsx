@@ -243,6 +243,7 @@ export function DeploymentAddReview(props: Readonly<{
               title={t('projects.deployments.addNeedsReview')} /> : null}
             {partial && press.outcome?.kind === 'refused' && press.outcome.failure ? (
               <DeploymentPartialProgress testID="project-deployments.add.progress" progress={partial} failure={press.outcome.failure} machine={props.machine}
+                environmentTitle={props.detail.content?.name}
                 onOpenRecovery={props.onOpenRecovery ? destination => { props.onClose(); props.onOpenRecovery?.(destination); } : undefined} />
             ) : null}
             {/* Partial results keep the failed step and saved work together in their existing presenter. */}
