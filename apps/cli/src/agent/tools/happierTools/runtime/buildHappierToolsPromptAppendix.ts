@@ -1,5 +1,5 @@
 import { buildHappierToolsShellBridgeCommand } from '@/agent/tools/happierTools/runtime/buildHappierToolsShellBridgeCommand';
-import { HAPPIER_VISUAL_ACTION_GUIDANCE, buildHappierVisualAuthoringGuidance } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
+import { buildHappierCompactVisualPromptGuidance } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 import { DEFAULT_CODING_PROMPT_BEHAVIOR_V1, type CodingPromptSessionTitleUpdatesModeV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { buildHappierSessionTitleGuidanceV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { SESSION_BOARD_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/session/boards';
@@ -197,13 +197,11 @@ Do not claim these Happier tools are unavailable without first using the CLI bri
 
 Prefer this exact CLI bridge command form over ad-hoc shell equivalents when the capability exists there.
 
-${buildHappierVisualAuthoringGuidance({ visualSuggestions: params.visualSuggestions })}
+${buildHappierCompactVisualPromptGuidance({ visualSuggestions: params.visualSuggestions })}
 
 For a CLI bridge visual, use:
 
 \`${visualCommand}\`
-
-${HAPPIER_VISUAL_ACTION_GUIDANCE}
 
 For live Daily usage in this Session, show the builtin \`usage_daily\` widget with \`${usageCommand}\`. Its declared inputs filter to this Session; set the \`session\` binding value to \`null\` for Account-wide usage. The viewer's current Account reads it through ordinary \`usage.query\` Resource admission, so showing the widget does not disclose the agent's private Account snapshot or require a separate Resource tool call.
 

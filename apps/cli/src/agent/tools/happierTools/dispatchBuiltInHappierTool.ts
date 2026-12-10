@@ -21,6 +21,10 @@ import {
   normalizeExecutionRunStartToolInput,
 } from './manualToolContracts';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import {
+  buildHappierVisualOnDemandGuidance,
+  isSessionVisualAuthoringActionId,
+} from './runtime/visualActionPromptGuidance';
 
 type DispatchDeps = Readonly<{
   changeTitle: (
@@ -223,10 +227,22 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
     if (typeof payload.actionSpec !== 'object' || payload.actionSpec === null) return result;
     const actionSpec = payload.actionSpec as Readonly<Record<string, unknown>>;
     if (typeof actionSpec.id !== 'string' || !Object.prototype.hasOwnProperty.call(actionSpec, 'inputSchema')) return result;
+    const visualOnDemandGuidance = isSessionVisualAuthoringActionId(actionSpec.id)
+      ? buildHappierVisualOnDemandGuidance()
+      : null;
+    const existingDescription = typeof actionSpec.description === 'string' ? actionSpec.description : null;
+    const enrichedDescription = visualOnDemandGuidance
+      ? (existingDescription
+          ? (existingDescription.includes(visualOnDemandGuidance)
+              ? existingDescription
+              : `${existingDescription}\n\n${visualOnDemandGuidance}`)
+          : visualOnDemandGuidance)
+      : undefined;
     return ok({
       ...payload,
       actionSpec: {
         ...actionSpec,
+        ...(enrichedDescription !== undefined ? { description: enrichedDescription } : {}),
         inputSchema: projectSessionBoundActionToolInputSchema({
           actionId: actionSpec.id,
           inputSchema: actionSpec.inputSchema,

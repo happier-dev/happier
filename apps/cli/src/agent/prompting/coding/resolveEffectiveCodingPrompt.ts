@@ -375,22 +375,46 @@ export async function resolveEffectiveCodingPromptPlan(
     });
   })();
   const roleInstructions = args.roleContext ? renderSessionRoleBlockV1(args.roleContext) : '';
+  // Keep shared static and workspace-scoped blocks before per-session blocks
+  // (role/startup instructions, skills.index with sessionId, shell_bridge CLI
+  // commands) so sibling sessions in the same workspace share a byte-identical
+  // leading system-prompt prefix for cross-worker prompt caching.
+  const sharedToolDeliveryBlocks: PromptBlockV1[] = [];
+  const sessionToolDeliveryBlocks: PromptBlockV1[] = [];
+  for (const block of toolDeliveryBlocks) {
+    if (block.id === 'tool_delivery.shell_bridge.happier_tools') {
+      sessionToolDeliveryBlocks.push(block);
+    } else {
+      sharedToolDeliveryBlocks.push(block);
+    }
+  }
+  const sharedPromptAssetBlocks: PromptBlockV1[] = [];
+  const sessionPromptAssetBlocks: PromptBlockV1[] = [];
+  for (const block of args.promptAssetBlocks ?? []) {
+    if (block.id === 'skills.index') {
+      sessionPromptAssetBlocks.push(block);
+    } else {
+      sharedPromptAssetBlocks.push(block);
+    }
+  }
   const plan = buildPromptPlanV1({
     modality: 'coding',
     blocks: [
       ...basePlan.blocks,
       ...promptStackBlocks,
       ...(args.projectDesignPrompt ? [{ id: 'project.design_system', scope: 'user_prompt' as const, text: args.projectDesignPrompt }] : []),
+      ...providerBehaviorBlocks,
+      ...toolPromptBlocks,
+      ...sharedToolDeliveryBlocks,
+      ...sharedPromptAssetBlocks,
       ...(roleInstructions
         ? [{ id: 'session.role_instructions', scope: 'session' as const,
             text: roleInstructions }] : []),
       ...(args.startupInstructions
         ? [{ id: 'caller.startup_instructions', scope: 'session' as const,
             text: args.startupInstructions.instructions }] : []),
-      ...providerBehaviorBlocks,
-      ...(args.promptAssetBlocks ?? []),
-      ...toolPromptBlocks,
-      ...toolDeliveryBlocks,
+      ...sessionPromptAssetBlocks,
+      ...sessionToolDeliveryBlocks,
     ],
   });
 

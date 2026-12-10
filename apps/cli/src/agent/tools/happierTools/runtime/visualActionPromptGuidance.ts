@@ -14,6 +14,26 @@ After a successful visual, do not restate its contents in prose. A short conclus
 
 HTML declares no network by default, exact \`networkOrigins\` for bounded access, or \`network: 'open'\` for open access. The user's agent HTML network setting controls new creation: \`allowed\` honors the declaration (the default), \`ask\` requires approval for network, and \`off\` creates a no-network copy with an \`agent_html_network_off\` notice. Missing or malformed settings fail closed to \`ask\`. This setting does not silently rewrite existing visuals. Changing existing HTML's network consequence defaults to approval under the user's explicit Actions policy. Network access never authorizes Actions or Resources: every bridge request still runs with the current viewer's ordinary authority.`;
 
+/** Compact Turn-1 pointer; full authoring rules load on demand through `action_spec_get`. */
+export const HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE =
+  'A `mermaid` code block in your Markdown reply renders directly in the transcript. For charts, tables, live widgets, or interactive HTML visuals, call `action_spec_get` with `{ "id": "session.board.item.upsert" }` first for full authoring rules, themed HTML controls, network policy, and examples, then call `action_execute`.';
+
+const SESSION_VISUAL_AUTHORING_ACTION_IDS: ReadonlySet<string> = new Set([
+  'session.board.item.upsert',
+  'session.board.item.remove',
+  'session.board.layout.update',
+  'session.board.get',
+]);
+
+export function isSessionVisualAuthoringActionId(actionId: string): boolean {
+  return SESSION_VISUAL_AUTHORING_ACTION_IDS.has(actionId);
+}
+
+export function buildHappierCompactVisualPromptGuidance(args: Readonly<{ visualSuggestions?: boolean }> = {}): string {
+  return ['## Showing visuals', ...(args.visualSuggestions === false ? [] : [HAPPIER_VISUAL_SUGGESTION_GUIDANCE]),
+    HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE].join('\n\n');
+}
+
 export function buildHappierVisualAuthoringGuidance(args: Readonly<{ visualSuggestions?: boolean }> = {}): string {
   return ['## Showing visuals', ...(args.visualSuggestions === false ? [] : [HAPPIER_VISUAL_SUGGESTION_GUIDANCE]),
     HAPPIER_VISUAL_AUTHORING_GUIDANCE].join('\n\n');
@@ -22,3 +42,7 @@ export function buildHappierVisualAuthoringGuidance(args: Readonly<{ visualSugge
 export const HAPPIER_VISUAL_ACTION_GUIDANCE = `Use \`action_spec_get\` with \`{ "id": "<action-id>" }\` for each Action's schema sections and examples when needed. For \`session.board.item.remove\`, take the exact item revision from \`session.board.get\` and include \`expectedLayoutRevision\` when removing Board placements. \`widgets.definition.saveFromSession\` keeps the Session copy. Use its returned invocation context for the qualified Account and Session inputs.
 
 Prefer native Action tools. For the CLI bridge, pass the tool name in \`--tool\` and its argument object literally in \`--args-json\`. For HTML, prefer the workspace source over encoding a bundle through shell/Exec.`;
+
+export function buildHappierVisualOnDemandGuidance(): string {
+  return `${HAPPIER_VISUAL_AUTHORING_GUIDANCE}\n\n${HAPPIER_VISUAL_ACTION_GUIDANCE}`;
+}

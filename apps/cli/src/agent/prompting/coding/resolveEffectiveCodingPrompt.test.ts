@@ -12,7 +12,7 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
-import { HAPPIER_VISUAL_ACTION_GUIDANCE, HAPPIER_VISUAL_AUTHORING_GUIDANCE, HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
+import { HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE, HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 
 import {
   resolveAgentCompositionPromptText,
@@ -86,7 +86,7 @@ describe('resolveEffectiveCodingPromptText', () => {
       sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } } });
     expect(result.text).not.toContain('change_title');
     expect(result.text).not.toContain('memory_search');
-    expect(result.text).not.toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
+    expect(result.text).not.toContain(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE);
     expect(result.text).not.toContain('action_execute');
     expect(result.text).toContain('Linked workspace files');
   });
@@ -108,36 +108,32 @@ describe('resolveEffectiveCodingPromptText', () => {
     })).text).toContain('change_title');
   });
 
-  it.each(['native_mcp', 'native_extension', 'shell_bridge'] as const)('delivers the shared visual Action guide once through %s', async toolDelivery => {
+  it.each(['native_mcp', 'native_extension', 'shell_bridge'] as const)('delivers the shared compact visual Action pointer once through %s', async toolDelivery => {
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery, settings: {}, profileId: null,
       memoryRecallGuidanceEnabled: false, toolDeliverySessionId: 'visual-session', toolDeliveryDirectory: '/repo' });
-    // Assert prompt delivery from the real composition owner, independent of the guide's wording.
-    expect(result.text).toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
-    expect(result.text).toContain(HAPPIER_VISUAL_AUTHORING_GUIDANCE);
-    expect(result.text.indexOf(HAPPIER_VISUAL_AUTHORING_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_AUTHORING_GUIDANCE));
-    expect(result.text.indexOf(HAPPIER_VISUAL_ACTION_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_ACTION_GUIDANCE));
+    // Assert prompt delivery from the real composition owner, keeping full visual rules lazy via action_spec_get.
+    expect(result.text).toContain(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE);
+    expect(result.text.indexOf(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE));
     expect(result.text).toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
   });
 
-  it.each(['native_mcp', 'shell_bridge'] as const)('keeps visual mechanics but drops the when-to-show triggers when visual suggestions are off through %s', async toolDelivery => {
+  it.each(['native_mcp', 'shell_bridge'] as const)('keeps visual mechanics pointer but drops the when-to-show triggers when visual suggestions are off through %s', async toolDelivery => {
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery, profileId: null,
       settings: { codingPromptBehaviorV1: { visualSuggestions: false } },
       memoryRecallGuidanceEnabled: false, toolDeliverySessionId: 'visual-session', toolDeliveryDirectory: '/repo' });
-    expect(result.text).toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
-    expect(result.text).toContain(HAPPIER_VISUAL_AUTHORING_GUIDANCE);
+    expect(result.text).toContain(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE);
     expect(result.text).not.toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
   });
 
-  it('keeps default visual guidance within the pre-regression first-request size', async () => {
+  it('keeps default visual guidance compact on Turn 1 and defers detailed HTML/network rules to action_spec_get', async () => {
     const { text } = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', settings: {},
       profileId: null, agentId: 'claude', memoryRecallGuidanceEnabled: false });
     const visual = text.match(/(?:^|\n)(## Showing visuals\n[\s\S]*?)(?=\n## |$)/)?.[1] ?? '';
     expect(visual).toContain('session.board.item.upsert');
-    expect(visual).toContain('happier-toggle');
     expect(visual).toContain('action_spec_get');
-    expect(visual).toContain('agent_html_network_off');
-    // The 2026-11-17 ADEMark Claude replay's corresponding prompt section was 3,549 characters.
-    expect(visual.length).toBeLessThanOrEqual(3549);
+    expect(visual).not.toContain('happier-toggle');
+    expect(visual).not.toContain('agent_html_network_off');
+    expect(visual.length).toBeLessThanOrEqual(600);
   });
 
   it('composes Session status and decision request guidance from the Account switches', async () => {
