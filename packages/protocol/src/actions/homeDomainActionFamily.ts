@@ -182,6 +182,21 @@ export function isHomeDomainActionIdV1(value: string): value is HomeDomainAction
   return HOME_DOMAIN_ACTION_ID_SET.has(value);
 }
 
+/** True when an Action row is a safe Account-level read served directly by Home over external HTTP. */
+export function isNativeHomeReadActionSpecV1(spec: Readonly<{
+  id: string;
+  surfaces: Readonly<{ api: boolean }>;
+  safety: string;
+  sideEffectClass?: string;
+  serverTransport?: unknown;
+}>): boolean {
+  return spec.surfaces.api === true
+    && spec.safety === 'safe'
+    && spec.sideEffectClass === 'read'
+    && spec.serverTransport !== undefined
+    && isHomeDomainActionIdV1(spec.id);
+}
+
 const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   PluginAvailabilityIntentReadErrorV1Schema,
   CommunityIndexActionErrorV1Schema,

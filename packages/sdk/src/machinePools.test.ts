@@ -2,13 +2,21 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { connect } from './connect.js';
-import { HappierActionError } from './errors.js';
+import { HappierActionError, HappierTransportError } from './errors.js';
 
 const TOKEN_ID = '123e4567-e89b-42d3-a456-426614174000';
 const TEST_PAT = `hap_v1_${TOKEN_ID}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
+const ENCRYPTED_TEST_PAT = formatAccountApiTokenCredentialV1({
+  bearer: TEST_PAT,
+  wrappingSecret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
+  serverIdentityId: 'srv_sdk',
+  accountId: 'account-1',
+  contentPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=',
+});
 const POOL_ID = '72ca3a14-59d7-4aef-bcd3-589a84605545';
 
 function selfPayload(accountEncryptionMode: 'plain' | 'e2ee') {
@@ -226,6 +234,60 @@ describe('SDK Machine Pool private-label output opening', () => {
       await expect(client.actions.machines.pools.get({ poolId: POOL_ID })).rejects.toSatisfy((error: unknown) => (
         error instanceof HappierActionError && error.code === 'private_label_unavailable'
       ));
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
+
+  it('allows targetless Home-served reads under an encrypted API token but refuses targetless non-read account-placed Actions without sending clear input', async () => {
+    const receivedPaths: string[] = [];
+    const server = await startLoopbackServer((pathname, body) => {
+      receivedPaths.push(pathname);
+      if (pathname === '/v1/account/encryption/currentness') return { status: 404 };
+      if (pathname === '/v1/actions/machines.pools.list') {
+        return {
+          status: 200,
+          body: {
+            v: 1,
+            actionId: 'machines.pools.list',
+            requestId: body.requestId,
+            execution: { ok: true, result: { pools: [] } },
+          },
+        };
+      }
+      return { status: 404 };
+    });
+    cleanups.push(server.close);
+
+    const client = connect({ endpoint: server.endpoint, token: ENCRYPTED_TEST_PAT });
+    try {
+      const listed = await client.actions.machines.pools.list({});
+      if (!('pools' in listed)) throw new Error('Expected opened Machine Pool list');
+      expect(listed.pools).toEqual([]);
+      expect(receivedPaths).toEqual(['/v1/actions/machines.pools.list']);
+
+      await expect(client.actions.machines.pools.create({
+        poolId: POOL_ID,
+        name: 'Secret Pool Name',
+        members: [],
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof HappierTransportError && error.code === 'target_required'
+      ));
+
+      await expect(client.actions.teams.create({
+        v: 1,
+        name: 'Secret Team Name',
+        requestKey: 'req-team-create',
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof HappierTransportError && error.code === 'target_required'
+      ));
+
+      await expect(client.actions.session.list({})).rejects.toSatisfy((error: unknown) => (
+        error instanceof HappierTransportError && error.code === 'target_required'
+      ));
+
+      // Neither non-read account-placed writes nor non-Home-served reads may ever be sent in clear.
+      expect(receivedPaths).toEqual(['/v1/actions/machines.pools.list']);
     } finally {
       await client.close();
     }

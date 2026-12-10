@@ -100,6 +100,12 @@ function loadOpenSessionDataKeyModule() {
   return openSessionDataKeyModulePromise;
 }
 
+let homeDomainActionFamilyPromise: Promise<typeof import('@happier-dev/protocol/actions/homeDomainActionFamily')> | undefined;
+function loadHomeDomainActionFamily() {
+  homeDomainActionFamilyPromise ??= import('@happier-dev/protocol/actions/homeDomainActionFamily');
+  return homeDomainActionFamilyPromise;
+}
+
 let machinePoolOutputModulesPromise: Promise<readonly [
   typeof import('@happier-dev/protocol/machines/pools/actionsV1'),
   typeof import('@happier-dev/protocol/machines/pools/v1'),
@@ -948,7 +954,13 @@ function createClient(
         const executionPlacement = parsedInput?.success
           ? actionSpec?.executionPlacementForInput?.(parsedInput.data, undefined, 'api')
           : actionSpec?.executionPlacement;
-        if (executionPlacement !== 'account') {
+        const homeServedRead = executionPlacement === 'account'
+          && actionSpec !== undefined
+          && (
+            (await loadHomeDomainActionFamily()).isNativeHomeReadActionSpecV1(actionSpec)
+            || (actionSpec.id === 'usage.prices.get' && actionSpec.surfaces.api === true && actionSpec.sideEffectClass === 'read')
+          );
+        if (!homeServedRead) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', {
             code: 'target_required', requestId,
           });

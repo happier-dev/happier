@@ -62,7 +62,7 @@ import { computeActionInputApprovalDigestV1, resolveCredentialActionAdmissionV1 
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { isHomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { isNativeHomeReadActionSpecV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1433,8 +1433,7 @@ export function registerExternalActionRoutes(
                 const publicAction = PublicActionIdSchema.safeParse(actionId.data);
                 const spec = publicAction.success ? getActionSpec(publicAction.data) : undefined;
                 const read = publicAction.success ? resolveHomeAccountRead(publicAction.data) : undefined;
-                const nativeHomeRead = spec && !read && spec.surfaces.api === true && spec.safety === 'safe'
-                    && spec.sideEffectClass === 'read' && spec.serverTransport && isHomeDomainActionIdV1(spec.id);
+                const nativeHomeRead = spec && !read && isNativeHomeReadActionSpecV1(spec);
                 if (publicAction.success && spec && (read?.externalHttp || nativeHomeRead)) {
                     const input = spec.inputSchema.safeParse(envelope.input);
                     if (!input.success) return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
