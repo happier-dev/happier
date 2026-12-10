@@ -214,8 +214,16 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
         startedAtMs, bindingProofMs, manifestProjectionMs, moduleResolutionMs, moduleLoadMs,
         catalogProjectionMs, loadMode: fact.loadMode,
     });
+    const runtime = readAgentPrimaryRuntime(attested.declaredAgent);
+    const pluginFactory = factory as AgentRuntimeFactory;
+    const runtimeFactory = runtime?.kind === 'acp' && runtime.cloud
+        ? createHostDeclarativeAcpAgentRuntimeFactory(normalizePluginDeclarativeAcpRuntime(runtime), {
+            executionRunContextV1: readAgentSessionCapabilities(attested.declaredAgent)?.executionRunContext?.versions.includes(1) === true,
+            cloudFactory: pluginFactory,
+        })
+        : pluginFactory;
     return Object.freeze({
-        factory: factory as AgentRuntimeFactory,
+        factory: runtimeFactory,
         ...(externalSessions === undefined ? {} : { externalSessions }),
         ...catalog,
     });
@@ -629,6 +637,10 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
         throw new Error(
             'Runner Agent binding names an unvalidated Agent factory',
         );
+    }
+    const declaredRuntime = readAgentPrimaryRuntime(declaredAgent);
+    if (declaredRuntime?.kind === 'acp' && !declaredRuntime.cloud) {
+        throw new Error('Host declarative ACP runner binding conflicts with a plugin factory');
     }
     const expectedBinding = createAgentSessionRunnerFactoryBinding({
         v: 1,

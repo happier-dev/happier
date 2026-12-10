@@ -269,6 +269,8 @@ export const PluginAgentRuntimeAcpV2Schema = lazyZodSchema(() => z.strictObject(
   kind: z.literal('acp'),
   transport: PluginAgentAcpTransportSchema,
   definition: z.optional(PluginAgentAcpDefinitionV2Schema),
+  /** The Agent publishes its own named runner factory for admitted Cloud Sessions. */
+  cloud: z.optional(z.literal(true)),
 }));
 export type PluginAgentRuntimeAcpV2 = z.infer<typeof PluginAgentRuntimeAcpV2Schema>;
 

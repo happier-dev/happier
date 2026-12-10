@@ -28,6 +28,8 @@ import type {
     AgentExternalSessionTakeoverContribution,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { PluginContributesV2Schema } from '@happier-dev/protocol';
+import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
+import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -2622,6 +2624,71 @@ describe('target Agent runtime registry', () => {
         expect(registry.get('assistant')?.externalSessions).not.toBe(externalSessionsContribution);
         expect(registry.get('assistant')?.hasPrimaryRuntime).toBe(true);
         expect(registry.get('assistant')?.createRuntime).toBeTypeOf('function');
+    });
+
+    it('opens the same Agent through its retained Cloud factory or host ACP according to the admitted descriptor', async () => {
+        const pluginId = 'acme.cloud-acp';
+        const agentId = `${pluginId}/fixture`;
+        const runtime = {
+            kind: 'acp', cloud: true, transport: { kind: 'tcp', host: '127.0.0.1', port: 4242 },
+        } as const;
+        const agent = {
+            id: agentId, pluginId, identity: { pluginId, localId: 'fixture' },
+            provenance: 'external', source: { kind: 'path' },
+            definition: { kindVersion: 1, id: agentId, ownedBackendIds: [] },
+            richDefinition: {
+                provenance: 'external',
+                definition: {
+                    id: 'fixture', title: 'Cloud fixture', primary: 'sessions', runtime,
+                    capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+                },
+            },
+        } satisfies Parameters<typeof createDeclarativeAcpAgentRuntimeRegistry>[0]['agents'][number];
+        const signal = TEST_RETIREMENT_SIGNAL;
+        const factory: AgentRuntimeFactory = async () => ({
+            sessions: {
+                resolveRetainedSourceDescriptor: () => ({ v: 1, agentId, agent: { source: 'cloud' } }),
+                async open(request) {
+                    if (request.runtimeDescriptorV1?.agent.source !== 'cloud') throw new Error('Unselected cloud factory');
+                    return { runtimeDescriptorV1: request.runtimeDescriptorV1,
+                        async send() { return { status: 'admitted' }; },
+                        watch() { return { dispose() {} }; },
+                        dispose() {},
+                    };
+                },
+            },
+        });
+        const registered = await createTargetAgentRuntimeRegistry({
+            agents: [agent], activationTargets: [target(pluginId)],
+            targetRegistrations: [registration({ pluginId, localId: 'fixture', factory })],
+            isOccurrenceCurrent: () => true, retirementSignal: signal, onDuplicate: vi.fn(),
+        });
+        const registry = await createDeclarativeAcpAgentRuntimeRegistry({
+            agents: [agent], registered, admittedFixture: registered.fixture,
+            isOccurrenceCurrent: () => true, retirementSignal: signal,
+        });
+        const lease = registry.get(agentId);
+        if (!lease?.hasPrimaryRuntime) throw new Error('Expected a composed Agent runtime');
+        expect(lease.providerBinding).toBeDefined();
+        expect(lease.sessionRunnerFactoryBinding).toHaveProperty('locator');
+        const sessions = (await lease.createRuntime({ signal })).sessions!;
+        const descriptor = sessions.resolveRetainedSourceDescriptor?.({
+            kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'project',
+        });
+        expect(descriptor).toEqual({ v: 1, agentId, agent: { source: 'cloud' } });
+        const services = createUnavailablePluginServices();
+        const fixture = createAcpSessionRuntimeContextFixture({ agent: agent.richDefinition.definition,
+            pluginId, sessionId: 'session', directory: tmpdir(), signal, services,
+            protocols: createPublicAcpRuntimeProtocols({ pluginId, agentId, signal, isCurrent: () => true, services }),
+        });
+        try {
+            const request = { sessionId: 'session', cwd: tmpdir(), kind: 'create' } as const;
+            await expect(sessions.open(request, fixture.context)).rejects.not.toThrow('Unselected cloud factory');
+            await expect(sessions.open({ ...request, runtimeDescriptorV1: descriptor }, fixture.context))
+                .resolves.toMatchObject({ runtimeDescriptorV1: descriptor });
+        } finally {
+            await fixture.dispose();
+        }
     });
 
     it('merges a declarative ACP primary runtime into the same-plugin External Sessions lease', async () => {

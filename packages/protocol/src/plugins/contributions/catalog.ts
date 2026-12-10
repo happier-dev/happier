@@ -949,6 +949,11 @@ function assertExclusiveAgentPrimaryLifecycle(value: Readonly<Record<string, unk
   }
 }
 
+export function declaresCloudRuntimeBesideAcp(runtime: unknown): runtime is Readonly<{ kind: 'acp'; cloud: true }> {
+  return typeof runtime === 'object' && runtime !== null
+    && 'kind' in runtime && runtime.kind === 'acp' && 'cloud' in runtime && runtime.cloud === true;
+}
+
 function declaresAgentCliAuth(value: Readonly<Record<string, unknown>>): boolean {
   const cli = value.cli;
   if (!cli || typeof cli !== 'object' || Array.isArray(cli)) return false;
@@ -974,6 +979,7 @@ function requiresFamilyRegistration(family: string, value: Readonly<Record<strin
   if (family === 'agents') {
     const runtimeIsCustom = (value.runtime as Readonly<{ kind?: unknown }> | undefined)?.kind === 'custom';
     return runtimeIsCustom
+      || declaresCloudRuntimeBesideAcp(value.runtime)
       || declaresContributedAgentTerminal(value)
       || requiresContributedAgentExternalSessions(value)
       || declaresAgentCliAuth(value);
@@ -1382,7 +1388,8 @@ function derivePluginContributionRegistrationRightsForHost(
         if (entry.manifestKey !== 'agents') return [{ family, localId, target }];
         assertExclusiveAgentPrimaryLifecycle(record);
         const fields: ('factory' | 'sessionRunnerFactory' | 'cliAuth' | 'terminal' | 'externalSessions')[] = [];
-        if ((record.runtime as Readonly<{ kind?: unknown }> | undefined)?.kind === 'custom') {
+        if ((record.runtime as Readonly<{ kind?: unknown }> | undefined)?.kind === 'custom'
+          || declaresCloudRuntimeBesideAcp(record.runtime)) {
           fields.push('factory');
           if (declaresAgentSessions(record)) fields.push('sessionRunnerFactory');
         }

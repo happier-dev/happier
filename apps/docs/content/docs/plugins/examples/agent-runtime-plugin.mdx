@@ -3,10 +3,10 @@ title: Agent runtime plugin example
 description: A plugin that contributes a custom AI agent runtime.
 ---
 
-An Agent runtime plugin declares an Agent and, only for `runtime.kind: 'custom'`,
-supplies a runtime factory. Generated activation binds it. Declarative ACP has
-no factory or registration; use the
-[Agent-mode guide](/plugins/guides/agent-modes) first.
+An Agent runtime plugin declares an Agent. Generated activation binds the
+factory for a custom Agent or a declarative ACP Agent with a
+[vendor Cloud runtime](/plugins/agent-runtimes/acp#vendor-cloud-sessions).
+See the [Agent-mode guide](/plugins/guides/agent-modes) for the available modes.
 
 ## Declaration
 

@@ -1242,6 +1242,48 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
     }
   });
 
+  it('selects the retained Cloud leaf only for an admitted Cloud descriptor beside declarative ACP', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-retained-cloud-acp-')));
+    const agent = {
+      id: 'fixture', title: 'Fixture', primary: 'sessions',
+      runtime: { kind: 'acp', cloud: true, transport: { kind: 'tcp', host: '127.0.0.1', port: 4242 } },
+      capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+    } satisfies AgentContribution;
+    const plugin = { id: 'acme.runner-loader', version: '1.0.0' };
+    const signal = new AbortController().signal;
+    const services = createUnavailablePluginServices();
+    const fixture = createAcpSessionRuntimeContextFixture({ agent, pluginId: plugin.id,
+      sessionId: 'retained-session', directory: root, signal, services,
+      protocols: createPublicAcpRuntimeProtocols({ pluginId: plugin.id, agentId: agent.id,
+        signal, isCurrent: () => !signal.aborted, services }) });
+    let leaf: Awaited<ReturnType<typeof loadRetainedAgentRuntimeLeaf>> | undefined;
+    try {
+      const retained = await prepareRetainedFactory({
+        happyHomeDir: join(root, 'home'), sourceRootPath: join(root, 'source'), immutableGenerationId: 'generation-cloud-acp',
+        modulePath: 'agent/runtime/factory.mjs', loadMode: 'immutable-js',
+        agentId: 'acme.runner-loader/fixture',
+        manifestOverrides: { contributes: { agents: [agent] } },
+        moduleBytes: `export function createFixtureAgentRuntime() { return { sessions: {
+          resolveRetainedSourceDescriptor: () => ({v:1,agentId:'fixture',agent:{source:'cloud'}}),
+          open: (request, context) => ({ cloudSession: request.providerSessionId, sameSignal: context.signal != null }),
+        } }; }`,
+      });
+      leaf = await loadRetainedAgentRuntimeLeaf({ paths: retained.paths, binding: retained.binding });
+      const runtime = await leaf.factory({ plugin, agent: { id: agent.id }, signal });
+      if (!runtime.sessions) throw new Error('Retained Agent did not provide Sessions');
+      const open = runtime.sessions.open;
+      const request = { sessionId: 'retained-session', cwd: root, kind: 'resume', providerSessionId: 'vendor-thread' } as const;
+      await expect(Promise.resolve().then(() => open(request, fixture.context))).rejects.toThrow();
+      await expect(Promise.resolve().then(() => open({ ...request, runtimeDescriptorV1: {
+        v: 1, agentId: 'fixture', agent: { source: 'cloud' },
+      } }, fixture.context))).resolves.toMatchObject({ cloudSession: 'vendor-thread', sameSignal: true });
+    } finally {
+      await leaf?.dispose();
+      await fixture.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps host declarative ACP factory-only with no companion authority', async () => {
     const happyHomeDir = await mkdtemp(
       join(tmpdir(), 'happier-host-declarative-leaf-home-'),

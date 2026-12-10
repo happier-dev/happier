@@ -1830,8 +1830,9 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
             && isPrimaryAgentContributionDefinition(selectedDefinition)
             ? selectedDefinition.primary
             : null;
-        const declaresExecutionRunContextV1 = readAgentSessionCapabilities(selectedDefinition)
-            ?.executionRunContext?.versions.includes(1) === true;
+        const declaredRuntime = readAgentPrimaryRuntime(selectedDefinition);
+        const declaresExecutionRunContextV1 = !(declaredRuntime?.kind === 'acp' && declaredRuntime.cloud)
+            && readAgentSessionCapabilities(selectedDefinition)?.executionRunContext?.versions.includes(1) === true;
         const occurrenceId = params.readPluginOccurrenceId(candidate.pluginId);
         const sourceCustody = params.readPluginSourceCustody(candidate.pluginId);
         if (!occurrenceId || occurrenceId !== candidate.occurrenceId || !sourceCustody) {
@@ -1993,7 +1994,12 @@ export function createDeclarativeAcpAgentRuntimeRegistry(params: Readonly<{
     for (const declaration of declarations) {
         const lifecycle = params.resolveOccurrenceLifecycle?.(declaration.pluginId);
         const existing = registry.get(declaration.agent.id);
-        if (existing?.hasPrimaryRuntime || (existing && existing.pluginId !== declaration.pluginId)) {
+        const cloudBinding = declaration.runtime.cloud && existing?.hasPrimaryRuntime
+            && existing.pluginId === declaration.pluginId
+            && existing.sessionRunnerFactoryBinding && !('kind' in existing.sessionRunnerFactoryBinding)
+            ? existing.sessionRunnerFactoryBinding
+            : undefined;
+        if ((existing?.hasPrimaryRuntime && !cloudBinding) || (existing && existing.pluginId !== declaration.pluginId)) {
             throw new Error(
                 `Declarative ACP Agent '${declaration.agent.id}' from plugin '${declaration.pluginId}' conflicts with runtime owner '${existing.pluginId}'`,
             );
@@ -2034,7 +2040,11 @@ export function createDeclarativeAcpAgentRuntimeRegistry(params: Readonly<{
         const registration: AgentContributionRuntimeRegistration = Object.freeze({
             factory: createHostDeclarativeAcpAgentRuntimeFactory(runtime, {
                 executionRunContextV1: declaresExecutionRunContextV1,
+                ...(cloudBinding && existing?.hasPrimaryRuntime
+                    ? { cloudFactory: ({ signal }) => existing.createRuntime({ signal }) }
+                    : {}),
             }),
+            ...(cloudBinding && existing?.providerBinding ? { providerBinding: existing.providerBinding } : {}),
             ...retainedFacets.registration,
             ...(acpSessionListingOwner
                 ? {
@@ -2060,8 +2070,7 @@ export function createDeclarativeAcpAgentRuntimeRegistry(params: Readonly<{
                 `Declarative ACP Agent '${declaration.agent.id}' has no admitted plugin occurrence or source custody`,
             );
         }
-        const runnerBinding = pluginVersion
-            && sourceCustody
+        const runnerBinding = cloudBinding ?? (pluginVersion && sourceCustody
             ? createHostDeclarativeAcpRunnerBinding({
                 kind: 'host_declarative_acp_v1',
                 v: 1,
@@ -2075,7 +2084,7 @@ export function createDeclarativeAcpAgentRuntimeRegistry(params: Readonly<{
                 localAgentId,
                 sourceCustody,
             })
-            : undefined;
+            : undefined);
         registry.set(declaration.agent.id, createLease({
             pluginId: declaration.pluginId,
             pluginVersion: pluginVersion ?? '0.0.0',

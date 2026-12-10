@@ -1,3 +1,4 @@
+import { declaresCloudRuntimeBesideAcp } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { PluginDatabaseEngineDefinitionV1 } from './databaseEngines.js';
 import type { PluginEventAutomationDeclarationV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import type { PluginServiceLaunchEnvironmentDefinitionV1 } from './serviceLaunchEnvironments.js';
@@ -440,15 +441,22 @@ export type PluginAgentDefinition = Readonly<{
         vendorResumeSupport?: AgentExperimentalVendorResumeSupportContributionV1;
     }>
     | Readonly<{
+        cliAuth?: AgentCliAuthContributionV1;
+        connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
+    }> & (Readonly<{
+        declaration: PluginHostOwnedAgentDeclaration & { runtime: { kind: 'acp'; cloud: true } };
+        factory: AgentRuntimeFactory;
+        providerBinding?: AgentProviderBindingAdapter;
+        sessionRunnerFactory: AgentSessionRunnerFactoryLocatorV1;
+    }> | Readonly<{
         declaration: PluginHostOwnedAgentDeclaration;
         factory?: never;
         providerBinding?: never;
         sessionRunnerFactory?: never;
+    }>) & Readonly<{
         daemonSpawnHooks?: never;
         providerCliAttach?: never;
         cliSessionCommand?: never;
-        cliAuth?: AgentCliAuthContributionV1;
-        connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
         accountSettings?: never;
         preflightSessionControls?: never;
         terminalPromptSubmitVerification?: never;
@@ -1543,6 +1551,7 @@ function runtimeDefinitionDeclarations<TDefinition extends Readonly<{ declaratio
 
 type ParsedAgentRuntimeFacts = Readonly<{
     customRuntime: boolean;
+    cloudRuntime: boolean;
     sessionCapable: boolean;
     terminalCapable: boolean;
     externalSessionsCapable: boolean;
@@ -1573,6 +1582,7 @@ function readParsedAgentRuntimeFacts(
     );
     return {
         customRuntime: runtimeKind === 'custom',
+        cloudRuntime: declaresCloudRuntimeBesideAcp(runtime),
         sessionCapable: parsedDeclaration.primary === 'sessions',
         terminalCapable: Array.isArray(surfaces) && surfaces.includes('terminal'),
         externalSessionsCapable: Array.isArray(surfaces) && surfaces.includes('externalSessions'),
@@ -1588,16 +1598,17 @@ function assertAgentRunnerAuthoring(
     definition: PluginAgentDefinition,
     facts: ParsedAgentRuntimeFacts,
 ): void {
-    if (facts.customRuntime && definition.factory === undefined) {
-        throw new TypeError(`Custom Agent '${localId}' requires a runtime factory`);
+    const declaresFactory = facts.customRuntime || facts.cloudRuntime;
+    if (declaresFactory && definition.factory === undefined) {
+        throw new TypeError(`Agent '${localId}' requires its declared runtime factory`);
     }
-    if (!facts.customRuntime && definition.factory !== undefined) {
-        throw new TypeError(`Agent '${localId}' cannot declare a runtime factory without runtime kind 'custom'`);
+    if (!declaresFactory && definition.factory !== undefined) {
+        throw new TypeError(`Agent '${localId}' requires a custom or Cloud runtime declaration to publish a runtime factory`);
     }
     if (facts.resumeOnlyExternalSourceIssue !== null) {
         throw new TypeError(`Agent '${localId}' declares an unusable source: ${facts.resumeOnlyExternalSourceIssue}`);
     }
-    const requiresSessionRunnerFactory = facts.customRuntime && facts.sessionCapable;
+    const requiresSessionRunnerFactory = declaresFactory && facts.sessionCapable;
     if (requiresSessionRunnerFactory && definition.sessionRunnerFactory === undefined) {
         throw new TypeError(
             `Session-capable Agent '${localId}' must use a package root with a distinct named runner leaf`,

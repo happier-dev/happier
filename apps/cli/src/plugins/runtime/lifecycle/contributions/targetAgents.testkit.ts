@@ -182,7 +182,9 @@ function authoredPlugin(params: Readonly<{
         };
         const definition = {
             ...declared,
-            ...(custom ? { runtime: { kind: 'custom' } } : {}),
+            ...(custom && !(declared.runtime?.kind === 'acp' && 'cloud' in declared.runtime)
+                ? { runtime: { kind: 'custom' } }
+                : {}),
             capabilities: {
                 ...declared.capabilities,
                 ...(surfaces.length > 0 ? { surfaces } : {}),
