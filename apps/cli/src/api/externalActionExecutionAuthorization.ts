@@ -2889,8 +2889,6 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
   return authorization ? { authorization, envelope } : refused('binding', 'signed_requester_projection');
 }
 
-export { prepareExternalActionRequesterAccountAuthorizationResult as prepareExternalActionRequesterAccountAuthorizationWithEnvelope };
-
 /** Authorization-only consumers delegate to the same original-root producer. */
 export async function prepareExternalActionRequesterAccountAuthorization(
   input: Parameters<typeof prepareExternalActionRequesterAccountAuthorizationResult>[0],

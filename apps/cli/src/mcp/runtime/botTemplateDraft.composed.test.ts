@@ -1,7 +1,7 @@
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { createExternalActionHomeProcessForTests } from '../../../../server/sources/testkit/externalActionExecution.testkit.mjs';
-import { prepareExternalActionRequesterAccountAuthorizationWithEnvelope } from '@/api/externalActionExecutionAuthorization';
+import { prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -202,7 +202,7 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
     machineId: 'template-machine',
     ...(home ? { prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin, isCallerCurrent }) => {
       const target = { kind: 'machine' as const, machineId: 'template-machine' };
-      const minted = await prepareExternalActionRequesterAccountAuthorizationWithEnvelope({
+      const minted = await prepareExternalActionRequesterAccountAuthorizationResult({
         actionId: operation.actionId, input: operation.input, requestId: operation.requestId,
         target, machineId: target.machineId, sourceMachineId: target.machineId, accountId,
         accountEncryptionMode: 'plain', tokenEpochHint: 0, token, serverId, serverIdentityId: 'srv_template_home',

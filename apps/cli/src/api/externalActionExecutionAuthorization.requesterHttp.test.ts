@@ -556,7 +556,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       received = body;
       return { status: homeRefusal.statusCode, data: homeRefusal.payload };
     });
-    const refused = await executionAuthorizationOwner.prepareExternalActionRequesterAccountAuthorizationWithEnvelope({
+    const refused = await executionAuthorizationOwner.prepareExternalActionRequesterAccountAuthorizationResult({
       actionId: 'session.spawn_new', input, requestId: sessionActionOrigin.requestId,
       sessionActionOrigin, sourceMachineId: target.machineId, target, machineId: target.machineId,
       accountId: 'bob', accountEncryptionMode: 'e2ee', tokenEpochHint: 7, token: accountToken,
@@ -674,7 +674,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       } };
       return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse(data) };
     });
-    const prepared = await executionAuthorizationOwner.prepareExternalActionRequesterAccountAuthorizationWithEnvelope({
+    const prepared = await executionAuthorizationOwner.prepareExternalActionRequesterAccountAuthorizationResult({
       actionId: 'template.updates.apply', input, requestId: 'apply-with-install', target, machineId: target.machineId,
       accountId: 'bob', accountEncryptionMode: 'plain', tokenEpochHint: 7, token: accountToken,
       serverId: 'bob-profile', serverIdentityId: 'srv_bob_home', serverHttpBaseUrl: 'https://bob-home.test',

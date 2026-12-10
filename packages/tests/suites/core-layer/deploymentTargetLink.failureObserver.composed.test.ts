@@ -38,7 +38,7 @@ import { createPluginRegistryStateStore } from '../../../../apps/cli/src/plugins
 import { projectPluginInstalledAvailabilityInventory } from '../../../../apps/cli/src/plugins/availability/releaseLessDeclarations';
 import { signPluginInstallationPublisherHeader } from '../../../../apps/cli/src/plugins/installations/publisherProof';
 import {
-    prepareExternalActionRequesterAccountAuthorizationWithEnvelope,
+    prepareExternalActionRequesterAccountAuthorizationResult,
     verifyExternalActionExecutionAuthorizationCurrent,
 } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
 import { prepareRequesterAccountActionContext } from '../../../../apps/cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -162,7 +162,7 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
         } });
     const target = { kind: 'machine' as const, machineId: machine.id };
     const requestId = randomUUID();
-    const minted = await prepareExternalActionRequesterAccountAuthorizationWithEnvelope({ actionId: 'deployments.targets.link', input,
+    const minted = await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: 'deployments.targets.link', input,
         requestId, target, machineId: machine.id, accountId: server.accountId, accountEncryptionMode: 'plain',
         tokenEpochHint: server.tokenEpoch, token: server.token, serverId, serverIdentityId: server.homeId,
         serverHttpBaseUrl: server.baseUrl, installationId: machine.installationId, privateKey: machine.keys.secretKey });

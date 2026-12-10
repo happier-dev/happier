@@ -14,7 +14,7 @@ import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc'
 import { encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { prepareExternalActionRequesterAccountAuthorizationWithEnvelope } from '@/api/externalActionExecutionAuthorization';
+import { prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -107,7 +107,7 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
   });
   const lifetime = new AbortController();
   try {
-    const prepared = await prepareExternalActionRequesterAccountAuthorizationWithEnvelope({
+    const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({
       actionId: 'template.updates.apply', input, requestId, target, machineId, sourceMachineId: machineId,
       accountId, accountEncryptionMode: mode, tokenEpochHint: 7, token,
       ...(resource.mode === 'e2ee' ? { actionCrypto: { material: { type: 'dataKey' as const, machineKey }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) } } : {}),

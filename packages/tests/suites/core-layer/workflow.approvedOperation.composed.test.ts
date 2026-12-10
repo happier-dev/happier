@@ -83,7 +83,7 @@ import { readHttpStatus } from '../../../../apps/cli/src/api/client/httpStatusEr
 import { startAutomationWorker } from '../../../../apps/cli/src/daemon/automation/automationWorker';
 import { createAutomationClaimClient } from '../../../../apps/cli/src/daemon/automation/automationClaimClient';
 import { resolveAutomationWorkerAccountEncryption } from '../../../../apps/cli/src/plugins/runtime/automations/automationAccountCurrentness';
-import { prepareExternalActionRequesterAccountAuthorization, prepareExternalActionRequesterAccountAuthorizationWithEnvelope,
+import { prepareExternalActionRequesterAccountAuthorization, prepareExternalActionRequesterAccountAuthorizationResult,
     dispatchOriginalAccountAction,
     projectExternalActionRequesterHttpAuthorization,
     resolveExternalActionServerRequestHeaders,
@@ -444,7 +444,7 @@ async function createNativeSetupApp(server: ServerBoundary, machine: Machine, ca
     flow?.setPhase('native-review');
     // Real Home admission owns candidate identity and its Environment audience.
     // A bare local context cannot stand in for the installed signed preparation.
-    const minted = await prepareExternalActionRequesterAccountAuthorizationWithEnvelope({
+    const minted = await prepareExternalActionRequesterAccountAuthorizationResult({
         actionId: 'deployments.deploy', input: nativeInput, requestId: randomUUID(), target,
         machineId: machine.id, accountId: server.accountId, accountEncryptionMode: credentials.encryption ? 'e2ee' : 'plain',
         tokenEpochHint: server.tokenEpoch, token: server.token,
@@ -1282,7 +1282,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             attribution: { accountId: server.accountId, serverId: profileId, machineId: host.id, installationId: host.installationId },
             isCurrent: () => verifyParentAuthorization(authorization) } });
     };
-    const minted = installedParent ? null : await prepareExternalActionRequesterAccountAuthorizationWithEnvelope({ actionId: parentActionId, input,
+    const minted = installedParent ? null : await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: parentActionId, input,
         requestId: parentRequestId, target: parentTarget, machineId: host.id, accountId: server.accountId,
         accountEncryptionMode: mode, tokenEpochHint: server.tokenEpoch, token: server.token,
         ...(credentials.encryption?.type === 'dataKey' ? { material: credentials.encryption } : {}),
@@ -2379,7 +2379,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     const publicSetupApply = async (input: MachineSetupApplyInputV1) => {
         if (!registeredSetup || authoredSetup || input.machineId !== host.id) throw new Error('reviewed_setup_host_required');
         const requestId = randomUUID();
-        const fresh = installedParent ? null : await prepareExternalActionRequesterAccountAuthorizationWithEnvelope({ actionId: 'machines.setup.apply', input,
+        const fresh = installedParent ? null : await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: 'machines.setup.apply', input,
             requestId, target: parentTarget, machineId: host.id, accountId: server.accountId,
             accountEncryptionMode: mode, tokenEpochHint: server.tokenEpoch, token: server.token,
             ...(credentials.encryption?.type === 'dataKey' ? { material: credentials.encryption } : {}),

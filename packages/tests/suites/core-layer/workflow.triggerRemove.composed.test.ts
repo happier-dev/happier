@@ -13,7 +13,7 @@ import { createCliActionDeps } from '../../../../apps/cli/src/session/actions/cr
 import { createAutomationDefinition, getAutomationDefinition } from '../../../../apps/cli/src/api/automations';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { fetchServerFeaturesSnapshot } from '../../../../apps/cli/src/features/serverFeaturesClient';
-import { prepareExternalActionRequesterAccountAuthorizationWithEnvelope, verifyExternalActionExecutionAuthorizationCurrent }
+import { prepareExternalActionRequesterAccountAuthorizationResult, verifyExternalActionExecutionAuthorizationCurrent }
     from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
 import { prepareRequesterAccountActionContext } from '../../../../apps/cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver }
@@ -185,7 +185,7 @@ it('lets the owning Account pause and remove triggers after Environment deletion
             privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') });
         const target = { kind: 'machine' as const, machineId: machine.id };
         const requestId = randomUUID();
-        const minted = await prepareExternalActionRequesterAccountAuthorizationWithEnvelope({ actionId: 'workflow.trigger.remove',
+        const minted = await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: 'workflow.trigger.remove',
             input: { automationId }, requestId, target, machineId: machine.id, accountId: home.accountId,
             accountEncryptionMode: 'plain', tokenEpochHint: home.tokenEpoch, token: home.token,
             serverId: home.homeId, serverIdentityId: home.homeId, serverHttpBaseUrl: home.baseUrl,
