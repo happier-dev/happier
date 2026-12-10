@@ -1312,11 +1312,9 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
       if (failure) throw failure;
       return response;
     } }).catch(async cause => {
-      if (components.some(component => component.component === 'daemon')) {
-        // The worker has settled and released its build locks. Reclaim abandoned
-        // allocations even when the signal that interrupted the build is aborted.
-        await retainAfterSourcePublication({ stackBaseDir: context.producerStackBaseDir, repoDir });
-      }
+      // The worker has settled and released its build locks. Reclaim abandoned
+      // allocations even when the signal that interrupted the build is aborted.
+      await retainAfterSourcePublication({ stackBaseDir: context.producerStackBaseDir, repoDir });
       throw cause;
     });
     return report(response);

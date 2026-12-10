@@ -75,38 +75,48 @@ async function createProducerFixture(t) {
   return { fixture, native, repoDir, cliDir, entry, compilers, env, stacks };
 }
 
-test('a producer exit after daemon allocation reclaims the abandoned graph and preserves the retained daemon',
-  { skip: process.platform !== 'linux' }, async t => {
-    const { fixture, native, repoDir, entry, env } = await createProducerFixture(t);
-    const stackBaseDir = fixture.path('stacks/repo-producer');
-    const options = { repoDir, stackBaseDir, component: 'daemon', env, signal: t.signal };
-    const retained = await native.build(options);
-    await writeFile(entry, 'export const value = 2;');
-    const witness = fixture.path('interrupted-allocation');
-    const preload = fixture.path('interrupt-producer.mjs');
-    // End the actual worker at the filesystem boundary, before its JS cleanup.
-    await writeFile(preload, `
-      import fs, { writeFileSync } from 'node:fs';
-      import { syncBuiltinESMExports } from 'node:module';
-      if (process.argv[1] === ${JSON.stringify(native.runtimePath)}) {
-        const mkdtemp = fs.promises.mkdtemp;
-        fs.promises.mkdtemp = async (...args) => {
-          const output = await mkdtemp(...args);
-          if (output.includes('/source-bundles/runtime-')) {
-            writeFileSync(${JSON.stringify(witness)}, output);
-            process.exit(130);
-          }
-          return output;
-        };
-        syncBuiltinESMExports();
+for (const component of ['daemon', 'server']) {
+  test(`a producer exit after ${component} allocation reclaims the abandoned graph and preserves the retained daemon`,
+    { skip: process.platform !== 'linux' }, async t => {
+      const { fixture, native, repoDir, entry, env } = await createProducerFixture(t);
+      const stackBaseDir = fixture.path('stacks/repo-producer');
+      const options = { repoDir, stackBaseDir, env, signal: t.signal };
+      const retained = await native.build({ ...options, component: 'daemon' });
+      await writeFile(entry, 'export const value = 2;');
+      if (component === 'server') {
+        const serverDir = join(repoDir, 'apps/server');
+        await mkdir(join(serverDir, 'sources'), { recursive: true });
+        await mkdir(join(serverDir, 'node_modules'));
+        await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(serverDir, 'node_modules/esbuild'), 'dir');
+        await writeFile(join(serverDir, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
+        await writeFile(join(serverDir, 'sources/main.light.ts'), 'export const ready = true;');
       }
-    `);
-    await assert.rejects(native.build({ ...options, env: {
-      ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(preload).href}`,
-    } }), { code: 'source_runtime_producer_failed', message: /producer exited with 130/ });
-    assert.equal(existsSync(await readFile(witness, 'utf8')), false, 'the producer allocation was retired after the worker exited');
-    assert.ok(existsSync(retained.entrypoint));
-  });
+      const witness = fixture.path('interrupted-allocation');
+      const preload = fixture.path('interrupt-producer.mjs');
+      // End the actual worker at the filesystem boundary, before its JS cleanup.
+      await writeFile(preload, `
+        import fs, { writeFileSync } from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        if (process.argv[1] === ${JSON.stringify(native.runtimePath)}) {
+          const mkdtemp = fs.promises.mkdtemp;
+          fs.promises.mkdtemp = async (...args) => {
+            const output = await mkdtemp(...args);
+            if (output.includes('/source-bundles/runtime-')) {
+              writeFileSync(${JSON.stringify(witness)}, output);
+              process.exit(130);
+            }
+            return output;
+          };
+          syncBuiltinESMExports();
+        }
+      `);
+      await assert.rejects(native.build({ ...options, component, env: {
+        ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(preload).href}`,
+      } }), { code: 'source_runtime_producer_failed', message: /producer exited with 130/ });
+      assert.equal(existsSync(await readFile(witness, 'utf8')), false, 'the producer allocation was retired after the worker exited');
+      assert.ok(existsSync(retained.entrypoint));
+    });
+}
 
 for (const recover of [false, true]) {
   test(recover ? 'dev daemon recovery launches the selected source across checkout edits without building a replacement'

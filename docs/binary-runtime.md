@@ -2278,7 +2278,7 @@ predecessor of the same service shape. The owner reclaims unreferenced bundles w
 (shared bundles are retained outside Linux, where the descriptor/inode census is unavailable).
 Reload settlement invokes this same owner after releasing its rollback incumbent, including
 reloads that adopt an already published product. Local dev daemon launch settlement
-also checks retention on failure, and a failed daemon producer checks it after
+also checks retention on failure, and a failed source-runtime producer checks it after
 the worker releases build custody. Linux reclamation reuses the filesystem
 owner's open-descriptor, mapping and inode census, with no age boundary. Read-only previews
 do not acquire publication locks or create directories. Emitted code remains unchanged between restarts. The existing
