@@ -661,7 +661,123 @@ describe('Environment telemetry sheet', () => {
       ).not.toBeNull();
       expect(onSaved).not.toHaveBeenCalled();
     } finally {
+      await act(async () => { Modal.hideAll(); });
       await screen.unmount();
+    }
+  });
+
+  it('offers only Team-granted role-active Machines for a Team Environment while keeping personal Sources unaffected', async () => {
+    const teamMachineRequests: string[] = [];
+    const activeRoles = { active: [DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1] };
+    const account = await createSecretSettingsTestHarness({
+      handleRequest: async (path) => {
+        if (path.startsWith('/v1/machines') && path.includes('sharedWithTeamId=team-alpha')) {
+          teamMachineRequests.push(path);
+          return Response.json([
+            { ...createPlainSharedMachineRowFixture({ id: 'team-collector', custodianAccountId: 'team-custodian' }), sharedWithTeamScope: 'team' },
+            { ...createPlainSharedMachineRowFixture({ id: 'team-inactive', custodianAccountId: 'team-custodian' }), sharedWithTeamScope: 'team' },
+            { ...createPlainSharedMachineRowFixture({ id: 'group-collector', custodianAccountId: 'team-custodian' }), sharedWithTeamScope: 'group' },
+          ]);
+        }
+        return null;
+      },
+    });
+    const context = await captureLazyActionAccountContext(account.scope.serverId);
+    const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+    const personalCollector = createHydratedPlainMachineFixture({
+      id: 'personal-collector',
+      accountId: account.scope.accountId,
+      machine: { activeAt: Date.now(), metadata: { host: 'personal-collector', platform: 'linux', rolesV1: activeRoles } as never },
+    });
+    const groupCollector = createHydratedPlainMachineFixture({
+      id: 'group-collector',
+      accountId: 'team-custodian',
+      machine: { activeAt: Date.now(), metadata: { host: 'group-collector', platform: 'linux', rolesV1: activeRoles } as never },
+    });
+    const teamCollector = createHydratedPlainMachineFixture({
+      id: 'team-collector',
+      accountId: 'team-custodian',
+      machine: { activeAt: Date.now(), metadata: { host: 'team-collector', platform: 'linux', rolesV1: activeRoles } as never },
+    });
+    const teamInactive = createHydratedPlainMachineFixture({
+      id: 'team-inactive',
+      accountId: 'team-custodian',
+      machine: { activeAt: Date.now(), metadata: { host: 'team-inactive', platform: 'linux' } as never },
+    });
+    await publishMachineInventoryForTest(account.scope, [personalCollector, groupCollector, teamCollector, teamInactive]);
+
+    const teamDetail = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({
+        id: 'team-production',
+        serverId: account.scope.serverId,
+        projectSourceId: 'team-project',
+        owner: { kind: 'team', teamId: 'team-alpha' },
+      }),
+    });
+    const setTelemetry = vi.fn(async () => ({
+      ok: true as const,
+      environmentId: 'team-production',
+      revision: 2,
+      state: 'redeploy_required' as const,
+    }));
+    const screen = await renderScreen(<ModalProvider><View testID="host" /></ModalProvider>);
+    try {
+      await act(async () => {
+        showDeploymentTelemetrySheet({
+          detail: teamDetail,
+          lifetime: context.accountLifetime,
+          environmentName: 'Team Production',
+          setTelemetry,
+          setBindings: vi.fn(),
+          onSaved: vi.fn(),
+        });
+      });
+      const picker = () => screen.findAllByType(SessionMachineField)
+        .find((row) => row.props.testID === 'project-deployments.telemetry.collector');
+      await vi.waitFor(() => {
+        expect(teamMachineRequests.length).toBeGreaterThanOrEqual(1);
+        expect((picker()?.props.machines ?? []).map((machine: { id: string }) => machine.id)).toEqual(['team-collector']);
+      });
+      await act(async () => {
+        invokeTestInstanceHandler(picker()!, 'onSelectMachine', teamCollector, 'collector picker');
+      });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.save');
+      expect(setTelemetry).toHaveBeenCalledWith({
+        collector: { machineId: 'team-collector' },
+        capabilities: { metrics: false, appLlmCost: false, exceptions: false, events: false },
+      });
+
+      const requestsBeforePersonal = teamMachineRequests.length;
+      await act(async () => { Modal.hideAll(); });
+      const personalDetail = createDeploymentEnvironmentDetailV1({
+        environment: createDeploymentEnvironmentHeaderV1({
+          id: 'personal-production',
+          serverId: account.scope.serverId,
+          projectSourceId: 'personal-project',
+          owner: { kind: 'account', accountId: account.scope.accountId },
+        }),
+      });
+      await act(async () => {
+        showDeploymentTelemetrySheet({
+          detail: personalDetail,
+          lifetime: context.accountLifetime,
+          environmentName: 'Personal Production',
+          setTelemetry: vi.fn(),
+          setBindings: vi.fn(),
+          onSaved: vi.fn(),
+        });
+      });
+      expect((picker()?.props.machines ?? []).map((machine: { id: string }) => machine.id)).toEqual([
+        'personal-collector',
+        'group-collector',
+        'team-collector',
+      ]);
+      expect(teamMachineRequests.length).toBe(requestsBeforePersonal);
+    } finally {
+      await act(async () => { Modal.hideAll(); });
+      await screen.unmount();
+      context.dispose();
+      await account.dispose();
     }
   });
 });

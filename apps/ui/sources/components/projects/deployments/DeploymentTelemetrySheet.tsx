@@ -24,6 +24,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { useTeamSharedMachines } from '@/hooks/teams/useTeamSharedMachines';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -99,20 +100,45 @@ export function DeploymentTelemetrySheet(
   const environment = detail.environment;
   const allMachines =
     useMachineListForServer(lifetime.scope.serverId) ?? NO_MACHINES;
-  // Only Machines whose Telemetry role is on can collect; the Action refuses any other.
+  const teamId = environment.owner.kind === 'team' ? environment.owner.teamId : null;
+  const teamAddress = React.useMemo(
+    () => (teamId === null ? null : { serverId: lifetime.scope.serverId, teamId }),
+    [lifetime.scope.serverId, teamId],
+  );
+  const teamSharedMachines = useTeamSharedMachines({
+    scope: lifetime.scope,
+    address: teamAddress,
+    enabled: teamAddress !== null,
+  });
+  const teamGrantedMachineIds = React.useMemo(() => {
+    if (teamId === null) return null;
+    return new Set(
+      teamSharedMachines.rows
+        .filter((row) => row.sharedWithTeamScope === 'team' || row.sharedWithTeamScope === 'team_and_group')
+        .map((row) => row.machineId),
+    );
+  }, [teamId, teamSharedMachines.rows]);
+  // Only Machines whose Telemetry role is on (and for Team-owned Sources, granted to that Team) can collect; the Action refuses any other.
   const collectors = React.useMemo(
     () =>
-      allMachines.filter((machine) =>
-        isMachineRoleActiveV1(
-          machine.metadata,
-          DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1,
-          DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1,
-        ),
+      allMachines.filter(
+        (machine) =>
+          (teamGrantedMachineIds === null || teamGrantedMachineIds.has(machine.id)) &&
+          isMachineRoleActiveV1(
+            machine.metadata,
+            DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1,
+            DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1,
+          ),
       ),
-    [allMachines],
+    [allMachines, teamGrantedMachineIds],
   );
   const setUp = Boolean(environment.telemetryMachineId);
   const canManage = environment.capabilities.manageBindings;
+  // The deployment owner's own read names the destinations this target still owns on a reopen; the Save response is not kept.
+  const liveDestinations = useDeploymentProviderVariables({
+    lifetime, active: setUp && canManage, projectSourceId: environment.projectSourceId,
+    environmentId: environment.id, targetLinkId: environment.runtimeTargetLinkId,
+  }).value?.telemetryDestinations;
   const selection = resolveTelemetryCollectorSelectionV1({ environment, targetLinks: detail.targetLinks });
   const offerTeamCollector = selection.kind === 'collector_required' && selection.recovery === 'deploy_collector';
   const [collectorId, setCollectorId] = React.useState<string | null>(environment.telemetryMachineId ?? null);
