@@ -134,6 +134,11 @@ describe('Project files authoring in the current placement', () => {
         expect(savedFirst).toEqual({ kind: 'in_place', workspace, agent: 'workspace' });
         await first.unmount();
 
+        const awaitingProjection = await render('awaiting-projection', { kind: 'in_place', workspace }, 'unknown');
+        await act(async () => awaitingProjection.getCurrent().managedProjectPlacement?.selectAgent('controller'));
+        expect(awaitingProjection.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'workspace' });
+        await awaitingProjection.unmount();
+
         const second = await render('second', { kind: 'in_place', workspace });
         await act(async () => second.getCurrent().managedProjectPlacement?.selectAgent('controller'));
         expect(second.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });

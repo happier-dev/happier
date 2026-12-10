@@ -34,8 +34,9 @@ export function RemoteWorkspaceAgentSpecimen({ scene }: Readonly<{ scene: Remote
     const [agent, setAgent] = React.useState<'workspace' | 'controller'>(
         scene === 'workspace' || scene === 'unavailable' ? 'workspace' : 'controller');
     const remoteWorkspace = React.useMemo<RemoteWorkspaceOutcomeProps>(() => ({
-        ...(scene === 'ssh' ? SSH : scene === 'long' ? LONG : CODER), agent, onSelectAgent: setAgent,
-        ...(scene === 'unavailable' ? { controllerUnavailable: true as const } : {}) }), [agent, scene]);
+        ...(scene === 'ssh' ? SSH : scene === 'long' ? LONG : CODER),
+        agent, controllerAgent: scene === 'unavailable' ? 'unavailable' : 'available', onSelectAgent: setAgent,
+    }), [agent, scene]);
     const outcome = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: UNSET, remoteWorkspace,
         offline: scene === 'offline' });
     const send = React.useCallback(() => {

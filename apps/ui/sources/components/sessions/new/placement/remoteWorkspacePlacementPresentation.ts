@@ -1,3 +1,4 @@
+import type { AgentControllerWorkspaceSupport } from '@/agents/backendCatalog/currentAgentCapabilities';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { ProjectFilesOptionId } from '@/sync/domains/machines/projectFiles/projectFilesOptions';
 import { t } from '@/text';
@@ -15,8 +16,8 @@ export type RemoteWorkspaceOutcomeProps = Readonly<{
     agent: 'workspace' | 'controller';
     /** Chooses where the Agent runs; absent where the line only reports. */
     onSelectAgent?: (agent: 'workspace' | 'controller') => void;
-    /** The selected Agent does not declare running from the controller: that option shows, unavailable. */
-    controllerUnavailable?: true;
+    /** Controller support from the selected Machine's Agent projection. */
+    controllerAgent?: AgentControllerWorkspaceSupport;
     copyOptionId: ProjectFilesOptionId | null;
     gitRepository?: string | null;
     gitBranch?: string | null;
@@ -78,7 +79,7 @@ export function describeRemoteWorkspaceOutcome(input: RemoteWorkspaceOutcomeProp
     if (input.placement === 'in_place') {
         // The consequence of where the Agent runs: where its sign-in goes and where its tools act.
         const named = workspace ?? t('newSession.remoteWorkspaceWhere.theWorkspace');
-        const text = input.controllerUnavailable
+        const text = input.controllerAgent === 'unavailable'
             ? t('newSession.remoteWorkspaceWhere.agentControllerUnavailableOutcome', { workspace: named, machine: input.controllerName })
             : input.agent === 'controller'
                 ? t('newSession.remoteWorkspaceWhere.agentOnControllerOutcome', { workspace: named, machine: input.controllerName })

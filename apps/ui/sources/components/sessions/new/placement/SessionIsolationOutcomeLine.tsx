@@ -61,7 +61,7 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
       : undefined;
     const agentChoice = remote.placement === 'in_place' && remote.onSelectAgent ? (
       <RemoteWorkspaceAgentChoice testID={`${testID}.agent`} controllerName={remote.controllerName}
-        agent={remote.agent} onSelect={remote.onSelectAgent} controllerUnavailable={remote.controllerUnavailable === true} />
+        agent={remote.agent} onSelect={remote.onSelectAgent} controllerAgent={remote.controllerAgent ?? 'unknown'} />
     ) : undefined;
     return <OutcomeRow testID={testID} glyph={description.glyph} mark={mark} lead={agentChoice} wrapsAfterLead
       text={description.text} link={null} />;

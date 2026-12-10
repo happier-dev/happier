@@ -232,7 +232,7 @@ describe('session isolation outcome line', () => {
         const remoteWorkspace = {
             workspaceName: 'api-dev', controllerName: 'nl3', rootPath: '/home/coder/api', providerTitle: 'Coder',
             providerPluginId: 'happier.machine.coder', isSsh: false, providerGlyph: 'terminal' as const,
-            placement: 'in_place' as const, agent: 'controller' as const, copyOptionId: null,
+            placement: 'in_place' as const, agent: 'controller' as const, controllerAgent: 'available' as const, copyOptionId: null,
             onSelectAgent: (agent: 'workspace' | 'controller') => { chosen.push(agent); },
         };
         const outcome = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: unset, remoteWorkspace });
@@ -252,13 +252,19 @@ describe('session isolation outcome line', () => {
         // An Agent that cannot run from the controller keeps the option visible, unavailable with its reason, and the
         // line says where it runs instead.
         const unsupported = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: unset,
-            remoteWorkspace: { ...remoteWorkspace, agent: 'workspace', controllerUnavailable: true } });
+            remoteWorkspace: { ...remoteWorkspace, agent: 'workspace', controllerAgent: 'unavailable' } });
         const unsupportedScreen = await renderScreen(<SessionIsolationOutcomeLine serverId={null} outcome={unsupported} />);
         expect(unsupportedScreen.getTextContent()).toContain('newSession.remoteWorkspaceWhere.agentControllerUnavailableOutcome');
         const unsupportedBar = unsupportedScreen.findByType(SegmentedTabBar as never);
         expect(unsupportedBar.props.activeTabId).toBe('workspace');
         expect(unsupportedBar.props.tabs[1]).toMatchObject({ id: 'controller', disabled: true,
             unavailableReason: 'newSession.remoteWorkspaceWhere.agentControllerUnavailable' });
+
+        const pending = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: unset,
+            remoteWorkspace: { ...remoteWorkspace, agent: 'workspace', controllerAgent: 'unknown' } });
+        const pendingScreen = await renderScreen(<SessionIsolationOutcomeLine serverId={null} outcome={pending} />);
+        const pendingBar = pendingScreen.findByType(SegmentedTabBar as never);
+        expect(pendingBar.props.tabs[1]).toMatchObject({ id: 'controller', disabled: true });
 
         // A copy says its consequence and offers no Agent choice.
         const copy = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: unset,

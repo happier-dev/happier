@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import type { AgentControllerWorkspaceSupport } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -19,8 +20,7 @@ export function RemoteWorkspaceAgentChoice(
     controllerName: string;
     agent: AgentLocation;
     onSelect: (agent: AgentLocation) => void;
-    /** The selected Agent cannot run from the controller: the option stays visible, unavailable with its reason. */
-    controllerUnavailable?: boolean;
+    controllerAgent: AgentControllerWorkspaceSupport;
   }>,
 ) {
   const label = t('newSession.remoteWorkspaceWhere.runTheAgent');
@@ -35,13 +35,15 @@ export function RemoteWorkspaceAgentChoice(
         label: t('newSession.remoteWorkspaceWhere.agentOnController', {
           machine: props.controllerName,
         }),
-        ...(props.controllerUnavailable ? {
+        ...(props.controllerAgent !== 'available' ? {
           disabled: true,
-          unavailableReason: t('newSession.remoteWorkspaceWhere.agentControllerUnavailable'),
+          unavailableReason: props.controllerAgent === 'unavailable'
+            ? t('newSession.remoteWorkspaceWhere.agentControllerUnavailable')
+            : t('common.unavailable'),
         } : {}),
       },
     ],
-    [props.controllerName, props.controllerUnavailable],
+    [props.controllerName, props.controllerAgent],
   );
   return (
     <View testID={props.testID} style={styles.row}>

@@ -153,12 +153,13 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         setEdit({ key: placementKey, value: undefined, managedProjectMode: mode, agent: currentEdit?.agent });
     }, [currentEdit?.agent, managedProjectMode, placementKey]);
     const selectManagedProjectAgent = React.useCallback((next: InPlaceAgentLocation) => {
+        if (next === 'controller' && controllerAgent !== 'available') return;
         setEdit({ key: placementKey, value: undefined, managedProjectMode: 'in_place', agent: next });
         if (!agentKey) return;
         const remembered = storage.getState().localSettings.remoteWorkspaceAgentV1;
         if (remembered[agentKey] === next) return;
         storage.getState().applyLocalSettings({ remoteWorkspaceAgentV1: { ...remembered, [agentKey]: next } }, { source: 'ui' });
-    }, [agentKey, placementKey]);
+    }, [agentKey, controllerAgent, placementKey]);
     const selectManagedProjectCopyOption = React.useCallback((optionId: ProjectFilesOptionId) => {
         const nextValue = projectFilesValueForOption(optionId, currentChoice);
         setEdit({ key: placementKey, value: nextValue, managedProjectMode: 'copy' });
