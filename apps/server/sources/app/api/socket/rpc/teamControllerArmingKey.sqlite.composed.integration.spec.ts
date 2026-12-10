@@ -3,13 +3,13 @@ import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { projectWorkflowMaterializationLaunchFacts, sealTeamControllerArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { openTeamControllerArmedWorkflowGrantV1, projectWorkflowMaterializationLaunchFacts, sealTeamControllerArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { parseCapabilitiesInvokeResponse } from '@happier-dev/protocol/capabilities/invokeResponse';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { attestTeamControllerArmingKeyV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { signMachineInstallationBindingV1, signMachineInstallationBindingV2, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -45,7 +45,8 @@ describe('Team Workflow controller arming key request', () => {
         if (!ownerRecipient || !actorRecipient) throw new Error('Expected both enrolled recipients');
         const installation = { accountId: owner.accountId, machineId: randomUUID(), installationId: randomUUID() };
         const signer = tweetnacl.sign.keyPair();
-        const opener = await createXWingDraft11Recipient(randomBytes(32));
+        const installationXWingSeed = randomBytes(32);
+        const opener = await createXWingDraft11Recipient(installationXWingSeed);
         opener.secretKey.fill(0);
         const installationPayload = { v: 1 as const, homeId, ...installation,
             installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'),
@@ -149,7 +150,28 @@ describe('Team Workflow controller arming key request', () => {
             accountId: actor.accountId, automationId: scope.automationId, enabled: true, scopeSessionId: null,
             templateCiphertext: recipe.serialized, templateVersion: scope.templateVersion, grant,
         }));
-        await expect(persist()).resolves.toMatchObject({ accountId: actor.accountId, armingDelegation: grant.armingDelegation });
+        const retained = await persist();
+        expect(retained).toMatchObject({ accountId: actor.accountId, armingDelegation: grant.armingDelegation });
+        const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
+        guestRecipient.secretKey.fill(0);
+        const guest = { homeId, accountId: actor.accountId, machineId: randomUUID(), installationId: randomUUID(),
+            installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+            installationXWingPk: encodeBase64(guestRecipient.publicKey, 'base64url') };
+        const runId = randomUUID();
+        const runScope = { ...guest, automationId: scope.automationId, templateVersion: scope.templateVersion,
+            armingGrantId: scope.armingGrantId, runId, automationRunId: runId, managedId: randomUUID() };
+        const currentController = { kind: 'teamController' as const, ...installation };
+        const verify = (binding: unknown) => verifyMachineInstallationBindingV1({ binding, expected: { v: 1, ...guest },
+            accountMlDsa65Pk: actorRecipient.signedXWingRecipient.binding.mlDsa65Pk,
+            delegated: { currentArm: retained, presetId: scope.presetId, scope: runScope, delegate: currentController, nowMs: Date.now() } });
+        const prepared = await openTeamControllerArmedWorkflowGrantV1({ grant: retained, presetId: scope.presetId,
+            nowMs: Date.now(), installation: installationPayload, installationEd25519SecretKey: signer.secretKey,
+            installationXWingSeed, requesterBinding: actorRecipient.signedXWingRecipient,
+            use: async ({ material, delegation, delegateSigningSeed }) => ({ definition: material.definition,
+                binding: await signMachineInstallationBindingV2({ scope: runScope, delegation, delegateSigningSeed, randomBytes }) }),
+        });
+        expect(prepared?.definition).toMatchObject(definition);
+        await expect(verify(prepared?.binding)).resolves.toMatchObject({ v: 2, ...guest });
         await expect(setConsent(false)).resolves.toMatchObject({ ok: true });
         await expect(persist()).rejects.toThrow('automation_resource_consent_required');
         await expect(setConsent(true)).resolves.toMatchObject({ ok: true });
@@ -157,6 +179,7 @@ describe('Team Workflow controller arming key request', () => {
         await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         await expect(persist()).rejects.toThrow('automation_controller_online_required');
         expect(receiver).toHaveBeenCalledTimes(2);
+        installationXWingSeed.fill(0);
         signer.secretKey.fill(0);
     });
 });
