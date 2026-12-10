@@ -46,19 +46,6 @@ function leavesAt(
     return Math.floor((kept?.touchedMtimeMs ?? activityMs) + days * dayMs);
 }
 
-function earliestNotice(records: readonly KeptSession[], periods: Periods, previousDueAtMs: number | null): number | null {
-    let earliest: number | null = null;
-    for (const record of records) {
-        const date = leavesAt(periods, record, record.activityMs, record);
-        // A temporary source omission cannot withdraw an already published reminder.
-        const notice = date !== null ? Math.max(0, date - noticeMs)
-            : periods.has(localHistorySourceKey(record)) ? null : previousDueAtMs;
-        if (notice === null) continue;
-        earliest = earliest === null ? notice : Math.min(earliest, notice);
-    }
-    return earliest;
-}
-
 function nativeFailure(code: 'invalid_request' | 'unsupported' | 'not_found', message: string): never {
     throw new ExternalSessionProviderFailureError({ code, operation: 'localHistory', message, retryable: false });
 }
@@ -117,6 +104,21 @@ export function createLocalHistoryService(deps: Readonly<{
         return periodsFromRows(await readRetentionRows(sources.filter(source => referenced.has(localHistorySourceKey(source.key))), signal));
     }
 
+    function withNotice<T>(previous: readonly KeptSession[], current: readonly KeptSession[], periods: Periods, value: T) {
+        // A legacy aggregate identifies its origin only if there was a single kept record.
+        const legacyRecord = previous.length === 1 && previous[0].noticeAtMs === undefined ? previous[0] : undefined;
+        let dueAtMs: number | null = null;
+        const records = current.map(record => {
+            const date = leavesAt(periods, record, record.activityMs, record);
+            const noticeAtMs = date !== null ? Math.max(0, date - noticeMs)
+                : periods.has(localHistorySourceKey(record)) ? null
+                : record === legacyRecord ? kept.dueAtMs() : record.noticeAtMs;
+            if (noticeAtMs != null) dueAtMs = dueAtMs === null ? noticeAtMs : Math.min(dueAtMs, noticeAtMs);
+            return noticeAtMs === record.noticeAtMs ? record : { ...record, noticeAtMs };
+        });
+        return { records, dueAtMs, value };
+    }
+
     const inventory = createAgentSessionsInventory({
         discover, readKept: kept.read, now, noticeMs,
         async releaseStaleKeeps(stale, signal) {
@@ -126,7 +128,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 if (current.length === records.length) return { records, dueAtMs: kept.dueAtMs(), value: undefined };
                 const sources = current.length ? await discover([...new Set(current.map(record => record.agentId))], signal) : [];
                 const periods = await periodsForRecords(current, sources, signal);
-                return { records: current, dueAtMs: earliestNotice(current, periods, kept.dueAtMs()), value: undefined };
+                return withNotice(records, current, periods, undefined);
             });
         },
         async prepareDates(sources, signal) {
@@ -197,7 +199,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 }
             }
             const current = records.filter(record => !removed.has(record));
-            return { records: current, dueAtMs: earliestNotice(current, periods, kept.dueAtMs()), value: result };
+            return withNotice(records, current, periods, result);
         });
         return { rows: rows.sort((a, b) => a.leavesAtMs! - b.leavesAtMs!) };
     }
@@ -273,7 +275,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 }
             }
             const current = [...changes.values()];
-            return { records: current, dueAtMs: earliestNotice(current, periods, kept.dueAtMs()), value: { changed, failure } };
+            return withNotice(records, current, periods, { changed, failure });
         }).then(({ changed, failure }) => {
             if (failure) throw failure;
             return { changed };
@@ -286,7 +288,7 @@ export function createLocalHistoryService(deps: Readonly<{
             const current = records.filter(record => !keys.has(keptSessionKey(record)));
             const sources = current.length > 0 ? await discover([...new Set(current.map(record => record.agentId))], signal) : [];
             const periods = await periodsForRecords(current, sources, signal);
-            return { records: current, dueAtMs: earliestNotice(current, periods, kept.dueAtMs()), value: { changed: records.length - current.length } };
+            return withNotice(records, current, periods, { changed: records.length - current.length });
         });
     }
 

@@ -9,9 +9,63 @@ import { createLocalHistoryService } from './localHistoryService';
 const dayMs = 86_400_000;
 
 describe('Local History native keep', () => {
+    it.each(['never', 'letGo'] as const)('preserves only the omitted source reminder when the earlier keep changes to %s', async withdrawal => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
+        const initial = Date.UTC(2025, 0, 1);
+        const firstNotice = initial + 23 * dayMs;
+        const secondNotice = initial + 53 * dayMs;
+        let time = initial;
+        let firstNever = false;
+        let secondAvailable = true;
+        const notices: Array<number | null> = [];
+        function source(sourceKey: string, days: number, never: () => boolean): LocalHistorySource {
+            return {
+                key: { agentId: 'fixture', sourceKey }, label: sourceKey, storage: 'files',
+                async listMetadata() { return []; },
+                async describe() { return []; },
+                retention: {
+                    async read() {
+                        const persistsForever = never();
+                        return { currentDays: persistsForever ? null : days, never: persistsForever, defaultDays: days, minDays: 1, neverDays: 36500, presets: [days], writable: true };
+                    },
+                },
+                async keep() { return { activityMs: initial, touchedMtimeMs: initial }; },
+            };
+        }
+        const first = source('first', 30, () => firstNever);
+        const second = source('second', 60, () => false);
+        const firstItem = { source: first.key, remoteSessionId: 'first-session' };
+        const secondItem = { source: second.key, remoteSessionId: 'second-session' };
+        const deps = {
+            machineId: 'machine', activeServerDir: directory, now: () => time,
+            discover: async () => secondAvailable ? [first, second] : [first],
+            publishKeptDueAtMs: (notice: number | null) => { notices.push(notice); },
+        };
+        try {
+            const service = createLocalHistoryService(deps);
+            await service.keep({ items: [firstItem, secondItem] });
+            expect(notices).toEqual([firstNotice]);
+
+            const restarted = createLocalHistoryService({ ...deps, initialKeptDueAtMs: firstNotice });
+            time = firstNotice;
+            secondAvailable = false;
+            if (withdrawal === 'never') {
+                firstNever = true;
+                await restarted.due();
+            } else {
+                await restarted.letGo({ items: [firstItem] });
+            }
+            expect((await restarted.status({})).keptDueAtMs).toBe(secondNotice);
+            expect(notices).toEqual([firstNotice, secondNotice]);
+        } finally {
+            await rm(directory, { force: true, recursive: true });
+        }
+    });
+
     it('checks only due locators after restart and drops a keep after native activity', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
         const logPath = join(directory, 'session.jsonl');
+        const keptSessionsFile = join(directory, 'kept.json');
         try {
             const old = new Date('2025-01-01T00:00:00.000Z');
             const initial = old.getTime() + 90 * dayMs;
@@ -44,7 +98,7 @@ describe('Local History native keep', () => {
                 },
             };
             const deps = {
-                machineId: 'machine', activeServerDir: directory, now: () => time,
+                machineId: 'machine', activeServerDir: directory, keptSessionsFile, now: () => time,
                 discover: async () => sourceAvailable ? [source] : [],
                 publishKeptDueAtMs: async (notice: number | null) => { notices.push(notice); },
             };
@@ -53,6 +107,11 @@ describe('Local History native keep', () => {
             expect(await readFile(logPath, 'utf8')).toBe('{"fixture":true}\n');
             const expectedNotice = initial + 23 * dayMs;
             expect(notices).toEqual([expectedNotice]);
+            // Older local records carried only the published machine-wide timestamp.
+            await writeFile(keptSessionsFile, JSON.stringify({ v: 1, records: [{
+                ...source.key, remoteSessionId: 'session', activityMs: old.getTime(), keptMs: initial,
+                touchedMtimeMs: (await stat(logPath)).mtimeMs, linkData: { project: 'fixture' },
+            }] }));
             const restarted = createLocalHistoryService({ ...deps, initialKeptDueAtMs: expectedNotice });
             expect(await restarted.due()).toEqual({ rows: [] });
             time = expectedNotice;

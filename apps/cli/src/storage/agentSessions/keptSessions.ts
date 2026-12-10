@@ -14,6 +14,7 @@ const recordSchema = z.strictObject({
     activityMs: timestamp,
     keptMs: timestamp,
     touchedMtimeMs: z.nullable(timestamp),
+    noticeAtMs: z.optional(z.nullable(timestamp)),
     linkData: z.optional(PluginAgentExternalSessionLinkDataSchema),
     paths: z.optional(z.array(z.string().check(z.refine(isFilesystemPathAbsolute)))),
 });
