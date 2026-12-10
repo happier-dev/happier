@@ -36,7 +36,12 @@ export type AgentAcpHistorySession = Readonly<{
   requestExtension(
     methods: readonly [string, ...string[]],
     params: JsonValue,
-    options?: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>,
+    options?: Readonly<{
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      /** Reports which method returned a response when the caller supplied aliases. */
+      onMethodResolved?: (method: string) => void;
+    }>,
   ): Promise<JsonValue>;
 }>;
 

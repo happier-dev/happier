@@ -1,6 +1,9 @@
 import { RequestError } from '@agentclientprotocol/sdk/unstable';
 import { projectAgentSessionRollbackReceipt, type AgentAcpRuntimeDefinition, type AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { createPublicAcpDiagnostic } from '@/agent/acp/runtime/publicSession/diagnostic';
+import { isAcpHistoryExtensionMethodNotFound } from './acpHistoryExtensionMethods';
+
 type History = NonNullable<AgentAcpRuntimeDefinition['history']>;
 type HistorySession = Parameters<NonNullable<History['createConversationRollback']>>[0];
 
@@ -44,6 +47,10 @@ export function createAcpRewindControl(
       };
       if (checkpoint === undefined) return noCheckpoint;
       const affectedCheckpoints = request.affectedTurns.map(turn => turn.providerCheckpoint);
+      const unavailable = {
+        status: 'unavailable' as const, retryable: false,
+        diagnostic: diagnostic('acp_rollback_unavailable', 'The live ACP Agent does not expose a compatible rewind method.'),
+      };
       let prepared: Awaited<ReturnType<typeof definition.prepare>>;
       try {
         prepared = await definition.prepare({
@@ -54,14 +61,20 @@ export function createAcpRewindControl(
           },
         });
       } catch (error) {
-        prepared = error instanceof RequestError && error.code === -32601 ? 'unsupported' : null;
+        const dispatchRefused = readDispatchRefusal();
+        if (dispatchRefused) return dispatchRefused;
+        if (isAcpHistoryExtensionMethodNotFound(error)) return unavailable;
+        return {
+          status: 'unavailable', retryable: false,
+          diagnostic: createPublicAcpDiagnostic(
+            'acp_rollback_preparation_failed',
+            'The ACP Agent could not look up the rewind point.',
+            error,
+          ),
+        };
       }
       const dispatchRefused = readDispatchRefusal();
       if (dispatchRefused) return dispatchRefused;
-      const unavailable = {
-        status: 'unavailable' as const, retryable: false,
-        diagnostic: diagnostic('acp_rollback_unavailable', 'The live ACP Agent does not expose a compatible rewind method.'),
-      };
       if (prepared === 'unsupported') return unavailable;
       if (!prepared) return noCheckpoint;
       try {
@@ -79,8 +92,8 @@ export function createAcpRewindControl(
             : diagnostic('provider_workspace_restore_failed', 'The ACP Agent could not restore the workspace.'),
         );
       } catch (error) {
+        if (isAcpHistoryExtensionMethodNotFound(error)) return unavailable;
         if (error instanceof RequestError) {
-          if (error.code === -32601) return unavailable;
           const rejection = definition.readRejection?.({ code: error.code, data: error.data });
           if (rejection === 'target_unavailable') return noCheckpoint;
           if (rejection === 'busy') return {

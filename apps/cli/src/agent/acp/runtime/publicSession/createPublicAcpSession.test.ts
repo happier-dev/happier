@@ -115,6 +115,7 @@ import { ingestBundledPluginManifest, readBundledPluginManifestInput } from '@/p
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/antigravity/src/manifest';
 import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition';
+import { GROK_ACP_HISTORY } from '../../../../../../../packages/plugins/grok/src/agent/acp/historyControls';
 import { normalizePluginDeclarativeAcpRuntime } from '../definition/plugin';
 
 import {
@@ -181,7 +182,7 @@ function writePublicComposerAgent(dir: string): string {
     dir,
     fileName: 'public-composer-agent.mjs',
     source: `
-      import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+      import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
       const decoder = new TextDecoder();
       if (process.argv[2] === 'session' && process.argv[3] === 'fork') {
@@ -462,7 +463,7 @@ function writePublicComposerAgent(dir: string): string {
               ...(scenario.startsWith('agy-api-key-') ? {
                 agentInfo: { name: 'agy', version: scenario === 'agy-api-key-old-peer' ? '1.5.11' : '1.5.18' },
               } : {}),
-              ...(scenario.startsWith('qwen-rewind') ? {
+              ...(scenario.startsWith('qwen-rewind') || scenario === 'f05-qwen-lookup-error' ? {
                 agentInfo: { name: 'qwen-code', version: scenario === 'qwen-rewind-legacy' ? '0.27.3' : '0.29.7' },
               } : {}),
               agentCapabilities: scenario.startsWith('sidechain-devin')
@@ -913,6 +914,30 @@ function writePublicComposerAgent(dir: string): string {
                   },
                 }
               : { newSessionId: 'provider-history-forked' });
+          } else if (scenario.startsWith('f05-') && (
+            request.method.includes('/rewind') || request.method.startsWith('qwen/status/session/')
+          )) {
+            appendFileSync(join(process.cwd(), 'f05-requests.jsonl'), JSON.stringify(request.method) + '\\n');
+            const missing = () => send({ jsonrpc: '2.0', id: request.id, error: {
+              code: -32601, message: 'Method not found',
+            } });
+            const lookupFailure = () => send({ jsonrpc: '2.0', id: request.id, error: {
+              code: -32003, message: 'Fixture lookup refused', data: { token: 'private-provider-token' },
+            } });
+            if (request.method === 'qwen/status/session/message_groups') {
+              ok(request.id, { snapshot: 'qwen-groups', groups: [{ id: 'user-2', recordIds: ['reply-2'] }] });
+            } else if (request.method === 'qwen/status/session/turn_index') {
+              lookupFailure();
+            } else if (request.method === 'x.ai/rewind/points') {
+              if (scenario === 'f05-grok-lookup-error') lookupFailure();
+              else if (scenario === 'f05-grok-current') ok(request.id, {});
+              else missing();
+            } else if (request.method === '_x.ai/rewind/points') {
+              if (scenario === 'f05-grok-unsupported') missing();
+              else ok(request.id, {});
+            } else {
+              ok(request.id, { success: true });
+            }
           } else if (scenario === 'qwen-rewind' && request.method === 'qwen/status/session/message_groups') {
             ok(request.id, { snapshot: 'qwen-groups', groups: [
               { id: 'user-1', recordIds: ['user-1', 'reply-1'] },
@@ -6433,6 +6458,68 @@ describe('createPublicAcpSession', () => {
         await expect(session.conversationRollback?.rollback(rollback)).resolves.toEqual({ status: 'applied' });
       } finally {
         subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
+  it.each([
+    {
+      scenario: 'f05-qwen-lookup-error',
+      requestedMethods: ['qwen/status/session/message_groups', 'qwen/status/session/turn_index'],
+      expected: { status: 'unavailable', diagnostic: {
+        code: 'acp_rollback_preparation_failed', details: { requestErrorCode: -32003 },
+      } },
+    },
+    {
+      scenario: 'f05-grok-lookup-error',
+      requestedMethods: ['x.ai/rewind/points'],
+      expected: { status: 'unavailable', diagnostic: {
+        code: 'acp_rollback_preparation_failed', details: { requestErrorCode: -32003 },
+      } },
+    },
+    {
+      scenario: 'f05-grok-current',
+      requestedMethods: ['x.ai/rewind/points', 'x.ai/rewind/execute'],
+      expected: { status: 'applied' },
+    },
+    {
+      scenario: 'f05-grok-legacy',
+      requestedMethods: ['x.ai/rewind/points', '_x.ai/rewind/points', '_x.ai/rewind/execute'],
+      expected: { status: 'applied' },
+    },
+    {
+      scenario: 'f05-grok-unsupported',
+      requestedMethods: ['x.ai/rewind/points', '_x.ai/rewind/points'],
+      expected: { status: 'unavailable', diagnostic: { code: 'acp_rollback_unavailable' } },
+    },
+  ])('settles ACP rewind preparation over stdio ($scenario)', async ({ scenario, requestedMethods, expected }) => {
+    await withTempDir('happier-public-acp-rewind-preparation-', async (dir) => {
+      const fixture = createFixture(dir, scenario);
+      const qwen = scenario === 'f05-qwen-lookup-error';
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-rewind', cwd: dir }, {
+        ...fixture.options,
+        definition: qwen ? QWEN_ACP_RUNTIME_DEFINITION : { mcp: { policy: 'drop' }, history: GROK_ACP_HISTORY },
+      }, fixture.dependencies);
+      try {
+        const result = await session.conversationRollback?.rollback({
+          operationId: 'rewind-preparation',
+          providerSessionId: 'provider-created',
+          runtimeIncarnationId: 'host-rewind-runtime',
+          target: { kind: 'beforeTurn', turnId: 'host-turn' },
+          affectedTurns: [{
+            turnId: 'host-turn',
+            providerCheckpoint: qwen
+              ? { assistantRecordUuid: 'reply-2', checkpointUuid: 'point-2' }
+              : { kind: 'grok_prompt_index', promptIndex: 42 },
+          }],
+        });
+        expect({
+          result,
+          methods: readFileSync(path.join(dir, 'f05-requests.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)),
+        }).toMatchObject({ result: expected, methods: requestedMethods });
+        expect(JSON.stringify(result)).not.toContain('private-provider-token');
+      } finally {
         await session.dispose();
       }
     });

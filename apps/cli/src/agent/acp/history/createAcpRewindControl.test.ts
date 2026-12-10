@@ -3,6 +3,7 @@ import type { AgentAcpHistorySession, AgentSessionConversationRollbackRequest } 
 import { describe, expect, it, vi } from 'vitest';
 
 import { GROK_ACP_HISTORY } from '../../../../../../packages/plugins/grok/src/agent/acp/historyControls';
+import { requestAcpHistoryExtension } from './acpHistoryExtensionMethods';
 import { createAcpRewindControl } from './createAcpRewindControl';
 
 type RequestExtension = AgentAcpHistorySession['requestExtension'];
@@ -10,7 +11,18 @@ type RequestExtension = AgentAcpHistorySession['requestExtension'];
 function createGrokConversationRollbackControl(session: AgentAcpHistorySession) {
   const rewind = GROK_ACP_HISTORY.rewind;
   if (!rewind) throw new Error('Expected the Grok rewind contribution');
-  return createAcpRewindControl(rewind, session);
+  return createAcpRewindControl(rewind, {
+    getProviderSessionId: session.getProviderSessionId,
+    requestExtension: (methods, params, { onMethodResolved, ...options } = {}) => requestAcpHistoryExtension({
+      methods,
+      params,
+      options,
+      ...(onMethodResolved ? { onMethodResolved } : {}),
+      requestExtension: (method, methodParams, methodOptions) => (
+        session.requestExtension([method], methodParams, methodOptions)
+      ),
+    }),
+  });
 }
 
 describe('ACP rewind control with the Grok contribution', () => {
@@ -105,67 +117,6 @@ describe('ACP rewind control with the Grok contribution', () => {
       providerSessionId: '   \n  ',
       runtimeIncarnationId: 'runtime-1',
     })).resolves.toMatchObject({ status: 'rejected' });
-  });
-
-  it('uses the observed legacy rewind namespace after a non-destructive probe', async () => {
-    const requestExtension = vi.fn<RequestExtension>(async (methods): Promise<JsonValue> => {
-      if (methods[0] === 'x.ai/rewind/points') {
-        throw { code: -32601, message: 'Method not found' };
-      }
-      if (methods[0] === '_x.ai/rewind/points') return { points: [] };
-      return { success: true };
-    });
-    const control = createGrokConversationRollbackControl({
-      getProviderSessionId: () => 'grok-session-1',
-      requestExtension,
-    });
-
-    await expect(control.rollback({
-      operationId: 'operation-1',
-      target: { kind: 'beforeTurn', turnId: 'turn-2' },
-      affectedTurns: [{
-        turnId: 'turn-2',
-        providerCheckpoint: { kind: 'grok_prompt_index', promptIndex: 4 },
-      }],
-      providerSessionId: 'grok-session-1',
-      runtimeIncarnationId: 'runtime-1',
-    })).resolves.toEqual({ status: 'applied' });
-
-    expect(requestExtension).toHaveBeenCalledTimes(3);
-    expect(requestExtension.mock.calls.map(([methods]) => methods)).toEqual([
-      ['x.ai/rewind/points'],
-      ['_x.ai/rewind/points'],
-      ['_x.ai/rewind/execute'],
-    ]);
-  });
-
-  it('does not issue a destructive rewind when neither namespace probe succeeds', async () => {
-    const requestExtension = vi.fn<RequestExtension>(async () => {
-      throw { code: -32601, message: 'Method not found' };
-    });
-    const control = createGrokConversationRollbackControl({
-      getProviderSessionId: () => 'grok-session-1',
-      requestExtension,
-    });
-
-    await expect(control.rollback({
-      operationId: 'operation-1',
-      target: { kind: 'beforeTurn', turnId: 'turn-2' },
-      affectedTurns: [{
-        turnId: 'turn-2',
-        providerCheckpoint: { kind: 'grok_prompt_index', promptIndex: 4 },
-      }],
-      providerSessionId: 'grok-session-1',
-      runtimeIncarnationId: 'runtime-1',
-    })).resolves.toMatchObject({
-      status: 'unavailable',
-      retryable: false,
-    });
-
-    expect(requestExtension.mock.calls.map(([methods]) => methods)).toEqual([
-      ['x.ai/rewind/points'],
-      ['_x.ai/rewind/points'],
-    ]);
   });
 
   it.each([

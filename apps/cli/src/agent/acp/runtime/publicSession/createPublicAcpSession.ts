@@ -2300,11 +2300,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   const extensionSession: Parameters<typeof createAcpRewindControl>[1] = {
     getProviderSessionId: () => providerSessionId,
-    requestExtension: async (methods, params, requestOptions) => AgentRuntimeJsonValueV1Schema.parse(
+    requestExtension: async (methods, params, { onMethodResolved, ...requestOptions } = {}) => AgentRuntimeJsonValueV1Schema.parse(
       await requestAcpHistoryExtension({
         methods,
         params,
-        ...(requestOptions ? { options: requestOptions } : {}),
+        options: requestOptions,
+        ...(onMethodResolved ? { onMethodResolved } : {}),
         requestExtension: (method, extensionParams, extensionOptions) => (
           backend.requestExtension(method, extensionParams, extensionOptions)
         ),

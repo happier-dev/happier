@@ -28,11 +28,16 @@ function assertHistoryExtensionMethods(methods: readonly string[]): void {
   }
 }
 
+export function isAcpHistoryExtensionMethodNotFound(error: unknown): boolean {
+  return error instanceof RequestError && error.code === -32601;
+}
+
 export async function requestAcpHistoryExtension(input: Readonly<{
   methods: readonly string[];
   params: JsonValue;
   options?: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>;
   assertCurrent?: () => void;
+  onMethodResolved?: (method: string) => void;
   requestExtension(
     method: string,
     params: JsonValue,
@@ -44,14 +49,15 @@ export async function requestAcpHistoryExtension(input: Readonly<{
     input.options?.signal?.throwIfAborted();
     input.assertCurrent?.();
     const method = input.methods[index]!;
+    let response: JsonValue;
     try {
-      return await input.requestExtension(method, input.params, input.options);
+      response = await input.requestExtension(method, input.params, input.options);
     } catch (error) {
-      const canTryNextMethod = index + 1 < input.methods.length
-        && error instanceof RequestError
-        && error.code === -32601;
-      if (!canTryNextMethod) throw error;
+      if (index + 1 === input.methods.length || !isAcpHistoryExtensionMethodNotFound(error)) throw error;
+      continue;
     }
+    input.onMethodResolved?.(method);
+    return response;
   }
   throw new Error('ACP history extension methods were unexpectedly exhausted');
 }

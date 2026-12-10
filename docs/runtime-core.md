@@ -3504,6 +3504,14 @@ removes the correlation before publishing the established rollback-boundary
 event. A provider-turn boundary can omit `inputId`. Persistence keeps the
 existing transcript anchor and vendor checkpoint.
 
+In 0.3 development, the shared ACP history owner keeps a failed rewind
+lookup distinct from an absent checkpoint. It carries the typed diagnostic
+or the sanitized ACP error code before any rewind request can run. When the
+Agent reports method not found, the history owner tries the next declared
+alias. Grok uses the execute method paired with the points method that
+answered. The in-process history request option that reports the selected
+method is optional. Bundled Grok requires that report before sending a rewind.
+
 Repository code rollback has a separate host owner in 0.3 development source.
 The Session runner binds `session.checkpoint_code_rollback` beside the repository
 checkpoint lifecycle, using its Git context and the existing SCM rollback

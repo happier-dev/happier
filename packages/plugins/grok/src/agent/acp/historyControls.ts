@@ -64,19 +64,18 @@ const rewind: NonNullable<History['rewind']> = {
     const target = readCheckpoint(checkpoint);
     const indexes = affectedCheckpoints.map(value => readCheckpoint(value)?.promptIndex);
     if (!target || indexes.includes(undefined) || new Set(indexes).size !== indexes.length) return null;
-    for (const candidate of GROK_REWIND_NAMESPACES) {
-      try {
-        await requestExtension([candidate.points], { sessionId });
-      } catch {
-        // The probe is read-only. Older Grok builds expose the alternate namespace.
-        continue;
-      }
-      return {
-        methods: [candidate.execute],
-        params: { sessionId, targetPromptIndex: target.promptIndex, force: true, mode: 'conversation_only' },
-      };
-    }
-    return 'unsupported';
+    const [current, legacy] = GROK_REWIND_NAMESPACES;
+    let executeMethod: string | undefined;
+    await requestExtension([current.points, legacy.points], { sessionId }, {
+      onMethodResolved(method) {
+        executeMethod = GROK_REWIND_NAMESPACES.find(candidate => candidate.points === method)?.execute;
+      },
+    });
+    if (!executeMethod) return 'unsupported';
+    return {
+      methods: [executeMethod],
+      params: { sessionId, targetPromptIndex: target.promptIndex, force: true, mode: 'conversation_only' },
+    };
   },
   readReceipt(response) {
     const success = record(response)?.success;
