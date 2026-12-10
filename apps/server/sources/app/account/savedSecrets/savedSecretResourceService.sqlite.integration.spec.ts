@@ -1693,7 +1693,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             profileMutations: [],
             personalSecretPromotions: [{ personalSecretId, resourceId }],
             opaquePresetRewrites: {
-                presets: [{ presetId, expectedRevision: 4, replacement }],
+                presets: [{ presetId, expectedRevision: 4, replacement: { ...replacement, recipients: [...replacement.recipients] } }],
                 snapshots: [{ managedId: managed.id, presetId, expectedContentEncryptionMode: accountMode,
                     expectedContent: projection.content, expectedRecipientEnvelope: projection.recipientEnvelope,
                     replacementContent: snapshotOverride.content }],
