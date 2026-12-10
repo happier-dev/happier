@@ -139,8 +139,7 @@ describe('Sync workspace readiness', () => {
         let failedSessions = false;
         let failedSettings = false;
         let retrySettled = false;
-        const pendingSnapshotPaths = new Set<string>();
-        let snapshotBurst = 0;
+        const peripheralPaths: string[] = [];
         network.setHttpResponder(async input => {
             const url = new URL(String(input));
             const path = url.pathname;
@@ -190,12 +189,10 @@ describe('Sync workspace readiness', () => {
                 } });
             }
             if (['/v1/machines', '/v1/kv', '/v1/feed'].includes(path)) {
-                pendingSnapshotPaths.add(path);
-                snapshotBurst = Math.max(snapshotBurst, pendingSnapshotPaths.size);
+                peripheralPaths.push(path);
                 peripheralStarted.resolve();
                 await peripheral.promise;
                 peripheralSettled = true;
-                pendingSnapshotPaths.delete(path);
                 if (path === '/v1/kv') return Response.json({ items: [] });
                 if (path === '/v1/feed') return Response.json({ items: [], hasMore: false });
                 return Response.json([]);
@@ -261,7 +258,7 @@ describe('Sync workspace readiness', () => {
                 expect(storage.getState().sessions.opened).toMatchObject({ id: 'opened', serverId: home.id, encryptionMode: 'plain' });
                 await workspace.unmount();
             }
-            console.info(`bootstrap-readiness supersede=${supersede} readyMs=${Math.round(readyAt!)} beforePeripheral=${readyBeforePeripheral} snapshotBurst=${snapshotBurst}`);
+            console.info(`bootstrap-readiness supersede=${supersede} readyMs=${Math.round(readyAt!)} beforePeripheral=${readyBeforePeripheral} peripheral=${peripheralPaths.join(',')}`);
             expect(sessionsRead).toBe(!failSettings);
             if (supersede) {
                 expect(nextProfileRead).toBe(true);
@@ -281,7 +278,7 @@ describe('Sync workspace readiness', () => {
             }
             await peripheralStarted.promise;
             if (!supersede && !failSessions && !failSettings) {
-                await vi.waitFor(() => expect(snapshotBurst).toBe(3));
+                expect(peripheralPaths).toEqual(['/v1/machines']);
             }
         } finally {
             clearTimeout(release);
