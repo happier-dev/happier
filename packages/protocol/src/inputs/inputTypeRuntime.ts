@@ -1,4 +1,5 @@
 import type { PublicActionInputById } from '../actions/actionSpecs.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
@@ -18,6 +19,41 @@ import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentSchemaV1.js';
+
+type AvailableOptionIndex = Readonly<{
+  primitives: ReadonlySet<string | number | boolean | null>;
+  nonPrimitives: readonly unknown[];
+}>;
+
+function buildAvailableOptionIndex(
+  options: readonly Pick<InputOption, 'value' | 'disabled'>[],
+): AvailableOptionIndex {
+  const primitives = new Set<string | number | boolean | null>();
+  const nonPrimitives: unknown[] = [];
+  for (let i = 0; i < options.length; i += 1) {
+    const option = options[i]!;
+    if (option.disabled) continue;
+    const value = option.value;
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+      primitives.add(value);
+    } else if (typeof value === 'number') {
+      primitives.add(value === 0 ? 0 : value);
+    } else {
+      nonPrimitives.push(value);
+    }
+  }
+  return { primitives, nonPrimitives };
+}
+
+function isValueInAvailableOptionIndex(value: unknown, index: AvailableOptionIndex): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return index.primitives.has(value);
+  }
+  if (typeof value === 'number') {
+    return index.primitives.has(value === 0 ? 0 : value);
+  }
+  return index.nonPrimitives.some(candidate => pluginJsonValuesEqual(candidate, value));
+}
 
 function isInputOptionAvailable(value: unknown, options: readonly Pick<InputOption, 'value' | 'disabled'>[]): boolean {
   return options.some(option => !option.disabled && pluginJsonValuesEqual(option.value, value));
@@ -164,8 +200,46 @@ export function validateInputFieldValue(params: Readonly<{
 /** Presentation projects the same admission; it never adds a second choice rule. */
 export function narrowInputFieldOptions(params: Readonly<{ field: InputFieldHint; type?: ResolvedInputTypeV1 | null;
   options?: readonly InputOption[]; candidates?: readonly InputOption[] }>): readonly InputOption[] {
-  return (params.candidates ?? params.field.options ?? params.options ?? []).filter(option =>
-    validateInputFieldValue({ ...params, value: params.field.widget === 'multiselect' ? [option.value] : option.value }).status === 'valid');
+  const candidates = params.candidates ?? params.field.options ?? params.options ?? [];
+  if (candidates.length === 0) return [];
+  const { field, type } = params;
+  const reference = field.inputType;
+  if (reference && 'pluginId' in reference && (!type || type.identity.pluginId !== reference.pluginId
+    || type.identity.localId !== reference.localId)) {
+    return [];
+  }
+  const constraint = readInputFieldOptionsConstraint(field, type);
+  const options = constraint.kind === 'static' ? constraint.options : params.options;
+  if (constraint.kind === 'dynamic' && options === undefined) {
+    return [];
+  }
+  const checkConstraints = !(field.allowCustomValue === true && constraint.kind === 'none');
+  const fieldOptions = checkConstraints && field.allowCustomValue !== true ? field.options : undefined;
+  const fieldIndex = fieldOptions ? buildAvailableOptionIndex(fieldOptions) : null;
+  const optionsIndex = checkConstraints && options ? buildAvailableOptionIndex(options) : null;
+  const compiledPluginSchema = reference && !('hostType' in reference) && type
+    ? compilePluginJsonSchema(type.definition.valueSchema)
+    : null;
+
+  const narrowed: InputOption[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const option = candidates[i]!;
+    const rawValue = option.value;
+    if (field.allowCustomValue === true) {
+      if (field.widget === 'multiselect' || typeof rawValue !== 'string') continue;
+    }
+    if (reference) {
+      if ('hostType' in reference) {
+        if (validateHostInputTypeValue(reference, rawValue).status !== 'valid') continue;
+      } else if (!compiledPluginSchema || !isValidPluginJsonSchemaValue(compiledPluginSchema, rawValue)) {
+        continue;
+      }
+    }
+    if (fieldIndex && !isValueInAvailableOptionIndex(rawValue, fieldIndex)) continue;
+    if (optionsIndex && !isValueInAvailableOptionIndex(rawValue, optionsIndex)) continue;
+    narrowed.push(option);
+  }
+  return narrowed;
 }
 
 /** The same value/schema/options admission applies to picker and headless values. */
@@ -179,11 +253,14 @@ export function validateInputTypeValue(type: ResolvedInputTypeV1, value: unknown
   return { status: 'valid', value: normalizeStrictJsonValue(value) };
 }
 
+const InputOptionListSchema = lazyZodSchema(() => z.array(InputOptionSchema));
+
 /** Resource payloads are typed options, never the built-in inventory coercion dialect. */
 export function readInputTypeOptions(type: ResolvedInputTypeV1, payload: unknown): readonly InputOption[] | null {
-  const parsed = z.array(InputOptionSchema).safeParse(payload);
+  const parsed = InputOptionListSchema.safeParse(payload);
   if (!parsed.success) return null;
-  return parsed.data.every(option => validateInputTypeValue(type, option.value).status === 'valid') ? parsed.data : null;
+  const validate = compilePluginJsonSchema(type.definition.valueSchema);
+  return parsed.data.every(option => isValidPluginJsonSchemaValue(validate, option.value)) ? parsed.data : null;
 }
 
 export function inputTypeResourceReference(type: ResolvedInputTypeV1): PluginContributionIdentityV1 | null {
@@ -191,11 +268,11 @@ export function inputTypeResourceReference(type: ResolvedInputTypeV1): PluginCon
     ? qualifyPluginContributionReferenceV1(type.definition.options.resource, type.identity.pluginId) : null;
 }
 
-const InputTypeOptionsPageSchema = z.strictObject({
-  options: z.array(InputOptionSchema),
+const InputTypeOptionsPageSchema = lazyZodSchema(() => z.strictObject({
+  options: InputOptionListSchema,
   nextCursor: z.optional(z.string()),
   emptyAction: z.optional(InputOptionsEmptyActionSchema),
-});
+}));
 
 /** Shared Resource admission; source selection remains in the single options resolver. */
 export async function resolveInputTypeOptions(params: Readonly<{

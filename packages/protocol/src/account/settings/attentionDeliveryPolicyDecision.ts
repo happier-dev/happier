@@ -5,9 +5,6 @@ import {
 import { resolveFollowDeliveryV1, resolveInboxItemAttentionV1 } from '../../sessions/follow/sessionFollowPolicyV1.js';
 import {
   ATTENTION_DELIVERY_CHANNEL_DEFAULT_QUIET_HOURS_BEHAVIOR,
-  AttentionDeliveryChannelConfigSchema,
-  AttentionDeliveryChannelIdSchema,
-  AttentionDeliveryEventConfigSchema,
   AttentionDeliveryPolicyV1Schema,
   DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
   normalizeAttentionDeliveryEventId,
@@ -22,7 +19,17 @@ import {
   type ResolveAttentionDeliveryPolicyDecisionParams,
 } from './attentionDeliveryPolicy.js';
 
-const TERMINAL_FRONTMOST_INTERRUPTIVE_CHANNELS = new Set<AttentionDeliveryChannelId>([
+const SUPPORTED_ATTENTION_DELIVERY_CHANNELS = new Set<string>(
+  Object.keys(ATTENTION_DELIVERY_CHANNEL_DEFAULT_QUIET_HOURS_BEHAVIOR),
+);
+
+const DEFAULT_EVENT_CONFIG: AttentionDeliveryEventConfig = Object.freeze({ enabled: true });
+const DEFAULT_CHANNEL_CONFIG: AttentionDeliveryChannelConfig = Object.freeze({
+  enabled: true,
+  events: Object.freeze({}),
+});
+
+const TERMINAL_FRONTMOST_INTERRUPTIVE_CHANNELS = new Set<string>([
   'expo_push',
   'local_notification',
   'desktop_overlay',
@@ -50,21 +57,43 @@ function timeToMinutes(value: string): number {
   return Number(hour) * 60 + Number(minute);
 }
 
+let cachedLocalTimeFormatCtor: typeof Intl.DateTimeFormat | null = null;
+const localTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+
 function createLocalTimeFormatter(timezone: string): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: timezone,
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  });
+  const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') {
+    throw new TypeError('Intl.DateTimeFormat is unavailable');
+  }
+  if (cachedLocalTimeFormatCtor !== Ctor) {
+    localTimeFormatters.clear();
+    cachedLocalTimeFormatCtor = Ctor;
+  }
+  let formatter = localTimeFormatters.get(timezone);
+  if (!formatter) {
+    formatter = new Ctor('en-GB', {
+      timeZone: timezone,
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    localTimeFormatters.set(timezone, formatter);
+  }
+  return formatter;
 }
 
 function getLocalTimeParts(now: Date, formatter: Intl.DateTimeFormat): { minuteOfDay: number; day: string } {
   const parts = formatter.formatToParts(now);
-  const hour = Number(parts.find((part) => part.type === 'hour')?.value ?? 0);
-  const minute = Number(parts.find((part) => part.type === 'minute')?.value ?? 0);
-  const weekday = (parts.find((part) => part.type === 'weekday')?.value ?? 'sun').slice(0, 3).toLowerCase();
+  let hour = 0;
+  let minute = 0;
+  let weekday = 'sun';
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (part.type === 'hour') hour = Number(part.value);
+    else if (part.type === 'minute') minute = Number(part.value);
+    else if (part.type === 'weekday') weekday = part.value.slice(0, 3).toLowerCase();
+  }
   return {
     minuteOfDay: hour * 60 + minute,
     day: weekday,
@@ -179,8 +208,7 @@ export function resolveAttentionPushSoundId(decision: AttentionDeliveryDecision)
 }
 
 function shouldSuppressForTerminalFrontmost(channel: string): boolean {
-  const parsed = AttentionDeliveryChannelIdSchema.safeParse(channel);
-  return parsed.success && TERMINAL_FRONTMOST_INTERRUPTIVE_CHANNELS.has(parsed.data);
+  return TERMINAL_FRONTMOST_INTERRUPTIVE_CHANNELS.has(channel);
 }
 
 function buildLiveActivityRemoteBehavior(
@@ -266,9 +294,9 @@ export function resolveAttentionDeliveryPreviewBehavior(params: Readonly<{
   const policy = parseAttentionDeliveryPolicyForDecision(params.policy);
   const event = normalizeDecisionEventId(params.event);
   const channel = params.channel;
-  const eventConfig = policy.events[event] ?? AttentionDeliveryEventConfigSchema.parse({});
-  const channelConfig = policy.channels[channel] ?? AttentionDeliveryChannelConfigSchema.parse({});
-  const channelEventConfig = channelConfig.events[event] ?? AttentionDeliveryEventConfigSchema.parse({});
+  const eventConfig = policy.events[event] ?? DEFAULT_EVENT_CONFIG;
+  const channelConfig = policy.channels[channel] ?? DEFAULT_CHANNEL_CONFIG;
+  const channelEventConfig = channelConfig.events[event] ?? DEFAULT_EVENT_CONFIG;
   return resolveParsedPreviewBehavior({ policy, event, channel, eventConfig, channelConfig, channelEventConfig });
 }
 
@@ -293,11 +321,11 @@ export function resolveAttentionDeliveryPolicyDecision(
   const policy = parseAttentionDeliveryPolicyForDecision(params.policy);
   const event = normalizeDecisionEventId(params.event);
   const channel = params.channel;
-  const supportedChannel = AttentionDeliveryChannelIdSchema.safeParse(channel).success;
+  const supportedChannel = SUPPORTED_ATTENTION_DELIVERY_CHANNELS.has(channel);
   const now = parseDate(params.now);
-  const eventConfig = policy.events[event] ?? AttentionDeliveryEventConfigSchema.parse({});
-  const channelConfig = policy.channels[channel] ?? AttentionDeliveryChannelConfigSchema.parse({});
-  const channelEventConfig = channelConfig.events[event] ?? AttentionDeliveryEventConfigSchema.parse({});
+  const eventConfig = policy.events[event] ?? DEFAULT_EVENT_CONFIG;
+  const channelConfig = policy.channels[channel] ?? DEFAULT_CHANNEL_CONFIG;
+  const channelEventConfig = channelConfig.events[event] ?? DEFAULT_EVENT_CONFIG;
   const quietHoursActive = isQuietHoursActive(policy, now, params.currentTimezone);
   const previewBehavior = resolveParsedPreviewBehavior({ policy, event, channel, eventConfig, channelConfig, channelEventConfig });
   const sound = resolveAttentionNotificationSound(policy, event, channel);

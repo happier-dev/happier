@@ -69,7 +69,7 @@ export const REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS = ATTENTION_DELIVERY_EVEN
   )
   .map(({ id }) => id);
 
-export const AttentionDeliveryChannelIdSchema = lazyZodSchema(() => z.enum([
+const ATTENTION_DELIVERY_CHANNEL_IDS = [
   'expo_push',
   'webhook',
   'plugin',
@@ -78,7 +78,9 @@ export const AttentionDeliveryChannelIdSchema = lazyZodSchema(() => z.enum([
   'desktop_overlay',
   'live_activity',
   'home_widget',
-]));
+] as const;
+
+export const AttentionDeliveryChannelIdSchema = lazyZodSchema(() => z.enum(ATTENTION_DELIVERY_CHANNEL_IDS));
 export type AttentionDeliveryChannelId = z.infer<typeof AttentionDeliveryChannelIdSchema>;
 
 export const AttentionPreviewBehaviorSchema = lazyZodSchema(() => z.enum(['status_only', 'title_only', 'include_preview']));
@@ -96,8 +98,8 @@ export const LiveActivityRemoteUpdateModeSchema = lazyZodSchema(() => z.enum([
 ]));
 export type LiveActivityRemoteUpdateMode = z.infer<typeof LiveActivityRemoteUpdateModeSchema>;
 
-const CANONICAL_EVENT_IDS = AttentionDeliveryEventIdSchema.options;
-const CANONICAL_CHANNEL_IDS = AttentionDeliveryChannelIdSchema.options;
+const CANONICAL_EVENT_IDS: readonly AttentionDeliveryEventId[] = ATTENTION_DELIVERY_EVENT_IDS as unknown as readonly AttentionDeliveryEventId[];
+const CANONICAL_CHANNEL_IDS = ATTENTION_DELIVERY_CHANNEL_IDS;
 
 const LEGACY_EVENT_ID_MAP: Record<string, AttentionDeliveryEventId> = {
   ready: 'ready',
@@ -142,7 +144,9 @@ export type AttentionDeliveryEventConfig = z.infer<typeof AttentionDeliveryEvent
 const EventMapSchema = lazyZodSchema(() => z.pipe((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(rekeyEventRecord), z.catch(z.record(z.string(), AttentionDeliveryEventConfigSchema), {})), z.transform((events) => {
     const withDefaults: Record<string, AttentionDeliveryEventConfig> = { ...events };
     for (const id of CANONICAL_EVENT_IDS) {
-      withDefaults[id] = AttentionDeliveryEventConfigSchema.parse(withDefaults[id]);
+      if (withDefaults[id] === undefined) {
+        withDefaults[id] = { enabled: true };
+      }
     }
     return withDefaults;
   })));
@@ -172,13 +176,23 @@ export const ATTENTION_DELIVERY_CHANNEL_DEFAULT_QUIET_HOURS_BEHAVIOR = {
   home_widget: 'silent',
 } as const satisfies Record<AttentionDeliveryChannelId, AttentionQuietHoursBehavior>;
 
+function createDefaultChannelEvents(): Record<string, AttentionDeliveryEventConfig> {
+  const events: Record<string, AttentionDeliveryEventConfig> = {};
+  for (const id of CANONICAL_EVENT_IDS) {
+    events[id] = { enabled: true };
+  }
+  return events;
+}
+
 const ChannelMapSchema = lazyZodSchema(() => z.pipe((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => (isRecord(raw) ? raw : {})), z.catch(z.record(z.string(), AttentionDeliveryChannelConfigSchema), {})), z.transform((channels) => {
     const withDefaults: Record<string, AttentionDeliveryChannelConfig> = { ...channels };
     for (const id of CANONICAL_CHANNEL_IDS) {
+      const existing = withDefaults[id];
+      const parsed = existing ?? { enabled: true, events: createDefaultChannelEvents() };
       withDefaults[id] = {
-        ...AttentionDeliveryChannelConfigSchema.parse(withDefaults[id]),
+        ...parsed,
         quietHoursBehavior:
-          AttentionDeliveryChannelConfigSchema.parse(withDefaults[id]).quietHoursBehavior
+          parsed.quietHoursBehavior
           ?? ATTENTION_DELIVERY_CHANNEL_DEFAULT_QUIET_HOURS_BEHAVIOR[id],
       };
     }
@@ -193,12 +207,32 @@ export const AttentionQuietHoursWindowInputSchema = lazyZodSchema(() => z.strict
     endLocalTime: LocalTimeSchema,
     days: z.optional(z.array(z.enum(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']))),
   }));
+let cachedQuietHoursTimeZoneCtor: typeof Intl.DateTimeFormat | null = null;
+const quietHoursTimeZoneValidity = new Map<string, boolean>();
+
+function isValidQuietHoursTimeZone(timezone: string): boolean {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') return false;
+  if (cachedQuietHoursTimeZoneCtor !== Ctor) {
+    quietHoursTimeZoneValidity.clear();
+    cachedQuietHoursTimeZoneCtor = Ctor;
+  }
+  const cached = quietHoursTimeZoneValidity.get(timezone);
+  if (cached !== undefined) return cached;
+  let valid: boolean;
+  try {
+    new Ctor('en-GB', { timeZone: timezone });
+    valid = true;
+  } catch {
+    valid = false;
+  }
+  quietHoursTimeZoneValidity.set(timezone, valid);
+  return valid;
+}
+
 export const AttentionQuietHoursInputSchema = lazyZodSchema(() => z.strictObject({
     enabled: z.boolean(),
-    timezone: z.string().check(z.trim(), z.minLength(1), z.refine(timezone => {
-      try { new Intl.DateTimeFormat('en-GB', { timeZone: timezone }); return true; }
-      catch { return false; }
-    })),
+    timezone: z.string().check(z.trim(), z.minLength(1), z.refine(isValidQuietHoursTimeZone)),
     windows: z.array(AttentionQuietHoursWindowInputSchema),
   }));
 export type AttentionQuietHoursInput = z.infer<typeof AttentionQuietHoursInputSchema>;

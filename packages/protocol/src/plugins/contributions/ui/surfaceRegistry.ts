@@ -1015,11 +1015,15 @@ export function matchesPluginUiDestinationBindingV1(
  * targeted-Surface consumer can choose a later renderer merely because it
  * observed it first.
  */
+const PluginUiRendererChainListV1Schema = lazyZodSchema(() =>
+  z.array(asProtocolZod(PluginContributionIdentityV1Schema)).check(z.minLength(1)),
+);
+
 export function selectPluginUiRendererChainMemberV1(
   rendererChain: unknown,
   eligibleRendererIds: unknown,
 ): PluginContributionIdentityV1 | null {
-  const parsedRendererChain = z.array(asProtocolZod(PluginContributionIdentityV1Schema)).check(z.minLength(1)).safeParse(rendererChain);
+  const parsedRendererChain = PluginUiRendererChainListV1Schema.safeParse(rendererChain);
   if (!parsedRendererChain.success || !Array.isArray(eligibleRendererIds)) return null;
 
   const rendererKeys = new Set<string>();

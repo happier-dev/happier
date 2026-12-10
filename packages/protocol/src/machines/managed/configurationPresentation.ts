@@ -17,17 +17,51 @@ export function resolveManagedConfigurationCost(input: Readonly<{
       : { kind: 'unpriced', provider: input.billing === undefined ? null : input.provider };
 }
 
+let cachedNumberFormatCtor: typeof Intl.NumberFormat | null = null;
+const currencyDigitsCache = new Map<string, number>();
+const currencyFormatters = new Map<string, Intl.NumberFormat>();
+let managedSizeNumberFormatter: Intl.NumberFormat | null = null;
+
+function ensureNumberFormatCtor(): typeof Intl.NumberFormat | null {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') return null;
+  if (cachedNumberFormatCtor !== Ctor) {
+    currencyDigitsCache.clear();
+    currencyFormatters.clear();
+    managedSizeNumberFormatter = null;
+    cachedNumberFormatCtor = Ctor;
+  }
+  return Ctor;
+}
+
 /** Provider precision: currency digits normally, three significant digits for sub-ten-cent rates. */
 export function formatProviderAmount(price: Pick<ProviderPriceFactV1, 'amount' | 'currency'>): string {
   const given = price.amount.split('.')[1]?.replace(/0+$/, '').length ?? 0;
   const value = Number(price.amount);
   try {
-    const currencyDigits = new Intl.NumberFormat(undefined, { style: 'currency', currency: price.currency })
-      .resolvedOptions().maximumFractionDigits ?? 2;
+    const Ctor = ensureNumberFormatCtor();
+    if (!Ctor) return `${price.amount} ${price.currency}`;
+    let currencyDigits = currencyDigitsCache.get(price.currency);
+    if (currencyDigits === undefined) {
+      const baseFormatter = new Ctor(undefined, { style: 'currency', currency: price.currency });
+      currencyDigits = baseFormatter.resolvedOptions().maximumFractionDigits ?? 2;
+      currencyDigitsCache.set(price.currency, currencyDigits);
+      currencyFormatters.set(`${price.currency}\u0000${currencyDigits}`, baseFormatter);
+    }
     const leadingZeros = value !== 0 && Math.abs(value) < 0.1 ? -Math.floor(Math.log10(Math.abs(value))) - 1 : 0;
     const decimals = leadingZeros === 0 ? currencyDigits : Math.max(currencyDigits, Math.min(given, leadingZeros + 3));
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency: price.currency,
-      minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value);
+    const key = `${price.currency}\u0000${decimals}`;
+    let formatter = currencyFormatters.get(key);
+    if (!formatter) {
+      formatter = new Ctor(undefined, {
+        style: 'currency',
+        currency: price.currency,
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+      });
+      currencyFormatters.set(key, formatter);
+    }
+    return formatter.format(value);
   } catch {
     return `${price.amount} ${price.currency}`;
   }
@@ -103,7 +137,13 @@ type NativeSizeFact = NonNullable<ProviderNativeOptionFactsV1['size']>;
 /** The managed launch form and receipt express both memory and disk in GiB, to three significant digits. */
 export function formatManagedSizeBytes(bytes: number): string {
   const value = Number.isFinite(bytes) ? Math.max(0, bytes) / 1024 ** 3 : 0;
-  return `${new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 }).format(Number(value.toPrecision(3)))} GiB`;
+  const rounded = Number(value.toPrecision(3));
+  const Ctor = ensureNumberFormatCtor();
+  if (!Ctor) return `${rounded} GiB`;
+  if (!managedSizeNumberFormatter) {
+    managedSizeNumberFormatter = new Ctor(undefined, { maximumSignificantDigits: 3 });
+  }
+  return `${managedSizeNumberFormatter.format(rounded)} GiB`;
 }
 
 export function managedSizeDimensions(size: NativeSizeFact, cores: (count: number) => string = count => `${count} cores`): string[] {
@@ -124,6 +164,7 @@ const acquireStepLabels = {
   reconcile: 'Recover machine creation', cleanup: 'Clean up machine creation',
 } as const;
 export function presentManagedAcquireStep(role: string): Readonly<{ label: string; labelKey: string }> | null {
-  const entry = Object.entries(acquireStepLabels).find(([key]) => key === role);
-  return entry ? { label: entry[1], labelKey: `managedMachines.approvalSteps.${entry[0]}` } : null;
+  if (!Object.prototype.hasOwnProperty.call(acquireStepLabels, role)) return null;
+  const key = role as keyof typeof acquireStepLabels;
+  return { label: acquireStepLabels[key], labelKey: `managedMachines.approvalSteps.${key}` };
 }

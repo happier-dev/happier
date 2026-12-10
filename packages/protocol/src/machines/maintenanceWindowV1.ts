@@ -23,14 +23,40 @@ function isValidCalendarDate(value: string): boolean {
     && probe.getUTCDate() === day;
 }
 
+let cachedMaintenanceTimeFormatCtor: typeof Intl.DateTimeFormat | null = null;
+const maintenanceDateTimeFormatters = new Map<string, Intl.DateTimeFormat | null>();
+
+function getMaintenanceDateTimeFormatter(timeZone: string): Intl.DateTimeFormat | null {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') return null;
+  if (cachedMaintenanceTimeFormatCtor !== Ctor) {
+    maintenanceDateTimeFormatters.clear();
+    cachedMaintenanceTimeFormatCtor = Ctor;
+  }
+  if (maintenanceDateTimeFormatters.has(timeZone)) {
+    return maintenanceDateTimeFormatters.get(timeZone) ?? null;
+  }
+  try {
+    const formatter = new Ctor('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    maintenanceDateTimeFormatters.set(timeZone, formatter);
+    return formatter;
+  } catch {
+    maintenanceDateTimeFormatters.set(timeZone, null);
+    return null;
+  }
+}
+
 function isValidIanaTimeZone(value: string): boolean {
   if (!value || value.trim() !== value) return false;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value }).format(0);
-    return true;
-  } catch {
-    return false;
-  }
+  return getMaintenanceDateTimeFormatter(value) !== null;
 }
 
 function parseClockMinutes(clock: string): number {
@@ -213,24 +239,30 @@ function readLocalDateTimeParts(atMs: number, timeZone: string): Readonly<{
   localTime: string;
   localMinutes: number;
 }> {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  });
+  const formatter = getMaintenanceDateTimeFormatter(timeZone);
+  if (!formatter) {
+    throw new RangeError(`Invalid time zone specified: ${timeZone}`);
+  }
   const parts = formatter.formatToParts(new Date(atMs));
-  const part = (type: Intl.DateTimeFormatPartTypes): string =>
-    parts.find(entry => entry.type === type)?.value ?? '';
-  const year = part('year').padStart(4, '0');
-  const month = part('month').padStart(2, '0');
-  const day = part('day').padStart(2, '0');
-  const rawHour = Number(part('hour'));
+  let yearRaw = '';
+  let monthRaw = '';
+  let dayRaw = '';
+  let hourRaw = '';
+  let minuteRaw = '';
+  for (let i = 0; i < parts.length; i += 1) {
+    const entry = parts[i]!;
+    if (entry.type === 'year') yearRaw = entry.value;
+    else if (entry.type === 'month') monthRaw = entry.value;
+    else if (entry.type === 'day') dayRaw = entry.value;
+    else if (entry.type === 'hour') hourRaw = entry.value;
+    else if (entry.type === 'minute') minuteRaw = entry.value;
+  }
+  const year = yearRaw.padStart(4, '0');
+  const month = monthRaw.padStart(2, '0');
+  const day = dayRaw.padStart(2, '0');
+  const rawHour = Number(hourRaw);
   const hour = rawHour === 24 ? 0 : rawHour;
-  const minute = Number(part('minute'));
+  const minute = Number(minuteRaw);
   return {
     localDate: `${year}-${month}-${day}`,
     localTime: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
