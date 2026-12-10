@@ -121,14 +121,30 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
         if (list) list.push(job.id);
         else idsByAccount.set(job.accountId, [job.id]);
     }
-    for (const [accountId, ids] of idsByAccount) {
-        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+    if (idsByAccount.size > 1) {
+        for (const chunk of portableQueryChunks({ values: enabledJobs, bindingsPerValue: 2, fixedBindings: 4 })) {
             const changed = await tx.automation.updateMany({
-                where: { id: { in: [...chunk] }, accountId, enabled: true, deletedAt: null },
+                where: {
+                    enabled: true,
+                    deletedAt: null,
+                    OR: chunk.map((job) => ({ id: job.id, accountId: job.accountId })),
+                },
                 data: { enabled: false, updatedAt: now },
             });
             if (changed.count !== chunk.length) {
                 throw new Error('Deployment disposition lost locked Automation authority');
+            }
+        }
+    } else {
+        for (const [accountId, ids] of idsByAccount) {
+            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+                const changed = await tx.automation.updateMany({
+                    where: { id: { in: [...chunk] }, accountId, enabled: true, deletedAt: null },
+                    data: { enabled: false, updatedAt: now },
+                });
+                if (changed.count !== chunk.length) {
+                    throw new Error('Deployment disposition lost locked Automation authority');
+                }
             }
         }
     }

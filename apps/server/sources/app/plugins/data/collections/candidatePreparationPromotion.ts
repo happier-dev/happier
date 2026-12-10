@@ -1,4 +1,5 @@
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv, type DbProvider } from "@/storage/prisma";
 import type { NormalizedPluginAccountCollectionContractV1, PluginCollectionProjectionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
@@ -434,20 +435,22 @@ export async function materializeCandidatePromotionSetwiseInTx(
         if (!applied) return false;
     }
     for (const rowDbIds of boundedChunks(sourceRowIds, input.maximumBatchRows)) {
-        await input.tx.pluginCollectionProjection.deleteMany({
-            where: { rowDbId: { in: rowDbIds } },
-        });
+        for (const chunk of portableQueryChunks({ values: rowDbIds, bindingsPerValue: 1 })) {
+            await input.tx.pluginCollectionProjection.deleteMany({
+                where: { rowDbId: { in: [...chunk] } },
+            });
+        }
     }
     for (const rows of boundedChunks(input.rows, input.maximumBatchRows)) {
         const batch = rows.flatMap((row) => projectionsByRowDbId.get(row.id) ?? []);
-        if (batch.length > 0) {
-            await input.tx.pluginCollectionProjection.createMany({ data: batch });
+        for (const chunk of portableQueryChunks({ values: batch, bindingsPerValue: 11 })) {
+            await input.tx.pluginCollectionProjection.createMany({ data: [...chunk] });
         }
     }
     for (const rows of boundedChunks(input.rows, input.maximumBatchRows)) {
         const batch = rows.flatMap((row) => indexEntriesByRowId.get(row.rowId) ?? []);
-        if (batch.length > 0) {
-            await input.tx.pluginCollectionIndexEntry.createMany({ data: batch });
+        for (const chunk of portableQueryChunks({ values: batch, bindingsPerValue: 6 })) {
+            await input.tx.pluginCollectionIndexEntry.createMany({ data: [...chunk] });
         }
     }
     if (input.finalizeDerivedState !== false) {

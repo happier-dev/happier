@@ -134,19 +134,35 @@ export async function deleteAccountPrivateFileUploads(
             }
             group.push({ id: item.id, path: item.path, ...(item.reuseKey === undefined ? {} : { reuseKey: item.reuseKey }) });
         }
-        for (const [accountId, items] of byAccount) {
-            for (const chunk of portableQueryChunks({ values: items, bindingsPerValue: 4, fixedBindings: 1 })) {
+        if (byAccount.size > 1) {
+            for (const chunk of portableQueryChunks({ values: deleted, bindingsPerValue: 5 })) {
                 await db.uploadedFile.deleteMany({
                     where: {
-                        accountId,
                         id: { in: chunk.map(item => item.id) },
                         OR: chunk.map(item => ({
+                            accountId: item.accountId,
                             id: item.id,
                             path: item.path,
                             ...(item.reuseKey === undefined ? {} : { reuseKey: item.reuseKey }),
                         })),
                     },
                 });
+            }
+        } else {
+            for (const [accountId, items] of byAccount) {
+                for (const chunk of portableQueryChunks({ values: items, bindingsPerValue: 4, fixedBindings: 1 })) {
+                    await db.uploadedFile.deleteMany({
+                        where: {
+                            accountId,
+                            id: { in: chunk.map(item => item.id) },
+                            OR: chunk.map(item => ({
+                                id: item.id,
+                                path: item.path,
+                                ...(item.reuseKey === undefined ? {} : { reuseKey: item.reuseKey }),
+                            })),
+                        },
+                    });
+                }
             }
         }
     }

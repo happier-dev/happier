@@ -65,35 +65,51 @@ async function reserveAndAdmitLifecycleMatchesTx(params: Readonly<{
         else idsByRevision.set(match.row.revision, [match.row.id]);
     }
     const supportsUpdateManyAndReturn = getDbProviderFromEnv(process.env, "postgres") !== "mysql";
-    for (const [revision, ids] of idsByRevision) {
-        if (supportsUpdateManyAndReturn) {
-            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 4 })) {
-                const updated = await params.tx.automationTrigger.updateManyAndReturn({
-                    where: {
-                        id: { in: [...chunk] },
-                        revision,
-                        enabled: true,
-                        deletedAt: null,
-                        remainingOccurrences: 1,
-                    },
-                    data: { remainingOccurrences: 0 },
-                    select: { id: true },
-                });
-                for (const row of updated) reservedIds.add(row.id);
-            }
-        } else {
-            for (const id of ids) {
-                const update = await params.tx.automationTrigger.updateMany({
-                    where: {
-                        id,
-                        revision,
-                        enabled: true,
-                        deletedAt: null,
-                        remainingOccurrences: 1,
-                    },
-                    data: { remainingOccurrences: 0 },
-                });
-                if (update.count === 1) reservedIds.add(id);
+    if (supportsUpdateManyAndReturn && idsByRevision.size > 1) {
+        for (const chunk of portableQueryChunks({ values: params.matches, bindingsPerValue: 2, fixedBindings: 4 })) {
+            const updated = await params.tx.automationTrigger.updateManyAndReturn({
+                where: {
+                    enabled: true,
+                    deletedAt: null,
+                    remainingOccurrences: 1,
+                    OR: chunk.map((match) => ({ id: match.row.id, revision: match.row.revision })),
+                },
+                data: { remainingOccurrences: 0 },
+                select: { id: true },
+            });
+            for (const row of updated) reservedIds.add(row.id);
+        }
+    } else {
+        for (const [revision, ids] of idsByRevision) {
+            if (supportsUpdateManyAndReturn) {
+                for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 4 })) {
+                    const updated = await params.tx.automationTrigger.updateManyAndReturn({
+                        where: {
+                            id: { in: [...chunk] },
+                            revision,
+                            enabled: true,
+                            deletedAt: null,
+                            remainingOccurrences: 1,
+                        },
+                        data: { remainingOccurrences: 0 },
+                        select: { id: true },
+                    });
+                    for (const row of updated) reservedIds.add(row.id);
+                }
+            } else {
+                for (const id of ids) {
+                    const update = await params.tx.automationTrigger.updateMany({
+                        where: {
+                            id,
+                            revision,
+                            enabled: true,
+                            deletedAt: null,
+                            remainingOccurrences: 1,
+                        },
+                        data: { remainingOccurrences: 0 },
+                    });
+                    if (update.count === 1) reservedIds.add(id);
+                }
             }
         }
     }
@@ -134,12 +150,28 @@ async function reserveAndAdmitLifecycleMatchesTx(params: Readonly<{
         }
         out.push({ triggerId: row.id, result });
     }
-    for (const [revision, ids] of ineligibleByRevision) {
-        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+    if (ineligibleByRevision.size > 1) {
+        const ineligibleEntries: Array<Readonly<{ id: string; revision: number }>> = [];
+        for (const [revision, ids] of ineligibleByRevision) {
+            for (const id of ids) ineligibleEntries.push({ id, revision });
+        }
+        for (const chunk of portableQueryChunks({ values: ineligibleEntries, bindingsPerValue: 2, fixedBindings: 2 })) {
             await params.tx.automationTrigger.updateMany({
-                where: { id: { in: [...chunk] }, revision, remainingOccurrences: 0 },
+                where: {
+                    remainingOccurrences: 0,
+                    OR: chunk.map((entry) => ({ id: entry.id, revision: entry.revision })),
+                },
                 data: { remainingOccurrences: 1 },
             });
+        }
+    } else {
+        for (const [revision, ids] of ineligibleByRevision) {
+            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+                await params.tx.automationTrigger.updateMany({
+                    where: { id: { in: [...chunk] }, revision, remainingOccurrences: 0 },
+                    data: { remainingOccurrences: 1 },
+                });
+            }
         }
     }
     return out;

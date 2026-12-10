@@ -1,7 +1,7 @@
 import type { AccountPetListResponseV1, AccountPetSyncUnavailableResponseV1 } from '@happier-dev/protocol/pets/accountLibrary';
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { inTx } from "@/storage/inTx";
+import { db } from "@/storage/db";
 
 import type {
     AccountPetAssetReadResult,
@@ -22,7 +22,7 @@ function customPetSyncUnavailableResponse(): AccountPetSyncUnavailableResponseV1
 async function resolveAccountPetReadEncryptionMode(
     accountId: string,
 ): Promise<"plain" | "e2ee" | null> {
-    const account = await inTx(tx => tx.account.findUnique({
+    const account = await db.account.findUnique({
         where: { id: accountId },
         select: {
             encryptionMode: true,
@@ -30,7 +30,7 @@ async function resolveAccountPetReadEncryptionMode(
             contentPublicKey: true,
             contentPublicKeySig: true,
         },
-    }), { readOnly: true });
+    });
     const accountCurrentness = account
         ? deriveAccountEncryptionCurrentnessFromRow(account)
         : null;

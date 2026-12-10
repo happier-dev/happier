@@ -3,14 +3,17 @@ import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SESSION_SYSTEM_RECORD_VERSION_MAX } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRevision';
 
 import { deriveSessionSystemRecordAddressKeys } from "./sessionSystemRecordAddressKeys";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
+    getActivePrismaRuntime,
     getDbProviderFromEnv,
     type DbProvider,
 } from "@/storage/prisma";
 
 export const SESSION_SYSTEM_RECORD_BACKFILL_PAGE_MAX = 500;
 
-type BackfillClient = Pick<Prisma.TransactionClient, "sessionSystemRecord" | "$queryRawUnsafe">;
+type BackfillClient = Pick<Prisma.TransactionClient, "sessionSystemRecord" | "$queryRawUnsafe">
+    & Partial<Pick<Prisma.TransactionClient, "$executeRaw">>;
 type SessionSystemRecordAuditClient = Pick<Prisma.TransactionClient, "sessionSystemRecord">;
 
 type ExpandedAddressRow = Readonly<{
@@ -63,32 +66,78 @@ export async function backfillSessionSystemRecordAddressesPage(params: Readonly<
     limit?: number;
 }>): Promise<Readonly<{ processed: number; updated: number; nextAfterId: string | null }>> {
     const limit = Math.max(1, Math.min(SESSION_SYSTEM_RECORD_BACKFILL_PAGE_MAX, Math.floor(params.limit ?? 100)));
+    const provider = params.provider ?? getDbProviderFromEnv(process.env, "postgres");
     const rows = await readExpandedAddressRows({
         db: params.db,
-        provider: params.provider ?? getDbProviderFromEnv(process.env, "postgres"),
+        provider,
         ...(params.afterId === undefined ? {} : { afterId: params.afterId }),
         limit,
     });
 
     let updated = 0;
-    for (const row of rows) {
-        const keys = deriveSessionSystemRecordAddressKeys({
-            ownerKind: "host",
-            pluginId: null,
-            namespace: row.namespace,
-            localId: row.localId,
-        });
-        const result = await params.db.sessionSystemRecord.updateMany({
-            where: { id: row.id },
-            data: {
+    if (rows.length > 1 && typeof params.db.$executeRaw === "function") {
+        const prepared = rows.map((row) => ({
+            id: row.id,
+            keys: deriveSessionSystemRecordAddressKeys({
                 ownerKind: "host",
                 pluginId: null,
-                namespaceAddressKey: keys.namespaceAddressKey,
-                recordAddressKey: keys.recordAddressKey,
-                version: 1,
-            },
-        });
-        updated += result.count;
+                namespace: row.namespace,
+                localId: row.localId,
+            }),
+        }));
+        const sql = getActivePrismaRuntime();
+        const quote = provider === "mysql" ? "`" : '"';
+        const identifier = (name: string) => sql.raw(`${quote}${name}${quote}`);
+        const table = identifier("SessionSystemRecord");
+        const idCol = identifier("id");
+        const ownerKindCol = identifier("ownerKind");
+        const pluginIdCol = identifier("pluginId");
+        const namespaceKeyCol = identifier("namespaceAddressKey");
+        const recordKeyCol = identifier("recordAddressKey");
+        const versionCol = identifier("version");
+        const updatedAtCol = identifier("updatedAt");
+        const now = new Date();
+        for (const chunk of portableQueryChunks({ values: prepared, bindingsPerValue: 5, fixedBindings: 3 })) {
+            const nsCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.id} THEN ${item.keys.namespaceAddressKey}`),
+                " ",
+            );
+            const recCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.id} THEN ${item.keys.recordAddressKey}`),
+                " ",
+            );
+            const idList = sql.join(chunk.map((item) => sql.sql`${item.id}`));
+            updated += Number(await params.db.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${ownerKindCol} = ${"host"},
+                    ${pluginIdCol} = NULL,
+                    ${namespaceKeyCol} = CASE ${idCol} ${nsCases} ELSE ${namespaceKeyCol} END,
+                    ${recordKeyCol} = CASE ${idCol} ${recCases} ELSE ${recordKeyCol} END,
+                    ${versionCol} = 1,
+                    ${updatedAtCol} = ${now}
+                WHERE ${idCol} IN (${idList})
+            `));
+        }
+    } else {
+        for (const row of rows) {
+            const keys = deriveSessionSystemRecordAddressKeys({
+                ownerKind: "host",
+                pluginId: null,
+                namespace: row.namespace,
+                localId: row.localId,
+            });
+            const result = await params.db.sessionSystemRecord.updateMany({
+                where: { id: row.id },
+                data: {
+                    ownerKind: "host",
+                    pluginId: null,
+                    namespaceAddressKey: keys.namespaceAddressKey,
+                    recordAddressKey: keys.recordAddressKey,
+                    version: 1,
+                },
+            });
+            updated += result.count;
+        }
     }
 
     return {

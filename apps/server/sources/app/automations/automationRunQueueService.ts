@@ -118,7 +118,7 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
         },
     });
     if (!automation || !automation.enabled || automation.deletedAt !== null) return;
-    let changed = false;
+    const triggersByDueAt = new Map<number, { dueAt: Date; triggers: Array<Readonly<{ id: string; revision: number }>> }>();
     for (const trigger of automation.triggers) {
         if (!isCanonicalScheduleKind(trigger.scheduleKind) || trigger.nextRunAt !== null) continue;
         if (trigger.scheduleKind === "once" && trigger.remainingOccurrences !== 1) continue;
@@ -134,18 +134,42 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
             scheduledAt: trigger.scheduledAt,
         });
         if (!dueAt) continue;
-        const updated = await params.tx.automationTrigger.updateMany({
-            where: {
-                id: trigger.id,
-                automationId: automation.id,
-                revision: trigger.revision,
-                enabled: true,
-                deletedAt: null,
-                nextRunAt: null,
-            },
-            data: { nextRunAt: dueAt },
-        });
-        changed ||= updated.count === 1;
+        const dueKey = dueAt.getTime();
+        const group = triggersByDueAt.get(dueKey);
+        if (group) group.triggers.push({ id: trigger.id, revision: trigger.revision });
+        else triggersByDueAt.set(dueKey, { dueAt, triggers: [{ id: trigger.id, revision: trigger.revision }] });
+    }
+    let changed = false;
+    for (const group of triggersByDueAt.values()) {
+        if (group.triggers.length === 1) {
+            const trigger = group.triggers[0]!;
+            const updated = await params.tx.automationTrigger.updateMany({
+                where: {
+                    id: trigger.id,
+                    automationId: automation.id,
+                    revision: trigger.revision,
+                    enabled: true,
+                    deletedAt: null,
+                    nextRunAt: null,
+                },
+                data: { nextRunAt: group.dueAt },
+            });
+            changed ||= updated.count === 1;
+        } else {
+            for (const chunk of portableQueryChunks({ values: group.triggers, bindingsPerValue: 2, fixedBindings: 5 })) {
+                const updated = await params.tx.automationTrigger.updateMany({
+                    where: {
+                        automationId: automation.id,
+                        enabled: true,
+                        deletedAt: null,
+                        nextRunAt: null,
+                        OR: chunk.map((trigger) => ({ id: trigger.id, revision: trigger.revision })),
+                    },
+                    data: { nextRunAt: group.dueAt },
+                });
+                changed ||= updated.count > 0;
+            }
+        }
     }
     if (changed) afterTx(params.tx, emitAutomationScheduleWake);
 }

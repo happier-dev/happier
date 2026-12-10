@@ -755,15 +755,59 @@ export async function settleSessionFollowInputReasonsInTx(tx: Tx, input: Readonl
         throw new TransactionReplayRequiredError('follow-rule-progress-conflict');
     }
     let relationProgressAdvanced = false;
+    const seenEdgeKeys = new Set<string>();
+    let hasDuplicateEdge = false;
+    const bucketsByNextFrontier = new Map<string, {
+        next: SessionFollowFrontierV1;
+        items: Array<Readonly<{ edge: SessionFollowInputRelation; current: SessionFollowFrontierV1 }>>;
+    }>();
     for (const edge of input.relations) {
         const current = readStoredSessionFollowFrontier(edge);
         const next = advance(current, edge.relation === 'manager');
         if (isSessionFollowFrontierEqualV1(current, next)) continue;
-        const updated = await tx.sessionFollowEdge.updateMany({ where: { destinationSessionId: edge.destinationSessionId,
-            sourceSessionId: edge.sourceSessionId, relation: edge.relation, attachedAt: edge.attachedAt,
-            ...writeSessionFollowFrontierColumns(current) }, data: writeSessionFollowFrontierColumns(next) });
-        if (updated.count !== 1) throw new TransactionReplayRequiredError('follow-relation-progress-conflict');
-        relationProgressAdvanced = true;
+        const edgeKey = `${edge.destinationSessionId}\u0000${edge.sourceSessionId ?? ""}\u0000${edge.relation}`;
+        if (seenEdgeKeys.has(edgeKey)) hasDuplicateEdge = true;
+        seenEdgeKeys.add(edgeKey);
+        const nextKey = `${next.transcriptSeq}\u0000${next.readyEventSeq}\u0000${next.agentStateVersion}\u0000${next.turn?.id ?? ""}\u0000${next.turn?.status ?? ""}`;
+        const bucket = bucketsByNextFrontier.get(nextKey);
+        if (bucket) bucket.items.push({ edge, current });
+        else bucketsByNextFrontier.set(nextKey, { next, items: [{ edge, current }] });
+    }
+    for (const bucket of bucketsByNextFrontier.values()) {
+        const data = writeSessionFollowFrontierColumns(bucket.next);
+        if (bucket.items.length === 1 || hasDuplicateEdge) {
+            for (const { edge, current } of bucket.items) {
+                const updated = await tx.sessionFollowEdge.updateMany({
+                    where: {
+                        destinationSessionId: edge.destinationSessionId,
+                        sourceSessionId: edge.sourceSessionId,
+                        relation: edge.relation,
+                        attachedAt: edge.attachedAt,
+                        ...writeSessionFollowFrontierColumns(current),
+                    },
+                    data,
+                });
+                if (updated.count !== 1) throw new TransactionReplayRequiredError('follow-relation-progress-conflict');
+                relationProgressAdvanced = true;
+            }
+        } else {
+            for (const chunk of portableQueryChunks({ values: bucket.items, bindingsPerValue: 9, fixedBindings: 5 })) {
+                const updated = await tx.sessionFollowEdge.updateMany({
+                    where: {
+                        OR: chunk.map(({ edge, current }) => ({
+                            destinationSessionId: edge.destinationSessionId,
+                            sourceSessionId: edge.sourceSessionId,
+                            relation: edge.relation,
+                            attachedAt: edge.attachedAt,
+                            ...writeSessionFollowFrontierColumns(current),
+                        })),
+                    },
+                    data,
+                });
+                if (updated.count !== chunk.length) throw new TransactionReplayRequiredError('follow-relation-progress-conflict');
+                relationProgressAdvanced = true;
+            }
+        }
     }
     return { relationProgressAdvanced };
 }

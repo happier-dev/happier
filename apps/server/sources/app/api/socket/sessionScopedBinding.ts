@@ -494,7 +494,7 @@ export async function reconfirmSessionScopedMachineAccess(sockets: Iterable<Pick
                         },
                     });
                     for (const row of rows) {
-                        factsByPair.set(JSON.stringify([row.machineId, row.sessionId]), {
+                        factsByPair.set(`${row.machineId}\u0000${row.sessionId}`, {
                             session: row.session,
                             machine: decodeMachineStoredContent(row.machine),
                         });
@@ -509,7 +509,7 @@ export async function reconfirmSessionScopedMachineAccess(sockets: Iterable<Pick
             if (withdrawnSessionScopedMachineAccess.has(socket)) continue;
             try {
                 if (batchLoaded) {
-                    const currentFacts = factsByPair.get(JSON.stringify([binding.machineId, binding.sessionId])) ?? null;
+                    const currentFacts = factsByPair.get(`${binding.machineId}\u0000${binding.sessionId}`) ?? null;
                     if (!await hasCurrentSessionScopedMachineAccessInTx({
                         tx: db,
                         accountId,

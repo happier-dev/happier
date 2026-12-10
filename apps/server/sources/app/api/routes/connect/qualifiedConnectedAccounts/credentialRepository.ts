@@ -791,17 +791,34 @@ export async function readQualifiedConnectedAccountSourceIdentitiesInTx(
         string,
         Prisma.ServiceAccountTokenGetPayload<{ select: typeof QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT }>
     >();
-    for (const [accountId, digests] of digestsByAccount) {
-        for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 2 })) {
+    if (digestsByAccount.size > 1) {
+        for (const chunk of portableQueryChunks({ values: uniqueCanonical, bindingsPerValue: 2, fixedBindings: 2 })) {
             const rows = await tx.serviceAccountToken.findMany({
                 where: {
-                    accountId,
-                    qualifiedIdentityDigest: { in: [...chunk] },
+                    OR: chunk.map((item) => ({
+                        accountId: item.accountId,
+                        qualifiedIdentityDigest: item.qualifiedIdentityDigest,
+                    })),
                 },
                 select: QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT,
             });
             for (const row of rows) {
                 rowByCanonicalKey.set(`${row.accountId}\u0000${row.qualifiedIdentityDigest}`, row);
+            }
+        }
+    } else {
+        for (const [accountId, digests] of digestsByAccount) {
+            for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const rows = await tx.serviceAccountToken.findMany({
+                    where: {
+                        accountId,
+                        qualifiedIdentityDigest: { in: [...chunk] },
+                    },
+                    select: QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT,
+                });
+                for (const row of rows) {
+                    rowByCanonicalKey.set(`${row.accountId}\u0000${row.qualifiedIdentityDigest}`, row);
+                }
             }
         }
     }

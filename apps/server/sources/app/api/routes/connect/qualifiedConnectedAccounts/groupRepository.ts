@@ -498,17 +498,34 @@ export async function readQualifiedConnectedAccountGroupSourceSnapshotsInTx(
         else digestsByAccount.set(input.accountId, [input.qualifiedGroupDigest]);
     }
     const rowByKey = new Map<string, QualifiedGroupStoredRow>();
-    for (const [accountId, digests] of digestsByAccount) {
-        for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 2 })) {
+    if (digestsByAccount.size > 1) {
+        for (const chunk of portableQueryChunks({ values: unique, bindingsPerValue: 2, fixedBindings: 2 })) {
             const rows = await tx.connectedServiceAuthGroup.findMany({
                 where: {
-                    accountId,
-                    qualifiedGroupDigest: { in: [...chunk] },
+                    OR: chunk.map((item) => ({
+                        accountId: item.accountId,
+                        qualifiedGroupDigest: item.qualifiedGroupDigest,
+                    })),
                 },
                 include: qualifiedGroupInclude,
             });
             for (const row of rows) {
                 rowByKey.set(`${row.accountId}\u0000${row.qualifiedGroupDigest}`, row);
+            }
+        }
+    } else {
+        for (const [accountId, digests] of digestsByAccount) {
+            for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const rows = await tx.connectedServiceAuthGroup.findMany({
+                    where: {
+                        accountId,
+                        qualifiedGroupDigest: { in: [...chunk] },
+                    },
+                    include: qualifiedGroupInclude,
+                });
+                for (const row of rows) {
+                    rowByKey.set(`${row.accountId}\u0000${row.qualifiedGroupDigest}`, row);
+                }
             }
         }
     }

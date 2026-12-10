@@ -3,6 +3,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { readMaterializedPluginCollectionContract } from './contracts';
 import { measurePluginCollectionStoredRowEncodedBytes, PluginCollectionQuotaCensusInconsistencyError } from './storedRowUsage';
 import type { PluginCollectionAccountUsage, PluginCollectionPersistedContractForQuota, PluginCollectionUsage, PluginCollectionPrefixQuotaPolicy } from './quota';
@@ -369,20 +370,142 @@ export async function applyPluginCollectionUsageDeltaInTx(input: Readonly<{
         // Deploy also calls this writer before later Account columns exist.
         select: { id: true },
     });
-    for (const value of collections.values()) {
-        if (value.rows === 0n && value.encodedBytes === 0n) continue;
-        const identity = { accountId: input.accountId, pluginId: value.pluginId, collectionId: value.collectionId };
-        await input.tx.pluginCollectionUsage.upsert({ where: { accountId_pluginId_collectionId: identity },
-            create: { ...identity, rows: value.rows, encodedBytes: value.encodedBytes },
-            update: { rows: { increment: value.rows }, encodedBytes: { increment: value.encodedBytes } },
-        });
+    const rawTx = input.tx as Partial<Pick<Tx, "$executeRaw">>;
+    const nonZeroCollections = [...collections.values()].filter((value) => value.rows !== 0n || value.encodedBytes !== 0n);
+    if (nonZeroCollections.length > 1 && typeof rawTx.$executeRaw === "function") {
+        const existingKeys = new Set<string>();
+        for (const chunk of portableQueryChunks({ values: nonZeroCollections, bindingsPerValue: 2, fixedBindings: 2 })) {
+            const existing = await input.tx.pluginCollectionUsage.findMany({
+                where: {
+                    accountId: input.accountId,
+                    OR: chunk.map((item) => ({ pluginId: item.pluginId, collectionId: item.collectionId })),
+                },
+                select: { pluginId: true, collectionId: true },
+            });
+            for (const row of existing) existingKeys.add(`${row.pluginId}\u0000${row.collectionId}`);
+        }
+        const toCreate: typeof nonZeroCollections = [];
+        const toUpdate: typeof nonZeroCollections = [];
+        for (const item of nonZeroCollections) {
+            if (existingKeys.has(`${item.pluginId}\u0000${item.collectionId}`)) toUpdate.push(item);
+            else toCreate.push(item);
+        }
+        if (toCreate.length > 0) {
+            for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 5 })) {
+                await input.tx.pluginCollectionUsage.createMany({
+                    data: chunk.map((item) => ({
+                        accountId: input.accountId,
+                        pluginId: item.pluginId,
+                        collectionId: item.collectionId,
+                        rows: item.rows,
+                        encodedBytes: item.encodedBytes,
+                    })),
+                });
+            }
+        }
+        if (toUpdate.length === 1) {
+            const item = toUpdate[0]!;
+            await input.tx.pluginCollectionUsage.update({
+                where: { accountId_pluginId_collectionId: { accountId: input.accountId, pluginId: item.pluginId, collectionId: item.collectionId } },
+                data: { rows: { increment: item.rows }, encodedBytes: { increment: item.encodedBytes } },
+            });
+        } else if (toUpdate.length > 1) {
+            const { sql, identifier } = storageSql();
+            const table = identifier("PluginCollectionUsage");
+            const accountIdCol = identifier("accountId");
+            const pluginIdCol = identifier("pluginId");
+            const collectionIdCol = identifier("collectionId");
+            const rowsCol = identifier("rows");
+            const bytesCol = identifier("encodedBytes");
+            for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue: 8, fixedBindings: 2 })) {
+                const rowCases = sql.join(
+                    chunk.map((item) => sql.sql`WHEN (${pluginIdCol} = ${item.pluginId} AND ${collectionIdCol} = ${item.collectionId}) THEN ${item.rows}`),
+                    " ",
+                );
+                const byteCases = sql.join(
+                    chunk.map((item) => sql.sql`WHEN (${pluginIdCol} = ${item.pluginId} AND ${collectionIdCol} = ${item.collectionId}) THEN ${item.encodedBytes}`),
+                    " ",
+                );
+                const predicates = sql.join(
+                    chunk.map((item) => sql.sql`(${pluginIdCol} = ${item.pluginId} AND ${collectionIdCol} = ${item.collectionId})`),
+                    " OR ",
+                );
+                await rawTx.$executeRaw(sql.sql`
+                    UPDATE ${table}
+                    SET ${rowsCol} = ${rowsCol} + CASE ${rowCases} ELSE 0 END,
+                        ${bytesCol} = ${bytesCol} + CASE ${byteCases} ELSE 0 END
+                    WHERE ${accountIdCol} = ${input.accountId} AND (${predicates})
+                `);
+            }
+        }
+    } else {
+        for (const value of nonZeroCollections) {
+            const identity = { accountId: input.accountId, pluginId: value.pluginId, collectionId: value.collectionId };
+            await input.tx.pluginCollectionUsage.upsert({
+                where: { accountId_pluginId_collectionId: identity },
+                create: { ...identity, rows: value.rows, encodedBytes: value.encodedBytes },
+                update: { rows: { increment: value.rows }, encodedBytes: { increment: value.encodedBytes } },
+            });
+        }
     }
-    for (const [contractId, delta] of contracts) {
-        if (delta === 0n) continue;
-        const identity = { accountId: input.accountId, contractId };
-        await input.tx.pluginCollectionContractUsage.upsert({ where: { accountId_contractId: identity },
-            create: { ...identity, rows: delta }, update: { rows: { increment: delta } },
-        });
+
+    const nonZeroContracts = [...contracts.entries()].filter(([, delta]) => delta !== 0n);
+    if (nonZeroContracts.length > 1 && typeof rawTx.$executeRaw === "function") {
+        const existingContractIds = new Set<string>();
+        for (const chunk of portableQueryChunks({ values: nonZeroContracts.map(([id]) => id), bindingsPerValue: 1, fixedBindings: 2 })) {
+            const existing = await input.tx.pluginCollectionContractUsage.findMany({
+                where: { accountId: input.accountId, contractId: { in: [...chunk] } },
+                select: { contractId: true },
+            });
+            for (const row of existing) existingContractIds.add(row.contractId);
+        }
+        const toCreate: Array<readonly [string, bigint]> = [];
+        const toUpdate: Array<readonly [string, bigint]> = [];
+        for (const entry of nonZeroContracts) {
+            if (existingContractIds.has(entry[0])) toUpdate.push(entry);
+            else toCreate.push(entry);
+        }
+        if (toCreate.length > 0) {
+            for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 3 })) {
+                await input.tx.pluginCollectionContractUsage.createMany({
+                    data: chunk.map(([contractId, delta]) => ({ accountId: input.accountId, contractId, rows: delta })),
+                });
+            }
+        }
+        if (toUpdate.length === 1) {
+            const [contractId, delta] = toUpdate[0]!;
+            await input.tx.pluginCollectionContractUsage.update({
+                where: { accountId_contractId: { accountId: input.accountId, contractId } },
+                data: { rows: { increment: delta } },
+            });
+        } else if (toUpdate.length > 1) {
+            const { sql, identifier } = storageSql();
+            const table = identifier("PluginCollectionContractUsage");
+            const accountIdCol = identifier("accountId");
+            const contractIdCol = identifier("contractId");
+            const rowsCol = identifier("rows");
+            for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue: 3, fixedBindings: 2 })) {
+                const rowCases = sql.join(
+                    chunk.map(([contractId, delta]) => sql.sql`WHEN ${contractId} THEN ${delta}`),
+                    " ",
+                );
+                const idList = sql.join(chunk.map(([contractId]) => sql.sql`${contractId}`));
+                await rawTx.$executeRaw(sql.sql`
+                    UPDATE ${table}
+                    SET ${rowsCol} = ${rowsCol} + CASE ${contractIdCol} ${rowCases} ELSE 0 END
+                    WHERE ${accountIdCol} = ${input.accountId} AND ${contractIdCol} IN (${idList})
+                `);
+            }
+        }
+    } else {
+        for (const [contractId, delta] of nonZeroContracts) {
+            const identity = { accountId: input.accountId, contractId };
+            await input.tx.pluginCollectionContractUsage.upsert({
+                where: { accountId_contractId: identity },
+                create: { ...identity, rows: delta },
+                update: { rows: { increment: delta } },
+            });
+        }
     }
     for (const state of indexUsage) {
         if (state.changed) await input.tx.pluginCollectionIndexState.update({ where: { id: state.id }, data: { quotaPrefixCounts: { ...state.afterPrefixCounts } } });

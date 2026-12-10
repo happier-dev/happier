@@ -14,6 +14,8 @@ import {
     storePlainAccountSettingsDbValue,
 } from "@/app/encryption/accountSettingsStorage";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { accountSettingsSnapshotToContent, encodeAccountSettingsSnapshotDbValue } from './accountSettingsHistoryContent';
 
 /** Paged source envelopes for the existing client Settings re-seal path. Never opens E2EE content. */
@@ -248,19 +250,91 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
     });
     if (updated.count !== 1) return { status: "inventory_changed" };
 
-    for (const snapshot of snapshots) {
+    const snapshotRewrites = snapshots.map((snapshot) => {
         const replacement = replacements.get(snapshot.version)!;
-        const settingsDbValue = params.toMode === 'plain'
+        const settingsDbValue = params.toMode === "plain"
             ? storePlainAccountSettingsDbValue({ accountId: params.accountId, content: replacement.content })
-            : replacement.content?.t === 'encrypted' ? replacement.content.c : null;
-        const rewritten = await params.tx.accountSettingsSnapshot.updateMany({
-            where: { id: snapshot.id, accountId: params.accountId, version: snapshot.version,
-                encryptionMode: snapshot.encryptionMode, settingsDbValue: snapshot.settingsDbValue, settingsDbValueBytes: snapshot.settingsDbValueBytes },
-            data: { ...encodeAccountSettingsSnapshotDbValue({ encryptionMode: params.toMode, settingsDbValue }), encryptionMode: params.toMode,
-                contentKind: replacement.content?.t ?? 'empty' },
-        });
-        // The caller aborts the containing Account transaction for any refusal.
-        if (rewritten.count !== 1) return { status: 'inventory_changed' };
+            : replacement.content?.t === "encrypted" ? replacement.content.c : null;
+        const encoded = encodeAccountSettingsSnapshotDbValue({ encryptionMode: params.toMode, settingsDbValue });
+        return {
+            snapshot,
+            nextSettingsDbValue: encoded.settingsDbValue,
+            nextSettingsDbValueBytes: encoded.settingsDbValueBytes,
+            nextContentKind: replacement.content?.t ?? "empty",
+        };
+    });
+    const rawTx = params.tx as Partial<Pick<Tx, "$executeRaw">>;
+    if (snapshotRewrites.length > 1 && typeof rawTx.$executeRaw === "function") {
+        const { sql, identifier } = storageSql();
+        const table = identifier("AccountSettingsSnapshot");
+        const idCol = identifier("id");
+        const accountIdCol = identifier("accountId");
+        const versionCol = identifier("version");
+        const encryptionModeCol = identifier("encryptionMode");
+        const contentKindCol = identifier("contentKind");
+        const settingsDbValueCol = identifier("settingsDbValue");
+        const settingsDbValueBytesCol = identifier("settingsDbValueBytes");
+        const nullableEq = (col: ReturnType<typeof identifier>, value: string | Uint8Array | null) =>
+            value === null ? sql.sql`${col} IS NULL` : sql.sql`${col} = ${value}`;
+        for (const chunk of portableQueryChunks({ values: snapshotRewrites, bindingsPerValue: 11, fixedBindings: 3 })) {
+            const contentKindCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.snapshot.id} THEN ${item.nextContentKind}`),
+                " ",
+            );
+            const hasNonNullValue = chunk.some((item) => item.nextSettingsDbValue !== null);
+            const valueExpr = hasNonNullValue
+                ? sql.sql`CASE ${idCol} ${sql.join(
+                    chunk.map((item) => item.nextSettingsDbValue === null
+                        ? sql.sql`WHEN ${item.snapshot.id} THEN NULL`
+                        : sql.sql`WHEN ${item.snapshot.id} THEN ${item.nextSettingsDbValue}`),
+                    " ",
+                )} ELSE ${settingsDbValueCol} END`
+                : sql.sql`NULL`;
+            const hasNonNullBytes = chunk.some((item) => item.nextSettingsDbValueBytes !== null);
+            const bytesExpr = hasNonNullBytes
+                ? sql.sql`CASE ${idCol} ${sql.join(
+                    chunk.map((item) => item.nextSettingsDbValueBytes === null
+                        ? sql.sql`WHEN ${item.snapshot.id} THEN NULL`
+                        : sql.sql`WHEN ${item.snapshot.id} THEN ${item.nextSettingsDbValueBytes}`),
+                    " ",
+                )} ELSE ${settingsDbValueBytesCol} END`
+                : sql.sql`NULL`;
+            const predicates = sql.join(
+                chunk.map(({ snapshot }) => sql.sql`(${idCol} = ${snapshot.id} AND ${versionCol} = ${snapshot.version} AND ${encryptionModeCol} = ${snapshot.encryptionMode} AND ${nullableEq(settingsDbValueCol, snapshot.settingsDbValue)} AND ${nullableEq(settingsDbValueBytesCol, snapshot.settingsDbValueBytes)})`),
+                " OR ",
+            );
+            const affected = Number(await rawTx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${settingsDbValueCol} = ${valueExpr},
+                    ${settingsDbValueBytesCol} = ${bytesExpr},
+                    ${encryptionModeCol} = ${params.toMode},
+                    ${contentKindCol} = CASE ${idCol} ${contentKindCases} ELSE ${contentKindCol} END
+                WHERE ${accountIdCol} = ${params.accountId} AND (${predicates})
+            `));
+            // The caller aborts the containing Account transaction for any refusal.
+            if (affected !== chunk.length) return { status: "inventory_changed" };
+        }
+    } else {
+        for (const { snapshot, nextSettingsDbValue, nextSettingsDbValueBytes, nextContentKind } of snapshotRewrites) {
+            const rewritten = await params.tx.accountSettingsSnapshot.updateMany({
+                where: {
+                    id: snapshot.id,
+                    accountId: params.accountId,
+                    version: snapshot.version,
+                    encryptionMode: snapshot.encryptionMode,
+                    settingsDbValue: snapshot.settingsDbValue,
+                    settingsDbValueBytes: snapshot.settingsDbValueBytes,
+                },
+                data: {
+                    settingsDbValue: nextSettingsDbValue,
+                    settingsDbValueBytes: nextSettingsDbValueBytes,
+                    encryptionMode: params.toMode,
+                    contentKind: nextContentKind,
+                },
+            });
+            // The caller aborts the containing Account transaction for any refusal.
+            if (rewritten.count !== 1) return { status: "inventory_changed" };
+        }
     }
 
     return { status: "applied", settingsVersion: nextVersion };

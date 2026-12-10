@@ -50,6 +50,7 @@ import {
     resolveSessionFollowFactsInTx,
 } from "./followFacts";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 
 /**
  * `AccountSessionReadState` is the sole durable viewer-read owner (L09B-I1).
@@ -389,12 +390,36 @@ export async function beginViewerReadTrackingOnFollowEntriesInTx(params: Readonl
             if (list) list.push(sessionId);
             else sessionIdsBySeq.set(lastViewedSessionSeq, [sessionId]);
         }
-        for (const [lastViewedSessionSeq, sessionIds] of sessionIdsBySeq) {
-            for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-                await params.tx.accountSessionReadState.updateMany({
-                    where: { accountId: params.accountId, sessionId: { in: [...chunk] } },
-                    data: { lastViewedSessionSeq, unreadSince: null },
-                });
+        const rawTx = params.tx as Partial<Pick<Tx, "$executeRaw">>;
+        if (sessionIdsBySeq.size > 1 && typeof rawTx.$executeRaw === "function") {
+            const { sql, identifier } = storageSql();
+            const table = identifier("AccountSessionReadState");
+            const accountIdCol = identifier("accountId");
+            const sessionIdCol = identifier("sessionId");
+            const seqCol = identifier("lastViewedSessionSeq");
+            const unreadSinceCol = identifier("unreadSince");
+            for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue: 3, fixedBindings: 2 })) {
+                const seqCases = sql.join(
+                    chunk.map(([sessionId, seq]) => sql.sql`WHEN ${sessionId} THEN ${seq}`),
+                    " ",
+                );
+                const idList = sql.join(chunk.map(([sessionId]) => sql.sql`${sessionId}`));
+                await rawTx.$executeRaw(sql.sql`
+                    UPDATE ${table}
+                    SET ${seqCol} = CASE ${sessionIdCol} ${seqCases} ELSE ${seqCol} END,
+                        ${unreadSinceCol} = NULL
+                    WHERE ${accountIdCol} = ${params.accountId}
+                        AND ${sessionIdCol} IN (${idList})
+                `);
+            }
+        } else {
+            for (const [lastViewedSessionSeq, sessionIds] of sessionIdsBySeq) {
+                for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+                    await params.tx.accountSessionReadState.updateMany({
+                        where: { accountId: params.accountId, sessionId: { in: [...chunk] } },
+                        data: { lastViewedSessionSeq, unreadSince: null },
+                    });
+                }
             }
         }
     }
