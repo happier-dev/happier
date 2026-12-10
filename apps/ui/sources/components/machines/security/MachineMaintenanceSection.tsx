@@ -28,6 +28,7 @@ import { t } from '@/text';
 type WindowKindChoice = 'off' | 'daily' | 'weekly';
 
 type MaintenanceState = Readonly<{
+  targetKey: string | null;
   policy: MachineMaintenancePolicyV1 | null;
   loading: boolean;
   saving: boolean;
@@ -36,6 +37,7 @@ type MaintenanceState = Readonly<{
 }>;
 
 const INITIAL_STATE: MaintenanceState = Object.freeze({
+  targetKey: null,
   policy: null,
   loading: true,
   saving: false,
@@ -134,23 +136,47 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   bindingRef.current = binding;
   const scopeServerId = binding?.scope.serverId ?? null;
   const scopeAccountId = binding?.scope.accountId ?? null;
+  const targetKey =
+    scopeServerId && scopeAccountId
+      ? `${scopeServerId}\u0000${scopeAccountId}\u0000${props.machineId}`
+      : null;
   const [state, setState] = React.useState<MaintenanceState>(INITIAL_STATE);
   const [reloadToken, bumpReload] = React.useReducer((value: number) => value + 1, 0);
+  const effectiveState = state.targetKey === targetKey ? state : INITIAL_STATE;
   const latestPolicy = React.useRef<MachineMaintenancePolicyV1 | null>(null);
-  latestPolicy.current = state.policy;
+  latestPolicy.current = effectiveState.policy;
+  const lastTargetKeyRef = React.useRef<string | null>(targetKey);
   const saveAbortRef = React.useRef<AbortController | null>(null);
 
   React.useEffect(() => {
+    const targetChanged = lastTargetKeyRef.current !== targetKey;
+    lastTargetKeyRef.current = targetKey;
+    if (targetChanged) {
+      saveAbortRef.current?.abort();
+      saveAbortRef.current = null;
+    }
     const activeBinding = bindingRef.current;
-    if (!activeBinding || !scopeServerId || !scopeAccountId) return;
+    if (!activeBinding || !scopeServerId || !scopeAccountId || !targetKey) {
+      if (targetChanged) {
+        setState(INITIAL_STATE);
+      }
+      return;
+    }
     const controller = new AbortController();
     const retirement = activeBinding.onRetire(() => controller.abort());
     const execute = scopedHomeActionExecutor(activeBinding.scope);
-    setState((previous) => ({
-      ...previous,
-      loading: true,
-      loadFailed: false,
-    }));
+    setState((previous) =>
+      !targetChanged && previous.targetKey === targetKey
+        ? {
+            ...previous,
+            loading: true,
+            loadFailed: false,
+          }
+        : {
+            ...INITIAL_STATE,
+            targetKey,
+          },
+    );
 
     void (async () => {
       try {
@@ -168,14 +194,19 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           ? MachineMaintenanceGetResultV1Schema.safeParse(result.result)
           : null;
         if (!parsed?.success) {
-          setState((previous) => ({
-            ...previous,
-            loading: false,
-            loadFailed: true,
-          }));
+          setState((previous) =>
+            previous.targetKey === targetKey
+              ? {
+                  ...previous,
+                  loading: false,
+                  loadFailed: true,
+                }
+              : previous,
+          );
           return;
         }
         setState({
+          targetKey,
           policy: parsed.data.policy,
           loading: false,
           saving: false,
@@ -184,11 +215,15 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         });
       } catch {
         if (controller.signal.aborted || !activeBinding.isCurrent()) return;
-        setState((previous) => ({
-          ...previous,
-          loading: false,
-          loadFailed: true,
-        }));
+        setState((previous) =>
+          previous.targetKey === targetKey
+            ? {
+                ...previous,
+                loading: false,
+                loadFailed: true,
+              }
+            : previous,
+        );
       }
     })();
 
@@ -196,7 +231,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
       retirement.dispose();
       controller.abort();
     };
-  }, [scopeServerId, scopeAccountId, props.machineId, reloadToken]);
+  }, [scopeServerId, scopeAccountId, props.machineId, targetKey, reloadToken]);
 
   React.useEffect(
     () => () => {
@@ -207,13 +242,17 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
 
   const persist = React.useCallback(
     (nextWindow: MaintenanceWindowV1 | null, nextGrants: MachineMaintenanceGrantsV1) => {
-      if (!binding || !binding.isCurrent() || !props.canManage) return;
+      if (!binding || !binding.isCurrent() || !props.canManage || !targetKey) return;
       saveAbortRef.current?.abort();
       const controller = new AbortController();
       saveAbortRef.current = controller;
       const retirement = binding.onRetire(() => controller.abort());
       const execute = scopedHomeActionExecutor(binding.scope);
-      setState((previous) => ({ ...previous, saving: true, saveError: null }));
+      setState((previous) =>
+        previous.targetKey === targetKey
+          ? { ...previous, saving: true, saveError: null }
+          : previous,
+      );
 
       void (async () => {
         try {
@@ -241,14 +280,19 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
                   result,
                   t('machineMaintenance.saveFailed'),
                 );
-            setState((previous) => ({
-              ...previous,
-              saving: false,
-              saveError: message,
-            }));
+            setState((previous) =>
+              previous.targetKey === targetKey
+                ? {
+                    ...previous,
+                    saving: false,
+                    saveError: message,
+                  }
+                : previous,
+            );
             return;
           }
           setState({
+            targetKey,
             policy: parsed.data.policy,
             loading: false,
             saving: false,
@@ -257,11 +301,15 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           });
         } catch {
           if (controller.signal.aborted || !binding.isCurrent()) return;
-          setState((previous) => ({
-            ...previous,
-            saving: false,
-            saveError: t('machineMaintenance.saveFailed'),
-          }));
+          setState((previous) =>
+            previous.targetKey === targetKey
+              ? {
+                  ...previous,
+                  saving: false,
+                  saveError: t('machineMaintenance.saveFailed'),
+                }
+              : previous,
+          );
         } finally {
           retirement.dispose();
           if (saveAbortRef.current === controller) {
@@ -270,7 +318,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         }
       })();
     },
-    [binding, props.canManage, props.machineId],
+    [binding, props.canManage, props.machineId, targetKey],
   );
 
   const handleWindowKind = React.useCallback(
@@ -312,7 +360,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   if (!binding) return null;
 
   const testID = 'machine-security-maintenance';
-  if (!state.policy) {
+  if (!effectiveState.policy) {
     return (
       <ItemGroup
         testID={testID}
@@ -320,17 +368,17 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         description={t('machineMaintenance.description', { machine: props.machineName })}
       >
         <Item
-          testID={state.loadFailed ? `${testID}:retry` : `${testID}:loading`}
-          title={t(state.loadFailed ? 'common.retry' : 'common.loading')}
+          testID={effectiveState.loadFailed ? `${testID}:retry` : `${testID}:loading`}
+          title={t(effectiveState.loadFailed ? 'common.retry' : 'common.loading')}
           showChevron={false}
-          onPress={state.loadFailed ? bumpReload : undefined}
+          onPress={effectiveState.loadFailed ? bumpReload : undefined}
         />
       </ItemGroup>
     );
   }
 
-  const disabled = !props.canManage || state.saving;
-  const windowKind = readWindowKind(state.policy.window);
+  const disabled = !props.canManage || effectiveState.loading || effectiveState.saving;
+  const windowKind = readWindowKind(effectiveState.policy.window);
 
   return (
     <ItemGroup
@@ -347,11 +395,11 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         disabled={disabled}
         onChange={handleWindowKind}
       />
-      {state.policy.window ? (
+      {effectiveState.policy.window ? (
         <Item
           testID={`${testID}:window-schedule`}
           title={t('machineMaintenance.windowScheduleTitle')}
-          subtitle={describeWindowSchedule(state.policy.window)}
+          subtitle={describeWindowSchedule(effectiveState.policy.window)}
           showChevron={false}
         />
       ) : null}
@@ -362,17 +410,17 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           testIDPrefix={`${testID}:grant-${kind}-choice`}
           title={t(GRANT_LABEL_KEY[kind])}
           options={grantOptions}
-          value={state.policy!.grants[kind]}
+          value={effectiveState.policy!.grants[kind]}
           disabled={disabled}
           onChange={(mode) => handleGrant(kind, mode)}
         />
       ))}
-      {state.saveError ? (
+      {effectiveState.saveError ? (
         <SurfaceStateCard
           testID={`${testID}:save-error`}
           kind="error"
           size="line"
-          title={state.saveError}
+          title={effectiveState.saveError}
         />
       ) : null}
     </ItemGroup>

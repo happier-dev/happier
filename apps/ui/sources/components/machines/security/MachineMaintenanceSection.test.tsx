@@ -74,6 +74,16 @@ let storedPolicy: MachineMaintenancePolicyV1;
 let getCalls: Array<Record<string, unknown>>;
 let setCalls: Array<Record<string, unknown>>;
 let failGetOnce: boolean;
+let customGetHandler:
+  | ((body: Record<string, unknown>) => Promise<Response> | Response | undefined)
+  | undefined;
+let customSetHandler:
+  | ((body: {
+      machineId: string;
+      window: MachineMaintenancePolicyV1['window'];
+      grants: MachineMaintenancePolicyV1['grants'];
+    }) => Promise<Response> | Response | undefined)
+  | undefined;
 
 beforeEach(async () => {
   resetScopedHomeActionExecutorsForTests();
@@ -85,6 +95,8 @@ beforeEach(async () => {
   getCalls = [];
   setCalls = [];
   failGetOnce = false;
+  customGetHandler = undefined;
+  customSetHandler = undefined;
 
   served = await serveAccountHomes({
     homes: [
@@ -109,6 +121,8 @@ beforeEach(async () => {
       if (req.path === '/v1/machines/maintenance/get') {
         const body = (req.body ?? {}) as Record<string, unknown>;
         getCalls.push(body);
+        const custom = await customGetHandler?.(body);
+        if (custom) return custom;
         if (failGetOnce) {
           failGetOnce = false;
           return Response.json({ ok: false, error: 'machine_unavailable' }, { status: 404 });
@@ -126,6 +140,8 @@ beforeEach(async () => {
           grants: MachineMaintenancePolicyV1['grants'];
         };
         setCalls.push(body);
+        const custom = await customSetHandler?.(body);
+        if (custom) return custom;
         storedPolicy = {
           v: 1,
           window: body.window,
@@ -316,5 +332,150 @@ describe('MachineMaintenanceSection', () => {
       });
       expect(osRow?.props.value).toBe('ask');
     }, { timeout: 5000 });
+  });
+
+  it('resets stale policy immediately and aborts an in-flight save when switching machineId', async () => {
+    const policyA: MachineMaintenancePolicyV1 = {
+      v: 1,
+      window: {
+        v: 1,
+        schedule: {
+          kind: 'daily',
+          startTime: '02:00',
+          endTime: '04:00',
+          timeZone: 'UTC',
+        },
+      },
+      grants: {
+        reboot: 'ask',
+        osUpdates: 'automatic',
+        happierUpdates: 'automatic',
+      },
+    };
+    const policyB: MachineMaintenancePolicyV1 = {
+      v: 1,
+      window: null,
+      grants: {
+        reboot: 'off',
+        osUpdates: 'off',
+        happierUpdates: 'ask',
+      },
+    };
+
+    let releaseGetB: ((response: Response) => void) | undefined;
+    let releaseSetA: ((response: Response) => void) | undefined;
+
+    customGetHandler = (body) => {
+      if (body.machineId === 'machine-a') {
+        return Response.json({ ok: true, machineId: 'machine-a', policy: policyA });
+      }
+      if (body.machineId === 'machine-b') {
+        return new Promise<Response>((resolve) => {
+          releaseGetB = resolve;
+        });
+      }
+      return undefined;
+    };
+
+    customSetHandler = (body) => {
+      if (body.machineId === 'machine-a') {
+        return new Promise<Response>((resolve) => {
+          releaseSetA = resolve;
+        });
+      }
+      return undefined;
+    };
+
+    const screen = await renderScreen(
+      <MachineMaintenanceSection
+        serverId={serverId}
+        machineId="machine-a"
+        machineName="Machine A"
+        canManage={true}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      const osRow = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
+        testID: `${prefix}:grant-osUpdates`,
+      });
+      expect(osRow?.props.value).toBe('automatic');
+    }, { timeout: 5000 });
+
+    const osRowA = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
+      testID: `${prefix}:grant-osUpdates`,
+    });
+    await React.act(async () => {
+      osRowA?.props.onChange('ask');
+    });
+
+    await vi.waitFor(() => {
+      expect(setCalls).toHaveLength(1);
+      expect(releaseSetA).toBeDefined();
+    }, { timeout: 5000 });
+
+    await screen.update(
+      <MachineMaintenanceSection
+        serverId={serverId}
+        machineId="machine-b"
+        machineName="Machine B"
+        canManage={true}
+      />,
+    );
+
+    // While Machine B's GET is still in flight, Machine A's toggles must not remain
+    // rendered/interactive.
+    expect(
+      findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
+        testID: `${prefix}:grant-osUpdates`,
+      }),
+    ).toBeUndefined();
+    expect(
+      findTestInstanceByTypeWithProps(screen, Item, {
+        testID: `${prefix}:loading`,
+      }),
+    ).toBeDefined();
+
+    await vi.waitFor(() => {
+      expect(releaseGetB).toBeDefined();
+    }, { timeout: 5000 });
+
+    await React.act(async () => {
+      releaseGetB?.(Response.json({ ok: true, machineId: 'machine-b', policy: policyB }));
+    });
+
+    await vi.waitFor(() => {
+      const osRowB = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
+        testID: `${prefix}:grant-osUpdates`,
+      });
+      expect(osRowB?.props.value).toBe('off');
+      const windowRowB = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
+        testID: `${prefix}:window-kind`,
+      });
+      expect(windowRowB?.props.value).toBe('off');
+    }, { timeout: 5000 });
+
+    // Even when Machine A's previously in-flight save settles AFTER Machine B has loaded,
+    // aborting saveAbortRef on target switch guarantees Machine A's response is ignored.
+    await React.act(async () => {
+      releaseSetA?.(
+        Response.json({
+          ok: true,
+          machineId: 'machine-a',
+          policy: { ...policyA, grants: { ...policyA.grants, osUpdates: 'ask' } },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    const osRowBAfterLateSet = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
+      testID: `${prefix}:grant-osUpdates`,
+    });
+    expect(osRowBAfterLateSet?.props.value).toBe('off');
+    const windowRowBAfterLateSet = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
+      testID: `${prefix}:window-kind`,
+    });
+    expect(windowRowBAfterLateSet?.props.value).toBe('off');
+    expect(setCalls).toHaveLength(1);
   });
 });

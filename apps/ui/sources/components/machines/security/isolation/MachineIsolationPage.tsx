@@ -309,7 +309,7 @@ function MachineIsolationConfiguredPage(
           setPendingSignOutPluginId((current) => (current === pluginId ? null : current));
         });
     },
-    [catalog, presentation],
+    [catalog.binding, catalog.refresh, presentation.repair],
   );
   const providerSignOutActions = React.useMemo<readonly MachineIsolationProviderSignOutAction[]>(() => {
     const resolveAction = createPluginUiProjectedActionResolver(presentation.projection.actionsById);
@@ -342,7 +342,8 @@ function MachineIsolationConfiguredPage(
     invokeProviderSignOut,
     pendingSignOutPluginId,
     policy.configuredSandboxes,
-    presentation,
+    presentation.localized,
+    presentation.projection.actionsById,
   ]);
   const entries = React.useMemo(
     () =>
@@ -388,7 +389,6 @@ function MachineIsolationConfiguredPage(
       ),
     [
       policy.configuredSandboxes,
-      policy.workKinds,
       presets.byEntry,
       catalog.provisionersByKey,
       catalogSettled,
