@@ -168,7 +168,11 @@ function useWorkflowRunsBotPause(serverId: string | null): Readonly<{
   pauseAll: () => void;
   resume: () => void;
 }> {
-  const rows = useStorage((state) => (serverId === null ? undefined : state.sessionListBotRowsByServerId[serverId]));
+  const botRowsScope = React.useMemo(
+    () => ({ sessionListBotRowsByServerId: serverId === null ? ([] as readonly string[]) : ([serverId] as const) }),
+    [serverId],
+  );
+  const rows = useStorage((state) => (serverId === null ? undefined : state.sessionListBotRowsByServerId[serverId]), botRowsScope);
   const previous = React.useRef<WorkflowRunsBotPause | undefined>(undefined);
   const botPause = React.useMemo(() => {
     previous.current = projectWorkflowRunsBotPause(rows, previous.current);

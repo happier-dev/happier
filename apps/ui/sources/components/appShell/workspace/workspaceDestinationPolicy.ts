@@ -6,6 +6,21 @@ import { createWorkspaceEmptyTab, reduceWorkspaceState, type WorkspaceState } fr
 import { collectSplitCanvasLeaves } from '../splitCanvas/model/splitCanvasTree';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
+function sameTabPairs(left: SharedWorkspaceTabs['pairs'], right: SharedWorkspaceTabs['pairs']): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        const leftPair = left[i]!;
+        const rightPair = right[i]!;
+        if (leftPair === rightPair) continue;
+        if (leftPair.length !== rightPair.length) return false;
+        for (let j = 0; j < leftPair.length; j += 1) {
+            if (leftPair[j] !== rightPair[j]) return false;
+        }
+    }
+    return true;
+}
+
 export function workspaceSingletonDestinationIds(catalog: readonly CompactAppDestination[]): readonly string[] {
     return catalog.filter(item => item.id === 'workflows' || (item.kind === 'plugin' && item.container === 'appPage')).map(item => item.id);
 }
@@ -96,21 +111,36 @@ export function admitWorkspaceSingletonState(state: WorkspaceState, catalog: rea
     // A peer may use a different shared ID for an already-open singleton. Its
     // membership must not retire this window's retained instance or navigate it.
     // Ordinary local navigation/restoration still uses the usual admission below.
+    const singletonKinds = new Set(workspaceSingletonDestinationIds(catalog));
+    const buildGroupIdByTabId = (groups: WorkspaceState['groups']) => {
+        const map = new Map<string, string>();
+        for (const group of Object.values(groups)) {
+            for (const tabId of group.tabIds) map.set(tabId, group.id);
+        }
+        return map;
+    };
     if (retainedState) {
-        const singletonKinds = new Set(workspaceSingletonDestinationIds(catalog));
-        const retainedKeys = new Set(Object.values(retainedState.tabs).filter(tab => state.tabs[tab.id])
-            .map(tab => destinationAdmissionKey(tab.target, singletonKinds)).filter(key => key !== null));
-        for (const tab of Object.values(state.tabs)) {
-            if (retainedState.tabs[tab.id]) continue;
+        const retainedKeys = new Set<string>();
+        for (const tab of Object.values(retainedState.tabs)) {
+            if (!state.tabs[tab.id]) continue;
             const key = destinationAdmissionKey(tab.target, singletonKinds);
-            if (key === null || !retainedKeys.has(key)) continue;
-            const group = Object.values(state.groups).find(group => group.tabIds.includes(tab.id));
-            if (group) state = reduceWorkspaceState(state, { type: 'closeTab', groupId: group.id, tabId: tab.id,
-                newTab: createWorkspaceEmptyTab(createId()), remember: false });
+            if (key !== null) retainedKeys.add(key);
+        }
+        if (retainedKeys.size > 0) {
+            const groupIdByTabId = buildGroupIdByTabId(state.groups);
+            for (const tab of Object.values(state.tabs)) {
+                if (retainedState.tabs[tab.id]) continue;
+                const key = destinationAdmissionKey(tab.target, singletonKinds);
+                if (key === null || !retainedKeys.has(key)) continue;
+                const groupId = groupIdByTabId.get(tab.id);
+                if (groupId && state.groups[groupId]) {
+                    state = reduceWorkspaceState(state, { type: 'closeTab', groupId, tabId: tab.id,
+                        newTab: createWorkspaceEmptyTab(createId()), remember: false });
+                }
+            }
         }
     }
     const order = collectSplitCanvasLeaves(state.root).flatMap(leaf => state.groups[leaf.payload.groupId].tabIds);
-    const singletonKinds = new Set(workspaceSingletonDestinationIds(catalog));
     const intentionalPinByDestination = new Map<string, boolean>();
     const localTabs: SharedWorkspaceTabs = { v: 1, order, pairs: state.tabPairs,
         tabsById: Object.fromEntries(order.map(id => {
@@ -122,30 +152,44 @@ export function admitWorkspaceSingletonState(state: WorkspaceState, catalog: rea
         })) };
     const normalized = normalizeWorkspaceSingletonTabs(localTabs, catalog);
     if (normalized === localTabs) return state;
-    const retired = order.filter(id => !normalized.tabsById[id]);
+    const retired: string[] = [];
+    const retiredSet = new Set<string>();
+    const mergedStickyDestinations = new Set<string | null>();
+    for (const id of order) {
+        if (!normalized.tabsById[id]) {
+            retired.push(id);
+            retiredSet.add(id);
+            if (!state.tabs[id].preview) {
+                mergedStickyDestinations.add(destinationAdmissionKey(state.tabs[id].target, singletonKinds));
+            }
+        }
+    }
     const focusedId = state.groups[state.focusedGroupId].activeTabId;
-    const focusedKey = retired.includes(focusedId)
+    const focusedKey = retiredSet.has(focusedId)
         ? destinationAdmissionKey(state.tabs[focusedId].target, singletonKinds) : null;
     const retainedFocusedId = focusedKey === null ? undefined : normalized.order.find(id =>
         destinationAdmissionKey(normalized.tabsById[id].target, singletonKinds) === focusedKey);
-    const mergedStickyDestinations = new Set(retired.filter(id => !state.tabs[id].preview)
-        .map(id => destinationAdmissionKey(state.tabs[id].target, singletonKinds)));
     let next = state;
     for (const id of normalized.order) {
         const tab = normalized.tabsById[id];
-        next = reduceWorkspaceState(next, { type: 'setTarget', tabId: id, target: tab.target });
+        if (next.tabs[id].target !== tab.target) next = reduceWorkspaceState(next, { type: 'setTarget', tabId: id, target: tab.target });
         if (next.tabs[id].pinned !== tab.pinned) next = reduceWorkspaceState(next, { type: 'setPinned', tabId: id, pinned: tab.pinned });
         if (next.tabs[id].preview && mergedStickyDestinations.has(destinationAdmissionKey(tab.target, singletonKinds))) {
             next = reduceWorkspaceState(next, { type: 'promoteTab', tabId: id });
         }
     }
+    const groupIdByTabId = buildGroupIdByTabId(next.groups);
     for (const id of retired) {
-        const group = Object.values(next.groups).find(group => group.tabIds.includes(id));
-        if (group) next = reduceWorkspaceState(next, { type: 'closeTab', groupId: group.id, tabId: id, newTab: createWorkspaceEmptyTab(createId()), remember: false });
+        const groupId = groupIdByTabId.get(id);
+        if (groupId && next.groups[groupId]) {
+            next = reduceWorkspaceState(next, { type: 'closeTab', groupId, tabId: id, newTab: createWorkspaceEmptyTab(createId()), remember: false });
+        }
     }
     if (retainedFocusedId) {
-        const group = Object.values(next.groups).find(group => group.tabIds.includes(retainedFocusedId));
-        if (group) next = reduceWorkspaceState(next, { type: 'activateTab', groupId: group.id, tabId: retainedFocusedId });
+        const groupId = groupIdByTabId.get(retainedFocusedId);
+        if (groupId && next.groups[groupId]) {
+            next = reduceWorkspaceState(next, { type: 'activateTab', groupId, tabId: retainedFocusedId });
+        }
     }
-    return JSON.stringify(next.tabPairs) === JSON.stringify(normalized.pairs) ? next : { ...next, tabPairs: normalized.pairs };
+    return sameTabPairs(next.tabPairs, normalized.pairs) ? next : { ...next, tabPairs: normalized.pairs };
 }

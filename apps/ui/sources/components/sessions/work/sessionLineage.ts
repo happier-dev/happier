@@ -5,7 +5,7 @@ import { useStorage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { t } from '@/text';
-import { resolveSessionListHomeKey, type SessionListRowStateByServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys, type SessionListRowStateByServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { EMPTY_SESSION_RELATION_FACTS } from '@/sync/store/domains/sessionRelations';
 
 import { selectSessionRelationRecords, readSessionRelationFacts, readSessionRelationRecord, selectSessionAncestorIds } from './reportSubtree';
@@ -45,21 +45,30 @@ export function readSessionLineage(
  * The live lineage of a Session. Subscribe to the admitted relationship inputs before walking them,
  * so message/settings publications and another Home's list changes do no inventory work.
  */
+const EMPTY_LINEAGE_KEYS: readonly string[] = Object.freeze([]);
+
 export function useSessionLineage(
   sessionId: string,
   serverId: string | null,
 ): readonly SessionLineageAncestor[] {
+  const homeKeys = React.useMemo(() => resolveSessionListHomeSubscriptionKeys(serverId), [serverId]);
+  const relationsScope = React.useMemo(() => ({ sessionRelationsByServerId: homeKeys }), [homeKeys]);
   const relations = useStorage((state) => {
+    if (homeKeys.length === 0) return EMPTY_SESSION_RELATION_FACTS;
     const key = resolveSessionListHomeKey(state.sessionRelationsByServerId, serverId);
     return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
-  });
+  }, relationsScope);
   const ancestorIds = React.useMemo(() => selectSessionAncestorIds(relations, sessionId), [relations, sessionId]);
+  const ancestorScope = React.useMemo(() => ({
+    sessions: ancestorIds,
+    sessionListRowsByServerId: ancestorIds.length > 0 ? homeKeys : EMPTY_LINEAGE_KEYS,
+  }), [ancestorIds, homeKeys]);
   // Titles may also use the display target or localized fallback. Keep that narrow read live
   // over the selected ancestor chain without rebuilding the relationship inventory.
   const flat = useStorage(useShallow((state) => ancestorIds.flatMap(id => {
     const input = readSessionRelationRecord(state.sessions, id, serverId, state.sessionListRowsByServerId);
     return input ? [id, sessionDisplayTitle(readSessionPresentationInputDisplay(input), serverId)] : [];
-  })));
+  })), ancestorScope);
   return React.useMemo(() => {
     const ancestors: SessionLineageAncestor[] = [];
     for (let index = 0; index + 1 < flat.length; index += 2) {

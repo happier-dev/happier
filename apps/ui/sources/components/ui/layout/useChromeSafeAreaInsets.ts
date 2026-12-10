@@ -47,8 +47,8 @@ function subscribeWebSafeAreaInsets(listener: () => void): () => void {
             readStableWebSafeAreaSnapshot();
         }
         if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-            window.addEventListener('resize', handleWebSafeAreaViewportChange);
-            window.addEventListener('orientationchange', handleWebSafeAreaViewportChange);
+            window.addEventListener('resize', handleWebSafeAreaViewportChange, { passive: true });
+            window.addEventListener('orientationchange', handleWebSafeAreaViewportChange, { passive: true });
         }
     }
     webSafeAreaListeners.add(listener);

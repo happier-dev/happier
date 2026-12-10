@@ -6,6 +6,7 @@ import {
 import { ExecutionRunSessionUpdateStateSchema, type ExecutionRunPublicState, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunMachineActivityEphemeralV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -76,7 +77,7 @@ function publishRoster(roster: Roster, status: Readonly<{ loading: boolean; fail
         const previousById = new Map(previous.runs.map((run) => [run.runId, run]));
         next = runs.map((run) => {
             const previous = previousById.get(run.runId);
-            return previous && JSON.stringify(previous) === JSON.stringify(run) ? previous : run;
+            return previous && (previous === run || sameStrictJsonValue(previous, run, { omitUndefinedObjectMembers: true })) ? previous : run;
         });
     }
     const unchangedRuns = next === previous.runs

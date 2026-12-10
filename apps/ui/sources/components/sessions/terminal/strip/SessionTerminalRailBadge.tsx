@@ -19,11 +19,12 @@ export const SessionTerminalRailBadge = React.memo(function SessionTerminalRailB
     renderSignal?: RailBadgeSignalRenderer;
 }>) {
     const { theme } = useUnistyles();
+    const scope = React.useMemo(() => ({ sessions: [props.sessionId] as const }), [props.sessionId]);
     const asking = useStorage((state) => {
         const session = (state.sessions as Record<string, Session | undefined>)[props.sessionId];
         if (!session || (props.serverId && !areServerProfileIdentifiersEquivalent(session.serverId, props.serverId))) return false;
         return selectSessionAgentAsksInTerminal(session);
-    });
+    }, scope);
     if (props.renderSignal) return <>{props.renderSignal(asking ? { kind: 'dot', tone: 'attention' } : null)}</>;
     if (!asking) return null;
     return <TabBadge variant="dot" testID="session-action-rail:terminal:badge" style={{ backgroundColor: theme.colors.status.actionRequired }} />;

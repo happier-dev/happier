@@ -151,7 +151,9 @@ function DayLanes(props: DayDrawProps & Readonly<{ phone: boolean }>) {
   const px = x(model.peak.atHour), py = cy(model.peak.count);
   const right = px > label + plot * 0.62;
   const hatch = `usage-day-hatch-${useId().replace(/[^a-zA-Z0-9_-]/gu, '')}`;
-  const colour = (id: string | null) => props.agents.find((agent) => agent.id === id)?.color ?? ink.neutral;
+  const colorByAgentId = new Map<string, string>();
+  for (const agent of props.agents) colorByAgentId.set(agent.id, agent.color);
+  const colour = (id: string | null) => (id !== null ? colorByAgentId.get(id) : undefined) ?? ink.neutral;
   return <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
     <Svg width={width} height={height}>
       <Defs>
@@ -245,7 +247,9 @@ function DayDial(props: DayDrawProps) {
   const bins = model.atOnce.length || 1;
   const shape = model.atOnce.map((count, index) => at(inner + ((outer - inner) * Math.min(6, count)) / 6, ((index + 0.5) / bins) * 24));
   const shapePath = shape.length > 2 ? `M${shape.map(([x, y]) => `${r1(x)},${r1(y)}`).join('L')}Z` : '';
-  const colour = (id: string | null) => props.agents.find((agent) => agent.id === id)?.color ?? ink.neutral;
+  const colorByAgentId = new Map<string, string>();
+  for (const agent of props.agents) colorByAgentId.set(agent.id, agent.color);
+  const colour = (id: string | null) => (id !== null ? colorByAgentId.get(id) : undefined) ?? ink.neutral;
   const peakAt = at(inner + ((outer - inner) * Math.min(6, model.peak.count)) / 6, model.peak.atHour);
   const peakLine = props.labels.peakLine(model.peak.atHour, model.peak.byAgent.map((entry) => ({ name: props.name(entry.agentId), count: entry.count })));
   const arc = (radius: number, from: number, to: number) => {

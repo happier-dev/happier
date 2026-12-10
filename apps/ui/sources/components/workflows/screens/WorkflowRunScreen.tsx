@@ -513,7 +513,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     const attentionRefreshNeededRef = React.useRef(true);
     // Private content and its row token are one exact observation, never
     // separately refreshed maps that could arm a new row with an old blob.
-    const storedInvocations = useStorage((state) => (activelyViewed && runId ? state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId, activeAccountScope)] ?? null : null));
+    const runInvocationsStoreKey = activelyViewed && runId ? workflowRunStoreKey(runId, activeAccountScope) : null;
+    const runInvocationsScope = React.useMemo(
+        () => ({ workflowRunInvocationsByRunId: runInvocationsStoreKey ? [runInvocationsStoreKey] as const : [] as readonly string[] }),
+        [runInvocationsStoreKey],
+    );
+    const storedInvocations = useStorage((state) => (runInvocationsStoreKey ? state.workflowRunInvocationsByRunId[runInvocationsStoreKey] ?? null : null), runInvocationsScope);
     const invocationFacts = storedInvocations?.factsById ?? null;
     const invocationEvidenceById = React.useMemo(() => new Map(Object.entries(invocationFacts ?? {}).flatMap(
         ([id, fact]) => fact.opened ? [[id, fact.opened] as const] : [],

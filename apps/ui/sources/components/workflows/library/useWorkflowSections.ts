@@ -80,7 +80,11 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
     const demanded = focused && ids.length > 0;
     const store = getStorage();
     const folders = useStorage(state => state.sessionOrganizationFoldersByFolderKey);
-    const assignments = useStorage(state => serverId === null ? undefined : state.organizationWorkflowFolderAssignmentsByServerId[serverId]);
+    const assignmentsScope = React.useMemo(
+        () => ({ organizationWorkflowFolderAssignmentsByServerId: serverId === null ? ([] as readonly string[]) : ([serverId] as const) }),
+        [serverId],
+    );
+    const assignments = useStorage(state => serverId === null ? undefined : state.organizationWorkflowFolderAssignmentsByServerId[serverId], assignmentsScope);
     const sections = React.useMemo(() => serverId === null ? [] : projectWorkflowSections(serverId, folders), [serverId, folders]);
     const { executeValue } = useMountedActionExecution(lifetime?.scope);
     React.useEffect(() => {

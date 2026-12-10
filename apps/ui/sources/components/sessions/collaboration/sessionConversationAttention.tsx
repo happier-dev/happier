@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useStorage } from '@/sync/domains/state/storageStore';
@@ -31,12 +31,21 @@ export function classifySessionConversationAttention(
  * The exact Home's conversation attention for one Session, selected as a primitive so a
  * subscriber re-renders only when the reason itself changes, never on unrelated row updates.
  */
+const EMPTY_ATTENTION_SCOPE = Object.freeze({ sessionListRowsByServerId: Object.freeze([] as readonly string[]) });
+
 export function useSessionConversationAttentionReason(target: SessionAddress | null): SessionConversationAttentionReason | null {
     const serverId = target?.serverId ?? null;
     const sessionId = target?.sessionId ?? null;
-    return useStorage((state) => classifySessionConversationAttention(
-        readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)?.viewer,
-    ));
+    const scope = React.useMemo(() => {
+        if (!serverId || !sessionId) return EMPTY_ATTENTION_SCOPE;
+        return { sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(serverId) };
+    }, [serverId, sessionId]);
+    return useStorage((state) => {
+        if (!serverId || !sessionId) return null;
+        return classifySessionConversationAttention(
+            readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)?.viewer,
+        );
+    }, scope);
 }
 
 /** The one summary bit always-mounted chrome (the action rail) reads: an unread mention. */

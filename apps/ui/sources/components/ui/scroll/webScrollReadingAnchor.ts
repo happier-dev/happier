@@ -29,7 +29,7 @@ type ScrollerNode = {
 type AnchorWindow = Readonly<{
   requestAnimationFrame: (callback: () => void) => number;
   cancelAnimationFrame: (id: number) => void;
-  addEventListener: (type: 'resize', listener: () => void) => void;
+  addEventListener: (type: 'resize', listener: () => void, options?: { passive?: boolean }) => void;
   removeEventListener: (type: 'resize', listener: () => void) => void;
   document: Readonly<{
     activeElement: unknown;
@@ -240,9 +240,9 @@ export function attachWebScrollReadingAnchor(
 
   read();
   scroller.addEventListener('scroll', onScroll, { passive: true });
-  scroller.addEventListener('scrollend', onScrollEnd);
+  scroller.addEventListener('scrollend', onScrollEnd, { passive: true });
   scroller.addEventListener('focusin', onFocus);
-  win.addEventListener('resize', onResize);
+  win.addEventListener('resize', onResize, { passive: true });
   const observer = new win.ResizeObserver(onLayout);
   observer.observe(scroller as never);
   if (content !== null && content !== undefined)

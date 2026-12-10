@@ -27,9 +27,18 @@ export function useSessionBrowserContextProductModel(input: Readonly<{
         enabled ? runtime?.sessionTarget?.sessionId : undefined,
         enabled ? runtime?.sessionTarget?.serverId : undefined,
     );
-    const machineHappyHomeDir = useStorage(state => enabled && machineId && serverId
-        ? state.machineListByServerId?.[serverId]?.find(machine => machine.id === machineId)?.metadata?.happyHomeDir ?? null
-        : null);
+    const machineScope = React.useMemo(
+        () => enabled && machineId && serverId
+            ? { machineRecordsByServerId: [serverId] as const, machineListByServerId: [serverId] as const }
+            : { machineRecordsByServerId: [] as readonly string[], machineListByServerId: [] as readonly string[] },
+        [enabled, machineId, serverId],
+    );
+    const machineHappyHomeDir = useStorage(state => {
+        if (!enabled || !machineId || !serverId) return null;
+        const indexed = state.machineRecordsByServerId?.[serverId];
+        if (indexed !== undefined) return indexed[machineId]?.metadata?.happyHomeDir ?? null;
+        return state.machineListByServerId?.[serverId]?.find(machine => machine.id === machineId)?.metadata?.happyHomeDir ?? null;
+    }, machineScope);
     const sendCommand = useBrowserDaemonControlTransport({
         machineId,
         serverId,

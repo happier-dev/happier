@@ -107,7 +107,7 @@ export function retainCodeLineLanding(
         const root = ancestor.getRootNode();
         ancestor = ancestor.parentElement ?? (root instanceof ShadowRoot && root.host instanceof HTMLElement ? root.host : null);
     }
-    scroller.addEventListener('scroll', onScroll);
+    scroller.addEventListener('scroll', onScroll, { passive: true });
     for (const event of interactions) scroller.addEventListener(event, stop, { passive: true });
     return Object.assign(stop, { refresh });
 }

@@ -117,41 +117,69 @@ export type WorkspaceAppWindowActions = Readonly<{
 
 function projectWorkspaceWindowLayouts(state: WorkspaceState, windows: WorkspaceAppWindowActions, owner?: WorkspaceActionOwner): WorkspaceTabsListOutput {
     const presentations = windows.readPresentations();
-    const sources = Object.values(state.tabs).flatMap(tab => {
+    const presentationsByTabId = new Map<string, (typeof presentations)[number][]>();
+    for (const candidate of presentations) {
+        const bucket = presentationsByTabId.get(candidate.tabId);
+        if (bucket) bucket.push(candidate);
+        else presentationsByTabId.set(candidate.tabId, [candidate]);
+    }
+    const sourcesByWindowId = new Map<string, WorkspaceState['tabs'][string]['target'][]>();
+    for (const tab of Object.values(state.tabs)) {
+        const candidates = presentationsByTabId.get(tab.id);
+        if (!candidates) continue;
         const target = { ...tab.target, params: { ...tab.target.params,
             serverId: tab.target.params.serverId ?? windows.scope.serverId,
             accountId: tab.target.params.accountId ?? windows.scope.accountId } };
-        const presentation = presentations.find(candidate => candidate.tabId === tab.id
-            && candidate.serverId === target.params.serverId && candidate.accountId === target.params.accountId
+        const presentation = candidates.find(candidate => candidate.serverId === target.params.serverId
+            && candidate.accountId === target.params.accountId
             && (!owner || candidate.layoutId === owner.layoutId));
-        return presentation ? [{ windowId: presentation.windowId, target }] : [];
-    });
+        if (!presentation) continue;
+        const bucket = sourcesByWindowId.get(presentation.windowId);
+        if (bucket) bucket.push(target);
+        else sourcesByWindowId.set(presentation.windowId, [target]);
+    }
     // A moved source and its mounted body are one public tab; a retargeted body remains distinct.
-    const layouts = windows.readLayouts().map(({ windowId, layout }) => ({ windowId, layout: { ...layout,
-        tabs: layout.tabs.filter(tab => !('target' in tab) || !sources.some(source => source.windowId === windowId
-            && sameDestinationRef(source.target, tab.target))),
-    } }));
+    const layouts = windows.readLayouts().map(({ windowId, layout }) => {
+        const windowSources = sourcesByWindowId.get(windowId);
+        if (!windowSources) return { windowId, layout };
+        return { windowId, layout: { ...layout,
+            tabs: layout.tabs.filter(tab => !('target' in tab) || !windowSources.some(target => sameDestinationRef(target, tab.target))),
+        } };
+    });
     const result = projectWorkspaceTabsList(state, [], owner);
     result.windows = windows.readWindows();
     for (const tab of result.tabs) {
         if (!('target' in tab)) continue;
-        const presentation = presentations.find(candidate => candidate.tabId === tab.id
-            && candidate.serverId === (tab.address?.serverId ?? tab.target.params.serverId ?? windows.scope.serverId)
-            && candidate.accountId === (tab.address?.accountId ?? tab.target.params.accountId ?? windows.scope.accountId)
-            && candidate.layoutId === tab.address?.layoutId);
+        const candidates = presentationsByTabId.get(tab.id);
+        if (!candidates) continue;
+        const serverId = tab.address?.serverId ?? tab.target.params.serverId ?? windows.scope.serverId;
+        const accountId = tab.address?.accountId ?? tab.target.params.accountId ?? windows.scope.accountId;
+        const layoutId = tab.address?.layoutId;
+        const presentation = candidates.find(candidate => candidate.serverId === serverId
+            && candidate.accountId === accountId
+            && candidate.layoutId === layoutId);
         if (presentation) tab.presentation = { windowId: presentation.windowId, focused: presentation.focused };
     }
     const localIds = new Set(result.tabs.map(listTabKey));
     for (const { windowId, layout } of layouts) {
         const appended = layout.tabs.filter(tab => !localIds.has(listTabKey(tab)));
         const groupId = (id: string) => `window:${JSON.stringify([windowId, id])}`;
-        result.tabs.push(...appended.map(tab => 'target' in tab ? { ...tab, groupId: groupId(tab.groupId) } : tab));
-        const appendedIds = new Set(appended.map(tab => tab.id));
+        const appendedIds = new Set<string>();
+        const paneGroupIds = new Set<string>();
+        for (const tab of appended) {
+            appendedIds.add(tab.id);
+            if ('target' in tab) {
+                result.tabs.push({ ...tab, groupId: groupId(tab.groupId) });
+            } else {
+                paneGroupIds.add(tab.groupId);
+                result.tabs.push(tab);
+            }
+        }
         for (const group of layout.groups) {
-            if (!group.tabIds.some(id => appendedIds.has(id))) continue;
-            const paneGroup = appended.some(tab => !('target' in tab) && tab.groupId === group.id);
-            result.groups.push({ ...group, id: paneGroup ? group.id : groupId(group.id),
-                tabIds: group.tabIds.filter(id => appendedIds.has(id)) });
+            const keptTabIds = group.tabIds.filter(id => appendedIds.has(id));
+            if (keptTabIds.length === 0) continue;
+            result.groups.push({ ...group, id: paneGroupIds.has(group.id) ? group.id : groupId(group.id),
+                tabIds: keptTabIds });
         }
     }
     return result;

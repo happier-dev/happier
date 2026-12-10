@@ -789,27 +789,75 @@ function layoutSky(
   let milkyWay: string | null = null;
   if (!small && days.length > 7 && stars.length >= RUN_MIN_DAYS) {
     const average: [number, number][] = [];
-    for (let index = 0; index < days.length; index++) {
-      const window = positions
-        .slice(Math.max(0, index - 3), index + 4)
-        .filter((point): point is readonly [number, number] => point !== null);
-      if (window.length >= 3)
-        average.push([
-          x(index),
-          window.reduce((sum, point) => sum + point[1], 0) / window.length,
-        ]);
+    let windowSum = 0;
+    let windowCount = 0;
+    const initialRight = Math.min(days.length - 1, 3);
+    for (let i = 0; i <= initialRight; i += 1) {
+      const point = positions[i];
+      if (point !== null && point !== undefined) {
+        windowSum += point[1];
+        windowCount += 1;
+      }
+    }
+    for (let index = 0; index < days.length; index += 1) {
+      if (index > 0) {
+        const removeIdx = index - 4;
+        if (removeIdx >= 0) {
+          const removed = positions[removeIdx];
+          if (removed !== null && removed !== undefined) {
+            windowSum -= removed[1];
+            windowCount -= 1;
+          }
+        }
+        const addIdx = index + 3;
+        if (addIdx < days.length) {
+          const added = positions[addIdx];
+          if (added !== null && added !== undefined) {
+            windowSum += added[1];
+            windowCount += 1;
+          }
+        }
+      }
+      if (windowCount >= 3) {
+        average.push([x(index), windowSum / windowCount]);
+      }
     }
     if (average.length > 4) milkyWay = usageSmoothPath(average);
   }
-  const indexOf = (date: string | undefined) =>
-    date === undefined ? -1 : days.findIndex((day) => day.date === date);
+  const bestStartDate = model.best?.startDate;
+  const bestEndDate = model.best?.endDate;
+  const currentStartDate = model.current?.startDate;
+  const currentEndDate = model.current?.endDate;
+  let bestStart = -1;
+  let bestEnd = -1;
+  let currentStart = -1;
+  let currentEnd = -1;
+  if (bestStartDate !== undefined || currentStartDate !== undefined) {
+    for (let i = 0; i < days.length; i += 1) {
+      const date = days[i]!.date;
+      if (bestStart < 0 && date === bestStartDate) bestStart = i;
+      if (bestEnd < 0 && date === bestEndDate) bestEnd = i;
+      if (currentStart < 0 && date === currentStartDate) currentStart = i;
+      if (currentEnd < 0 && date === currentEndDate) currentEnd = i;
+    }
+  }
+  const indexOf = (date: string | undefined) => {
+    if (date === undefined) return -1;
+    if (date === bestStartDate) return bestStart;
+    if (date === bestEndDate) return bestEnd;
+    if (date === currentStartDate) return currentStart;
+    if (date === currentEndDate) return currentEnd;
+    for (let i = 0; i < days.length; i += 1) {
+      if (days[i]!.date === date) return i;
+    }
+    return -1;
+  };
   // A named run that ends on the running day is drawn up to the day before it.
+  const matchesNamedRun = (runStart: number, runEnd: number, start: number, end: number) =>
+    runStart === start && (runEnd === end || (runEnd === end + 1 && days[end + 1]?.partial === true));
   const isNamed = (start: number, end: number) =>
-    [model.best, model.current].some(
-      (run) =>
-        run && indexOf(run.startDate) === start
-          && (indexOf(run.endDate) === end || (indexOf(run.endDate) === end + 1 && days[end + 1]?.partial === true)),
-    );
+    (model.best !== undefined && matchesNamedRun(bestStart, bestEnd, start, end))
+    || (model.current !== undefined && matchesNamedRun(currentStart, currentEnd, start, end));
   const runs: { path: string; named: boolean }[] = [];
   let start = -1;
   for (let index = 0; index <= days.length; index++) {

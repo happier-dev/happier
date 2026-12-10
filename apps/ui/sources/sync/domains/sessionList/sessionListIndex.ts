@@ -1,5 +1,6 @@
 import { areMachineDisplaySemanticsEqual, type MachineDisplayRenderable } from '../machines/machineDisplayRenderable';
 import type { SessionListViewItem } from '../session/listing/sessionListViewData';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionListFallbackGroupDisplay } from '../workspaces/projectGroupDisplay';
 import type { CollectionGroupRollup } from '@happier-dev/plugin-ui/components';
@@ -160,6 +161,20 @@ function areWorkspaceRefsEqual(
         && previous.rootPath === next.rootPath;
 }
 
+function areOptionalStringArraysEqual(
+    left: readonly string[] | null | undefined,
+    right: readonly string[] | null | undefined,
+): boolean {
+    if (left === right) return true;
+    const leftLen = left?.length ?? 0;
+    const rightLen = right?.length ?? 0;
+    if (leftLen !== rightLen) return false;
+    for (let i = 0; i < leftLen; i += 1) {
+        if (left![i] !== right![i]) return false;
+    }
+    return true;
+}
+
 export function areSessionListIndexItemsEqual(
     previous: SessionListIndexItem | null | undefined,
     next: SessionListIndexItem | null | undefined,
@@ -202,7 +217,7 @@ export function areSessionListIndexItemsEqual(
             && areSessionListRowParentContextsEqual(previous.reportsParentContext, next.reportsParentContext)
             && (previous.reportsCollapsed === true) === (next.reportsCollapsed === true)
             && (previous.contextualSearchSourceMachineId ?? null) === (next.contextualSearchSourceMachineId ?? null)
-            && (previous.contextualSearchReasons ?? []).join('\u0001') === (next.contextualSearchReasons ?? []).join('\u0001')
+            && areOptionalStringArraysEqual(previous.contextualSearchReasons, next.contextualSearchReasons)
             && previous.projectKey?.serverId === next.projectKey?.serverId
             && previous.projectKey?.projectKey === next.projectKey?.projectKey
             && previous.fallbackGroupDisplay?.groupKey === next.fallbackGroupDisplay?.groupKey
@@ -227,8 +242,8 @@ export function areSessionListIndexItemsEqual(
         && (previous.seedSessionId ?? null) === (next.seedSessionId ?? null)
         && previous.serverId === next.serverId
         && previous.serverName === next.serverName
-        && JSON.stringify(previous.displayState ?? null)
-            === JSON.stringify(next.displayState ?? null)
+        && ((previous.displayState ?? null) === (next.displayState ?? null)
+            || sameStrictJsonValue(previous.displayState ?? null, next.displayState ?? null, { omitUndefinedObjectMembers: true }))
         && previous.subtitle === next.subtitle
         && (previous.folderId ?? null) === (next.folderId ?? null)
         && (previous.folderDepth ?? null) === (next.folderDepth ?? null)

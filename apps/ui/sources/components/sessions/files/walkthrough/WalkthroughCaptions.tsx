@@ -193,45 +193,107 @@ type CaptionPlacement = Readonly<{
  * Puts each caption on the code drawn for its captured hunk. A caption whose lines are not in the drawn diff (a
  * changed capture, a window that omits them) gets no marker: its note still reads, without a jump.
  */
+type IndexedCaptionLine = Readonly<{ lineNumber: number; id: string; orderIndex: number }>;
+
+function findCaptionLineRange(
+  indexed: readonly IndexedCaptionLine[],
+  monotonic: boolean,
+  startLine: number,
+  endLine: number,
+): Readonly<{ ids: string[]; firstOrder: number; lastOrder: number }> | null {
+  if (indexed.length === 0 || endLine < startLine) return null;
+  if (monotonic) {
+    let lo = 0;
+    let hi = indexed.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (indexed[mid]!.lineNumber < startLine) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo >= indexed.length || indexed[lo]!.lineNumber > endLine) return null;
+    const ids: string[] = [];
+    const firstOrder = indexed[lo]!.orderIndex;
+    let lastOrder = firstOrder;
+    for (let i = lo; i < indexed.length; i += 1) {
+      const entry = indexed[i]!;
+      if (entry.lineNumber > endLine) break;
+      ids.push(entry.id);
+      lastOrder = entry.orderIndex;
+    }
+    return { ids, firstOrder, lastOrder };
+  }
+  const ids: string[] = [];
+  let firstOrder = -1;
+  let lastOrder = -1;
+  for (let i = 0; i < indexed.length; i += 1) {
+    const entry = indexed[i]!;
+    if (entry.lineNumber >= startLine && entry.lineNumber <= endLine) {
+      ids.push(entry.id);
+      if (firstOrder < 0) firstOrder = entry.orderIndex;
+      lastOrder = entry.orderIndex;
+    }
+  }
+  return ids.length > 0 ? { ids, firstOrder, lastOrder } : null;
+}
+
 function placeCaptions(
   captions: readonly WalkthroughLetteredCaption[],
   lines: readonly CodeLine[],
 ): CaptionPlacement {
   const lineIds = new Map<string, string[]>();
-  for (const caption of captions) {
-    const ids: string[] = [];
-    for (const line of lines) {
+  const spanByKey = new Map<string, readonly [number, number]>();
+  if (captions.length > 0 && lines.length > 0) {
+    let needsAfter = false;
+    let needsBefore = false;
+    for (let i = 0; i < captions.length; i += 1) {
+      if (captions[i]!.side === 'after') needsAfter = true;
+      else needsBefore = true;
+      if (needsAfter && needsBefore) break;
+    }
+    const afterLines: IndexedCaptionLine[] = [];
+    const beforeLines: IndexedCaptionLine[] = [];
+    let afterMonotonic = true;
+    let beforeMonotonic = true;
+    let lastAfter = -Infinity;
+    let lastBefore = -Infinity;
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index]!;
       // A line's side and number name it in any drawn patch of this file: the whole captured diff (Files) or a stop's
       // own hunks (the Walkthrough card), whose hunks are renumbered.
       if (line.renderIsHeaderLine) continue;
-      const number =
-        caption.side === 'after'
-          ? line.kind === 'remove'
-            ? null
-            : line.newLine
-          : line.kind === 'add'
-            ? null
-            : line.oldLine;
-      if (
-        number !== null &&
-        number >= caption.startLine &&
-        number <= caption.endLine
-      )
-        ids.push(line.id);
+      if (needsAfter && line.kind !== 'remove') {
+        const number = line.newLine;
+        if (number !== null) {
+          if (number < lastAfter) afterMonotonic = false;
+          lastAfter = number;
+          afterLines.push({ lineNumber: number, id: line.id, orderIndex: index });
+        }
+      }
+      if (needsBefore && line.kind !== 'add') {
+        const number = line.oldLine;
+        if (number !== null) {
+          if (number < lastBefore) beforeMonotonic = false;
+          lastBefore = number;
+          beforeLines.push({ lineNumber: number, id: line.id, orderIndex: index });
+        }
+      }
     }
-    if (ids.length > 0) lineIds.set(caption.key, ids);
+    for (const caption of captions) {
+      const matched = caption.side === 'after'
+        ? findCaptionLineRange(afterLines, afterMonotonic, caption.startLine, caption.endLine)
+        : findCaptionLineRange(beforeLines, beforeMonotonic, caption.startLine, caption.endLine);
+      if (matched) {
+        lineIds.set(caption.key, matched.ids);
+        spanByKey.set(caption.key, [matched.firstOrder, matched.lastOrder]);
+      }
+    }
   }
   // Overlapping ranges take side-by-side columns: each caption the first column free over its lines.
-  const order = new Map(lines.map((line, index) => [line.id, index]));
   const taken: (readonly [number, number])[][] = [];
   const columnOf = new Map<string, number>();
   for (const caption of captions) {
-    const ids = lineIds.get(caption.key);
-    if (!ids) continue;
-    const span = [
-      order.get(ids[0]!)!,
-      order.get(ids[ids.length - 1]!)!,
-    ] as const;
+    const span = spanByKey.get(caption.key);
+    if (!span) continue;
     let column = taken.findIndex((spans) =>
       spans.every(([from, to]) => span[1] < from || span[0] > to),
     );

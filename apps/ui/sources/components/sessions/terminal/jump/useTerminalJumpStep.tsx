@@ -74,10 +74,11 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
     const foreignKeys = React.useMemo(() => foreign.map((entry) => entry.terminalKey), [foreign]);
     const foreignSummaries = useTerminalSurfaceSummaries(foreignKeys);
     const foreignSessionIds = React.useMemo(() => [...new Set(foreign.map((entry) => entry.sessionId!))], [foreign]);
+    const sessionNamesScope = React.useMemo(() => ({ sessions: foreignSessionIds }), [foreignSessionIds]);
     const sessionNames: Record<string, string> = useStorage(useShallow((state): Record<string, string> => Object.fromEntries(foreignSessionIds.map((id) => {
         const session = (state.sessions as Record<string, Parameters<typeof getSessionName>[0] | undefined>)[id];
         return [id, session ? getSessionName(session, serverId) : t('sessionsList.sessionFallbackLabel')];
-    }))));
+    }))), sessionNamesScope);
 
     // Package scripts are offered only for a typed query, so an empty Jump never reads the launcher.
     const wantsScripts = active && input.query.trim().length > 0;

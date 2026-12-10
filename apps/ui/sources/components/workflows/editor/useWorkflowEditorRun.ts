@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -14,8 +15,13 @@ export function useWorkflowEditorRun(runId: string | null, accountLifetime?: Ser
     const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
     const visible = useDestinationVisibility();
     const history = useWorkflowRunInvocationHistory(runId, lifetime);
-    const detail = useStorage(state => runId === null || lifetime === null ? undefined
-        : state.workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.detail);
+    const runStoreKey = runId === null || lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
+    const runScope = React.useMemo(
+        () => ({ workflowRunsById: runStoreKey ? [runStoreKey] as const : [] as readonly string[] }),
+        [runStoreKey],
+    );
+    const detail = useStorage(state => runStoreKey === null ? undefined
+        : state.workflowRunsById[runStoreKey]?.detail, runScope);
     const { attempt, reportFailure } = history;
     useHostActivelyViewedEffect((activelyViewed) => {
         if (runId === null || detail !== undefined || lifetime === null || !visible || !activelyViewed) return;

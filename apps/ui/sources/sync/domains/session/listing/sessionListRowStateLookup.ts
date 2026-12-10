@@ -1,9 +1,33 @@
-import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '../../server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '../../server/serverProfiles';
 import { normalizeTrimmedString } from './normalizeTrimmedString';
 import type { SessionListRenderableSession } from './sessionListRenderable';
 
 export type SessionListRowStateByServerId =
     Readonly<Record<string, Readonly<Record<string, SessionListRenderableSession>>>>;
+
+const EMPTY_HOME_SUBSCRIPTION_KEYS: readonly string[] = Object.freeze([]);
+
+/** All storage map keys (canonical, raw, identity, legacy aliases) that can address one Home. */
+export function resolveSessionListHomeSubscriptionKeys(
+    serverIdRaw: string | null | undefined,
+    resolveScopeId?: ProfileScopeResolver,
+): readonly string[] {
+    const requested = normalizeTrimmedString(serverIdRaw);
+    if (!requested) return EMPTY_HOME_SUBSCRIPTION_KEYS;
+    const keys = new Set<string>([requested]);
+    const canonical = (resolveScopeId ?? resolveServerProfileScopeIdForIdentifier)(requested);
+    if (canonical) keys.add(canonical);
+    for (const profile of listServerProfiles()) {
+        if (areServerProfileIdentifiersEquivalent(profile.id, requested, resolveScopeId)) {
+            keys.add(profile.id);
+            if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
+            for (const legacyId of profile.legacyServerIds ?? []) {
+                if (legacyId) keys.add(legacyId);
+            }
+        }
+    }
+    return [...keys];
+}
 
 /** Canonical Home entries win; a retained legacy entry is a fallback, never a second Home. */
 export function resolveSessionListHomeKey<T>(

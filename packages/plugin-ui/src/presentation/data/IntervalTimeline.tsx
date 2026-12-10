@@ -200,7 +200,15 @@ function packIntervalLanes(intervals: readonly IntervalTimelineInterval[], markO
       label,
       ...(first?.laneTitle ? { title: first.laneTitle } : {}),
       ...(first?.laneDetail ? { detail: first.laneDetail } : {}),
-      tracks: tracks.map((track) => track.members.sort((a, b) => Number(a.pattern === 'hatched') - Number(b.pattern === 'hatched'))),
+      tracks: tracks.map((track) => {
+        const solid: IntervalTimelineInterval[] = [];
+        const hatched: IntervalTimelineInterval[] = [];
+        for (const member of track.members) {
+          if (member.pattern === 'hatched') hatched.push(member);
+          else solid.push(member);
+        }
+        return hatched.length === 0 ? solid : solid.length === 0 ? hatched : [...solid, ...hatched];
+      }),
     });
   }
   return packed;
@@ -218,14 +226,22 @@ function trackStops(track: readonly IntervalTimelineInterval[]): readonly Interv
  */
 export function selectIntervalTrackRun(track: readonly IntervalTimelineInterval[], domain: Readonly<{ start: number; end: number }>,
   fraction: number): string | null {
-  let best: { id: string; distance: number } | null = null;
-  for (const interval of trackStops(track)) {
+  let bestId: string | null = null;
+  let bestDistance = Infinity;
+  let bestStart = Infinity;
+  for (let index = 0; index < track.length; index += 1) {
+    const interval = track[index]!;
+    if (interval.pattern === 'hatched' || interval.start === null || !Number.isFinite(interval.start)) continue;
     const mark = laneMarkOf(projectIntervalMarks(interval, domain));
     if (mark === null) continue;
     const distance = fraction < mark.from ? mark.from - fraction : fraction > mark.to ? fraction - mark.to : 0;
-    if (best === null || distance < best.distance) best = { id: interval.id, distance };
+    if (bestId === null || distance < bestDistance || (distance === bestDistance && interval.start < bestStart)) {
+      bestId = interval.id;
+      bestDistance = distance;
+      bestStart = interval.start;
+    }
   }
-  return best?.id ?? null;
+  return bestId;
 }
 
 /** The adjustable track's increment/decrement: the next or previous run, held at either end. */

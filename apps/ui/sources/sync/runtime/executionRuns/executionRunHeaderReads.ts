@@ -1,4 +1,5 @@
 import { ExecutionRunGetResponseSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { OtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -31,7 +32,7 @@ const headers = new WeakMap<ServerAccountScopeLifetime, Map<string, Header>>();
 
 function publish(header: Header, next: ExecutionRunHeaderSnapshot): void {
     const previous = header.snapshot;
-    const run = next.run && previous.run && JSON.stringify(next.run) === JSON.stringify(previous.run) ? previous.run : next.run;
+    const run = next.run && previous.run && (next.run === previous.run || sameStrictJsonValue(next.run, previous.run, { omitUndefinedObjectMembers: true })) ? previous.run : next.run;
     if (previous.run === run && previous.loading === next.loading && previous.failed === next.failed
         && previous.unavailable === next.unavailable) return;
     header.snapshot = { ...next, ...(run ? { run } : {}) };

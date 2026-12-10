@@ -1079,10 +1079,14 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
         readStatus,
     );
     const owned = status.scopeKey === scopeKey && scopeKey !== null;
-    const storedIds = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.runIds : undefined);
-    const activeWaits = useStorage((state) => enabled && owned ? state.workflowRunListWindows[storeId]?.activeWaits : undefined);
-    const storedProjection = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.projection : undefined);
-    const hasNextCursor = useStorage((state) => enabled && (state.workflowRunListWindows[storeId]?.nextCursor ?? null) !== null);
+    const windowSubscriptionScope = React.useMemo(
+        () => ({ workflowRunListWindows: enabled ? [storeId] : EMPTY_RUN_IDS }),
+        [enabled, storeId],
+    );
+    const storedIds = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.runIds : undefined, windowSubscriptionScope);
+    const activeWaits = useStorage((state) => enabled && owned ? state.workflowRunListWindows[storeId]?.activeWaits : undefined, windowSubscriptionScope);
+    const storedProjection = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.projection : undefined, windowSubscriptionScope);
+    const hasNextCursor = useStorage((state) => enabled && (state.workflowRunListWindows[storeId]?.nextCursor ?? null) !== null, windowSubscriptionScope);
     const runIds = enabled && owned && status.knownAt !== null ? storedIds ?? EMPTY_RUN_IDS : EMPTY_RUN_IDS;
     const rows = useWorkflowRunRows(membershipOnly || !demanded ? EMPTY_RUN_IDS : runIds, scope);
     const needsPromotion = !membershipOnly && storedProjection === 'membership';

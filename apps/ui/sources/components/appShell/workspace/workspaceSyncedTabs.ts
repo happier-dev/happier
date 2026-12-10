@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkspaceTabsV1 } from '@happier-dev/protocol/workspace/workspaceTabsV1';
 import type { WorkspaceAction, WorkspaceState, WorkspaceTab } from './workspaceState';
 import { collectSplitCanvasLeaves } from '../splitCanvas/model/splitCanvasTree';
@@ -17,7 +18,17 @@ export type WorkspaceTabIntent =
 
 export function emptyWorkspaceTabs(): SharedWorkspaceTabs { return { v: 1, tabsById: {}, order: [], pairs: [] }; }
 
-function same(left: unknown, right: unknown): boolean { return JSON.stringify(left) === JSON.stringify(right); }
+function same(left: unknown, right: unknown): boolean {
+    return Object.is(left, right) || sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
+}
+function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (left[i] !== right[i]) return false;
+    }
+    return true;
+}
 function portable(tab: WorkspaceTab): SharedWorkspaceTab { return { id: tab.id, target: tab.target, pinned: tab.pinned }; }
 function intentional(tab: WorkspaceTab): boolean { return !tab.preview && tab.target.kind !== 'newTab'; }
 
@@ -148,7 +159,7 @@ export function collectWorkspaceTabIntents(before: WorkspaceState, after: Worksp
         });
     }
     const replayOrder = applyWorkspaceTabIntents(previous, intents).order;
-    if (!same(replayOrder, next.order)) {
+    if (!sameStringArray(replayOrder, next.order)) {
         for (let index = next.order.length - 1; index >= 0; index--) {
             intents.push({ type: 'move', tabId: next.order[index], beforeId: next.order[index + 1] ?? null });
         }
@@ -207,11 +218,11 @@ export function reconcileWorkspaceSyncedTabs(state: WorkspaceState, record: Shar
         if (sharedIndex < sharedIds.length) {
             tabIds.splice(insertionIndex, 0, ...sharedIds.slice(sharedIndex));
         }
-        if (same(tabIds, group.tabIds)) continue;
+        if (sameStringArray(tabIds, group.tabIds)) continue;
         const keptTabIds = new Set(tabIds);
         const previousMruIds = new Set(group.mru);
         const mru = [...group.mru.filter(id => keptTabIds.has(id)), ...tabIds.filter(id => !previousMruIds.has(id))];
-        (groups ??= { ...state.groups })[group.id] = { ...group, tabIds, mru: same(mru, group.mru) ? group.mru : mru };
+        (groups ??= { ...state.groups })[group.id] = { ...group, tabIds, mru: sameStringArray(mru, group.mru) ? group.mru : mru };
     }
     const tabPairs = same(state.tabPairs, record.pairs) ? state.tabPairs : record.pairs;
     if (!tabs && !groups && tabPairs === state.tabPairs) return state;
