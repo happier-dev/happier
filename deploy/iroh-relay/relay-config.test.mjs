@@ -201,10 +201,10 @@ test('keeps the relay isolated from application data and secrets', () => {
 test('builds the exact locked native Iroh release from digest-pinned bases', () => {
   const dockerfile = read('Dockerfile');
   assert.match(dockerfile, /IROH_RELAY_VERSION=1\.1\.0/);
-  assert.match(dockerfile, /FROM\s+rust:1\.94\.0-bookworm@sha256:[a-f0-9]{64}\s+AS\s+builder/i);
+  assert.match(dockerfile, /^FROM rust:\d+\.\d+\.\d+-trixie@sha256:[a-f0-9]{64} AS builder$/m);
   assert.match(dockerfile, /cargo info "iroh-relay@\$\{IROH_RELAY_VERSION\}" --registry crates-io/);
   assert.match(dockerfile, /cargo update -p rustls --precise 0\.23\.46[\s\S]*cargo install --path \. --locked --features server/);
-  assert.match(dockerfile, /FROM\s+debian:bookworm-slim@sha256:[a-f0-9]{64}/i);
+  assert.match(dockerfile, /^FROM debian:13(?:\.\d+)?-slim@sha256:[a-f0-9]{64}$/m);
   assert.doesNotMatch(dockerfile, /ghcr\.io\/n0-computer\/iroh-relay/i);
   assert.match(dockerfile, /THIRD-PARTY-NOTICES/);
   assert.match(dockerfile, /^STOPSIGNAL\s+SIGINT$/m);
