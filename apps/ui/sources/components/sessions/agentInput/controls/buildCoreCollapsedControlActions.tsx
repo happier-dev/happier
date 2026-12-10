@@ -165,7 +165,7 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         const folderState = resolveAgentInputFolderChipState(opts.currentPath, opts.folderChipState);
         const labelState = folderState.kind === 'machine_unavailable' ? folderState.label : folderState;
         const pathLabel = labelState.kind === 'environment'
-            ? labelState.id ? `${t('newSession.codexCloud.environment')} · ${labelState.id}` : t('newSession.codexCloud.environment')
+            ? labelState.id ? `${t('newSession.cloudWhere.environment')} · ${labelState.id}` : t('newSession.cloudWhere.environment')
             : labelState.kind === 'code' ? labelState.repository ?? t('projects.pages.code')
             : labelState.kind === 'folder'
             ? labelState.path

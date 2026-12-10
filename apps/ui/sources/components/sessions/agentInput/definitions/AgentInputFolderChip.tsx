@@ -105,7 +105,7 @@ function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string
         case 'code':
             return state.repository ? `${t('projects.pages.code')}: ${state.repository}` : t('projects.pages.code');
         case 'environment':
-            return state.id ? `${t('newSession.codexCloud.environment')} · ${state.id}` : t('newSession.codexCloud.environment');
+            return state.id ? `${t('newSession.cloudWhere.environment')} · ${state.id}` : t('newSession.cloudWhere.environment');
         case 'folder':
             return t('newSession.folder.a11y.folder', { path: formatPathRelativeToHome(state.path, undefined, {
                 homeLabel: t('workspacePresentation.homeFolder'),

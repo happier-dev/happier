@@ -154,8 +154,8 @@ describe('machine launch readiness', () => {
         inventory.publish(machine.id, { status: 'ready', items, lastCheckedAt: Date.now(),
             installedAgentIds: [], installedAgentsCheckedAt: Date.now(),
         });
+        let machineAgents = inventory.read(machine.id);
         const options = {
-            machineAgents: { ...inventory.read(machine.id), refresh: async () => {} },
             selectedMachineId: machine.id, selectedMachine: machine, capabilityServerId: home.id,
             machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
             resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: entries,
@@ -164,7 +164,9 @@ describe('machine launch readiness', () => {
                 resolveBundledAgentIdFromContributionIdentity(entry.agentCatalogEntry.identity),
             ) !== undefined,
         };
-        const hook = await renderHook(() => useNewSessionAvailabilityState(options));
+        const hook = await renderHook(() => useNewSessionAvailabilityState({
+            ...options, machineAgents: { ...machineAgents, refresh: async () => {} },
+        }));
         try {
             const availability = hook.getCurrent();
             const selectable = entries.filter(availability.isBackendEntrySelectable).map(entry => entry.agentId);
@@ -205,6 +207,20 @@ describe('machine launch readiness', () => {
             expect(draftPlacements).toEqual(new Map(selectable.map(agentId => [agentId, 'cloud'])));
             const claude = entries.find(entry => entry.agentId === 'claude');
             expect(picker.agentPickerOptions?.find(option => option.id === claude?.backendTargetKey)?.sectionId).toBe('notOnMachine');
+
+            machineAgents = { agents: [], status: 'loading', lastCheckedAt: null };
+            await hook.rerender();
+            expect(entries.filter(entry => selectable.includes(entry.agentId)).map(entry => [
+                entry.agentId, hook.getCurrent().getBackendEntryPlacementAvailability(entry).preferred,
+            ])).toEqual(entries.filter(entry => selectable.includes(entry.agentId)).map(entry => [entry.agentId, 'cloud']));
+            expect(hook.getCurrent().getBackendEntryPlacementAvailability(claude!).preferred).toBe('machine');
+
+            const cursor = entries.find(entry => entry.agentId === 'cursor')!;
+            inventory.publish(machine.id, { status: 'ready', items: [{ ...items.find(item => item.agentId === cursor.agentId)!, installed: true }],
+                installedAgentIds: [cursor.agentId], installedAgentsCheckedAt: Date.now(), lastCheckedAt: Date.now() });
+            machineAgents = inventory.read(machine.id);
+            await hook.rerender();
+            expect(hook.getCurrent().getBackendEntryPlacementAvailability(cursor).preferred).toBe('machine');
         } finally {
             await hook.unmount();
         }

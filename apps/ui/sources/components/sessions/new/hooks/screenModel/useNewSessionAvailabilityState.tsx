@@ -211,12 +211,17 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         const projectScope = pluginId ? accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope : undefined;
         const machineRefusal = resolvePluginProjectScopeRefusalV1(projectScope, acceptedProjectKey)
             ?? resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById, machineAgentsStatus: machineAgents.status });
-        if (machineRefusal === null) return { preferred: 'machine', reason: null } as const;
-        if (params.offersCloudPlacement?.(entry) && resolvePluginProjectScopeRefusalV1(projectScope, null) === null) {
-            return { preferred: 'cloud', reason: null } as const;
+        const cloudPlacementAllowed = params.offersCloudPlacement?.(entry) && resolvePluginProjectScopeRefusalV1(projectScope, null) === null;
+        if (cloudPlacementAllowed) {
+            // An unanswered native probe should not send a Cloud-capable Agent into local setup.
+            const machineAgent = getBackendEntryMachineAgent(entry);
+            const knownLocal = entry.kind === 'configuredBackend'
+                || (machineAgent?.installed && !machineAgent.stale && !machineAgent.unavailableReason);
+            if (machineRefusal !== null || !knownLocal) return { preferred: 'cloud', reason: null } as const;
         }
+        if (machineRefusal === null) return { preferred: 'machine', reason: null } as const;
         return { preferred: null, reason: machineRefusal } as const;
-    }, [acceptedProjectKey, accountAvailability, machineAgentsById, machineAgents.status, params.offersCloudPlacement]);
+    }, [acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement]);
     const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
         getBackendEntryPlacementAvailability(entry).reason, [getBackendEntryPlacementAvailability]);
     const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
