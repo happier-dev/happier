@@ -13,7 +13,7 @@ import type { ProjectReadinessActionIdV1 } from '@happier-dev/protocol/actions/p
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentReadScopeV1 } from '@happier-dev/protocol/actions/specs/deploymentReadScope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
+import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -138,7 +138,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             if (admission.telemetryCollector.serverId !== binding.serverIdentityId) return null;
             const { environmentIds } = admission.telemetryCollector;
             const actionId = formatQualifiedPluginActionId(admission.action);
-            if (actionId === DATABASE_CAPTURE_CLEAR_ACTION_ID_V1) {
+            if (isTelemetryCollectorDestructiveActionV1(actionId)) {
                 const [environmentId] = environmentIds;
                 if (!environmentId || environmentIds.length !== 1) return null;
                 const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId, environmentId, authentication);

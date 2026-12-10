@@ -15,7 +15,7 @@ import {
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
 import type { AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { builtinDatabaseCapabilities } from '@happier-dev/databases/capabilities';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { enableOwnServerPostgresqlStatisticsForHost } from './ownServer/dataRoleBootstrap';
@@ -434,7 +434,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             let agentAccess;
             if (binding) {
                 const accepted = read && 'telemetryCollector' in read
-                    && formatQualifiedPluginActionId(read.action) === DATABASE_CAPTURE_CLEAR_ACTION_ID_V1
+                    && isTelemetryCollectorDestructiveActionV1(formatQualifiedPluginActionId(read.action))
                     && telemetryCollector?.serverId === request.serverId
                     ? telemetryFacts?.get(request.environmentId)?.clearApproval : undefined;
                 if (!accepted) return refuse('source_access_denied');

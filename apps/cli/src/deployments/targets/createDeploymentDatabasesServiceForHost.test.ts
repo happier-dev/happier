@@ -4,7 +4,7 @@ import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { logger } from '@/ui/logger';
-import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -1115,5 +1115,66 @@ describe('managed database attachment at the deployment owner', () => {
             try { for (const close of cleanup.reverse()) await close(); }
             finally { await rm(root, { recursive: true, force: true }); }
         }
+    });
+
+    it('admits delete-actor erasure from a bound destructive telemetry admission and refuses when clearApproval is absent', async () => {
+        const action = parseQualifiedPluginActionId(TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)!;
+        const makeService = (clearApproval: { purpose: 'standard'; dataAgentAccess: 'readWriteAsk' } | undefined) => {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+                v: 1,
+                token: 'signed-delete-actor',
+                binding: {
+                    serverIdentityId: 'home',
+                    accountId: 'owner',
+                    custodianAccountId: 'owner',
+                    machineId: 'collector',
+                    installationId: 'collector-installation',
+                    actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    requestId: 'req-delete-actor',
+                    requestEnvelopeDigest: 'A'.repeat(43),
+                    target: { kind: 'machine', machineId: 'collector' },
+                    authentication: { kind: 'account', tokenEpoch: 1 },
+                    deploymentReadAdmission: {
+                        actionId: ACTION_INVOKE_ACTION_ID_V1,
+                        action,
+                        telemetryCollector: { serverId: 'home', environmentIds: ['env-1'] },
+                    },
+                    deploymentTelemetryRead: [{
+                        environmentId: 'env-1',
+                        revision: 1,
+                        capabilities: { events: true, metrics: false, exceptions: false, appLlmCost: false },
+                        ...(clearApproval ? { clearApproval } : {}),
+                    }],
+                },
+            });
+            const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+            return createDeploymentDatabasesServiceForHost({
+                seed: {
+                    plugin: { id: action.pluginId, version: '0.0.0' },
+                    contribution: { id: action.localId, qualifiedId: TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1 },
+                    occurrenceId: 'telemetry',
+                    correlationId: 'delete-actor-test',
+                    surface: 'cli',
+                    signal: new AbortController().signal,
+                    approvalContext: {
+                        surface: 'cli',
+                        authority: 'present_user',
+                        actionCaller: { kind: 'host' },
+                        externalActionExecutionAuthorization: authorization,
+                    },
+                    isOccurrenceCurrent: () => true,
+                    owners,
+                } as never,
+                credentials: { token: 'owner-token', encryption: null } as StoredCredentials,
+                serverId: 'home',
+                serverHttpBaseUrl: 'https://home.test',
+                machineId: 'collector',
+            } as never);
+        };
+
+        await expect(makeService({ purpose: 'standard', dataAgentAccess: 'readWriteAsk' })
+            .admitTelemetryClear!({ serverId: 'home', environmentId: 'env-1' })).resolves.toBeUndefined();
+        await expect(makeService(undefined)
+            .admitTelemetryClear!({ serverId: 'home', environmentId: 'env-1' })).rejects.toMatchObject({ code: 'source_access_denied' });
     });
 });

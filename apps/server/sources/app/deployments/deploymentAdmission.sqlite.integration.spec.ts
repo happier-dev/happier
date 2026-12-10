@@ -60,7 +60,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
-    DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+    DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -72,6 +72,7 @@ import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResp
 import { Server } from 'socket.io';
 import { setDeploymentEnvironmentControllerInTx } from './deploymentControllerService';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
+import { readDeploymentReadAuthorizationInTx } from './deploymentReadAuthorization';
 
 function observeRequesterMachineGrantReads(actorAccountId: string) {
     let count = 0;
@@ -2147,5 +2148,58 @@ describe('current Source deployment authority', () => {
         expect(updated.ok).toBe(true);
         expect(await inTx(tx => resolveDeploymentEnvironmentAdmissionInTx(tx, viewer.id, { serverId, projectSourceId: source.source.id })))
             .toMatchObject({ ok: true, admission: { owner: { kind: 'account', accountId: owner.id }, canManage: false } });
+    });
+
+    it('admits delete-actor erasure for an Environment manager and refuses a reader', async () => {
+        const [owner, viewer] = await Promise.all([
+            db.account.create({ data: { encryptionMode: 'plain' } }),
+            db.account.create({ data: { encryptionMode: 'plain' } }),
+        ]);
+        const team = await db.team.create({ data: { name: 'Delete actor readers' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: viewer.id, role: 'member' },
+        ] });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Analytics Source',
+            audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const collector = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, active: true, installationId: crypto.randomUUID(),
+            installationPublicKey: Uint8Array.from(nacl.sign.keyPair().publicKey), metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Analytics env' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!artifact.ok) throw new Error(artifact.error);
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: collector.id,
+            telemetryMachineId: collector.id, protection: 'nonProduction', purpose: 'standard', dataAgentAccess: 'readWriteAsk',
+            deployerMode: 'managers', referencedSavedSecretRevisions: [], contentArtifactId: artifact.artifact.id,
+            contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        const admission = {
+            actionId: ACTION_INVOKE_ACTION_ID_V1,
+            action: parseQualifiedPluginActionId(TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)!,
+            telemetryCollector: { serverId, environmentIds: [environment.id] },
+        } as const;
+        const makeBinding = (accountId: string) => ({
+            accountId, custodianAccountId: owner.id, serverIdentityId: serverId,
+            machineId: collector.id, installationId: collector.installationId!,
+            actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: crypto.randomUUID(),
+            requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine' as const, machineId: collector.id },
+            accountEncryptionMode: 'plain' as const, authentication: { kind: 'account' as const, tokenEpoch: 0 },
+        });
+        const ownerResult = await inTx(tx => readDeploymentReadAuthorizationInTx(tx, makeBinding(owner.id), admission));
+        expect(ownerResult).toMatchObject({
+            ok: true,
+            deploymentTelemetryRead: [{ environmentId: environment.id, clearApproval: { purpose: 'standard', dataAgentAccess: 'readWriteAsk' } }],
+        });
+        const viewerResult = await inTx(tx => readDeploymentReadAuthorizationInTx(tx, makeBinding(viewer.id), admission));
+        expect(viewerResult).toEqual({ ok: false, code: 'source_access_denied' });
     });
 });
