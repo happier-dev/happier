@@ -44,7 +44,7 @@ import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/util
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
-import { checkPurchaseAgain, openBillingManage, type CheckoutOpenResult, restoreStorePurchases, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { checkPurchaseAgain, openBillingManage, type CheckoutOpenResult, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -214,17 +214,19 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         if (!opened) setInlineError(t('planSurface.manageOpenFailed'));
     }, [accountId, data?.offers?.portalUrl, data?.plan?.source]);
 
+    // Restore is the `billing.restore` Action, so the control says the same typed outcome the CLI and agents get.
     const restore = React.useCallback(async () => {
         setChecking(true);
         setInlineError(null);
         try {
-            await restoreStorePurchases(accountId);
+            const result = await actions.execute('billing.restore', {}, { surface: 'ui' });
+            if (!result.ok) setInlineError(t('planSurface.checkFailed'));
         } catch {
             setInlineError(t('planSurface.checkFailed'));
         } finally {
             setChecking(false);
         }
-    }, [accountId]);
+    }, [actions]);
 
     // A GitHub claim opened from this page finishes in the browser; the page waits for its pass like a checkout.
     const [githubClaimPending, setGithubClaimPending] = React.useState(false);
