@@ -45,6 +45,8 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
     automationRuns?: (url: URL, init?: RequestInit) => Promise<Response>;
     machineRows?: () => readonly FetchedMachineRow[];
     sessionRows?: (accountId: string) => readonly V2SessionRecord[];
+    /** The Home's Project census; the real row decoder and resolver producer run above it. */
+    projectAccountRows?: () => Parameters<typeof createPlainProjectAccountRowListFixture>[0];
 }>) {
     const base = createRootLayoutFeaturesResponse();
     const features = FeaturesResponseSchema.parse({ ...base,
@@ -102,7 +104,7 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
         // changes from the test; an absent route would spuriously force snapshot recovery.
         if (target.pathname === '/v2/changes') return json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
         if (target.pathname === AUTHORING_MEMORY_ROUTE_V1) return json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
-        if (target.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return json(createPlainProjectAccountRowListFixture());
+        if (target.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return json(createPlainProjectAccountRowListFixture(params.projectAccountRows?.()));
         if (target.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
         if (target.pathname === '/v2/account/settings') {
             let settings = settingsByAccount.get(requestAccountId);

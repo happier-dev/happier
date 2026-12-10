@@ -22,6 +22,7 @@ import { hrefForDestinationRef, resolveCompactAppDestinations } from '@/componen
 import { ModalProvider } from '@/modal/ModalProvider';
 import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workflowActionHttpBoundary';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createWorkflowRunRecentSummaryFixture as recent } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -81,6 +82,7 @@ vi.mock('@legendapp/list/react-native', async (original) => (await import('@/dev
     .createCapturingLegendListMock({ original: await original<Record<string, unknown>>() }).module);
 let httpBoundary: Awaited<ReturnType<typeof installWorkflowActionHttpBoundary>> | null = null;
 let automationDefinitionResponse: ((url: URL, init?: RequestInit) => Promise<Response | undefined>) | null = null;
+let projectAccountRowsFixture: Parameters<typeof createPlainProjectAccountRowListFixture>[0] | undefined;
 let machineRows: readonly FetchedMachineRow[] = [];
 let appliedSnapshot: typeof import('@/sync/domains/server/serverRuntime')['getActiveServerSnapshot'];
 const searchRuntime = { open: () => {}, buildCommands: () => [] };
@@ -140,7 +142,8 @@ beforeEach(async () => {
     httpBoundary = await installWorkflowActionHttpBoundary({
         fixtureResponse: (actionId, input) => execute(actionId, input),
         machineRows: () => machineRows,
-        automationDefinitions: async (url, init) => automationDefinitionResponse?.(url, init) });
+        automationDefinitions: async (url, init) => automationDefinitionResponse?.(url, init),
+        projectAccountRows: () => projectAccountRowsFixture });
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
     await restoreConnectionToActiveServer(httpBoundary.credentials);
     // Core acquisition owns readiness and applies Account settings. Settle it before
@@ -175,6 +178,7 @@ afterEach(async () => {
     singleton?.dispose();
     singleton = undefined;
     automationDefinitionResponse = null;
+    projectAccountRowsFixture = undefined;
     windowSize.width = 800;
     storage.setState(previous);
     publishAppliedActiveServerSnapshot(previousAppliedSnapshot, previousRuntimeAvailable);
@@ -730,7 +734,9 @@ describe('workflow library page anatomy', () => {
             expect(collection?.props.model.keys).toEqual([definitionId]);
             const row = collection?.props.model.sections[0]?.items[0];
             const fields = collection?.props.anatomy.fields as readonly { key: string; render: (item: unknown) => unknown }[];
-            expect(fields.find(field => field.key === 'trigger')?.render(row)).toBe(t('common.unavailable'));
+            // The trigger cell is the row's secondary line: one text element carrying the unavailable word.
+            const cell = fields.find(field => field.key === 'trigger')?.render(row) as React.ReactElement<{ children: string }> | null;
+            expect(cell?.props.children).toBe(t('common.unavailable'));
         });
         expect(screen.findHostByTestId('workflows-home:failed')).toBeNull();
     });
@@ -1329,6 +1335,8 @@ describe('workflow library page anatomy', () => {
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
+        // The Home line is a lazy chunk of the main-screen head: load it first so the first paint can show it.
+        await import('@/components/navigation/shell/PhoneMainTabLine');
         const screen = await renderScreen(<DestinationInstanceHost tabId="workflows" ref={{ kind: 'workflows', params: {} }}
             pathname="/workflows" focused visible phone navigation={{ push: routerPush, pushRetainingCurrent: routerPush, replace: () => {}, back: () => {} }}>
             <WorkflowsDestinationIndex />
@@ -1337,8 +1345,11 @@ describe('workflow library page anatomy', () => {
         // The canonical Workflows root opts out of native chrome; its page owns identity.
         expect(screen.findHostByTestId('workspace-destination-header')).toBeNull();
         // A phone tab like the others: the Home line, Activity and the account avatar above its large title.
-        expect(screen.findHostByTestId('main-tab-nav-row')).not.toBeNull();
-        expect(screen.findHostByTestId('main-header-account-avatar')).not.toBeNull();
+        // The line is a lazy chunk of the main-screen head, so it arrives after the first paint.
+        await vi.waitFor(() => {
+            expect(screen.findHostByTestId('main-tab-nav-row')).not.toBeNull();
+            expect(screen.findHostByTestId('main-header-account-avatar')).not.toBeNull();
+        });
         await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001')).not.toBeNull());
         // One overflow: the title bar carries no page-actions `⋯` of raw buttons beside the column's own.
         expect(screen.findHostByTestId('page-header-actions.trigger')).toBeNull();
@@ -1347,7 +1358,7 @@ describe('workflow library page anatomy', () => {
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const addMenu = screen.findAllByType(DropdownMenu).find((menu) => menu.props.testID === 'workflows-column:add:menu')!;
         expect(addMenu).toBeDefined();
-        expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'trigger', 'agent', 'example', 'import']);
+        expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'trigger', 'schedule', 'agent', 'example', 'import']);
         await act(async () => { addMenu.props.onSelect('blank'); });
         expect(routerPush).toHaveBeenCalledWith('/workflows/new');
     });
@@ -1376,7 +1387,7 @@ describe('workflow library page anatomy', () => {
             expect(screen.findHostByTestId('workflows-home:agent')).toBeNull();
             const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
             const addMenu = screen.findAllByType(DropdownMenu).find((menu) => menu.props.testID === 'workflows-column:add:menu');
-            expect(addMenu?.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'trigger', 'agent', 'example', 'import']);
+            expect(addMenu?.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'trigger', 'schedule', 'agent', 'example', 'import']);
         } finally {
             windowSize.width = 800;
         }
@@ -2142,26 +2153,18 @@ describe('workflow library summaries and filter', () => {
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
         const { useWorkflowLibraryView } = await import('./useWorkflowLibraryView');
-        const projectResolver = vi.fn(() => ({ kind: 'none' as const }));
         const scope = storage.getState().profileScope!;
+        const definitionKey = '10000000-0000-4000-8000-000000000091';
+        // The Home's census is answered over HTTP; the real producer builds the Project resolver from it.
+        projectAccountRowsFixture = { workspaceRefs: [{ id: 'w1', machineId: 'm1', serverId: scope.serverId, rootPath: '/repo',
+            label: 'P1', createdAtMs: 1, lastOpenedAtMs: null }] };
         await act(async () => {
-            storage.getState().activateProjectAccountRowsScope(scope);
-            storage.getState().applyProjectAccountRowsForScope(scope, {
-                scope, status: 'ready', coverage: 'complete',
-                workspaceRefs: [{ id: 'w1', machineId: 'm1', serverId: scope.serverId, rootPath: '/repo', projectKey: 'p1', label: 'P1', createdAtMs: 1 }],
-                relationships: [], organizations: [], revisionsByPhysicalKey: {},
-            } as never);
             storage.getState().applyAuthoringMemory({
-                workflowProjectTargetsByDefinitionId: {
-                    '10000000-0000-4000-8000-000000000091': { machineId: 'm1', directory: '/repo' },
-                },
+                workflowProjectTargetsByDefinitionId: { [definitionKey]: { machineId: 'm1', directory: '/repo' } },
             });
             storage.setState({
-                projectAccountRows: { ...storage.getState().projectAccountRows!, sessionProjectKeyResolver: projectResolver },
                 settings: { ...storage.getState().settings, authoringMemoryV1: {
-                    v: 1, workflowProjectTargetsByDefinitionId: {
-                        '10000000-0000-4000-8000-000000000091': { machineId: 'm1', directory: '/repo' },
-                    },
+                    v: 1, workflowProjectTargetsByDefinitionId: { [definitionKey]: { machineId: 'm1', directory: '/repo' } },
                 } },
             });
         });
@@ -2176,12 +2179,13 @@ describe('workflow library summaries and filter', () => {
         await vi.waitFor(() => expect((controllers.at(-1) as { libraryCount: number; libraryCoverage: string }).libraryCount).toBeGreaterThan(0));
         await vi.waitFor(() => expect((controllers.at(-1) as { libraryCoverage: string }).libraryCoverage).toBe('complete'));
         await act(async () => {});
-        expect(projectResolver).not.toHaveBeenCalled();
+        const projects = () => (controllers.at(-1) as { projectsByWorkflow: ReadonlyMap<string, { title: string }> }).projectsByWorkflow;
+        expect(projects().size).toBe(0);
         const beforeTick = controllers.at(-1);
         await hookScreen.update(<HookHarness tick={2} groupBy="source" />);
         expect(controllers.at(-1)).toBe(beforeTick);
         await hookScreen.update(<HookHarness tick={3} groupBy="project" />);
-        expect(projectResolver).toHaveBeenCalled();
+        await vi.waitFor(() => expect(projects().get(definitionKey)).toMatchObject({ title: expect.any(String) }));
         await hookScreen.unmount();
 
         // Phone surface borrows lent libraryView without computing a duplicate ownLibraryView.

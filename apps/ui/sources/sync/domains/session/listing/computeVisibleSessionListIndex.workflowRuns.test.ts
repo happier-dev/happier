@@ -324,8 +324,12 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         const refreshed = buildSessionListProjectHeaderViewModels({ ...input,
             machinesById: new Map([[renamed.id, renamed], [machines[1]!.id, machines[1]!]]),
         });
-        expect(refreshed).toBe(projected);
-
+        // A rename relabels only the Machine subtitles (the shared name is no longer ambiguous); the groups
+        // and their Run-side detail stay as projected.
+        expect(Object.fromEntries([...refreshed.projectHeaderViewModelByGroupKey.values()]
+            .map(model => [model.scopeHint?.machineId, model.machineSubtitle]))).toEqual({ 'machine-1111': 'Laptop', 'machine-2222': 'Dev box' });
+        expect([...refreshed.projectHeaderViewModelByGroupKey.keys()]).toEqual([...models.keys()]);
+        expect([...refreshed.projectHeaderViewModelByGroupKey.values()].every(model => model.machineDetail === undefined)).toBe(true);
     });
     it('groups Runs without a Session corpus by their accepted project and uses its canonical workspace name', () => {
         const workspaceRefs = [{

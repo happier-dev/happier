@@ -19,6 +19,7 @@ export async function installWorkflowActionHttpBoundary(params: Readonly<{
     automationRuns?: (url: URL, init?: RequestInit) => Promise<Response>;
     machineRows?: () => readonly FetchedMachineRow[];
     sessionRows?: (accountId: string) => readonly V2SessionRecord[];
+    projectAccountRows?: Parameters<typeof createWorkflowActionHttpTransport>[0]['projectAccountRows'];
 }>) {
     const restoreExecutorLoader = await installRealActionExecutorModuleLoader();
     const accountId = params.accountId ?? (() => storage.getState().profileScope?.accountId ?? 'account-a');
