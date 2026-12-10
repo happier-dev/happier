@@ -52,6 +52,7 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
   credentials: StoredCredentials; serverBaseUrl?: string; signal?: AbortSignal; shouldContinue?: () => boolean;
   authorizationHeaders?: Readonly<Record<string, string>>;
   usage?: 'identity' | 'fresh-authority';
+  predecessor?: 'read' | 'exclude';
 }>) {
   const readCurrentness = params.usage === 'identity' ? readAccountEncryptionCurrentnessForRead : fetchAccountEncryptionCurrentness;
   const currentness = await readCurrentness({ token: params.credentials.token, credentials: params.credentials,

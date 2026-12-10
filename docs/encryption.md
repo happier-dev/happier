@@ -277,10 +277,11 @@ fixed, domain-separated Account-keyed HMAC, not an unkeyed private-value hash.
 Only that commitment and source identity/revision reach the create storage
 projection; choices and selected values remain private. The existing create
 request-key owner compares semantic intent rather than random Artifact identities,
-without another result store or authority. A changed Account key changes the
-commitment and therefore conflicts with the old request key rather than silently
-adopting old equality. This describes development source, not full Duplicate
-journey or release certification.
+without another result store or authority. After Account recovery rotation, a
+CLI with the original Account key derives the same commitment locally. A
+re-paired CLI that holds only the current content root refuses preparation with
+`rotation_requires_fresh_create` and the Environment name before publishing
+Artifacts. Signed Actions do not read Account key history.
 
 `deployments.bindings.set` commits the prepared Environment Artifact reference,
 complete Saved Secret revision captures and installation-sealed grants in one

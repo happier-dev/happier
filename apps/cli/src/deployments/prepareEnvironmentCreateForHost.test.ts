@@ -16,6 +16,7 @@ import { actionSchema as supabaseDataActionSchema } from '../../../../packages/p
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -942,6 +943,35 @@ describe('authored Environment creation through protected preparation and the ex
         if ('errorCode' in signedPlan) throw new Error(signedPlan.errorCode);
         expect(signedPlan.definitionCommitment).toBe(ownPlan.definitionCommitment);
         expect(currentnessGetCount, 'signed Action request must retain fresh authenticated HTTP transport').toBe(2);
+    });
+
+    it('refuses a named Environment retry without the original Account key before publication', async () => {
+        const accountId = 'rotated-owner';
+        const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const contentRoot = new Uint8Array(32).fill(17);
+        const credentials: StoredCredentials = { token, encryption: {
+            type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32),
+        } };
+        const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+        const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+            await deriveAccountXWingDraft11PublicKey(contentRoot));
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { ...currentness, rotatedContentKeyFingerprint } });
+        const post = vi.spyOn(axios, 'post');
+        const prepare = createPrepareEnvironmentCreateForHost({
+            credentials, serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
+            resolveRequestHeaders: () => ({ 'x-happier-action-proof': 'signed-action-proof' }),
+        });
+        const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({
+            serverId: 'home', projectSourceId: 'source', requestKey: 'environment-retry',
+            name: 'Staging after rotation', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: 'controller', retainPreviousDeployments: 1,
+            definition: { from: 'compose', document: 'services: {app: {image: nginx:1}}', profiles: [], services: ['app'] },
+        });
+
+        await expect(prepare({ input, context: {}, projectOwner: { kind: 'account', accountId } }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'rotation_requires_fresh_create', effectAttempted: false,
+                details: { environmentName: input.name } });
+        expect(post).not.toHaveBeenCalled();
     });
 
     it.each(['plain', 'e2ee'] as const)('computes and attaches deterministic definitionCommitment for ordinary %s Create without copyFrom', async mode => {

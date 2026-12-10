@@ -24,7 +24,7 @@ import { projectDeploymentException, projectDeploymentFailure } from './deployme
 import type { EnvironmentCreateCopyResolution } from './resolveEnvironmentCreateCopyForHost';
 import { deriveDeploymentEnvironmentCreateCommitmentV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { admitPreviewEnvironmentForHost } from './previewAdmissionForHost';
@@ -238,9 +238,15 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
             if (!authorizationHeaders) return { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' };
             // Identity borrows the live push-maintained observation for own-Account Bearer reads (0 HTTP);
             // signed Action headers still read fresh HTTP, and Home enforces live authority on publish().
-            const storage = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
-                authorizationHeaders, signal: context.signal, usage: 'identity' });
+            const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
+                authorizationHeaders, signal: context.signal, usage: 'identity', predecessor: 'read' });
+            if (storage.mode === 'e2ee' && storage.material.type === 'contentRoot') {
+                return { ok: false, errorCode: 'rotation_requires_fresh_create', effectAttempted: false,
+                    error: `Create Environment "${input.name}" from a client that holds the original Account key.`,
+                    details: { environmentName: input.name } };
+            }
             const { mode: _presentationMode, ...resolvedInput } = input;
+            // Keep create equality across rotations when the original key is held locally.
             const definitionCommitment = deriveDeploymentEnvironmentCreateCommitmentV1({ accountId, mode: storage.mode,
                 material: storage.material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,
                     content, projectOwner, targetLinkContent, copyPlan: copy?.copyPlan }) });
