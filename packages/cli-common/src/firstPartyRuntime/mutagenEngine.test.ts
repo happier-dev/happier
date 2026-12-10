@@ -56,7 +56,7 @@ const MUTAGEN_ENGINE_SOURCE_POLICY = JSON.parse(
   }>;
 }>;
 const FIXTURE_RELEASE_COMMIT = '3a4774da2a75a0d2a5343e4980d9a03aa44ca81c';
-const APPROVED_FORK_RELEASE_COMMIT = 'bee29cad5c61b10e129d9f03e25c86a00f5d7925';
+const APPROVED_FORK_RELEASE_COMMIT = 'cf42513354a158df665847b96057dafa4092c346';
 const MUTAGEN_UMBRELLA_LICENSE = `Unless otherwise specified, all code in this repository is made available under
 the terms of the MIT License, the text of which can be found below.
 
@@ -166,10 +166,10 @@ describe('Mutagen engine artifact contract', () => {
   it('pins the approved fork, upstream, toolchain, protocol, and target matrix', () => {
     expect(MUTAGEN_ENGINE_FORK_SOURCE_BASE_COMMIT).toMatch(/^[0-9a-f]{40}$/u);
     expect(MUTAGEN_ENGINE_FORK_RELEASE_COMMIT).toBe(APPROVED_FORK_RELEASE_COMMIT);
-    expect(MUTAGEN_ENGINE_VERSION).toBe('0.18.1-happier.12');
+    expect(MUTAGEN_ENGINE_VERSION).toBe('0.18.1-happier.13');
     expect(MUTAGEN_ENGINE_UPSTREAM_COMMIT).toBe('a225ae50aee3d7ebb59139203cb84e8a6a3ff4bf');
     expect(MUTAGEN_ENGINE_UPSTREAM_TAG).toBe('v0.18.1');
-    expect(MUTAGEN_ENGINE_GO_VERSION).toBe('1.22.12');
+    expect(MUTAGEN_ENGINE_GO_VERSION).toBe('1.26.11');
     expect(MUTAGEN_ENGINE_PROTOCOL_EPOCH).toBe('external-stream-v1');
     expect(MUTAGEN_ENGINE_SOURCE_POLICY.engine.contentHashAlgorithm).toBe(MUTAGEN_ENGINE_CONTENT_HASH_ALGORITHM);
     expect(MUTAGEN_ENGINE_SUPPORTED_TARGETS).toEqual([

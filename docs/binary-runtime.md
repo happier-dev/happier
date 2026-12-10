@@ -1033,8 +1033,8 @@ Source-runtime stacks and shipped CLIs share its pin in
 source-build policy `packages/cli-common/mutagen-engine.json`. Workspace Sync validates
 the selected manager/agent payload against that pin before broker startup; an older
 installed version triggers exact-version acquisition rather than running a mismatched
-engine. The Sync-wait engine is `0.18.1-happier.12`, published from fork commit
-`bee29cad5c61b10e129d9f03e25c86a00f5d7925` with signed checksums for all five policy
+engine. The Sync-wait engine is `0.18.1-happier.13`, published from fork commit
+`cf42513354a158df665847b96057dafa4092c346` with signed checksums for all five policy
 targets. Separate install homes acquire it independently, using fixed
 `https://github.com/<owner>/<repo>/releases/download/<pinned-tag>/<asset-name>`
 URLs. Windows uses the published ZIP; Linux and macOS use TAR.GZ. The acquisition

@@ -10888,12 +10888,12 @@ on reconnect. Shutdown cancels parked native waits before draining mutations.
 Source-runtime stacks and shipped CLIs use the same first-party artifact owner:
 `MUTAGEN_ENGINE_VERSION` in `packages/cli-common/src/firstPartyRuntime/mutagenEngineArtifact.ts`,
 kept in parity with `packages/cli-common/mutagen-engine.json`. The Sync-wait release
-is `0.18.1-happier.12`, from fork commit
-`bee29cad5c61b10e129d9f03e25c86a00f5d7925`; both native executables report that version.
+is `0.18.1-happier.13`, from fork commit
+`cf42513354a158df665847b96057dafa4092c346`; both native executables report that version.
 The signed release covers all five policy targets. Daemon composition
 validates the installed payload against that exact pin before starting the broker,
 acquires that exact release if absent, and validates it again before use. An old
-`.11` payload cannot be admitted; an unavailable `.12` settles as the existing typed
+`.12` payload cannot be admitted; an unavailable `.13` settles as the existing typed
 `engine_unavailable` readiness failure. There is no old-engine polling fallback.
 Separate CLI/install homes acquire that release independently through fixed
 pinned-tag asset download URLs, without GitHub REST metadata discovery or tokens.
@@ -10905,7 +10905,7 @@ resolver. Updating the controller does not replace a running receiver. The earli
 local QA candidate also reported `.12` but had a development build identity; replace
 it with the signed payload and reload both endpoints before cross-machine replay.
 The native handshake compares the numeric version triplet and immutable build
-identity (`pkg/mutagen/version.go`); the displayed `happier.12` suffix alone is
+identity (`pkg/mutagen/version.go`); the displayed `happier.13` suffix alone is
 not the handshake identity.
 No public RPC, persistence format or protocol epoch changes.
 

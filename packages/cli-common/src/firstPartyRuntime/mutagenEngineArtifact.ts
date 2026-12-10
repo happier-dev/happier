@@ -20,14 +20,14 @@ export const MUTAGEN_ENGINE_FORK_REMOTE = 'https://github.com/happier-dev/mutage
 export const MUTAGEN_ENGINE_FORK_BRANCH = 'happier/external-stream-v1';
 /** Immutable commit on which the Happier fork implementation was based. */
 export const MUTAGEN_ENGINE_FORK_SOURCE_BASE_COMMIT = 'f5ed5c91fa6c934f5678393c56d00362d6443a1d';
-/** Immutable fork commit selected by the signed .12 release. */
-export const MUTAGEN_ENGINE_FORK_RELEASE_COMMIT = 'bee29cad5c61b10e129d9f03e25c86a00f5d7925';
+/** Immutable fork commit selected by the signed .13 release. */
+export const MUTAGEN_ENGINE_FORK_RELEASE_COMMIT = 'cf42513354a158df665847b96057dafa4092c346';
 export const MUTAGEN_ENGINE_TRANSPORT_SPIKE_COMMIT = 'cd8069cf8b945dfa0d0f47d8685322c6f1e16e44';
 export const MUTAGEN_ENGINE_UPSTREAM_TAG = 'v0.18.1';
 /** Immutable first-party component policy version used for acquisition. */
-export const MUTAGEN_ENGINE_VERSION = '0.18.1-happier.12';
+export const MUTAGEN_ENGINE_VERSION = '0.18.1-happier.13';
 export const MUTAGEN_ENGINE_UPSTREAM_COMMIT = 'a225ae50aee3d7ebb59139203cb84e8a6a3ff4bf';
-export const MUTAGEN_ENGINE_GO_VERSION = '1.22.12';
+export const MUTAGEN_ENGINE_GO_VERSION = '1.26.11';
 export const MUTAGEN_ENGINE_PROTOCOL_EPOCH = 'external-stream-v1';
 /** Mutagen's conflict fingerprints are SHA-1; readers and delete preconditions consume this owner. */
 export const MUTAGEN_ENGINE_CONTENT_HASH_ALGORITHM = 'sha1' as const;
@@ -48,13 +48,13 @@ const MUTAGEN_ENGINE_BUILD_TAGS = Object.freeze([
   'mutagenagent',
 ] as const);
 
-/** SHA-256 values published by the Go distribution index for Go 1.22.12. */
+/** SHA-256 values published by the Go distribution index for Go 1.26.11. */
 export const MUTAGEN_ENGINE_GO_DISTRIBUTION_SHA256 = Object.freeze({
-  'darwin-arm64': '416c35218edb9d20990b5d8fc87be655d8b39926f15524ea35c66ee70273050d',
-  'darwin-amd64': 'e7bbe07e96f0bd3df04225090fe1e7852ed33af37c43a23e16edbbb3b90a5b7c',
-  'linux-amd64': '4fa4f869b0f7fc6bb1eb2660e74657fbf04cdd290b5aef905585c86051b34d43',
-  'linux-arm64': 'fd017e647ec28525e86ae8203236e0653242722a7436929b1f775744e26278e7',
-  'windows-amd64': '2ceda04074eac51f4b0b85a9fcca38bcd49daee24bed9ea1f29958a8e22673a6',
+  'darwin-arm64': 'e3a42e67a7a8acf450ebada2b074c7ca863000ca514907b7185b45e8f5cdff57',
+  'darwin-amd64': '394baae971332f2bc783d6e2004ae57101479bd3b06ed8209a3fe3570d4ce498',
+  'linux-amd64': '9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec',
+  'linux-arm64': '6c2f29b458b5add0835f18b776f69c8881a6d88428f1484a6da55755e620757e',
+  'windows-amd64': '71ae086f0137e665f855a811cc119152b6a783e0bbc1b906e709f46d80141eb0',
 } as const);
 
 export const MUTAGEN_ENGINE_SUPPORTED_TARGETS = [
