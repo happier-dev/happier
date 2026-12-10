@@ -40,7 +40,11 @@ it.skipIf(!image)('uses native MySQL primary-key order without filesort and resu
         '--env', 'MYSQL_ROOT_PASSWORD=native-fixture-password', '--env', 'MYSQL_ROOT_HOST=%', '--env', 'MYSQL_DATABASE=app', image!]);
     try {
         const address = (await run('docker', ['port', name, '3306/tcp'])).stdout.trim();
-        const options = mysqlConnectionOptions(`mysql://root:native-fixture-password@${address}/app`);
+        const { stdout: serverPublicKey } = await vi.waitFor(
+            () => run('docker', ['exec', name, 'cat', '/var/lib/mysql/public_key.pem']),
+            { timeout: 60_000 },
+        );
+        const options = { ...mysqlConnectionOptions(`mysql://root:native-fixture-password@${address}/app`), serverPublicKey };
         const client = await vi.waitFor(() => createConnection(options), { timeout: 60_000 });
         try {
             await client.query('CREATE TABLE items (id INT PRIMARY KEY, label VARCHAR(64), INDEX (label, id))');
