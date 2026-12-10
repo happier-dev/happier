@@ -248,6 +248,7 @@ packageExtensionsChecksum: sha256-wwxf7D5xXkio8Hr2OXGBAZHJO1dVcKL8REvvVPFiUeQ=
 
 patchedDependencies:
   '@elevenlabs/client@1.18.0': 5be51d7d24380180cbd1717d8a1edf9ca671646bdbcec45b0141bb8428e9bfd6
+  '@expo/cli@58.1.24': d9eb721b73b0078e999c216c592df80d901697135ce96ff19ab956760a7691c9
   '@expo/metro-config@58.0.26': 1630a934eba6cdb5abc845cf67039b23d2557d262e1d29446daa661f61e40365
   '@legendapp/list@3.3.3': b716d8741711299b4e659ee34899a274161e9ed5aff69a2f373e02525ef60eae
   '@more-tech/react-native-libsodium@1.5.6': 3049d2f313754b32665ca438e2a020d3e5ce8590edf7455f28315e8dee0841f1
@@ -21053,7 +21054,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@expo/cli@58.1.24(3fbe909e490a1653c96dd44f31923d01)':
+  '@expo/cli@58.1.24(patch_hash=d9eb721b73b0078e999c216c592df80d901697135ce96ff19ab956760a7691c9)(3fbe909e490a1653c96dd44f31923d01)':
     dependencies:
       2g: 1.0.1(typescript@5.9.3)
       '@expo/code-signing-certificates': 0.0.7
@@ -21136,8 +21137,8 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@expo/cli@58.1.24(@expo/metro-runtime@58.0.19)(expo-constants@58.0.16)(expo-font@58.0.12(@expo/metro-runtime@58.0.19)(expo@58.1.2)(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(expo@58.1.2)(react-dom@19.3.0(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@5.9.3)':
-    dependencies:
+  ? '@expo/cli@58.1.24(patch_hash=d9eb721b73b0078e999c216c592df80d901697135ce96ff19ab956760a7691c9)(@expo/metro-runtime@58.0.19)(expo-constants@58.0.16)(expo-font@58.0.12(@expo/metro-runtime@58.0.19)(expo@58.1.2)(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(expo@58.1.2)(react-dom@19.3.0(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@5.9.3)'
+  : dependencies:
       2g: 1.0.1(typescript@5.9.3)
       '@expo/code-signing-certificates': 0.0.7
       '@expo/config': 58.0.13(supports-color@8.1.1)(typescript@5.9.3)
@@ -28788,7 +28789,7 @@ snapshots:
   expo@58.1.2(patch_hash=f40540eff014a593b60fb0ac74775d510a70da885343e35ec8e566d4b567fee5)(61aceba571dc984e175d487211ce4c56):
     dependencies:
       '@babel/runtime': 7.29.2
-      '@expo/cli': 58.1.24(3fbe909e490a1653c96dd44f31923d01)
+      '@expo/cli': 58.1.24(patch_hash=d9eb721b73b0078e999c216c592df80d901697135ce96ff19ab956760a7691c9)(3fbe909e490a1653c96dd44f31923d01)
       '@expo/config': 58.0.13(supports-color@8.1.1)(typescript@5.9.3)
       '@expo/config-plugins': 58.0.14(supports-color@8.1.1)(typescript@5.9.3)
       '@expo/devtools': 58.0.2(@babel/core@7.29.17(supports-color@8.1.1))(@expo/metro-runtime@58.0.19)(expo-router@58.0.35)(expo-widgets@58.0.32)(expo@58.1.2)(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native-worklets@0.13.0(patch_hash=3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5)(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
@@ -28834,7 +28835,7 @@ snapshots:
   expo@58.1.2(patch_hash=f40540eff014a593b60fb0ac74775d510a70da885343e35ec8e566d4b567fee5)(@expo/metro-runtime@58.0.19)(react-dom@19.3.0(react@19.3.0))(react-native-web@0.21.4(patch_hash=9351d803fbd21f95956d4fea28a86ae40a49f7bdec9eeff97ccba33260794684)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@5.9.3):
     dependencies:
       '@babel/runtime': 7.29.2
-      '@expo/cli': 58.1.24(@expo/metro-runtime@58.0.19)(expo-constants@58.0.16)(expo-font@58.0.12(@expo/metro-runtime@58.0.19)(expo@58.1.2)(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(expo@58.1.2)(react-dom@19.3.0(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@5.9.3)
+      '@expo/cli': 58.1.24(patch_hash=d9eb721b73b0078e999c216c592df80d901697135ce96ff19ab956760a7691c9)(@expo/metro-runtime@58.0.19)(expo-constants@58.0.16)(expo-font@58.0.12(@expo/metro-runtime@58.0.19)(expo@58.1.2)(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(expo@58.1.2)(react-dom@19.3.0(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@5.9.3)
       '@expo/config': 58.0.13(supports-color@8.1.1)(typescript@5.9.3)
       '@expo/config-plugins': 58.0.14(supports-color@8.1.1)(typescript@5.9.3)
       '@expo/devtools': 58.0.2(@expo/metro-runtime@58.0.19)(expo@58.1.2)(react-native-webview@14.0.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.2.14)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)

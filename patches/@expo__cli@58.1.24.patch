@@ -1,0 +1,20 @@
+diff --git a/build/src/start/server/metro/withMetroMultiPlatform.js b/build/src/start/server/metro/withMetroMultiPlatform.js
+--- a/build/src/start/server/metro/withMetroMultiPlatform.js
++++ b/build/src/start/server/metro/withMetroMultiPlatform.js
+@@ -755,6 +755,16 @@
+         const externalWatchFolders = watchFolders.filter((dir)=>!(0, _dir.isPathInside)(dir, internalRoot));
+         watchFolders.length = 0;
+         watchFolders.push(projectRoot, ...externalWatchFolders);
++        // A hoisted React Native install can keep virtualized-lists private.
++        // On-demand Metro still needs this real package root to hash resolved files.
++        const reactNativeManifest = (0, _requireutils().resolveFrom)(projectRoot, 'react-native/package.json');
++        if (reactNativeManifest) {
++            const privateLists = _path().default.join(_path().default.dirname(reactNativeManifest), 'node_modules', '@react-native', 'virtualized-lists');
++            if (_fs().default.existsSync(privateLists)) {
++                const privateListsRoot = _fs().default.realpathSync(privateLists);
++                if (!watchFolders.includes(privateListsRoot)) watchFolders.push(privateListsRoot);
++            }
++        }
+     }
+     // Change the default metro-runtime to a custom one that supports bundle splitting.
+     // NOTE(@kitten): This is now always active and EXPO_USE_METRO_REQUIRE / isNamedRequiresEnabled is disregarded
