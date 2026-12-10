@@ -15,6 +15,7 @@ import { resolveExecutionRunMachineRuntimeDemand, resolveSessionDriveMachineRunt
 import { SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
 import { ExecutionRunStartResponseSchema } from '../../../execution/runs/responseSchemas.js';
 import { AgentActivityStatusV1Schema } from '../../../sessions/work/agentActivity/agentActivityStatusV1.js';
+import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
 
 const transcriptBeforeSeq = () => z.number().check(z.int(), z.minimum(1), z.maximum(Number.MAX_SAFE_INTEGER));
 const subagentId = () => z.string().check(z.trim(), z.minLength(1));
@@ -46,6 +47,7 @@ const SubagentRosterRowSchema = lazyZodSchema(() => z.object({
   endedAtMs: z.nullable(z.number()),
   parentId: z.nullable(z.string()),
   operand: SubagentReadOperandSchema,
+  nativeControlToolId: z.optional(NonBlankOpaqueIdentifierSchema),
 }));
 const SubagentListOutputSchema = lazyZodSchema(() => z.object({
   rows: z.array(SubagentRosterRowSchema),

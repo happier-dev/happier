@@ -70,12 +70,13 @@ export function createSessionSubagentActivityReads(params: Readonly<{
             const child = entry.subagentId ? childById.get(entry.subagentId) : undefined;
             const toolId = child ? resolveSessionSubagentActivityHandle(child) : resolveAgentActivityEntryAgentHandle(entry.id);
             if (!toolId) return [];
+            const nativeControlToolId = child?.transcript.nativeControlToolId;
             const { id, title, status, startedAtMs, endedAtMs, parentId } = entry;
             return [{
                 row: { id, title, status, startedAtMs, endedAtMs, parentId, operand: {
                     sessionId, entryId: id, toolId,
                     ...(windowBeforeSeq !== undefined ? { beforeSeq: windowBeforeSeq } : {}),
-                } },
+                }, ...(nativeControlToolId !== undefined ? { nativeControlToolId } : {}) },
                 child,
             }];
         });

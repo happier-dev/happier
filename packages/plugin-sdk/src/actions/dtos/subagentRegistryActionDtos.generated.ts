@@ -37,6 +37,7 @@ export type SubagentRegistryActionResultById = {
             endedAtMs: null | number;
             parentId: null | string;
             operand: ActionDtoShape_c0f24743413aee41;
+            nativeControlToolId?: string | undefined;
         }[];
         nextBeforeSeq: null | number;
     };
@@ -58,6 +59,7 @@ export type SubagentRegistryActionResultById = {
             messages: JsonValue[];
             nextBeforeSeq: null | number;
         };
+        nativeControlToolId?: string | undefined;
     };
     readonly "sessions.subagents.control": {
         status: 'not_running' | 'rejected' | 'requested' | 'unavailable' | 'unsupported';

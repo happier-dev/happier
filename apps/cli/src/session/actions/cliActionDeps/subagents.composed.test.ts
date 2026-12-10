@@ -16,10 +16,11 @@ const credentials = { token: 'session-child-test-token', encryption: null } as c
 const list = listActionSpecs().find(spec => spec.bindings?.rpcMethod === RPC_METHODS.SESSIONS_SUBAGENTS_LIST)!;
 const get = listActionSpecs().find(spec => spec.bindings?.rpcMethod === RPC_METHODS.SESSIONS_SUBAGENTS_GET)!;
 
-function callRow(id: string, seq: number, childSessionId?: string) {
+function callRow(id: string, seq: number, childSessionId?: string, nativeControlToolId?: string) {
     return { id: `call-${id}`, seq, createdAt: seq, messageRole: 'agent', content: { t: 'plain', v: {
         role: 'agent', content: { type: 'acp', agentId: 'muse', data: { type: 'tool-call', callId: id, name: 'Task',
-            input: JSON.stringify({ name: id, nativeChild: { subagentId: id, ...(childSessionId ? { childSessionId } : {}) } }) } },
+            input: JSON.stringify({ name: id, nativeChild: { subagentId: id, ...(childSessionId ? { childSessionId } : {}) },
+                ...(nativeControlToolId ? { nativeChildControl: { stop: true, toolId: nativeControlToolId } } : {}) }) } },
     } } };
 }
 
@@ -29,7 +30,7 @@ function resultRow(id: string, seq: number) {
     } } };
 }
 
-function useHome(historySize: number, readable = true, surface: 'agent' | 'cli' | 'mcp' = 'agent') {
+function useHome(historySize: number, readable = true, surface: 'agent' | 'cli' | 'mcp' = 'agent', nativeControlToolId?: string) {
     const requests: URL[] = [];
     let headlineHandle = 'remote';
     const readRecord = () => createSessionRecordFixture({ id: parent, encryptionMode: 'plain', metadata: JSON.stringify({
@@ -59,7 +60,7 @@ function useHome(historySize: number, readable = true, surface: 'agent' | 'cli' 
                 messages: [resultRow('retained', 2), callRow('retained', 1)], hasMore: false,
             } };
             return { status: 200, data: {
-                messages: [callRow('local', historySize + 1, 'other-session'), callRow('remote', 90)],
+                messages: [callRow('local', historySize + 1, 'other-session', nativeControlToolId), callRow('remote', 90)],
                 hasMore: true, nextBeforeSeq: 90,
             } };
         }
@@ -129,6 +130,20 @@ describe('Session child Action reads', () => {
             ok: true,
             result: { id: 'subagent_sidechain:local', detail: { sidechainId: 'local', messages: [{ text: 'activity from local' }] } },
         });
+    });
+
+    it.each(['cli', 'mcp'] as const)('publishes the running child Stop address alongside its read operand on the %s surface', async surface => {
+        const nativeControlToolId = JSON.stringify(['local', 'child-turn']);
+        const { execute, query } = useHome(100, true, surface, nativeControlToolId);
+        const { rows } = await query();
+        const child = rows.find(row => row.operand.toolId === 'local');
+        if (!child) throw new Error('Expected the transcript child in the roster');
+        expect(child).toMatchObject({ nativeControlToolId, status: 'running' });
+        expect(await execute(get.id, child.operand)).toMatchObject({
+            ok: true,
+            result: { nativeControlToolId, detail: { sidechainId: 'local', messages: [{ text: 'activity from local' }] } },
+        });
+        expect(rows.find(row => row.operand.toolId === 'remote')).not.toHaveProperty('nativeControlToolId');
     });
 
     it.each(['agent', 'cli', 'mcp'] as const)('refuses both %s reads without disclosing any child when the parent is unavailable', async surface => {

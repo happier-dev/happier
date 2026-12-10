@@ -12097,6 +12097,12 @@ rebuild the child and its transcript reference. Summary queries and mutation
 receipts keep their existing shapes. Recovery requests with `contentFor`
 require matching daemon and Home builds.
 
+In unreleased 0.3, the Session subagent list and get Actions may return
+`nativeControlToolId` for a running child with a native Stop address. Pass that
+value as `toolId` to the Stop Action and keep using the returned `operand` for
+child reads. Earlier producers may omit the field. Existing child records and
+the Stop request keep their shapes.
+
 Current native child writes use a custody envelope format marker outside the
 stored payload. Happier preserves the bound native identity through partial or
 status-only updates. The original observation still identifies its immutable
