@@ -32,7 +32,7 @@ function makeEnv(id: string, revision = 1): DeploymentEnvironmentHeaderV1 {
     };
 }
 
-function makePluginLink(environmentId: string, id: string, state: 'provisioned' | 'deployed' | 'configured' = 'provisioned', targetKind = 'vercel'): DeploymentTargetLinkHeaderV1 {
+function makePluginLink(environmentId: string, id: string, state: DeploymentTargetLinkHeaderV1['state'] = 'provisioned', targetKind = 'vercel'): DeploymentTargetLinkHeaderV1 {
     return {
         v: 1,
         id,
@@ -369,6 +369,79 @@ describe('detachConfirmedAbsentDeploymentTargetsForAccountErasureV1', () => {
             { id: 'link-1a', expectedRevision: 10 },
             { id: 'link-1b', expectedRevision: 11 },
             { id: 'link-2a', expectedRevision: 20 },
+        ]);
+    });
+
+    it('observes and detaches a configured data plugin TargetLink when providerResourceAbsent: true (e.g. Supabase/Neon after outcome_unknown teardown)', async () => {
+        const env1 = makeEnv('env-data-1', 7);
+        const configuredDataLink: DeploymentTargetLinkHeaderV1 = {
+            ...makePluginLink('env-data-1', 'link-data-1', 'configured', 'supabase'),
+            role: 'data',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.supabase', localId: 'database' } },
+        };
+        const detachedDataLink: DeploymentTargetLinkHeaderV1 = {
+            ...makePluginLink('env-data-1', 'link-data-detached', 'detached', 'supabase'),
+            role: 'data',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.supabase', localId: 'database' } },
+            detachedAtMs: 50,
+        };
+
+        const observedCalls: unknown[] = [];
+        const unlinkCalls: unknown[] = [];
+        const ports: DetachAbsentAccountErasureTargetsPortsV1 = {
+            assertCurrent: vi.fn(),
+            readEnvironment: vi.fn(async () => ({ ok: true as const, environment: env1, targetLinks: [configuredDataLink, detachedDataLink] })),
+            readTargetLinkContent: vi.fn(async artifactId => makeLinkDoc(artifactId, 'miptzxxjqwkjbszffbrv')),
+            readObserveActionId: vi.fn(async (_source, _targetKind, role) =>
+                role === 'data' ? 'happier.deploy.supabase/actions/projects-observe' : null),
+            observeProviderResource: vi.fn(async args => {
+                observedCalls.push(args);
+                return { ok: true as const, result: { v: 1, state: 'succeeded', providerResourceAbsent: true, observedAtMs: 200 } };
+            }),
+            unlinkTarget: vi.fn(async input => {
+                unlinkCalls.push(input);
+                return {
+                    ok: true as const,
+                    environmentId: input.environmentId,
+                    revision: input.expectedRevision + 1,
+                    targetLinkId: input.targetLinkId,
+                    targetLinkRevision: input.expectedTargetLinkRevision + 1,
+                    detached: true,
+                };
+            }),
+        };
+
+        const result = await detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
+            blocker: { reason: 'provider_resource', environmentId: 'env-data-1', targetLinkId: 'link-data-1', targetKind: 'supabase' },
+            eraserAccountId: 'acct-1',
+            createRequestKey: () => 'req-data-1',
+        }, ports);
+
+        expect(result).toEqual({ detachedCount: 1 });
+        expect(observedCalls).toHaveLength(1);
+        expect(observedCalls[0]).toMatchObject({
+            machineId: 'machine-1',
+            actionId: 'happier.deploy.supabase/actions/projects-observe',
+            input: {
+                v: 1,
+                serverId: 'home-1',
+                environmentId: 'env-data-1',
+                expectedRevision: 7,
+                targetLinkId: 'link-data-1',
+                expectedTargetLinkRevision: 2,
+                providerIdentity: { providerResourceId: 'miptzxxjqwkjbszffbrv' },
+            },
+        });
+        expect((observedCalls[0] as { input: Record<string, unknown> }).input).not.toHaveProperty('deploymentId');
+        expect((observedCalls[0] as { input: Record<string, unknown> }).input).not.toHaveProperty('operation');
+        expect(unlinkCalls).toEqual([
+            expect.objectContaining({
+                environmentId: 'env-data-1',
+                targetLinkId: 'link-data-1',
+                expectedRevision: 7,
+                expectedTargetLinkRevision: 2,
+                detachKeepRunning: true,
+            }),
         ]);
     });
 });

@@ -136,7 +136,7 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
             link.source.kind === 'plugin'
             && link.deletedAtMs === undefined
             && link.detachedAtMs === undefined
-            && (link.state === 'provisioned' || link.state === 'deployed')
+            && (link.state === 'configured' || link.state === 'provisioned' || link.state === 'deployed')
             && (
                 (environmentId === input.blocker.environmentId && link.id === input.blocker.targetLinkId)
                 || detail.environment.createdByAccountId === input.eraserAccountId
