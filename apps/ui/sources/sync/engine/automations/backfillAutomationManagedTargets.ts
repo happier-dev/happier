@@ -1,12 +1,9 @@
 import { backfillAutomationManagedTargetsV1 } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
-import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { isDataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
-import { decodeBase64 } from '@/encryption/base64';
+import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { listAutomationDefinitionDetails, updateAutomationDefinition } from '@/sync/api/automations/apiAutomations';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { deriveAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
@@ -40,12 +37,9 @@ export async function backfillAutomationManagedTargetsForAccount(lifetime: Serve
             const current = await resolveValidatedAutomationAccountEncryptionV1({
                 signal: controller.signal,
                 resolveAccountEncryptionCurrentness: signal => readCurrentness(signal),
-                resolveAccountEncryptionMaterial: async () => createAccountScopedCryptoMaterialSnapshotV1({
-                    accountEncryptionMode: 'e2ee',
-                    material: resolveAccountScopedCryptoMaterialFromCredentials(captured.credentials),
-                    ...(isDataKeyAuthCredentials(captured.credentials)
-                        ? { dataKeyPublicKey: decodeBase64(captured.credentials.encryption.publicKey, 'base64') } : {}),
-                }),
+                resolveAccountEncryptionMaterial: async () => deriveAccountScopedCryptoMaterialSnapshot(
+                    captured.credentials, captured.serverId, true,
+                ),
             });
             assertCurrent();
             if (current.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
@@ -68,7 +62,10 @@ export async function backfillAutomationManagedTargetsForAccount(lifetime: Serve
                     const exact = await resolveEncryption(signal => fetchAccountEncryptionCurrentness(captured.credentials,
                         { request: captured.request, signal }));
                     if (lastBorrowed && (exact.witness.mode !== lastBorrowed.witness.mode
-                        || exact.witness.contentKeyFingerprint !== lastBorrowed.witness.contentKeyFingerprint)) {
+                        || exact.witness.contentKeyFingerprint !== lastBorrowed.witness.contentKeyFingerprint
+                        || (isAvailableE2eeAutomationAccountEncryptionV1(exact)
+                            && isAvailableE2eeAutomationAccountEncryptionV1(lastBorrowed)
+                            && exact.writePolicy.writeRule !== lastBorrowed.writePolicy.writeRule))) {
                         throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
                     }
                     assertCurrent();

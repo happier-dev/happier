@@ -333,7 +333,7 @@ function encryptedConversationHostEvidence(params: Readonly<{
             actionRef: resultDelivery.actionRef,
             replyContextEnvelope: sealAutomationConversationReplyContextStoredEnvelopeV1({
                 mode: "e2ee",
-                material: params.account.snapshot.material,
+                writeRule: 'predecessor', material: params.account.snapshot.material,
                 randomBytes: (length: number) => Uint8Array.from(
                     { length },
                     (_, index) => (index + params.nonceSeed + 193) % 251,
@@ -350,7 +350,7 @@ function encryptedConversationHostEvidence(params: Readonly<{
         occurrenceKey,
         occurredAt: params.occurredAt ?? input.occurredAt,
         triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-            material: params.account.snapshot.material,
+            writeRule: 'predecessor', material: params.account.snapshot.material,
             evidence,
             randomBytes: (length: number) => Uint8Array.from(
                 { length },
@@ -358,7 +358,7 @@ function encryptedConversationHostEvidence(params: Readonly<{
             ),
         }),
         executionTriggerEvidenceEnvelope: sealAutomationRunTriggerEvidenceEnvelopeV1({
-            material: params.account.snapshot.material,
+            writeRule: 'predecessor', material: params.account.snapshot.material,
             evidence: { ...evidence, observationReceivedAt: 1_723_247_200_500 },
             randomBytes: (length: number) => Uint8Array.from(
                 { length },
@@ -518,7 +518,7 @@ describe("Automation Conversation admission database boundary", () => {
             events: [{ kind: 'comment', id: 'comment-7', revision: '1', occurredAt: 1,
                 author: { principalId: 'github:user:7', kind: 'person' }, body: 'The complete original review body' }] };
         const envelope = account ? sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee',
-            material: account.snapshot.material, randomBytes: (length) => new Uint8Array(length).fill(17), binding, definition })
+            writeRule: 'predecessor', material: account.snapshot.material, randomBytes: (length) => new Uint8Array(length).fill(17), binding, definition })
             : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding, definition });
         await db.automationTrigger.create({ data: { id: scopedTrigger.triggerId, automationId: AUTOMATION_ID,
             kind: triggerKind, enabled: true, sourceSessionId: scopedTrigger.sessionId, definitionEnvelope: JSON.stringify(envelope) } });

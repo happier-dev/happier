@@ -46,10 +46,7 @@ import {
   type AutomationJsonPointerV1,
   type AutomationJsonScalarV1,
 } from './automationActionSpecsV1.js';
-import {
-  isAccountScopedBlobCiphertextForKind,
-} from '../crypto/accountScopedCipherEnvelope.js';
-import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
+import { getAccountScopedBlobKindByte, readAccountScopedCiphertextKindByte } from '../crypto/accountScopedCipherEnvelope.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import {
@@ -926,10 +923,8 @@ const AutomationAdmitEncryptedTriggerEvidenceEnvelopeV1Schema = ENCRYPTED_STORED
       context,
       'Encrypted admission envelope exceeds its UTF-8 byte limit',
     );
-    if (readCanonicalPaddedBase64DecodedLength(value.c) === null || !isAccountScopedBlobCiphertextForKind({
-      kind: 'automation_trigger_evidence',
-      ciphertext: value.c,
-    })) {
+    if (readAccountScopedCiphertextKindByte(value.c, 'canonical')
+      !== getAccountScopedBlobKindByte('automation_trigger_evidence')) {
       context.addIssue({
         code: "custom",
         path: ['c'],
@@ -966,6 +961,7 @@ export const AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema = lazyZodSc
   // can rejoin before a later filter/currentness decision is considered.
   triggerEvidenceEnvelope: AutomationAdmitEncryptedTriggerEvidenceEnvelopeV1Schema,
   occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema,
+  predecessorOccurrenceEvidenceEqualityTag: z.optional(AutomationOccurrenceEvidenceEqualityTagV1Schema),
   outcome: AutomationEventAdmitEncryptedDefinitionOutcomeV1Schema,
   workflowSubject: z.optional(WorkflowRunTriageSubjectIndexV1Schema),
   overlapPolicy: zMini.optional(AutomationOverlapPolicyV1Schema),
@@ -1423,6 +1419,7 @@ export const AutomationConversationAdmitEncryptedHostEvidenceV1Schema = lazyZodS
   /** Sealed `AutomationRunConversationTriggerEvidenceV1` frozen into the recipe. */
   executionTriggerEvidenceEnvelope: AutomationAdmitEncryptedTriggerEvidenceEnvelopeV1Schema,
   occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema,
+  predecessorOccurrenceEvidenceEqualityTag: z.optional(AutomationOccurrenceEvidenceEqualityTagV1Schema),
   replyHandoff: z.optional(AutomationConversationAdmitReplyHandoffV1Schema),
   // The selected repository/PR stays inside both sealed evidence envelopes.
   scopedTrigger: zMini.optional(zMini.omit(AutomationConversationScopedTriggerEvidenceV1Schema, { pullRequest: true })),

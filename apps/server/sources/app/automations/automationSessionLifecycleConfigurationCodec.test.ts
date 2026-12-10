@@ -17,7 +17,7 @@ describe('Session lifecycle matching-header persistence', () => {
             triggerRevision: 1, triggerKind: 'sessionLifecycle' as const };
         const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
         const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ binding, definition,
-            ...(mode === 'plain' ? { mode } : { mode, material, randomBytes }) });
+            ...(mode === 'plain' ? { mode } : { mode, writeRule: 'predecessor' as const, material, randomBytes }) });
         const projected = projectAutomationSessionLifecycleStructuralTrigger(definition);
         const row = encodeAutomationSessionLifecycleConfiguration(projected);
         const stored = decodeAutomationSessionLifecycleConfiguration(row);

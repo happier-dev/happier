@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -65,7 +66,7 @@ import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/ap
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
-import type { AvailableAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import type { AdmittedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { writeDaemonState, type StoredCredentials } from '@/persistence';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest } from '@happier-dev/protocol';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
@@ -271,7 +272,7 @@ const freshSessionRecords = new Map<string, ReturnType<typeof createSessionRecor
 const freshSessionCreationTags = new Map<string, string>();
 let freshSessionBoundary: ((request: unknown) => unknown) | null = null;
 let freshSessionNonceBoundary: ((request: unknown) => unknown) | null = null;
-let readinessCurrentness: AvailableAutomationAccountEncryptionV1['witness'] = currentness;
+let readinessCurrentness: AdmittedAutomationAccountEncryptionV1['witness'] = currentness;
 
 async function readSessionReadiness(url: string) {
   if (url.endsWith('/v2/account/settings')) return { status: 200,
@@ -541,7 +542,7 @@ function workflowDaemonProcess(input: Readonly<{
   directory: string;
   machineId?: string;
   accountId?: string;
-  encryption?: AvailableAutomationAccountEncryptionV1;
+  encryption?: AdmittedAutomationAccountEncryptionV1;
   credentials?: StoredCredentials;
   conversationSessionId?: string;
   originAgentTarget?: NonNullable<WorkflowDefinitionV1['defaults']['agentTarget']>;
@@ -3757,9 +3758,9 @@ describe('composed Automation workflow claim and optional receipt', () => {
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
     }) : undefined;
-    const encryption: AvailableAutomationAccountEncryptionV1 = material
+    const encryption: AdmittedAutomationAccountEncryptionV1 = material
       ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material }
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material }
       : { kind: 'available', witness: currentness };
     const credentials: StoredCredentials = { token: 'token', encryption: mode === 'plain' ? null
       : { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
@@ -4091,7 +4092,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
     }) : undefined;
-    const encryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
+    const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: currentness }
       : { kind: 'available', witness: { mode, version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material!.contentPublicKeyFingerprint) }, material: material! };
@@ -4301,9 +4302,9 @@ describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
     }) : undefined;
-    const encryption: AvailableAutomationAccountEncryptionV1 = material
+    const encryption: AdmittedAutomationAccountEncryptionV1 = material
       ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material }
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material }
       : { kind: 'available', witness: currentness };
     const sourceDefinition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [
       step('first'), step('second'), step('third', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] }),
@@ -4383,7 +4384,7 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
     }) : undefined;
-    const encryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
+    const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: currentness }
       : { kind: 'available', witness: { mode, version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material!.contentPublicKeyFingerprint) }, material: material! };

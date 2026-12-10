@@ -26,6 +26,7 @@ export type WorkflowRunEncryptionV1 = Readonly<{
 async function openWorkflowRunOwnerKey(envelope: Uint8Array, snapshot: AccountScopedCryptoMaterialSnapshotV1): Promise<Uint8Array | null> {
   const parsed = parseEncryptedDataKeyEnvelopeV1(envelope);
   if (parsed?.tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+    if (snapshot.material.type === 'contentRoot') return null;
     const secret = resolveAccountContentSecretKey(snapshot.material);
     try {
       return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: secret });
@@ -66,6 +67,7 @@ async function sealWorkflowRunOwnerKey(input: Readonly<{
     return sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey, randomBytes,
       recipient: { kind: 'other', recipient: { recipientAccountId: accountId, publicKey, bindingFingerprint: ownerRecipient.bindingFingerprint } } });
   }
+  if (snapshot.contentPublicKeyFingerprint === null) throw new Error('workflow_run_key_unavailable');
   assertAccountScopedLegacyWriteMaterial(snapshot.material);
   const secret = resolveAccountContentSecretKey(snapshot.material);
   try {

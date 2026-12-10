@@ -8,7 +8,7 @@ import { AutomationConversationAdmitInputV1Schema, isAutomationConversationAdmit
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { buildAutomationConversationOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1, sealAutomationOccurrenceTriggerEvidenceEnvelopeV1, sealAutomationRunTriggerEvidenceEnvelopeV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
+import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1, sealAutomationOccurrenceTriggerEvidenceEnvelopeV1, sealAutomationRunTriggerEvidenceEnvelopeV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { sealAutomationConversationReplyContextStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialSnapshotV1, ActionExecutorDeps, AutomationConversationActionHttpRequestByIdV1, AutomationConversationActionIdV1, AutomationConversationAdmitHttpRequestV1, PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
 
@@ -27,7 +27,7 @@ import {
   createAutomationAccountEncryptionMaterialSnapshotV1,
   isAvailableE2eeAutomationAccountEncryptionV1,
   resolveValidatedAutomationAccountEncryptionV1,
-  type AvailableAutomationAccountEncryptionV1,
+  type AdmittedAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
@@ -171,7 +171,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
   // One Account crypto/currentness owner for this host's admission boundary.
   const resolveAccountEncryption = async (
     signal?: AbortSignal,
-  ): Promise<AvailableAutomationAccountEncryptionV1 | null> => {
+  ): Promise<AdmittedAutomationAccountEncryptionV1 | null> => {
     const accountEncryption = await resolveValidatedAutomationAccountEncryptionV1({
       signal: signal ?? createEmptySignal(),
       resolveAccountEncryptionCurrentness,
@@ -322,8 +322,9 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       });
     }
 
-    const accountId = await resolveAccountId(args.signal);
     const material = accountEncryption.material.material;
+    const accountId = await resolveAccountId(args.signal);
+    const writeRule = accountEncryption.writePolicy.writeRule;
     const evidence = buildAutomationConversationOccurrenceEvidenceV1({
       accountMode: 'e2ee',
       bindingId: input.bindingId,
@@ -348,6 +349,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
         replyContextEnvelope: sealAutomationConversationReplyContextStoredEnvelopeV1({
           mode: 'e2ee',
           material,
+          writeRule,
           randomBytes,
           correspondence: { automationId: input.automationId, occurrenceKey },
           opaqueContext: input.resultDelivery.opaqueContext,
@@ -370,21 +372,24 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
         ...(scopedTrigger === undefined ? {} : { scopedTrigger }),
         triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
           material,
+          writeRule,
           evidence,
           randomBytes,
         }),
         executionTriggerEvidenceEnvelope: sealAutomationRunTriggerEvidenceEnvelopeV1({
           material,
+          writeRule,
           randomBytes,
           evidence: {
             ...evidence,
             observationReceivedAt: Date.now(),
           },
         }),
-        occurrenceEvidenceEqualityTag: deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({
-          material,
+        ...deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1({
+          encryption: accountEncryption,
           accountId,
           automationId: input.automationId,
+          occurrenceKey,
           evidence,
         }),
         ...(replyHandoff === undefined ? {} : { replyHandoff }),

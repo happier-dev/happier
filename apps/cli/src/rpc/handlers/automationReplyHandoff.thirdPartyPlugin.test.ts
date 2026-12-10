@@ -186,7 +186,7 @@ describe('Conversation Automation participation for a non-Channels plugin', () =
           binding: { v: 1, purpose: 'final_result', accountId, runId },
           finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: result.text },
             producerInvocation: { recordId: '22222222-2222-4222-8222-222222222222' } } }),
-        replyContextEnvelope: sealAutomationConversationReplyContextStoredEnvelopeV1({ mode: 'e2ee', material: material.material,
+        replyContextEnvelope: sealAutomationConversationReplyContextStoredEnvelopeV1({ mode: 'e2ee', writeRule: 'predecessor', material: material.material,
           randomBytes, correspondence: replyContextCorrespondence, opaqueContext }),
       },
     });

@@ -6,7 +6,8 @@ import {
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AccountScopedWriteRule,
 } from '../crypto/accountScopedCipher.js';
 import {
   PluginJsonValueV2Schema,
@@ -139,7 +140,8 @@ type AutomationSessionStartRequestEnvelopeSealModeV1 =
   | Readonly<{ mode: 'plain' }>
   | Readonly<{
       mode: 'e2ee';
-      material: AccountScopedCryptoMaterial;
+      material: AccountScopedContentCryptoMaterial;
+      writeRule: AccountScopedWriteRule;
       randomBytes: (length: number) => Uint8Array;
     }>;
 
@@ -192,7 +194,7 @@ export function sealAutomationSessionStartRequestEnvelopeV1(params: Readonly<{
   return AutomationSessionStartRequestEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writeRule: params.writeRule,
       kind: AUTOMATION_SESSION_START_REQUEST_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload: input,
@@ -209,7 +211,7 @@ export function sealAutomationSessionStartRequestEnvelopeV1(params: Readonly<{
 export function openAutomationSessionStartRequestEnvelopeV1(params: Readonly<{
   mode: 'plain' | 'e2ee';
   envelope: unknown;
-  material?: AccountScopedCryptoMaterial;
+  material?: AccountScopedContentCryptoMaterial;
 }>): AutomationSessionStartRequestEnvelopeOpenResultV1 {
   const outer = validateAutomationSessionStartRequestEnvelopeOuterForModeV1({
     mode: params.mode,

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -70,7 +71,7 @@ describe('Automation definition display reader V1', () => {
     });
     const encryption = mode === 'plain'
       ? { kind: 'available' as const, witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } }
-      : { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'current' }, material };
+      : { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'current' }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material };
     const template = sealAutomationStoredActionDefinitionTemplateV1({
       template: { v: 1, prompt: '', actionInput: { kind: 'literal', value: { incident: 'INC-42' } }, display },
       encryption,

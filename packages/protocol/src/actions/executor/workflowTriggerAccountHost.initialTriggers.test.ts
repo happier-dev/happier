@@ -2,17 +2,19 @@ import { expect, it } from 'vitest';
 import { createAccountWorkflowTriggerActions, type WorkflowTriggerAccountHostParams } from './workflowTriggerAccountHost.js';
 import { SessionInitialTriggerAdmissionV1Schema } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
 import { AutomationTriggerDefinitionBindingV1Schema, openAutomationTriggerDefinitionStoredEnvelopeV1 } from '../../automations/automationTriggerDefinitionStoredContent.js';
-import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '../../crypto/accountScopedCipher.js';
+import { isAvailableE2eeAutomationAccountEncryptionV1, type AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 
 const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'notice',
   actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Session started' } } }] });
-const modes: AvailableAutomationAccountEncryptionV1[] = [
+const root = new Uint8Array(32).fill(9);
+const modes: AdmittedAutomationAccountEncryptionV1[] = [
   { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } },
   { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
     material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) },
+      material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: root } }),
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) },
 ];
 
 it.each(modes)('serializes a sealed initial Session trigger through the strict birth DTO ($witness.mode)', async current => {
@@ -37,6 +39,13 @@ it.each(modes)('serializes a sealed initial Session trigger through the strict b
   const trigger = admission.triggers[0]!;
   expect(trigger.trigger).toMatchObject({ kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } });
   if (!('triggerDefinitionEnvelope' in trigger.trigger)) throw new Error('Expected sealed birth trigger');
+  if (isAvailableE2eeAutomationAccountEncryptionV1(current) && current.writePolicy.writeRule === 'current') {
+    const envelope = trigger.trigger.triggerDefinitionEnvelope;
+    if (envelope.t !== 'encrypted') throw new Error('Expected encrypted birth trigger');
+    expect(openAccountScopedBlobCiphertext({ kind: 'automation_trigger_definition',
+      ciphertext: envelope.c, material: { type: 'contentRoot', contentRoot: root } }))
+      .toMatchObject({ format: 'account_scoped_v2' });
+  }
   const binding = AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId: admission.automationId,
     triggerId: trigger.triggerId, triggerRevision: 0, triggerKind: 'sessionLifecycle' });
   expect(openAutomationTriggerDefinitionStoredEnvelopeV1({ binding, envelope: trigger.trigger.triggerDefinitionEnvelope,

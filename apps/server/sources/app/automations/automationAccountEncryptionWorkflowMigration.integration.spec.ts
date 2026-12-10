@@ -169,7 +169,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         }));
         const targetDefinition = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
             mode: "e2ee", binding, definition,
-            material: { type: "dataKey", machineKey: new Uint8Array(32).fill(9) },
+            writeRule: 'predecessor', material: { type: "dataKey", machineKey: new Uint8Array(32).fill(9) },
             randomBytes: (length) => new Uint8Array(length).fill(6),
         }));
         const sourceRecipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({

@@ -8,6 +8,7 @@ import {
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
   type AvailableAutomationAccountEncryptionV1,
+  type AdmittedAutomationAccountEncryptionV1,
 } from './automationAccountCurrentnessV1.js';
 import {
   AutomationRunTemplateV1ReadSchema,
@@ -56,7 +57,7 @@ export function openAutomationStoredActionDefinitionTemplateV1(params: Readonly<
 /** The matching current Action-definition writer; it never creates a second envelope. */
 export function sealAutomationStoredActionDefinitionTemplateV1(params: Readonly<{
   template: AutomationRunTemplateV1;
-  encryption: AvailableAutomationAccountEncryptionV1;
+  encryption: AdmittedAutomationAccountEncryptionV1;
   randomBytes: (length: number) => Uint8Array;
 }>): z.infer<typeof AutomationStoredContentEnvelopeV1Schema> {
   const template = AutomationRunTemplateV1Schema.parse(params.template);
@@ -66,7 +67,7 @@ export function sealAutomationStoredActionDefinitionTemplateV1(params: Readonly<
   return AutomationStoredContentEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writeRule: params.encryption.writePolicy.writeRule,
       kind: 'automation_template_payload',
       material: params.encryption.material.material,
       payload: template,

@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { admitCheckpointedPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
   AutomationEventSourcesListInputV1Schema,
   AutomationEventStoredDefinitionsReadResultV1Schema,
   AutomationSourceSelectorIdV1Schema,
   AutomationTriggerIdSchema,
   AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
+  computeAccountEncryptionMigrateKeyFingerprintV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
+  type AccountScopedWriteRule,
   createAccountScopedCryptoMaterialSnapshotV1,
   openAccountScopedBlobCiphertext,
   sealAutomationTriggerDefinitionStoredEnvelopeV1,
@@ -108,7 +112,8 @@ function storedDefinition(options: Readonly<{
   triggerId?: AutomationEventStoredDefinitionProjectionV1['triggerId'];
   triggerRevision?: number;
   sourceSelectorId?: typeof sourceSelectorId;
-  encryptionMaterial?: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>['material'];
+  encryptionMaterial?: AccountScopedContentCryptoMaterial;
+  writeRule?: AccountScopedWriteRule;
 }> = {}): AutomationEventStoredDefinitionProjectionV1 {
   const automationId = options.automationId ?? 'automation-1';
   const selectedTriggerId = options.triggerId ?? triggerId;
@@ -128,7 +133,7 @@ function storedDefinition(options: Readonly<{
     payloadSchema: { type: 'object' },
     storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
       ...(options.encryptionMaterial
-        ? { mode: 'e2ee' as const, material: options.encryptionMaterial, randomBytes: (length: number) => new Uint8Array(length).fill(4) }
+        ? { mode: 'e2ee' as const, writeRule: options.writeRule ?? 'predecessor', material: options.encryptionMaterial, randomBytes: (length: number) => new Uint8Array(length).fill(4) }
         : { mode: 'plain' as const }),
       binding: {
         v: 1,
@@ -223,7 +228,7 @@ describe('Automation Event adopted-definition host factory', () => {
       material: { type: 'legacy', secret: credentials.encryption.secret } });
     const definition = storedDefinition();
     definition.storedDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-      mode: 'e2ee', material: snapshot.material, randomBytes: length => new Uint8Array(length).fill(4),
+      mode: 'e2ee', writeRule: 'predecessor', material: snapshot.material, randomBytes: length => new Uint8Array(length).fill(4),
       binding: { v: 1, automationId: definition.automationId, triggerId, triggerRevision,
         triggerKind: 'pluginEvent', eventRef: definition.eventRef, sourceSelectorId },
       definition: { v: 1, sourceInstanceId: 'repository-1', sourceConfig: {}, displayLabel: 'Repository',
@@ -399,7 +404,7 @@ describe('Automation Event adopted-definition host factory', () => {
         transport: { kind: 'checkpointedPull' }, pageSize: 500,
         definition: { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId },
       },
-    })).rejects.toMatchObject({ issues: [expect.objectContaining({ path: ['input'] })] });
+    })).rejects.toMatchObject({ issues: [expect.objectContaining({ code: 'custom' })] });
     expect(transportMocks.post).toHaveBeenCalledTimes(posts);
 
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
@@ -920,7 +925,7 @@ describe('Automation Event adopted-definition host factory', () => {
         triggerId: AutomationTriggerIdSchema.parse(`trigger-large-${index}`),
         storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
           mode: 'e2ee',
-          material: snapshot.material,
+          writeRule: 'predecessor', material: snapshot.material,
           randomBytes: (length) => new Uint8Array(length).fill(4),
           binding: {
             v: 1,
@@ -1059,7 +1064,7 @@ describe('Automation Event adopted-definition host factory', () => {
           ...storedDefinition({ automationId, triggerId: definitionTriggerId }),
           storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
             mode: 'e2ee',
-            material: snapshot.material,
+            writeRule: 'predecessor', material: snapshot.material,
             randomBytes: (length) => new Uint8Array(length).fill(4),
             binding: {
               v: 1,
@@ -1198,7 +1203,7 @@ describe('Automation Event adopted-definition host factory', () => {
       ...plain,
       storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: 'e2ee',
-        material: snapshot.material,
+        writeRule: 'predecessor', material: snapshot.material,
         randomBytes: (length) => new Uint8Array(length).fill(4),
         binding: {
           v: 1,
@@ -1278,6 +1283,52 @@ describe('Automation Event adopted-definition host factory', () => {
 });
 
 describe('adopted definition set Account-currentness cost', () => {
+  it('prepares the same rotated Event occurrence after a root-only re-pair', async () => {
+    const contentRoot = new Uint8Array(32).fill(8);
+    const predecessor = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { ...credentials.encryption, contentRoot } });
+    const definition = storedDefinition({ encryptionMaterial: predecessor.material, writeRule: 'current' });
+    const currentness: AccountEncryptionCurrentnessResponse = {
+      mode: 'e2ee', version: 8, signingKeyFingerprint: null, updatedAt: 8,
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(predecessor.contentPublicKeyFingerprint),
+      accountScopedWriteV2At: 8,
+      rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)),
+    };
+    const prepare = async (material: typeof predecessor | ReturnType<typeof createRootOnlySnapshot>) => {
+      const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+        credentials, caller, occurrenceId, sourceCustody, transport: { kind: 'checkpointedPull' },
+        occurrenceSignal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+        readStoredDefinitions: async () => ({ kind: 'page', revision: '7', eventDeclarationRelease,
+          definitions: [definition], nextCursor: null }),
+        resolveAccountEncryptionCurrentness: async () => currentness,
+        resolveAccountEncryptionMaterial: async () => material,
+      });
+      await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+      const requests = await collectPreparedAdmissionRequests(await owner.prepareAdmission({
+        caller: actionCaller, accountId: 'account-1', randomBytes: length => new Uint8Array(length),
+        input: { eventRef: definition.eventRef, occurrenceId: 'rotation-delivery', occurredAt: 1, observationReceivedAt: 2,
+          payload: { action: 'opened' }, definitions: [{ automationId: definition.automationId, triggerId,
+            triggerRevision, sourceSelectorId }] },
+      }));
+      const hostEvidence = requests[0]?.hostEvidence;
+      expect(hostEvidence?.t).toBe('encrypted');
+      if (hostEvidence?.t !== 'encrypted') throw new Error('Expected encrypted Event admission');
+      return hostEvidence.definitions[0];
+    };
+    const createRootOnlySnapshot = () => createAccountScopedCryptoMaterialSnapshotV1({
+      accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot },
+    });
+    const rePaired = await prepare(createRootOnlySnapshot());
+    const retained = await prepare(predecessor);
+    expect(rePaired).toMatchObject({
+      occurrenceKey: retained?.occurrenceKey,
+      occurrenceEvidenceEqualityTag: retained?.occurrenceEvidenceEqualityTag,
+    });
+    expect(rePaired).not.toHaveProperty('predecessorOccurrenceEvidenceEqualityTag');
+    expect(retained).toHaveProperty('predecessorOccurrenceEvidenceEqualityTag', expect.any(String));
+  });
+
   it('shares one currentness GET across encrypted admissions until the Home invalidates the witness', async () => {
     const channel = await createRequesterCurrentnessSocketHarness();
     const serverBaseUrl = 'https://encrypted-event-admission.test';

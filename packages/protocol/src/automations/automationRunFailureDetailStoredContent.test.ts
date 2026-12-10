@@ -54,7 +54,7 @@ describe('Automation Run failure-detail stored content', () => {
       mode: 'e2ee',
       correspondence,
       detail,
-      material,
+      writeRule: 'predecessor', material,
       randomBytes: (length) => new Uint8Array(length).fill(18),
     });
 

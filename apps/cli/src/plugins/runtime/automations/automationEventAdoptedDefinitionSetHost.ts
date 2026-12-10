@@ -24,6 +24,7 @@ import {
   resolveValidatedAutomationAccountEncryptionV1,
   resolveAutomationWorkerAccountEncryption,
   type AvailableAutomationAccountEncryptionV1,
+  type AdmittedAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
@@ -331,7 +332,7 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
   // only the currentness source differs between reads and admission.
   const resolveAccountEncryptionFrom = (
     readCurrentness: typeof resolveAccountEncryptionCurrentness,
-  ) => async (signal?: AbortSignal): Promise<AvailableAutomationAccountEncryptionV1 | null> => {
+  ) => async (signal?: AbortSignal): Promise<AdmittedAutomationAccountEncryptionV1 | null> => {
     const accountEncryption = await resolveValidatedAutomationAccountEncryptionV1({
       signal: signal ?? createEmptySignal(),
       resolveAccountEncryptionCurrentness: readCurrentness,

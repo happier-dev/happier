@@ -39,11 +39,19 @@ export type AccountScopedCryptoMaterial = Readonly<{ contentRoot?: Uint8Array }>
 export type AccountScopedContentCryptoMaterial = AccountScopedCryptoMaterial
   | Readonly<{ type: 'contentRoot'; contentRoot: Uint8Array }>;
 
-export type AccountScopedCryptoMaterialSnapshotV1 = Readonly<{
+type AccountScopedPredecessorSnapshotV1 = Readonly<{
   accountEncryptionMode: 'e2ee';
   material: AccountScopedCryptoMaterial;
   contentPublicKeyFingerprint: string;
 }>;
+
+type AccountScopedRootOnlySnapshotV1 = Readonly<{
+  accountEncryptionMode: 'e2ee';
+  material: Extract<AccountScopedContentCryptoMaterial, { type: 'contentRoot' }>;
+  contentPublicKeyFingerprint: null;
+}>;
+
+export type AccountScopedCryptoMaterialSnapshotV1 = AccountScopedPredecessorSnapshotV1 | AccountScopedRootOnlySnapshotV1;
 
 export type AccountScopedCiphertextFormat = 'account_scoped_v1' | 'account_scoped_v2' | 'legacy_secretbox';
 
@@ -157,8 +165,8 @@ function clone32ByteKey(label: string, value: Uint8Array): Uint8Array {
 }
 
 /**
- * Captures the complete client-side Account currentness input used by one
- * Session owner-migration sealing attempt.
+ * Captures the Account key material for one validated operation. A root-only
+ * credential carries the current content root without a classical fingerprint.
  *
  * Data-key credentials are admitted only when their public/private X25519
  * pair is exact. Legacy credentials derive the same X25519 public key from the
@@ -167,13 +175,27 @@ function clone32ByteKey(label: string, value: Uint8Array): Uint8Array {
  */
 export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
   accountEncryptionMode: 'e2ee';
+  material: AccountScopedRootOnlySnapshotV1['material'];
+}>): AccountScopedRootOnlySnapshotV1;
+export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
+  accountEncryptionMode: 'e2ee';
   material: AccountScopedCryptoMaterial;
+  dataKeyPublicKey?: Uint8Array;
+}>): AccountScopedPredecessorSnapshotV1;
+export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
+  accountEncryptionMode: 'e2ee';
+  material: AccountScopedContentCryptoMaterial;
   dataKeyPublicKey?: Uint8Array;
 }>): AccountScopedCryptoMaterialSnapshotV1 {
   if (params.accountEncryptionMode !== 'e2ee') {
     throw new Error('Account-scoped crypto material requires E2EE Account mode');
   }
 
+  if (params.material.type === 'contentRoot') {
+    if (params.dataKeyPublicKey !== undefined) throw new Error('Root-only Account material cannot carry a data-key public key');
+    return { accountEncryptionMode: 'e2ee', contentPublicKeyFingerprint: null,
+      material: { type: 'contentRoot', contentRoot: clone32ByteKey('Account content root', params.material.contentRoot) } };
+  }
   const root = params.material.contentRoot;
   const contentRoot = root === undefined ? {} : { contentRoot: clone32ByteKey('Account content root', root) };
   let material: AccountScopedCryptoMaterial;
@@ -320,11 +342,16 @@ export function deriveDeploymentEnvironmentCreateCommitmentV1(params: Readonly<{
  * deliberately separate from every Account-scoped ciphertext key and does not
  * expose a caller-selected key-derivation API.
  */
-export function deriveAutomationTriggerEvidenceEqualityKeyV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
-}>): Uint8Array {
+export function deriveAutomationTriggerEvidenceEqualityKeyV1(params: Readonly<
+  { material: AccountScopedCryptoMaterial; writeRule?: 'predecessor' }
+  | { material: AccountScopedContentCryptoMaterial; writeRule: 'current' }
+>): Uint8Array {
+  const secret = params.writeRule === 'current'
+    ? params.material.contentRoot
+    : resolveSharedAccountContentSecretKey(params.material);
+  if (!secret) throw new AccountScopedContentRootRequiredError();
   return hmacSha512(
-    resolveSharedAccountContentSecretKey(params.material),
+    secret,
     encodeUtf8('happier:automation-occurrence-equality:v1:trigger-evidence'),
   ).slice(0, 32);
 }

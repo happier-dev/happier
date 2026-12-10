@@ -29,7 +29,7 @@ import {
     encodePlainAutomationOccurrenceEvidence,
     rejoinAutomationOccurrenceInsertRace,
 } from "./automationOccurrencePersistence";
-import { admitAutomationRunTx } from "./automationRunAdmissionService";
+import { admitAutomationRunTx, matchesAutomationRunOccurrenceEvidenceEquality } from "./automationRunAdmissionService";
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import {
     validateAutomationStoredContentEnvelopeOuterForMode,
@@ -448,8 +448,9 @@ function encryptedOccurrenceMatchesAdmission(params: Readonly<{
         || params.row.occurrenceKey !== params.hostEvidence.occurrenceKey
         || params.row.causeSourceSelectorId !== null
         || params.row.triggerEvidenceEnvelope === null
-        || params.row.occurrenceEvidenceEqualityTag
-            !== params.hostEvidence.occurrenceEvidenceEqualityTag
+        || !matchesAutomationRunOccurrenceEvidenceEquality(
+            params.row.occurrenceEvidenceEqualityTag, params.hostEvidence,
+        )
     ) return "mismatch";
     const replyHandoff = encryptedFinalResultHandoffMatchesAdmission({
         row: params.row,
@@ -480,6 +481,7 @@ type ConversationRunAdmissionPlanV1 = Readonly<{
     /** Mode-correct trigger evidence frozen into the Run execution recipe. */
     executionTriggerEvidence: unknown;
     occurrenceEvidenceEqualityTag: string | null;
+    predecessorOccurrenceEvidenceEqualityTag?: string;
     replyHandoff: ReplyHandoffAdmissionPlanV1 | null;
     scopedTrigger?: ScopedConversationEvidenceV1;
     plainInput?: AutomationConversationAdmitInputV1;
@@ -562,6 +564,7 @@ async function createConversationRunTx(params: Readonly<{
             plan.executionTriggerEvidence,
         ),
         occurrenceEvidenceEqualityTag: plan.occurrenceEvidenceEqualityTag,
+        predecessorOccurrenceEvidenceEqualityTag: plan.predecessorOccurrenceEvidenceEqualityTag,
         ...(plan.scopedTrigger ? { scopedConversationTrigger: plan.scopedTrigger } : {}),
         ...(plan.replyHandoff
             ? {
@@ -711,6 +714,7 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
                 ),
                 executionTriggerEvidence: hostEvidence.executionTriggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: hostEvidence.occurrenceEvidenceEqualityTag,
+                predecessorOccurrenceEvidenceEqualityTag: hostEvidence.predecessorOccurrenceEvidenceEqualityTag,
                 replyHandoff,
                 scopedTrigger: hostEvidence.scopedTrigger,
                 reconcileExistingRow: (row) => encryptedOccurrenceMatchesAdmission({

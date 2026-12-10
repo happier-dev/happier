@@ -36,7 +36,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 startedAt: new Date(), leaseExpiresAt: new Date(Date.now() + 60_000) } });
             const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
             if (!accountCurrentness) throw new Error('Fixture currentness unavailable');
-            const result = sealAutomationRunResultStoredEnvelopeV1({ mode: 'e2ee', material: { type: 'dataKey', machineKey: randomBytes(32) },
+            const result = sealAutomationRunResultStoredEnvelopeV1({ mode: 'e2ee', writeRule: 'predecessor', material: { type: 'dataKey', machineKey: randomBytes(32) },
                 randomBytes, correspondence: { accountId: account.id, automationId: automation.id, runId: run.id },
                 result: { v: 1, kind: 'text', text: 'result '.repeat(32) } });
             const resultEnvelope = JSON.stringify(result);

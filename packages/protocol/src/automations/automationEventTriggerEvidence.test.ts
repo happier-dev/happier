@@ -50,7 +50,7 @@ describe('Automation Event trigger evidence', () => {
 
   it('uses the dedicated byte-19 Account cipher domain and a purpose-separated equality tag', () => {
     const triggerEvidence = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-      material,
+      writeRule: 'predecessor', material,
       evidence,
       randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),
     });

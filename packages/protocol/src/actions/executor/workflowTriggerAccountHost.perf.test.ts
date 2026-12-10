@@ -1,7 +1,8 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createAccountWorkflowTriggerActions, type WorkflowTriggerAccountHostParams } from './workflowTriggerAccountHost.js';
-import type { AvailableAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
+import type { AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
 import type { AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationDefinitionReconcileRequest } from '../../automations/automationApiV3.js';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '../../crypto/accountScopedCipher.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
@@ -12,10 +13,10 @@ const definition = WorkflowDefinitionV1Schema.parse({
   blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Hello' } } }],
 });
 
-const e2eeEncryption: AvailableAutomationAccountEncryptionV1 = {
+const e2eeEncryption: AdmittedAutomationAccountEncryptionV1 = {
   kind: 'available',
   witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-  material: createAccountScopedCryptoMaterialSnapshotV1({
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({
     accountEncryptionMode: 'e2ee',
     material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
   }),

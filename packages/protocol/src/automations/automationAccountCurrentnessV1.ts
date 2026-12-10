@@ -71,9 +71,12 @@ export type AvailableAutomationAccountEncryptionV1 =
   | AvailablePlainAutomationAccountEncryptionV1
   | AvailableE2eeAutomationAccountEncryptionV1;
 
-export type ValidatedAutomationAccountEncryptionV1 =
+export type AdmittedAutomationAccountEncryptionV1 =
   | AvailablePlainAutomationAccountEncryptionV1
-  | AdmittedE2eeAutomationAccountEncryptionV1
+  | AdmittedE2eeAutomationAccountEncryptionV1;
+
+export type ValidatedAutomationAccountEncryptionV1 =
+  | AdmittedAutomationAccountEncryptionV1
   | Readonly<{
     /** Currentness/material may recover after credential refresh or rekey. */
     kind: 'retry';
@@ -85,9 +88,9 @@ export type ValidatedAutomationAccountEncryptionV1 =
     cause?: unknown;
   }>;
 
-export function isAvailableE2eeAutomationAccountEncryptionV1(
-  value: AvailableAutomationAccountEncryptionV1,
-): value is AvailableE2eeAutomationAccountEncryptionV1 {
+export function isAvailableE2eeAutomationAccountEncryptionV1<T extends AvailableAutomationAccountEncryptionV1>(
+  value: T,
+): value is T & AvailableE2eeAutomationAccountEncryptionV1 {
   return value.witness.mode === 'e2ee';
 }
 
@@ -143,23 +146,31 @@ export async function resolveValidatedAutomationAccountEncryptionV1(params: Read
     return { kind: 'retry', witness };
   }
 
-  let localFingerprint: string;
-  try {
-    localFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-      snapshot.contentPublicKeyFingerprint,
-    );
-  } catch {
-    return { kind: 'retry', witness };
-  }
   const e2eeWitness: E2eeAutomationAccountCurrentnessWitnessV1 = {
     mode: 'e2ee',
     version: witness.version,
     contentKeyFingerprint: currentness.contentKeyFingerprint,
   };
-  if (localFingerprint !== currentness.contentKeyFingerprint) return { kind: 'retry', witness: e2eeWitness };
   const writePolicy = admitAccountWritePolicy(currentness);
-  if (writePolicy.writeRule === 'current' && !await holdsCurrentContentRoot(snapshot, currentness.rotatedContentKeyFingerprint)) {
-    return { kind: 'retry', witness: e2eeWitness };
+  const localFingerprint = snapshot.contentPublicKeyFingerprint;
+  if (localFingerprint === null) {
+    // Root-only custody has no classical identity to compare. Require the Home's
+    // rotated binding and current write policy before accepting its root.
+    if (writePolicy.writeRule !== 'current' || currentness.rotatedContentKeyFingerprint === undefined) {
+      return { kind: 'retry', witness: e2eeWitness };
+    }
+  } else {
+    try {
+      if (convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(localFingerprint)
+        !== currentness.contentKeyFingerprint) return { kind: 'retry', witness: e2eeWitness };
+    } catch {
+      return { kind: 'retry', witness: e2eeWitness };
+    }
+  }
+  if (writePolicy.writeRule === 'current') {
+    const holdsRoot = await holdsCurrentContentRoot(snapshot, currentness.rotatedContentKeyFingerprint);
+    if (params.signal.aborted) return { kind: 'unavailable' };
+    if (!holdsRoot) return { kind: 'retry', witness: e2eeWitness };
   }
   return { kind: 'available', witness: e2eeWitness, material: snapshot, writePolicy };
 }

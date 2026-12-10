@@ -877,7 +877,7 @@ describe('createAutomationEventActionExecutor', () => {
       },
       storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: 'e2ee',
-        material: snapshot.material,
+        writeRule: 'predecessor', material: snapshot.material,
         randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),
         binding: {
           v: 1,

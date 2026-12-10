@@ -1,6 +1,7 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest } from '../../automations/automationApiV3.js';
-import type { AvailableAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
+import type { AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
 import { AutomationTriggerDetailSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '../../automations/automationTriggerDefinitionStoredContent.js';
@@ -13,14 +14,14 @@ import { markSessionListQueryResultV1 } from '../../sessions/awareness/action.js
 const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'action', id: 'notice',
   actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'PR changed' } } }] });
 const pullRequest = { repository: 'happier-dev/happier', number: 42 };
-const modes: AvailableAutomationAccountEncryptionV1[] = [
+const modes: AdmittedAutomationAccountEncryptionV1[] = [
   { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } },
   { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-    material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) },
 ];
 
-function fixture(encryption: AvailableAutomationAccountEncryptionV1) {
+function fixture(encryption: AdmittedAutomationAccountEncryptionV1) {
   let row: AutomationDefinitionDetail | null = null;
   let written: AutomationDefinitionReconcileRequest | null = null;
   let nextId = 0;

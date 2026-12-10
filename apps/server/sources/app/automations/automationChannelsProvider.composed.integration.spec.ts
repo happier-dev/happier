@@ -2330,7 +2330,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         const handoffId = run.replyHandoffId;
         const replyText = "The deployment is healthy";
         const resultEnvelope = sealAutomationRunResultStoredEnvelopeV1({
-            mode: "e2ee", material: snapshot.material, randomBytes,
+            mode: "e2ee", writeRule: 'predecessor', material: snapshot.material, randomBytes,
             correspondence: { accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, runId: run.id, handoffId },
             result: { v: 1, kind: "text", text: replyText },
         });

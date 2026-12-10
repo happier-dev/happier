@@ -6,7 +6,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } f
 import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
-  type AvailableAutomationAccountEncryptionV1,
+  type AdmittedAutomationAccountEncryptionV1,
   type ValidatedAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { getRandomBytes } from '@/api/encryption';
@@ -62,7 +62,7 @@ async function resolveMatchingAutomationCurrentness(params: Readonly<{
   signal: AbortSignal;
   expected: AutomationAccountCurrentnessWitnessV1;
   resolveAutomationAccountEncryption?: ResolveAutomationAccountEncryption;
-}>): Promise<AvailableAutomationAccountEncryptionV1 | null> {
+}>): Promise<AdmittedAutomationAccountEncryptionV1 | null> {
   if (!params.resolveAutomationAccountEncryption || params.signal.aborted) return null;
   let resolved: ValidatedAutomationAccountEncryptionV1;
   try {
@@ -84,7 +84,7 @@ async function resolveMatchingAutomationCurrentness(params: Readonly<{
 function createV3RunFailureSettlement(params: Readonly<{
   machineId: string;
   claimed: ClaimableV3AutomationRunPayload;
-  accountEncryption: AvailableAutomationAccountEncryptionV1;
+  accountEncryption: AdmittedAutomationAccountEncryptionV1;
   errorCode: string;
   errorMessage: string;
   failureCause?: ActionFailureCauseV1;
@@ -112,6 +112,7 @@ function createV3RunFailureSettlement(params: Readonly<{
           detail: params.errorMessage,
           ...(params.failureCause === undefined ? {} : { failureCause: params.failureCause }),
           material: params.accountEncryption.material.material,
+          writeRule: params.accountEncryption.writePolicy.writeRule,
           randomBytes: getRandomBytes,
         })
         : null;

@@ -50,7 +50,7 @@ describe('Automation Session-start request envelope V1', () => {
     const encrypted = sealAutomationSessionStartRequestEnvelopeV1({
       mode: 'e2ee',
       input,
-      material: material.material,
+      writeRule: 'predecessor', material: material.material,
       randomBytes: (length) => new Uint8Array(length).fill(12),
     });
     expect(encrypted.t).toBe('encrypted');
@@ -123,7 +123,7 @@ describe('Automation Session-start request envelope V1', () => {
     const encrypted = sealAutomationSessionStartRequestEnvelopeV1({
       mode: 'e2ee',
       input,
-      material: material.material,
+      writeRule: 'predecessor', material: material.material,
       randomBytes: (length) => new Uint8Array(length).fill(15),
     });
     expect(validateAutomationSessionStartRequestEnvelopeOuterForModeV1({

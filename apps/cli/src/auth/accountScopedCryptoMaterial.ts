@@ -1,5 +1,5 @@
 import tweetnacl from 'tweetnacl';
-import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
@@ -43,9 +43,20 @@ export function resolveCliAccountScopedPredecessorMaterial(credentials: StoredCr
     return material?.type === 'contentRoot' ? null : material;
 }
 
-export function createCliAccountScopedCryptoMaterialSnapshot(credentials: StoredCredentials) {
-    const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+export function createCliAccountScopedCryptoMaterialSnapshot(
+    credentials: StoredCredentials, includeRootOnly: true,
+): AccountScopedCryptoMaterialSnapshotV1 | null;
+export function createCliAccountScopedCryptoMaterialSnapshot(
+    credentials: StoredCredentials,
+): Extract<AccountScopedCryptoMaterialSnapshotV1, { contentPublicKeyFingerprint: string }> | null;
+export function createCliAccountScopedCryptoMaterialSnapshot(
+    credentials: StoredCredentials, includeRootOnly = false,
+): AccountScopedCryptoMaterialSnapshotV1 | null {
+    const material = resolveCliAccountScopedCryptoMaterial(credentials);
     if (!material) return null;
+    if (material.type === 'contentRoot') {
+        return includeRootOnly ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }) : null;
+    }
     const encryption = credentials.encryption;
     const dataKeyPublicKey = encryption?.type === 'dataKey'
         ? encryption.publicKey

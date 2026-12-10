@@ -9,7 +9,8 @@ import {
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AccountScopedWriteRule,
 } from '../crypto/accountScopedCipher.js';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from './automationEventV1.js';
 import {
@@ -128,7 +129,8 @@ type AutomationRunFailureDetailStoredEnvelopeSealModeV1 =
   | Readonly<{ mode: 'plain' }>
   | Readonly<{
       mode: 'e2ee';
-      material: AccountScopedCryptoMaterial;
+      material: AccountScopedContentCryptoMaterial;
+      writeRule: AccountScopedWriteRule;
       randomBytes: (length: number) => Uint8Array;
     }>;
 
@@ -181,7 +183,7 @@ export function sealAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<
   return AutomationRunFailureDetailStoredEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writeRule: params.writeRule,
       kind: AUTOMATION_RUN_FAILURE_DETAIL_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload,
@@ -194,7 +196,7 @@ export function sealAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<
 export function openAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<{
   mode: 'plain' | 'e2ee';
   envelope: unknown;
-  material?: AccountScopedCryptoMaterial;
+  material?: AccountScopedContentCryptoMaterial;
 }>): AutomationRunFailureDetailStoredContentOpenResultV1 {
   const outer = validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1(params);
   if (outer.kind !== 'available') return outer;

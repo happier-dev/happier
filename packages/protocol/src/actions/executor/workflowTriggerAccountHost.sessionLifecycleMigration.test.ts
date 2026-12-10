@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { expect, it } from 'vitest';
 import {
   AutomationDefinitionPatchRequestSchema,
@@ -5,7 +6,7 @@ import {
 } from '../../automations/automationApiV3.js';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
-  type AvailableAutomationAccountEncryptionV1,
+  type AdmittedAutomationAccountEncryptionV1,
 } from '../../automations/automationAccountCurrentnessV1.js';
 import {
   AutomationTriggerDefinitionBindingV1Schema,
@@ -14,12 +15,12 @@ import {
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '../../crypto/accountScopedCipher.js';
 import { backfillAutomationManagedTargetsV1 } from './workflowTriggerAccountHost.js';
 
-const plain: AvailableAutomationAccountEncryptionV1 = {
+const plain: AdmittedAutomationAccountEncryptionV1 = {
   kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
 };
-const encrypted: AvailableAutomationAccountEncryptionV1 = {
+const encrypted: AdmittedAutomationAccountEncryptionV1 = {
   kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-  material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }),
 };
 

@@ -69,6 +69,7 @@ import {
 } from "./automationStoredContentRead";
 import {
     admitAutomationRunsTx,
+    matchesAutomationRunOccurrenceEvidenceEquality,
     type AutomationRunAdmissionIneligibleReason,
 } from "./automationRunAdmissionService";
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
@@ -157,6 +158,7 @@ type EncryptedCandidate = Readonly<{
     workflowSubject?: WorkflowRunTriageSubjectIndexV1;
     overlapPolicy?: AutomationOverlapPolicyV1;
     occurrenceEvidenceEqualityTag: string;
+    predecessorOccurrenceEvidenceEqualityTag?: string;
     triggerEvidenceEnvelope: string;
     terminalSkippedReason?: "overlap_coalesced";
 }>;
@@ -675,6 +677,7 @@ function encryptedExistingEvidenceDisposition(params: Readonly<{
     sourceSelectorId: string;
     occurredAt: number;
     occurrenceEvidenceEqualityTag: string;
+    predecessorOccurrenceEvidenceEqualityTag?: string;
 }>): "match" | "mismatch" | "unavailable" {
     if (
         params.row.automationId !== params.automationId
@@ -687,7 +690,7 @@ function encryptedExistingEvidenceDisposition(params: Readonly<{
         || params.row.occurrenceKey !== params.occurrenceKey
         || params.row.causeSourceSelectorId !== params.sourceSelectorId
         || params.row.triggerEvidenceEnvelope === null
-        || params.row.occurrenceEvidenceEqualityTag !== params.occurrenceEvidenceEqualityTag
+        || !matchesAutomationRunOccurrenceEvidenceEquality(params.row.occurrenceEvidenceEqualityTag, params)
     ) return "mismatch";
     const outer = validateAutomationStoredContentEnvelopeOuterForMode({
         raw: params.row.triggerEvidenceEnvelope,
@@ -833,6 +836,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 sourceSelectorId: definition.sourceSelectorId,
                 occurredAt: definition.occurredAt,
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
+                predecessorOccurrenceEvidenceEqualityTag: definition.predecessorOccurrenceEvidenceEqualityTag,
             });
             assignGroupResult(results, group, disposition === "match"
                 ? occurrenceResult("rejoined", existing)
@@ -1066,6 +1070,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 workflowSubject: definition.workflowSubject,
                 ...(definition.overlapPolicy === undefined ? {} : { overlapPolicy: definition.overlapPolicy }),
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
+                predecessorOccurrenceEvidenceEqualityTag: definition.predecessorOccurrenceEvidenceEqualityTag,
                 triggerEvidenceEnvelope: createCanonicalJsonSigningInput(
                     definition.triggerEvidenceEnvelope,
                 ),
@@ -1153,6 +1158,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 workflowSubject: candidate.workflowSubject,
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
+                predecessorOccurrenceEvidenceEqualityTag: candidate.predecessorOccurrenceEvidenceEqualityTag,
                 ...(candidate.terminalSkippedReason ? { terminalSkippedReason: candidate.terminalSkippedReason } : {}),
             })),
         });

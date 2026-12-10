@@ -88,7 +88,7 @@ describe('AE.P02.F8-shared-consent', () => {
       const trigger = { kind: 'action' as const, phase: 'after' as const, actionIds: ['machines.command.run'],
         ...(scoped ? { subject } : {}) };
       const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee',
-        material: { type: 'dataKey', machineKey: author.auth.accountMachineKey }, randomBytes: tweetnacl.randomBytes,
+        writeRule: 'predecessor', material: { type: 'dataKey', machineKey: author.auth.accountMachineKey }, randomBytes: tweetnacl.randomBytes,
         binding: { v: 1, automationId: saved.set.automationId, triggerId, triggerRevision: 0, triggerKind: 'action' },
         definition: trigger });
       const forged = await fetchJson<unknown>(`${fixture.server.baseUrl}/v3/automations/${saved.set.automationId}/triggers`, {

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AutomationSourceSelectorIdV1Schema,
@@ -11,7 +12,7 @@ import {
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
-import type { AvailableAutomationAccountEncryptionV1 } from './automationAccountCurrentness';
+import type { AdmittedAutomationAccountEncryptionV1 } from './automationAccountCurrentness';
 import { createAutomationEventAdoptedDefinitionSetV1 } from './automationEventAdoptedDefinitionSet';
 
 const caller = {
@@ -43,14 +44,14 @@ describe('W25-A AdoptedDefinitionSet E2EE admission sealing & validation cost co
         contentRoot: deriveAccountContentRootV2(rawSecret),
       },
     });
-    const accountEncryption: AvailableAutomationAccountEncryptionV1 = {
+    const accountEncryption: AdmittedAutomationAccountEncryptionV1 = {
       kind: 'available',
       witness: {
         mode: 'e2ee',
         version: 3,
         contentKeyFingerprint: 'fp-test-key-1',
       },
-      material: snapshot,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: snapshot,
     };
 
     const validateCalls = vi.fn((_value: unknown) => true);

@@ -2,7 +2,9 @@ import {
   deriveAutomationTriggerEvidenceEqualityKeyV1,
   isAccountScopedBlobCiphertextForKind,
   sealAccountScopedBlobCiphertext,
+  type AccountScopedContentCryptoMaterial,
   type AccountScopedCryptoMaterial,
+  type AccountScopedWriteRule,
 } from '../crypto/accountScopedCipher.js';
 import {
   deriveAutomationOccurrenceEvidenceEqualityTagV1,
@@ -14,6 +16,7 @@ import {
   type AutomationOccurrenceEvidenceV1,
   type AutomationTriggerOccurrenceEvidenceV1,
 } from './automationOccurrenceV1.js';
+import type { AdmittedE2eeAutomationAccountEncryptionV1 } from './automationAccountCurrentnessV1.js';
 import {
   AutomationRunTriggerEvidenceV1Schema,
   type AutomationRunTriggerEvidenceV1,
@@ -33,7 +36,8 @@ export type AutomationTriggerEvidenceEnvelopeV1 = Readonly<{
  * envelope.
  */
 export function sealAutomationOccurrenceTriggerEvidenceEnvelopeV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
+  writeRule: AccountScopedWriteRule;
   evidence: AutomationOccurrenceEvidenceV1;
   randomBytes: (length: number) => Uint8Array;
 }>): AutomationTriggerEvidenceEnvelopeV1 {
@@ -41,7 +45,7 @@ export function sealAutomationOccurrenceTriggerEvidenceEnvelopeV1(params: Readon
   return {
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writeRule: params.writeRule,
       kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload: evidence,
@@ -57,7 +61,8 @@ export function sealAutomationOccurrenceTriggerEvidenceEnvelopeV1(params: Readon
  * correspondence in the same Account-scoped trigger-evidence ciphertext domain.
  */
 export function sealAutomationRunTriggerEvidenceEnvelopeV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
+  writeRule: AccountScopedWriteRule;
   evidence: AutomationRunTriggerEvidenceV1;
   randomBytes: (length: number) => Uint8Array;
 }>): AutomationTriggerEvidenceEnvelopeV1 {
@@ -65,7 +70,7 @@ export function sealAutomationRunTriggerEvidenceEnvelopeV1(params: Readonly<{
   return {
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writeRule: params.writeRule,
       kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload: evidence,
@@ -87,27 +92,21 @@ export function isAutomationTriggerEvidenceCiphertextV1(
   });
 }
 
-/**
- * Produces the opaque E2EE rejoin tag with the dedicated Account-content
- * derivation. The original Account key backs repeat detection across changes
- * to the ciphertext root. The server compares the tag but cannot calculate it.
- */
-export function deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1(params:
-  Readonly<{
-    material: AccountScopedCryptoMaterial;
-    accountId: string;
-    automationId: string;
-    occurrenceKey?: AutomationOccurrenceKeyV1;
-  }> & (Readonly<{
-    triggerId: string;
-    evidence: AutomationTriggerOccurrenceEvidenceV1;
-  }> | Readonly<{
-    evidence: AutomationConversationOccurrenceEvidenceV1;
-  }>)
+type OccurrenceEqualityBinding = Readonly<{
+  accountId: string;
+  automationId: string;
+  occurrenceKey?: AutomationOccurrenceKeyV1;
+}> & (Readonly<{
+  triggerId: string;
+  evidence: AutomationTriggerOccurrenceEvidenceV1;
+}> | Readonly<{
+  evidence: AutomationConversationOccurrenceEvidenceV1;
+}>);
+
+function deriveOccurrenceEqualityTag(
+  params: OccurrenceEqualityBinding,
+  purposeSeparatedAccountKey: Uint8Array,
 ): AutomationOccurrenceEvidenceEqualityTagV1 {
-  const purposeSeparatedAccountKey = deriveAutomationTriggerEvidenceEqualityKeyV1({
-    material: params.material,
-  });
   if ('triggerId' in params) {
     const occurrenceKey = params.occurrenceKey ?? deriveAutomationOccurrenceKeyV1({
       triggerId: params.triggerId,
@@ -131,4 +130,33 @@ export function deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1(params:
     occurrenceKey,
     evidence: params.evidence,
   });
+}
+
+/** Reproduces the historical tag when migrating an already retained occurrence. */
+export function deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1(
+  params: OccurrenceEqualityBinding & Readonly<{ material: AccountScopedCryptoMaterial }>,
+): AutomationOccurrenceEvidenceEqualityTagV1 {
+  return deriveOccurrenceEqualityTag(params, deriveAutomationTriggerEvidenceEqualityKeyV1({ material: params.material }));
+}
+
+/** New writes use the admitted root. The optional old tag is only for rejoin. */
+export function deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1(
+  params: OccurrenceEqualityBinding & Readonly<{ encryption: AdmittedE2eeAutomationAccountEncryptionV1 }>,
+): Readonly<{
+  occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1;
+  predecessorOccurrenceEvidenceEqualityTag?: AutomationOccurrenceEvidenceEqualityTagV1;
+}> {
+  const { material } = params.encryption.material;
+  const { writeRule } = params.encryption.writePolicy;
+  const predecessorTag = material.type === 'contentRoot' ? undefined
+    : deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...params, material });
+  if (writeRule === 'predecessor') {
+    if (predecessorTag === undefined) throw new Error('Automation predecessor custody is unavailable');
+    return { occurrenceEvidenceEqualityTag: predecessorTag };
+  }
+  const currentKey = deriveAutomationTriggerEvidenceEqualityKeyV1({ material, writeRule });
+  return {
+    occurrenceEvidenceEqualityTag: deriveOccurrenceEqualityTag(params, currentKey),
+    ...(predecessorTag === undefined ? {} : { predecessorOccurrenceEvidenceEqualityTag: predecessorTag }),
+  };
 }

@@ -5,6 +5,7 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
 export { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+export type { AdmittedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 export type { AvailableE2eeAutomationAccountEncryptionV1, AvailableAutomationAccountEncryptionV1, ValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol';
 
 /**
@@ -16,7 +17,7 @@ export function createAutomationAccountEncryptionMaterialSnapshotV1(
     credentials: StoredCredentials,
 ): AccountScopedCryptoMaterialSnapshotV1 | null {
     try {
-        return createCliAccountScopedCryptoMaterialSnapshot(credentials);
+        return createCliAccountScopedCryptoMaterialSnapshot(credentials, true);
     } catch {
         return null;
     }

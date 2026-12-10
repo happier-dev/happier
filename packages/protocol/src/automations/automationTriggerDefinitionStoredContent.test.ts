@@ -48,7 +48,7 @@ describe('Automation trigger-definition stored content', () => {
     const authored = AutomationSessionLifecycleTriggerSchema.parse({ kind: 'sessionLifecycle',
       subject: { kind: 'session', serverId: 'portable-home', sessionId: 'watched-session' },
       events: ['parentTurnCompleted'], policy: { kind: 'nextMatches', count: 3 } });
-    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, material, binding: lifecycleBinding,
+    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, writeRule: 'predecessor', material, binding: lifecycleBinding,
       definition: authored, randomBytes: length => new Uint8Array(length).fill(8) });
     if (mode === 'e2ee') expect(JSON.stringify(envelope)).not.toContain('watched-session');
     const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode, material, binding: lifecycleBinding, envelope });
@@ -69,11 +69,11 @@ describe('Automation trigger-definition stored content', () => {
     });
     const stored = createAutomationPluginEventTriggerDefinitionV1(authored);
     let envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ binding, definition: stored,
-      mode, material, randomBytes: length => new Uint8Array(length).fill(8) });
+      mode, writeRule: 'predecessor', material, randomBytes: length => new Uint8Array(length).fill(8) });
     if (mode === 'e2ee') {
       const sealed = sealAutomationPluginEventTriggerInputV1({ binding, trigger: { ...authored, enabled: true },
         seal: input => {
-          const sealedEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ ...input, mode, material,
+          const sealedEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ ...input, mode, writeRule: 'predecessor', material,
             randomBytes: length => new Uint8Array(length).fill(8) });
           if (sealedEnvelope.t !== 'encrypted') throw new Error('Expected encrypted Event definition');
           return sealedEnvelope;
@@ -103,7 +103,7 @@ describe('Automation trigger-definition stored content', () => {
     const stored = createAutomationPluginEventTriggerDefinitionV1(authored);
     expect(stored.defaultApprovalProfileId).toBe(defaultApprovalProfileId);
     const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ binding, definition: stored,
-      mode, material, randomBytes: length => new Uint8Array(length).fill(8) });
+      mode, writeRule: 'predecessor', material, randomBytes: length => new Uint8Array(length).fill(8) });
     const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode, binding, envelope, material });
     expect(opened.kind).toBe('available');
     if (opened.kind !== 'available') throw new Error(opened.kind);
@@ -126,7 +126,7 @@ describe('Automation trigger-definition stored content', () => {
     const selection = { kind: triggerKind, pullRequest: { repository: 'owner/repo', number: 42 } };
     for (const mode of ['plain', 'e2ee'] as const) {
       const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-        binding: prBinding, definition: selection, mode, material,
+        binding: prBinding, definition: selection, mode, writeRule: 'predecessor', material,
         randomBytes: (length) => new Uint8Array(length).fill(8),
       });
       expect(openAutomationTriggerDefinitionStoredEnvelopeV1({
@@ -160,7 +160,7 @@ describe('Automation trigger-definition stored content', () => {
       binding,
       definition,
       mode: 'e2ee',
-      material,
+      writeRule: 'predecessor', material,
       randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),
     });
 
@@ -242,7 +242,7 @@ describe('Automation trigger-definition stored content', () => {
       binding,
       definition,
       mode: 'e2ee',
-      material,
+      writeRule: 'predecessor', material,
       randomBytes: (length) => new Uint8Array(length).fill(9),
     });
     expect(openAutomationTriggerDefinitionStoredEnvelopeV1({

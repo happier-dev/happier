@@ -415,7 +415,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
         },
     });
-    const resolveMaterial = () => deriveAccountScopedCryptoMaterialSnapshot(account.credentials, account.serverId);
+    const resolveMaterial = () => deriveAccountScopedCryptoMaterialSnapshot(account.credentials, account.serverId, true);
     const readExactEncryptionCurrentness = (signal?: AbortSignal) =>
         fetchAccountEncryptionCurrentness(account.credentials, { request: account.request, signal });
     const resolveEncryption = async (signal?: AbortSignal, read = readExactEncryptionCurrentness) => {

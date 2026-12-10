@@ -135,6 +135,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     executionTriggerEvidenceEnvelope?: string | null;
     workflowSubject?: WorkflowRunTriageSubjectIndexV1;
     occurrenceEvidenceEqualityTag?: string | null;
+    predecessorOccurrenceEvidenceEqualityTag?: string;
     /** Current V3 manual retry identity, projected to the canonical occurrence key. */
     manualIdempotencyKey?: string;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
@@ -219,12 +220,22 @@ type AutomationRunRejoinProbeRow = Prisma.AutomationRunGetPayload<{
     select: typeof automationRunRejoinProbeSelect;
 }>;
 
+/** Equality is checked after the occurrence key and the immutable cause select a row. */
+export function matchesAutomationRunOccurrenceEvidenceEquality(
+    retained: string | null,
+    admission: Pick<AutomationRunAdmissionRequest, "occurrenceEvidenceEqualityTag" | "predecessorOccurrenceEvidenceEqualityTag">,
+): boolean {
+    return retained === (admission.occurrenceEvidenceEqualityTag ?? null)
+        || (retained !== null && retained === admission.predecessorOccurrenceEvidenceEqualityTag);
+}
+
 function findExistingRun(params: Readonly<{
     rows: ReadonlyMap<string, AutomationRunRejoinProbeRow>;
     automationId: string;
     cause: AutomationRunCause;
     manualIdempotencyKey?: string;
     occurrenceEvidenceEqualityTag?: string | null;
+    predecessorOccurrenceEvidenceEqualityTag?: string;
 }>): AutomationRunRejoinProbeRow | null {
     // The `(automationId, occurrenceKey)` unique is the single rejoin owner,
     // so the key alone selects the candidate row. A same-key row admitted
@@ -237,7 +248,7 @@ function findExistingRun(params: Readonly<{
     const decodedCause = decodeAutomationRunCause(existing);
     if (!decodedCause
         || !sameOccurrenceCause(decodedCause, params.cause)
-        || existing.occurrenceEvidenceEqualityTag !== (params.occurrenceEvidenceEqualityTag ?? null)) {
+        || !matchesAutomationRunOccurrenceEvidenceEquality(existing.occurrenceEvidenceEqualityTag, params)) {
         throw new Error("Automation occurrence identity collided with different immutable cause evidence");
     }
     return existing;

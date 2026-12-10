@@ -31,13 +31,10 @@ import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCR
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodePlainMachineStoredContent, isMachineDataEncryptionKeyTransferableV1, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitMachineRowPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
 import { MachineContentKeyPreparationErrorV1, prepareMachineContentKeyV1, type MachinePublishedRowV1, type MachineContentKeyTransitionInputV1, type MachineContentKeyTransitionResultV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { sealAutomationTriggerDefinitionStoredEnvelopeV1, type AutomationTriggerDefinitionBindingV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
-import { AutomationEncryptedTriggerDefinitionEnvelopeV1Schema, type AutomationEncryptedTriggerDefinitionEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import type { AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { syncPerformanceTelemetry } from '../runtime/syncPerformanceTelemetry';
 import { createNativeCryptoWorker } from './nativeCryptoWorker/nativeCryptoWorker';
 import { openOtherDataKeyEnvelopeBatch } from './nativeCryptoWorker/openOtherDataKeyEnvelopeBatch';
@@ -883,44 +880,6 @@ export class Encryption {
         } catch (error) {
             return null;
         }
-    }
-
-    async encryptAutomationTemplateRaw(data: any): Promise<string> {
-        return syncPerformanceTelemetry.measureAsync(
-            'sync.encryption.account.encryptAutomationTemplateRaw',
-            { items: 1 },
-            async () => {
-                const machineKey = this.getContentPrivateKey();
-                return sealAccountScopedBlobCiphertext({
-                    writeRule: 'predecessor',
-                    kind: 'automation_template_payload',
-                    material: { type: 'dataKey', machineKey },
-                    payload: data,
-                    randomBytes: getRandomBytes,
-                });
-            },
-        );
-    }
-
-    /**
-     * Seals one private Event definition through the canonical Account-scoped
-     * Automation trigger envelope. Callers provide the exact persisted-row
-     * binding; this owner supplies the current Account material and entropy.
-     */
-    sealAutomationTriggerDefinition(params: Readonly<{
-        binding: AutomationTriggerDefinitionBindingV1;
-        definition: AutomationEventTriggerDefinitionStoredPayloadV1;
-    }>): AutomationEncryptedTriggerDefinitionEnvelopeV1 {
-        if (!this.accountScopedCryptoMaterial) throw new AccountEncryptionMaterialUnavailableError('Legacy Account writes are unavailable after rotation');
-        return AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
-            sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                mode: 'e2ee',
-                material: this.accountScopedCryptoMaterial,
-                randomBytes: getRandomBytes,
-                binding: params.binding,
-                definition: params.definition,
-            }),
-        );
     }
 
     async decryptAutomationTemplateRaw(encrypted: string): Promise<any | null> {

@@ -75,7 +75,9 @@ export function resolveAccountScopedCryptoMaterialFromCredentials(
  * derived key outlives the Account that held it. Callers without a Home are never retained.
  * Holders must not mutate the snapshot.
  */
-const derivedSnapshots = new Map<string, AccountScopedCryptoMaterialSnapshotV1>();
+type PredecessorSnapshot = Extract<AccountScopedCryptoMaterialSnapshotV1, { contentPublicKeyFingerprint: string }>;
+
+const derivedSnapshots = new Map<string, PredecessorSnapshot>();
 // Observed from module load, so a departure before the first derivation is still recorded.
 subscribeHomeCredentialChange((_event, { accountLeft }) => {
   if (accountLeft) derivedSnapshots.clear();
@@ -98,7 +100,7 @@ export function deriveAccountScopedCryptoMaterialSnapshot(
   credentials: AuthCredentials,
   serverId?: string | null,
   includeContentRoot = false,
-): AccountScopedCryptoMaterialSnapshotV1 {
+): PredecessorSnapshot {
   const id = credentialKeyBytesId(credentials, includeContentRoot);
   const retained = id === null ? undefined : derivedSnapshots.get(id);
   if (retained) return retained;
@@ -123,7 +125,7 @@ export function resolveCurrentAccountScopedCryptoMaterialSnapshot(params: Readon
   /** The Home the credentials were read from; without it the pair is derived but not retained. */
   serverId?: string | null;
   includeContentRoot?: boolean;
-}>): AccountScopedCryptoMaterialSnapshotV1 | null {
+}>): PredecessorSnapshot | null {
   if (params.accountCurrentness.mode !== 'e2ee' || !params.accountCurrentness.contentKeyFingerprint) return null;
   try {
     const snapshot = deriveAccountScopedCryptoMaterialSnapshot(params.credentials, params.serverId, params.includeContentRoot);

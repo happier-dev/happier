@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
+import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+
 import { encodeBase64 } from '@/encryption/base64';
 
 import { Encryption } from './encryption';
@@ -16,7 +18,7 @@ function sealLegacySecretBoxJson(payload: unknown, key: Uint8Array): string {
 }
 
 describe('Encryption automation templates', () => {
-    it('encryptAutomationTemplateRaw ciphertext is decryptable across legacy and dataKey modes', async () => {
+    it('opens predecessor Account-scoped ciphertext in dataKey mode', async () => {
         const recoverySecret = new Uint8Array(32).fill(3);
         const legacyEncryption = await Encryption.create(recoverySecret);
         const dataKeyEncryption = await Encryption.createFromContentKeyPair({
@@ -25,7 +27,9 @@ describe('Encryption automation templates', () => {
         });
 
         const payload = { directory: '/tmp/project', prompt: 'Run template' };
-        const ciphertext = await legacyEncryption.encryptAutomationTemplateRaw(payload);
+        const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', writeRule: 'predecessor',
+            material: { type: 'dataKey', machineKey: legacyEncryption.getContentPrivateKey() },
+            payload, randomBytes: tweetnacl.randomBytes });
 
         const decrypted = await dataKeyEncryption.decryptAutomationTemplateRaw(ciphertext);
         expect(decrypted).toEqual(payload);

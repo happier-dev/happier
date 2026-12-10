@@ -490,7 +490,7 @@ describe('Environment-owned Automation controller assignment', () => {
         const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
         const eventRef = { pluginId: 'happier.machine.services', localId: 'health-status' };
         const sealed = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            ...(encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const,
+            ...(encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, writeRule: 'predecessor' as const,
                 material: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) },
                 randomBytes: length => new Uint8Array(length).fill(9) }),
             binding: { v: 1, automationId: observation.id, triggerId, triggerRevision: 0,

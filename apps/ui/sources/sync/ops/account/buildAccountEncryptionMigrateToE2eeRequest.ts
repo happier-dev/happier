@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { KeyChallengeContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
 import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -106,6 +106,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
   mcpServerCatalog?: AccountEncryptionMcpServerCatalogMigrationCandidate;
   storageDirectives: AccountEncryptionMigrationStorageDirectives;
   recipientProof?: MigrationRecipientProof;
+  targetWritePolicy?: AdmittedAccountWritePolicy;
   passwordCredential?: AccountEncryptionMigrateTransitionPasswordCredential;
   fetchConnectedServiceCredentialPlain: (args: Readonly<{ serviceId: ConnectedServiceId; profileId: string }>) => Promise<Readonly<{
     content: Readonly<{ t: 'plain'; v: unknown }>;
@@ -122,7 +123,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
     throw new Error('Legacy credentials are required to migrate to e2ee');
   }
 
-  const material = resolveAccountScopedCryptoMaterialFromCredentials(params.credentials);
+  const material = resolveAccountScopedCryptoMaterialFromCredentials(params.credentials, true);
   if (material.type !== 'legacy') {
     throw new Error('Legacy crypto material is required to migrate to e2ee');
   }
@@ -246,6 +247,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
       return { action: 'assert_empty' as const };
     }
 
+    const writePolicy = params.targetWritePolicy ?? admitAccountWritePolicy({ mode: 'plain' });
     const templates = [];
     for (const automation of params.automations) {
       templates.push({
@@ -253,7 +255,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
         expectedTemplateVersion: automation.templateVersion,
         triggerDefinitionEnvelopes: [],
         templateCiphertext: await convertAccountEncryptionMigrationTemplate({
-          id: automation.id, templateCiphertext: automation.templateCiphertext, toMode: 'e2ee', targetMaterial: material,
+          id: automation.id, templateCiphertext: automation.templateCiphertext, toMode: 'e2ee', target: { material, writePolicy },
         }),
       });
     }

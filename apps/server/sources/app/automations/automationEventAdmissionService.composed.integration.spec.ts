@@ -21,6 +21,7 @@ import {
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     buildAutomationPluginEventOccurrenceEvidenceV1,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
+    computeAccountEncryptionMigrateKeyFingerprintV1,
     createPluginInstallationManifestPublisherSigningInputV1,
     createAccountScopedCryptoMaterialSnapshotV1,
     deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1,
@@ -44,6 +45,9 @@ import {
     type PluginJsonValueV2,
 } from "@happier-dev/protocol";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
+import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
+import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AutomationObservationOnlyDefinitionV1Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { HEALTH_CHECK_EVENT_REFS_V1 } from "@happier-dev/protocol/deployments/healthCheckV1";
 import {
@@ -1031,7 +1035,7 @@ function encryptedHostEvidence(params: Readonly<{
                 }),
                 occurredAt: event.occurredAt,
                 triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-                    material: params.snapshot.material,
+                    writeRule: 'predecessor', material: params.snapshot.material,
                     evidence,
                     randomBytes: (length) => Uint8Array.from(
                         { length },
@@ -1048,7 +1052,7 @@ function encryptedHostEvidence(params: Readonly<{
                     }),
             };
             const triggerEvidence = sealAutomationRunTriggerEvidenceEnvelopeV1({
-                material: params.snapshot.material,
+                writeRule: 'predecessor', material: params.snapshot.material,
                 evidence: {
                     ...evidence,
                     sourceInstanceId: params.sourceInstanceId ?? "repository-happier-example",
@@ -2486,7 +2490,7 @@ describe("Automation Event admission", () => {
                 definitionEnvelope: JSON.stringify(
                     sealAutomationTriggerDefinitionStoredEnvelopeV1({
                         mode: "e2ee",
-                        material: e2ee.snapshot.material,
+                        writeRule: 'predecessor', material: e2ee.snapshot.material,
                         randomBytes: (length) => new Uint8Array(length).fill(3),
                         binding: {
                             v: 1,
@@ -2651,6 +2655,72 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
     });
 
+    it("admits a rotated-root Event once after root-only re-pair", async () => {
+        await seed();
+        const { e2ee } = await configureE2eeEventAutomation();
+        const contentRoot = new Uint8Array(32).fill(59);
+        const xWingContentPublicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
+        await db.account.update({
+            where: { id: ACCOUNT_ID },
+            data: { xWingContentPublicKey: new Uint8Array(xWingContentPublicKey), accountScopedWriteV2At: new Date(1) },
+        });
+        const encryption = await resolveValidatedAutomationAccountEncryptionV1({
+            signal: new AbortController().signal,
+            resolveAccountEncryptionCurrentness: async () => ({
+                ...e2ee.accountCurrentness,
+                signingKeyFingerprint: null,
+                accountScopedWriteV2At: 1,
+                rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(xWingContentPublicKey),
+                updatedAt: 1,
+            }),
+            resolveAccountEncryptionMaterial: async () => createAccountScopedCryptoMaterialSnapshotV1({
+                accountEncryptionMode: "e2ee", material: { type: "contentRoot", contentRoot },
+            }),
+        });
+        expect(encryption.kind).toBe("available");
+        if (encryption.kind !== "available" || !isAvailableE2eeAutomationAccountEncryptionV1(encryption)) {
+            throw new Error("Expected admitted rotated custody");
+        }
+        const originalInput = AutomationEventAdmitInputV1Schema.parse(input());
+        const initial = encryptedHostEvidence({
+            event: originalInput, snapshot: e2ee.snapshot, accountCurrentness: e2ee.accountCurrentness,
+        });
+        const incumbent = initial.definitions[0]!;
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+            eventRef: originalInput.eventRef, sourceSelectorId: incumbent.sourceSelectorId,
+            occurrenceId: originalInput.occurrenceId, occurredAt: originalInput.occurredAt, payload: originalInput.payload,
+        });
+        const tags = deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1({
+            encryption, accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, evidence,
+        });
+        expect(tags).not.toHaveProperty("predecessorOccurrenceEvidenceEqualityTag");
+        const admit = (nonceByte: number) => admitAutomationEventV1({
+            accountId: ACCOUNT_ID, caller, input: originalInput,
+            hostEvidence: {
+                ...initial,
+                accountCurrentness: encryption.witness,
+                definitions: [{
+                    ...incumbent,
+                    ...tags,
+                    triggerEvidenceEnvelope: sealAutomationRunTriggerEvidenceEnvelopeV1({
+                        writeRule: encryption.writePolicy.writeRule,
+                        material: encryption.material.material,
+                        evidence: { ...evidence, sourceInstanceId: "repository-happier-example", sourceContractVersion: 1,
+                            observationReceivedAt: originalInput.observationReceivedAt, filter: { version: null, result: "matched" } },
+                        randomBytes: length => new Uint8Array(length).fill(nonceByte),
+                    }),
+                }],
+            },
+        });
+        const admitted = await admit(2);
+        expect(admitted.results).toEqual([{ kind: "admitted", runId: expect.any(String), checkpointSafe: true }]);
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID } });
+        await expect(admit(3)).resolves.toEqual({
+            results: [{ kind: "rejoined", runId: run.id, checkpointSafe: true }],
+        });
+        expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
+    });
+
     it("rejoins E2EE Event evidence immutably while rejecting net-new outcomes prepared under a retired Event payload schema", async () => {
         await seed();
         const { e2ee, e2eeRecipe } = await configureE2eeEventAutomation();
@@ -2709,6 +2779,40 @@ describe("Automation Event admission", () => {
             results: [{ kind: "rejoined", runId: existingRunId, checkpointSafe: true }],
             continuation: { kind: "ready", accountCurrentness: e2ee.accountCurrentness },
         });
+
+        const originallyAdmitted = hostEvidence.definitions[0]!;
+        const rotatedTag = encryptedHostEvidence({
+            event: originalInput,
+            snapshot: createAccountScopedCryptoMaterialSnapshotV1({
+                accountEncryptionMode: "e2ee", material: { type: "legacy", secret: new Uint8Array(32).fill(59) },
+            }),
+            accountCurrentness: e2ee.accountCurrentness,
+        }).definitions[0]!.occurrenceEvidenceEqualityTag;
+        expect(rotatedTag).not.toBe(originallyAdmitted.occurrenceEvidenceEqualityTag);
+        const replayWithCurrentTagOnly = {
+            ...hostEvidence,
+            definitions: [{ ...originallyAdmitted, occurrenceEvidenceEqualityTag: rotatedTag }],
+        };
+        await expect(admitAutomationEventV1({
+            accountId: ACCOUNT_ID, caller, input: originalInput, hostEvidence: replayWithCurrentTagOnly,
+        })).resolves.toEqual({
+            results: [{ kind: "blocked", reason: "occurrenceConflict", checkpointSafe: false }],
+        });
+        expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
+
+        await expect(admitAutomationEventV1Raw({
+            accountId: ACCOUNT_ID, caller, input: originalInput, hostEvidence: {
+                ...replayWithCurrentTagOnly,
+                definitions: [{
+                    ...replayWithCurrentTagOnly.definitions[0]!,
+                    predecessorOccurrenceEvidenceEqualityTag: originallyAdmitted.occurrenceEvidenceEqualityTag,
+                }],
+            },
+        })).resolves.toEqual({
+            results: [{ kind: "rejoined", runId: existingRunId, checkpointSafe: true }],
+            continuation: { kind: "ready", accountCurrentness: e2ee.accountCurrentness },
+        });
+        expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
 
         const conflictingInput = input({ payload: { action: "closed" } });
         await expect(admitAutomationEventV1({
@@ -2786,7 +2890,7 @@ describe("Automation Event admission", () => {
             definitions: skippedBaseEvidence.definitions.map((definition) => ({
                 ...definition,
                 triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-                    material: e2ee.snapshot.material,
+                    writeRule: 'predecessor', material: e2ee.snapshot.material,
                     evidence: buildAutomationPluginEventOccurrenceEvidenceV1({
                         eventRef: skippedInput.eventRef,
                         sourceSelectorId: definition.sourceSelectorId,
@@ -2888,7 +2992,7 @@ describe("Automation Event admission", () => {
             definitions: schemaStaleSkippedBaseEvidence.definitions.map((definition) => ({
                 ...definition,
                 triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-                    material: e2ee.snapshot.material,
+                    writeRule: 'predecessor', material: e2ee.snapshot.material,
                     evidence: buildAutomationPluginEventOccurrenceEvidenceV1({
                         eventRef: schemaStaleSkippedInput.eventRef,
                         sourceSelectorId: definition.sourceSelectorId,
@@ -3651,7 +3755,7 @@ describe("Automation Event admission", () => {
             ? sealAutomationTriggerDefinitionStoredEnvelopeV1({
                 ...definition,
                 mode: "e2ee",
-                material: e2ee.snapshot.material,
+                writeRule: 'predecessor', material: e2ee.snapshot.material,
                 randomBytes: (length) => new Uint8Array(length).fill(3),
             })
             : sealAutomationTriggerDefinitionStoredEnvelopeV1({ ...definition, mode: "plain" });

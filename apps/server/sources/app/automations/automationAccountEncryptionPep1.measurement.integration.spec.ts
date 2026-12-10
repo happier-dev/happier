@@ -177,7 +177,7 @@ function buildTriggerDefinitionEnvelope(params: Readonly<{
             mode: "e2ee",
             binding,
             definition,
-            material: ACCOUNT_MATERIAL,
+            writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
             randomBytes: deterministicRandomBytes,
         }));
 }
@@ -291,7 +291,7 @@ function sealResultEnvelope(mode: "plain" | "e2ee", textBytes: number): string {
     }
     return JSON.stringify(sealAutomationRunResultStoredEnvelopeV1({
         mode,
-        material: ACCOUNT_MATERIAL,
+        writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
         randomBytes: deterministicRandomBytes,
         correspondence: MEASUREMENT_CORRESPONDENCE,
         result,
@@ -309,7 +309,7 @@ function sealReplyContextEnvelope(mode: "plain" | "e2ee"): string {
     }
     return JSON.stringify(sealAutomationConversationReplyContextStoredEnvelopeV1({
         mode,
-        material: ACCOUNT_MATERIAL,
+        writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
         randomBytes: deterministicRandomBytes,
         correspondence: MEASUREMENT_REPLY_CONTEXT_CORRESPONDENCE,
         opaqueContext,
@@ -458,7 +458,7 @@ function buildRunItem(params: Readonly<{
             triggerEvidenceEnvelope: evidence === null
                 ? null
                 : JSON.stringify(sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-                    material: ACCOUNT_MATERIAL,
+                    writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
                     evidence,
                     randomBytes: deterministicRandomBytes,
                 })),

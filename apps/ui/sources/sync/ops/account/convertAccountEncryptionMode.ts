@@ -6,6 +6,7 @@ import { verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accoun
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { z } from 'zod/mini';
@@ -379,6 +380,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             id: row.automationId, templateVersion: row.expectedTemplateVersion,
             templateCiphertext: row.templateCiphertext,
         }));
+        // V4 re-protection starts from the Home's Plain witness.
+        const targetWritePolicy = nextMode === 'e2ee' ? admitAccountWritePolicy(currentness) : undefined;
         const storageDirectives =
             await buildAccountEncryptionMigrationStorageDirectives({
                 sourceAccountCurrentness: currentness,
@@ -390,6 +393,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                         ? sourceEncryption
                         : null,
                 targetEncryption,
+                targetWritePolicy,
                 ...(recipientProof ? {
                     targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(recipientProof.targetAccountRecipient.binding),
                     targetRecipientHomeId: recipientProof.targetAccountRecipient.binding.homeId,
@@ -570,6 +574,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 resolveSession: async sessionId => sessionModes.get(sessionId) ?? null,
             })
             : await buildAccountEncryptionMigrateToE2eeRequest({
+                targetWritePolicy,
                 credentials:
                     preparedE2eeKey!
                         .credentials,

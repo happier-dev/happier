@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { WorkflowDefinitionV1Schema, createAccountScopedCryptoMaterialSnapshotV1,
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { WorkflowDefinitionV1Schema, computeAccountEncryptionMigrateKeyFingerprintV1, openAccountScopedBlobCiphertext, createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   type AutomationDefinitionDetail, type AutomationDefinitionCreateRequest, type AutomationDefinitionReconcileRequest } from '@happier-dev/protocol';
 import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
@@ -28,8 +30,16 @@ const trigger = { kind: 'schedule' as const, enabled: true,
 
 describe('CLI workflow trigger Account codec', () => {
   let stored: AutomationDefinitionDetail;
+  afterEach(() => { vi.restoreAllMocks(); });
   beforeEach(() => {
     for (const adapter of Object.values(network)) adapter.mockReset();
+    const get = axios.get;
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      if (url.endsWith('/v1/account/encryption/currentness') && !url.startsWith('http://shared-home.test/')) {
+        return { status: 200, data: await network.currentness() };
+      }
+      return get(url, config);
+    });
     network.create.mockImplementation(async ({ input }: { input: AutomationDefinitionCreateRequest }) => {
       stored = { id: input.automationId, name: input.name, description: null,
       enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
@@ -244,6 +254,26 @@ describe('CLI workflow trigger Account codec', () => {
       restore(); await app.close(); await rm(happyHomeDir, { recursive: true, force: true });
     }
   }, 60_000);
+  it('authors and opens a Workflow trigger on a root-only daemon', async () => {
+    const contentRoot = new Uint8Array(32).fill(8);
+    const predecessor = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+    network.currentness.mockResolvedValue({ mode: 'e2ee', version: 1, signingKeyFingerprint: null, updatedAt: 1,
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(predecessor.contentPublicKeyFingerprint),
+      accountScopedWriteV2At: 1,
+      rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)) });
+    const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const actions = createCliWorkflowTriggerActions({ credentials: { token: 'token',
+      encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(9) } },
+      resolveWorkflow: async () => ({ definition }) });
+    const written = await actions.add({ target: { kind: 'inline', definition },
+      project: { machineId: 'machine', directory: '/work' }, trigger });
+    const recipe = stored.executionRecipe;
+    if (recipe?.v !== 2 || recipe.workflow.t !== 'encrypted') throw new Error('Expected an encrypted Workflow recipe');
+    expect(openAccountScopedBlobCiphertext({ kind: 'automation_template_payload', ciphertext: recipe.workflow.c,
+      material: { type: 'contentRoot', contentRoot } })).toMatchObject({ format: 'account_scoped_v2' });
+    expect(written.set.context?.inlineDefinition).toEqual(definition);
+  });
   it('opens real E2EE context only while the Account mode and key witness match', async () => {
     const secret = new Uint8Array(32).fill(7);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });

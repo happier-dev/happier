@@ -555,7 +555,7 @@ describe('admitted requester Event publisher', () => {
             const storedDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
                 ...(encryptionMode === 'e2ee' && snapshot
                     ? {
-                        mode: 'e2ee' as const,
+                        mode: 'e2ee' as const, writeRule: 'predecessor' as const,
                         material: snapshot.material,
                         randomBytes: length => new Uint8Array(tweetnacl.randomBytes(length)),
                     }
@@ -904,7 +904,7 @@ describe('admitted requester Event publisher', () => {
                             payload: {},
                         });
                         const triggerEvidenceEnvelope = sealAutomationRunTriggerEvidenceEnvelopeV1({
-                            material: snapshot.material,
+                            writeRule: 'predecessor', material: snapshot.material,
                             evidence: {
                                 ...occurrenceEvidence,
                                 sourceInstanceId,

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
     deriveAutomationTriggerEvidenceEqualityKeyV1, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { AutomationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { openAutomationTemplateStoredForMigrationV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
@@ -66,6 +67,7 @@ describe('Account transition Automation recovery', () => {
         }] };
         const result = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee',
             inventory, sourceCredentials: { token: 'source' }, targetCredentials,
+            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
             sourceEncryption: null, targetEncryption: null });
         expect(result.action).toBe('migrate');
         if (result.action !== 'migrate') throw new Error('Expected transition');
@@ -73,12 +75,14 @@ describe('Account transition Automation recovery', () => {
             accountId: 'account-a', automationId: 'automation-a', triggerId, occurrenceKey, evidence: knownEvidence,
             purposeSeparatedAccountKey: deriveAutomationTriggerEvidenceEqualityKeyV1({ material: historicalMaterial }),
         }));
-        const opened = openAccountScopedBlobCiphertext({ kind: 'automation_trigger_evidence', material: historicalMaterial,
+        const opened = openAccountScopedBlobCiphertext({ kind: 'automation_trigger_evidence',
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(7)) },
             ciphertext: JSON.parse(result.runs[0]!.triggerEvidenceEnvelope!).c });
         expect(opened?.value).toEqual(evidence);
         await expect(buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee',
             inventory: { ...inventory, runs: [{ ...inventory.runs[0]!, triggerEvidenceEnvelope: JSON.stringify({ t: 'plain',
                 v: { ...evidence, scheduledFor: -1 } }) }] }, sourceCredentials: { token: 'source' }, targetCredentials,
+            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
             sourceEncryption: null, targetEncryption: null })).rejects.toThrow();
     });
     it('does not declare historical material dispensable while trigger or retained Run content still needs it', () => {

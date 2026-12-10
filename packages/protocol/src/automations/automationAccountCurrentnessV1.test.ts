@@ -84,6 +84,14 @@ describe('automations/automationAccountCurrentnessV1', () => {
     await expect(resolve({}, withRoot)).resolves.toMatchObject({ kind: 'available', writePolicy: { writeRule: 'predecessor' } });
     await expect(resolve({ accountScopedWriteV2At: 9 }, withRoot))
       .resolves.toMatchObject({ kind: 'available', writePolicy: { writeRule: 'current' }, material: withRoot });
+    const rootOnly = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'contentRoot', contentRoot: root } });
+    await expect(resolve({ accountScopedWriteV2At: 9, rotatedContentKeyFingerprint: await rotatedFingerprint(root) }, rootOnly))
+      .resolves.toMatchObject({ kind: 'available', writePolicy: { writeRule: 'current' }, material: rootOnly });
+    await expect(resolve({ accountScopedWriteV2At: 9, rotatedContentKeyFingerprint: await rotatedFingerprint(new Uint8Array(32).fill(6)) }, rootOnly))
+      .resolves.toMatchObject({ kind: 'retry' });
+    await expect(resolve({ accountScopedWriteV2At: 9 }, rootOnly)).resolves.toMatchObject({ kind: 'retry' });
+    await expect(resolve({}, rootOnly)).resolves.toMatchObject({ kind: 'retry' });
     // A current-rule Account cannot be written from material that lacks the root its frames derive from.
     await expect(resolve({ accountScopedWriteV2At: 9 }, snapshot({ type: 'legacy', secret })))
       .resolves.toMatchObject({ kind: 'retry' });

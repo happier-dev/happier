@@ -4,6 +4,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
@@ -73,6 +74,7 @@ describe('active Account migration Workflow client', () => {
         bindingFingerprint: computeContentPublicKeyFingerprint(recipientKey) },
       targetRecipientHomeId: 'home',
     } : {}), fromMode: 'plain' as const, toMode: 'e2ee' as const,
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'plain' }),
       sourceEncryption: null, targetEncryption: await Encryption.create(new Uint8Array(32).fill(7)),
       machines: [], todos: [], artifacts: [], sessions: [], reviewCommentsInventory: { v: 1 as const, items: [] },
       sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },

@@ -305,7 +305,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
         };
         const resultEnvelope = JSON.stringify(sealAutomationRunResultStoredEnvelopeV1({
             mode: 'e2ee',
-            material: ACCOUNT_MATERIAL,
+            writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
             randomBytes: (length) => new Uint8Array(length).fill(3),
             correspondence: {
                 accountId: 'account-1',
@@ -482,7 +482,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             recipe: createPlainRecipe(),
             errorDetailEnvelope: JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
                 mode: 'e2ee',
-                material: ACCOUNT_MATERIAL,
+                writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(23),
                 correspondence: { automationId: 'automation-1', runId: 'run-1' },
                 detail: 'The E2EE worker could not reach /private/project.',

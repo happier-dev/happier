@@ -190,14 +190,14 @@ describe('Automation reply-handoff stored content', () => {
       mode: 'e2ee',
       correspondence,
       result,
-      material,
+      writeRule: 'predecessor', material,
       randomBytes: deterministicRandomBytes,
     });
     const contextEnvelope = sealAutomationConversationReplyContextStoredEnvelopeV1({
       mode: 'e2ee',
       correspondence: replyContextOccurrenceCorrespondence,
       opaqueContext,
-      material,
+      writeRule: 'predecessor', material,
       randomBytes: deterministicRandomBytes,
     });
 

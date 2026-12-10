@@ -53,6 +53,7 @@ async function openAutomationListDisplays<T extends AutomationDefinitionListResp
             resolveAccountEncryptionMaterial: async () => deriveAccountScopedCryptoMaterialSnapshot(
                 params.credentials,
                 params.serverId,
+                true,
             ),
         });
         if (resolved.kind !== 'available') {

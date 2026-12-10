@@ -280,7 +280,7 @@ describe("registerSessionServerStartRpcHandler", () => {
                 requestEnvelope: sealAutomationSessionStartRequestEnvelopeV1({
                     mode: 'e2ee',
                     input: validatedPlainSpawnInput,
-                    material: material.material,
+                    writeRule: 'predecessor', material: material.material,
                     randomBytes: (length) => new Uint8Array(length).fill(34),
                 }),
             },
@@ -331,7 +331,7 @@ describe("registerSessionServerStartRpcHandler", () => {
                 requestEnvelope: sealAutomationSessionStartRequestEnvelopeV1({
                     mode: 'e2ee',
                     input: validatedPlainSpawnInput,
-                    material: material.material,
+                    writeRule: 'predecessor', material: material.material,
                     randomBytes: (length) => new Uint8Array(length).fill(36),
                 }),
             },

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 import * as canonicalDigest from '../../crypto/canonicalDigest.js';
 import '../actionSpecs.js';
@@ -11,7 +12,7 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '../../automatio
 import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationStoredWorkflowDefinitionV2Schema } from '../../automations/automationWorkflowRecipeV2.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
-import type { AvailableAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
+import type { AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
 import { createAutomaticApprovalContinuation, restoreApprovalAutomaticContextV1, createApprovalAutomaticChecksV1 } from './automaticApprovalContinuation.js';
 import { ApprovalRequestV2Schema } from '../../approvals/approvalRequestV1.js';
 import { automationSubjectKeyV1 } from '../../automations/automationSubjectV1.js';
@@ -380,10 +381,10 @@ it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their
   let definitionReads = 0;
   let workflowReads = 0;
   const sent: unknown[] = [];
-  const current: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
+  const current: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
     ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
     : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: 'current' },
-      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
   const workflowContext = AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } });
   const stored: AutomationDefinitionDetail = { id: 'own', name: 'Own', description: null, enabled: true,
@@ -399,7 +400,7 @@ it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their
       ...(row.phase === 'before' ? { mode: 'wait' as const, onFailure: 'refuse' as const } : {}),
       triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
         ...(current.witness.mode === 'e2ee' && 'material' in current
-          ? { mode: 'e2ee' as const, material: current.material.material, randomBytes: length => new Uint8Array(length).fill(2) }
+          ? { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: current.material.material, randomBytes: length => new Uint8Array(length).fill(2) }
           : { mode: 'plain' as const }),
         binding: { v: 1, automationId: 'own', triggerId: row.triggerId, triggerRevision: 1, triggerKind: 'action' },
         definition: { kind: 'action', phase: row.phase, actionIds: [actionId],

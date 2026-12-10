@@ -93,7 +93,7 @@ function buildTriggerDefinitionEnvelope(params: Readonly<{
             mode: "e2ee",
             binding,
             definition,
-            material: TRIGGER_DEFINITION_MATERIAL,
+            writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
             randomBytes: (length) => new Uint8Array(length).fill(6),
         }));
 }
@@ -282,6 +282,7 @@ function workflowTransitionSealMode(mode: "plain" | "e2ee") {
         ? { mode } as const
         : {
             mode,
+            writeRule: 'predecessor' as const,
             material: WORKFLOW_TRANSITION_MATERIAL,
             randomBytes: workflowTransitionRandomBytes,
         } as const;
@@ -1393,7 +1394,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 mode: "e2ee",
                 correspondence: { automationId: automation.id, runId },
                 detail: "source encrypted failure detail",
-                material: TRIGGER_DEFINITION_MATERIAL,
+                writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(4),
             }),
         );
@@ -1425,7 +1426,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 mode: "e2ee",
                 correspondence: { automationId: automation.id, runId: run.id },
                 detail: "rekeyed encrypted failure detail",
-                material: TRIGGER_DEFINITION_MATERIAL,
+                writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(5),
             }),
         );
@@ -2519,7 +2520,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                     runId: "run-current-page-event-witness",
                 },
                 detail: "exact current-page failure detail",
-                material: TRIGGER_DEFINITION_MATERIAL,
+                writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(8),
             }),
         );
@@ -2694,7 +2695,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                     runId: "run-current-page-event-witness",
                 },
                 detail: "rekeyed current-page failure detail",
-                material: TRIGGER_DEFINITION_MATERIAL,
+                writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(9),
             }),
         );

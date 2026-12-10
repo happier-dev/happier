@@ -1,10 +1,11 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountScopedCryptoMaterialSnapshotV1, readAccountScopedCiphertextKindByte, sealAccountScopedBlobCiphertext,
   admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol';
 import { AutomationV3WorkerFailRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { describe, expect, it, vi } from 'vitest';
 import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
 import { executeClaimedRun } from './automationRunExecutor';
-import type { AvailableAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import type { AdmittedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { createWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { openAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
@@ -18,16 +19,16 @@ describe('Automation Run failure detail sealing', () => {
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(19) },
     }) : undefined;
-    const encryption: AvailableAutomationAccountEncryptionV1 = material
-      ? { kind: 'available' as const, witness: { ...witness, mode: 'e2ee' as const, contentKeyFingerprint: 'content-key-41' }, material }
+    const encryption: AdmittedAutomationAccountEncryptionV1 = material
+      ? { kind: 'available' as const, witness: { ...witness, mode: 'e2ee' as const, contentKeyFingerprint: 'content-key-41' }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material }
       : { kind: 'available' as const, witness: { ...witness, mode: 'plain' as const, contentKeyFingerprint: null } };
-    const currentEncryption: AvailableAutomationAccountEncryptionV1 = contentIdentityMatches
+    const currentEncryption: AdmittedAutomationAccountEncryptionV1 = contentIdentityMatches
       ? material
-        ? { kind: 'available', material, witness: { mode: 'e2ee', contentKeyFingerprint: 'content-key-41', version: 42 } }
+        ? { kind: 'available', writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material, witness: { mode: 'e2ee', contentKeyFingerprint: 'content-key-41', version: 42 } }
         : { kind: 'available', witness: { mode: 'plain', contentKeyFingerprint: null, version: 42 } }
       : { kind: 'available' as const,
         witness: { mode: 'e2ee' as const, version: 42, contentKeyFingerprint: 'rotated-content-key' },
-        material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(20) } }),
       };
     // Run persistence and machine transport are external boundaries. Admission

@@ -1,15 +1,16 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { AutomationDefinitionDetailSchema, type AutomationDefinitionDetail, type AutomationDefinitionPatchRequest } from '../../automations/automationApiV3.js';
-import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
+import { isAvailableE2eeAutomationAccountEncryptionV1, type AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
 import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeV2.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { backfillAutomationManagedTargetsV1, createAccountWorkflowTriggerActions } from './workflowTriggerAccountHost.js';
 import type { WorkflowTriggerAutomationOperations } from './workflowTriggerActions.js';
 
-const plain: AvailableAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
-const encrypted: AvailableAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-  material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
+const plain: AdmittedAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
+const encrypted: AdmittedAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
 const randomBytes = (length: number) => new Uint8Array(length).fill(3);
 const target = { homeId: 'home-one', managedId: 'managed-one' };
 const managedDefinition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [], blocks: [{
@@ -19,7 +20,7 @@ const managedDefinition = WorkflowDefinitionV1Schema.parse({ version: 1, default
   },
 }] });
 
-function fixture(encryption: AvailableAutomationAccountEncryptionV1 = plain) {
+function fixture(encryption: AdmittedAutomationAccountEncryptionV1 = plain) {
   const rows = new Map<string, AutomationDefinitionDetail>();
   const writes: string[] = [];
   const reads: string[] = [];

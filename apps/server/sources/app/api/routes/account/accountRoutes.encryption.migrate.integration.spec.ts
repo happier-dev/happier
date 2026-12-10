@@ -159,7 +159,7 @@ function encodePluginEventTriggerDefinitionEnvelope(params: Readonly<{
             mode: "e2ee",
             binding,
             definition,
-            material: AUTOMATION_TRIGGER_DEFINITION_MATERIAL,
+            writeRule: 'predecessor', material: AUTOMATION_TRIGGER_DEFINITION_MATERIAL,
             randomBytes: (length) => new Uint8Array(length).fill(3),
         }));
 }

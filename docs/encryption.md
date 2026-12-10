@@ -1184,7 +1184,17 @@ only when none is held. Automation Event admission under an encrypted snapshot
 borrows that witness. The server fences the content mode and key fingerprint
 before persisting the request. Admission under a Plain snapshot refreshes the
 witness before preparing plaintext so a committed conversion can stop it
-before the currentness push arrives.
+before the currentness push arrives. Automation authoring uses the write rule
+admitted from Home currentness. A root-only daemon can use current Automation
+content after its root matches the Home's rotated content-key fingerprint.
+Opening predecessor ciphertext still requires the predecessor key. New Event
+and Conversation replay tags use the key admitted for the write. A Daemon with
+the current content root and the predecessor key also supplies the historical
+tag when looking for a retained occurrence. A root-only Daemon supplies the
+current tag. Home selects the Run by Automation ID and occurrence key before
+checking its immutable cause and either supplied tag. A pre-rotation replay
+with only the current tag can return an occurrence conflict and leave the
+checkpoint pending. Home's unique occurrence key prevents a second Run.
 Follow rule sealing (`follow.set`), Follow personal
 receiver traversal/progress, and the requester Session admission Settings floor
 retain fresh authority reads.

@@ -8,7 +8,7 @@ import { PluginEventAutomationHistoryGapResetActionInputV1Schema } from '@happie
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1, sealAutomationOccurrenceTriggerEvidenceEnvelopeV1, sealAutomationRunTriggerEvidenceEnvelopeV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
+import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1, sealAutomationOccurrenceTriggerEvidenceEnvelopeV1, sealAutomationRunTriggerEvidenceEnvelopeV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -18,7 +18,7 @@ import { logger } from '@/ui/logger';
 
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
-  type AvailableAutomationAccountEncryptionV1,
+  type AdmittedAutomationAccountEncryptionV1,
 } from './automationAccountCurrentness';
 import { readCurrentPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
 
@@ -537,7 +537,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
    */
   resolveAccountEncryption(
     signal?: AbortSignal,
-  ): Promise<AvailableAutomationAccountEncryptionV1 | null>;
+  ): Promise<AdmittedAutomationAccountEncryptionV1 | null>;
   /**
    * Event admission uses the Account content identity fenced by the server.
    * Sending plaintext requires a fresh pre-send check in the host.
@@ -546,7 +546,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   resolveAdmissionAccountEncryption?(
     mode: AutomationAccountCurrentnessWitnessV1['mode'],
     signal?: AbortSignal,
-  ): Promise<AvailableAutomationAccountEncryptionV1 | null>;
+  ): Promise<AdmittedAutomationAccountEncryptionV1 | null>;
   readStoredDefinitions(params: Readonly<{
     caller: PluginMachineMaterializationRefV1;
     input: AutomationEventSourcesListInputV1;
@@ -556,7 +556,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   projectStoredDefinition(params: Readonly<{
     storedDefinition: AutomationEventStoredDefinitionProjectionV1;
     eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
-    accountEncryption: AvailableAutomationAccountEncryptionV1;
+    accountEncryption: AdmittedAutomationAccountEncryptionV1;
     signal?: AbortSignal;
   }>): Promise<
     AutomationEventAdoptedDefinitionV1 | AutomationEventAdoptedDefinitionForAdmissionV1 | null
@@ -608,10 +608,10 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   async function readCurrentAccountEncryption(
     signal: AbortSignal,
     expected?: AutomationAccountCurrentnessWitnessV1,
-    resolve: (signal?: AbortSignal) => Promise<AvailableAutomationAccountEncryptionV1 | null> = params.resolveAccountEncryption,
-  ): Promise<AvailableAutomationAccountEncryptionV1 | null> {
+    resolve: (signal?: AbortSignal) => Promise<AdmittedAutomationAccountEncryptionV1 | null> = params.resolveAccountEncryption,
+  ): Promise<AdmittedAutomationAccountEncryptionV1 | null> {
     if (!await isCallerCurrent(signal)) return null;
-    let encryption: AvailableAutomationAccountEncryptionV1 | null;
+    let encryption: AdmittedAutomationAccountEncryptionV1 | null;
     try {
       encryption = await resolve(signal);
     } catch {
@@ -705,7 +705,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     // Resolve material only when changed rows need opening. One immutable
     // snapshot covers every page; nothing becomes observable before the final
     // fresh Account check admits the complete candidate.
-    let attemptAccountEncryption: AvailableAutomationAccountEncryptionV1 | null = null;
+    let attemptAccountEncryption: AdmittedAutomationAccountEncryptionV1 | null = null;
 
     let cursor: string | undefined;
     let expectedRevision: string | undefined;
@@ -1505,6 +1505,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
       }
       if (!isAvailableE2eeAutomationAccountEncryptionV1(accountEncryption)) return null;
       const accountMaterial = accountEncryption.material.material;
+      const writeRule = accountEncryption.writePolicy.writeRule;
       const subjectDeclaration = selected[0]?.subjectDeclaration;
       const projectedSubjects = projectPluginAutomationSubjectsV1({
         serverId: subjectDeclaration?.subjectServerId ?? '', pluginId: admissionInput.eventRef.pluginId,
@@ -1550,6 +1551,10 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             occurredAt: admissionInput.occurredAt,
             payload: admissionInput.payload,
           });
+          const occurrenceKey = deriveAutomationOccurrenceKeyV1({
+            triggerId: definition.triggerId,
+            evidence,
+          });
           const baseWithoutEnvelope = {
             automationId: definition.automationId,
             triggerId: definition.triggerId,
@@ -1557,16 +1562,14 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             sourceSelectorId: definition.sourceSelectorId,
             sourceContractVersion: definition.sourceContractVersion,
             observationTransport: definition.observationTransport.kind,
-            occurrenceKey: deriveAutomationOccurrenceKeyV1({
-              triggerId: definition.triggerId,
-              evidence,
-            }),
+            occurrenceKey,
             occurredAt: admissionInput.occurredAt,
-            occurrenceEvidenceEqualityTag: deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({
-              material: accountMaterial,
+            ...deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1({
+              encryption: accountEncryption,
               accountId: request.accountId,
               automationId: definition.automationId,
               triggerId: definition.triggerId,
+              occurrenceKey,
               evidence,
             }),
           };
@@ -1577,6 +1580,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             ...baseWithoutEnvelope,
             triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
               material: accountMaterial,
+              writeRule,
               evidence,
               randomBytes: request.randomBytes,
             }),
@@ -1609,6 +1613,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
 
           const triggerEvidence = sealAutomationRunTriggerEvidenceEnvelopeV1({
             material: accountMaterial,
+            writeRule,
             randomBytes: request.randomBytes,
             evidence: {
               ...evidence,
