@@ -1,3 +1,4 @@
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import type { z } from 'zod/mini';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
@@ -885,11 +886,20 @@ function createClient(
       const supported = supportsSessionMessageInputJsonSchema(definition.inputSchema, parsed.data as Readonly<Record<string, unknown>>);
       if (!supported) throw new HappierActionError('unsupported', 'This endpoint does not support the requested Session message input.', undefined, requestId);
     }
+    const effectiveTarget = options.target ?? defaultTarget;
+    const transcriptAddress = actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
+      ? (await loadExternalActionApi()).projectExternalSessionReadAfterAddressV1(actionId, requestInput, effectiveTarget)
+      : undefined;
+    if (transcriptAddress && !transcriptAddress.ok) {
+      throw new HappierTransportError('A linked Cloud transcript requires a Session target.', {
+        code: transcriptAddress.errorCode, requestId,
+      });
+    }
     const requestBody = {
       v: 1 as const,
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       ...(requestId === undefined ? {} : { requestId }),
-      ...((options.target ?? defaultTarget) === undefined ? {} : { target: options.target ?? defaultTarget }),
+      ...(effectiveTarget === undefined ? {} : { target: effectiveTarget }),
       input: requestInput,
     };
 
@@ -898,7 +908,6 @@ function createClient(
     let cachedMachineTargetKey: string | undefined;
     try {
       const encryption = credential.encryption;
-      const effectiveTarget = options.target ?? defaultTarget;
       const target = encryption
         ? (effectiveTarget !== undefined && admittedExternalActionTargets.has(effectiveTarget)
           ? { success: true as const, data: effectiveTarget }
@@ -1091,8 +1100,7 @@ function createClient(
       const envelope = protectedInvocation?.request ?? requestBody;
       // The Home sees the linked Session, but the native source is private Action input.
       // Carry its selected receiver in the existing linked-Session request wrapper.
-      const linkedTranscript = actionId === 'sessions.external.transcript.readAfter'
-        && envelope.target?.kind === 'session'
+      const linkedTranscript = transcriptAddress?.sessionTarget
         ? (await loadExternalSessionDaemonRpc()).ExternalSessionTranscriptReadAfterRequestSchema.safeParse(requestInput)
         : undefined;
       const transportBody = linkedTranscript?.success

@@ -918,6 +918,21 @@ describe('Happier SDK client', () => {
     } finally { await client.close(); }
   });
 
+  it('requires an admitted Session target for Cloud transcript continuation before dispatch', async () => {
+    const fetch = vi.fn(async () => response({ ok: false, errorCode: 'wrong_transport' }));
+    vi.stubGlobal('fetch', fetch);
+    const client = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN });
+    try {
+      await expect(client.actions.execute('sessions.external.transcript.readAfter', {
+        machineId: 'native-machine', agentId: 'cursor', remoteSessionId: 'fixture-cloud-record',
+        source: { kind: 'cursorCloud', accountId: 'selected-profile' }, cursor: 'fixture-cursor',
+      }, { target: { kind: 'machine', machineId: 'native-machine' } })).rejects.toMatchObject({ code: 'target_required' });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+    }
+  });
+
   it('carries the native source Machine beside a protected linked transcript continuation', async () => {
     const material = { type: 'dataKey' as const, machineKey: Uint8Array.from({ length: 32 }, (_, i) => i + 1) };
     const context = { serverIdentityId: 'srv_sdk', accountId: 'account-1',

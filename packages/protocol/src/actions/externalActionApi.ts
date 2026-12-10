@@ -1,3 +1,4 @@
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from './actionIds.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
@@ -2540,6 +2541,24 @@ export function parseExternalActionDaemonDispatchResult(value: unknown): ParsedE
 /** The signed scope declares the source class without exposing the Account selector. */
 export function projectExternalSessionCloudActionScopeV1(actionId: string, input: unknown): true | undefined {
   return isExternalSessionCloudReadActionIdV1(actionId) && requestsExternalSessionCloudAccountV1(input) ? true : undefined;
+}
+
+type ExternalSessionReadAfterSessionTarget = Extract<ExternalActionTargetV1, { kind: 'session' }>;
+
+export function projectExternalSessionReadAfterAddressV1(
+  actionId: string,
+  input: unknown,
+  target: ExternalActionTargetV1 | undefined,
+  defaultSessionId?: string | null,
+): { ok: true; sessionTarget?: ExternalSessionReadAfterSessionTarget; cloud: boolean }
+  | { ok: false; errorCode: 'target_required' } {
+  const cloud = projectExternalSessionCloudActionScopeV1(actionId, input) === true;
+  if (actionId !== EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID) return { ok: true, cloud };
+  if (target?.kind === 'session') return { ok: true, sessionTarget: target, cloud };
+  if (!cloud) return { ok: true, cloud };
+  return defaultSessionId
+    ? { ok: true, sessionTarget: { kind: 'session', sessionId: defaultSessionId }, cloud }
+    : { ok: false, errorCode: 'target_required' };
 }
 
 export function readExternalSessionCloudActionScopeV1(actionId: string, envelope: ExternalActionRequestEnvelope): true | undefined {

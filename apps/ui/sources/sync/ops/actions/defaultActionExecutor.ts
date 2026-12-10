@@ -24,8 +24,7 @@ import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/
 import { createUiActionAutomationPortV1 } from './actionAutomations';
 import { captureAppActionAutomationPresentation } from './actionAutomationSkipNotice';
 import { resolveApprovalReplayRoute } from './approvalReplayRoute';
-import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { projectExternalSessionReadAfterAddressV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { confirmOwnUiRefusal, executeMachineActionAtDaemon, isUiMachineOwnedAdmissionAction as isMachineOwnedAdmissionAction,
   readUiAdmittedActionId as readAdmittedActionId } from './executeMachineActionAtDaemon';
 import { createUiPreparedSessionBirthV1 } from './preparedSessionBirth';
@@ -1358,6 +1357,9 @@ function deferActionPort<T>(create: () => T): () => T {
     const sessionId = (reviewStart || sessionRollback) && demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
     if (sessionRollback && !sessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     const externalTarget = args.context.externalActionTarget;
+    const readAfterAddress = projectExternalSessionReadAfterAddressV1(args.actionId, args.input,
+      externalTarget, args.context.defaultSessionId);
+    if (!readAfterAddress.ok) return { ok: false, errorCode: readAfterAddress.errorCode, error: readAfterAddress.errorCode };
     if (sessionRollback && externalTarget?.kind === 'session' && externalTarget.sessionId !== sessionId) {
       return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
     }
@@ -1376,14 +1378,8 @@ function deferActionPort<T>(create: () => T): () => T {
       sessionId ? { ...readRecord(args.input), sessionId } : args.input,
       accountContext,
     );
-    const cloudReadAfter = args.actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
-      && projectExternalSessionCloudActionScopeV1(args.actionId, args.input);
-    const readAfterSessionId = cloudReadAfter
-      ? externalTarget?.kind === 'session' ? externalTarget.sessionId : args.context.defaultSessionId
-      : undefined;
-    if (cloudReadAfter && !readAfterSessionId) return { ok: false, errorCode: 'target_required', error: 'target_required' };
-    const exactSessionId = readAfterSessionId ?? (sessionRollback ? sessionId : undefined);
-    const sessionTarget = exactSessionId ? { kind: 'session' as const, sessionId: exactSessionId } : undefined;
+    const sessionTarget = readAfterAddress.sessionTarget
+      ?? (sessionRollback && sessionId ? { kind: 'session' as const, sessionId } : undefined);
     const address = sessionTarget ?? (externalTarget && !(sessionId && externalTarget.kind === 'session')
       ? externalTarget : { kind: 'machine' as const, machineId });
     const addressedContext = { ...args.context, externalActionTarget: address };
