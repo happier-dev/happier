@@ -630,6 +630,32 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                     },
                 },
                 {
+                    name: 'cold host transcript local-ID baseline (08:44)',
+                    max: 1,
+                    key(request: Candidate, turn: TurnRequests, turnIndex: number) {
+                        if (turnIndex !== 0 || request.caller !== 'host' || request.method !== 'GET'
+                            || request.recorded.statusCode !== 200 || request.recorded.path.split('?')[0] !==
+                                `/v1/sessions/${encodeURIComponent(turn.sessionId)}/messages`) return undefined;
+                        const get = witnessForTurn(request, turn);
+                        return get?.owner === 'cold-host-transcript-baseline' ? `${turn.sessionId}:${get.pid}` : undefined;
+                    },
+                },
+                {
+                    name: 'external Follow lifecycle boundary (08:44)',
+                    max: 1,
+                    key(request: Candidate, turn: TurnRequests, turnIndex: number) {
+                        if (request.caller !== 'daemon' || request.method !== 'GET' || request.recorded.statusCode !== 200
+                            || request.recorded.path.split('?')[0] !== `/v2/sessions/${encodeURIComponent(turn.sessionId)}`) return undefined;
+                        const get = witnessForTurn(request, turn);
+                        if (!get?.owner.startsWith('external-follow:')) return undefined;
+                        // This fixture crosses one lease lifecycle per Session. A second same-boundary read stays charged.
+                        const bind = turn.witnesses.find(witness => witness.kind === 'get' && witness.owner === 'external-follow:bind'
+                            && witness.pid === get.pid && witness.path.split('?')[0] === get.path.split('?')[0]
+                            && BigInt(witness.at) <= BigInt(get.at));
+                        return bind ? `${turn.sessionId}:${turnIndex}:${get.owner}` : undefined;
+                    },
+                },
+                {
                     name: 'Memory Home-minted user gap (05:23)',
                     bucket: 'Memory user row',
                     max: 1,
@@ -642,21 +668,19 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                     },
                 },
                 {
-                    name: 'Memory exact agent wake precedes its local batch (05:23)',
+                    name: 'Memory exact agent gap at worker wake (08:54)',
                     max: 1,
                     key(request: Candidate, turn: TurnRequests) {
                         const page = readTerminalMemoryPage(request, turn);
                         if (!page || page.rows.length !== 1) return undefined;
                         const [row] = page.rows;
                         const get = witnessForTurn(request, turn);
-                        if (!row || row.messageRole !== 'agent' || page.afterSeq === null || get?.owner !== 'memory') return undefined;
+                        if (!row || row.messageRole !== 'agent' || page.afterSeq !== String(row.seq - 1) || get?.owner !== 'memory') return undefined;
                         const observed = turn.witnesses.filter((witness): witness is z.infer<typeof memoryWakeSchema> & { pid: number } =>
                             witness.kind === 'memory-wake' && witness.pid === get.pid && witness.sessionId === turn.sessionId
                             && BigInt(witness.at) < BigInt(get.at)).at(-1);
                         if (observed?.seq !== row.seq || observed.hasLocalRow) return undefined;
-                        const local = turn.witnesses.filter((witness) => witness.kind === 'memory-local-post'
-                            && witness.sessionId === turn.sessionId && witness.seqs.includes(row.seq));
-                        if (!local.length || local.some(witness => BigInt(witness.at) <= BigInt(observed.at))) return undefined;
+                        // Only the worker input can show whether the covering batch was available at this wake.
                         return `${turn.sessionId}:${page.afterSeq}:${row.seq}`;
                     },
                 },
@@ -664,6 +688,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
 
             const seen = new Map<string, number>();
             const matched = new Map<string, number>();
+            const excess = new Map<string, number>();
             const charges = f1Turns.map((turn, turnIndex) => {
                 const remaining = turn.requests.filter((request) => {
                     for (const rule of ruledReads) {
@@ -673,7 +698,10 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                         const occurrences = (seen.get(key) ?? 0) + 1;
                         seen.set(key, occurrences);
                         // A duplicate occurrence stays in the zero-cap census.
-                        if (occurrences > rule.max) return true;
+                        if (occurrences > rule.max) {
+                            excess.set(key, occurrences - rule.max);
+                            return true;
+                        }
                         matched.set(rule.name, (matched.get(rule.name) ?? 0) + 1);
                         return false;
                     }
@@ -710,7 +738,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                     .map(({ kind, at, ...witness }) => ({ kind, at, ...('seq' in witness ? { seq: witness.seq, hasLocalRow: witness.hasLocalRow }
                         : 'seqs' in witness ? { seqs: witness.seqs } : {}) })),
             })))}`);
-            console.info(`[p03redesign.F1.classes] charged=${JSON.stringify(charges)} matched=${JSON.stringify(Object.fromEntries(matched))}`);
+            console.info(`[p03redesign.F1.classes] charged=${JSON.stringify(charges)} matched=${JSON.stringify(Object.fromEntries(matched))} duplicates=${JSON.stringify(Object.fromEntries(excess))}`);
             expect(charges).toEqual(f1Turns.map(() => ({
                 modeReads: 0,
                 hostFeedReads: 0,

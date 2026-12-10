@@ -5,7 +5,7 @@
 // unref'd timer of its own that is not counted. Counts only; no arguments, values or stacks are kept.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { subscribe } from 'node:diagnostics_channel';
-import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
@@ -64,6 +64,27 @@ if (witnessDir && axiosUrl) {
   };
   const callers = new AsyncLocalStorage();
   const pendingPush = new AsyncLocalStorage();
+  // Read the source sites with the fixture so a line shift cannot silently relabel a Home read.
+  const cliSource = new URL('../../../../../apps/cli/src/', import.meta.url);
+  const externalFollowBoundaries = [
+    ['session/external/followHostOperation.ts', [
+      ['bind', ': await loadLinkedExternalSession({'],
+    ]],
+    ['api/session/external/leases/acquireCanonicalExternalSessionFollowLease.ts', [
+      ['before-admission', 'const currentBeforeAdmission = await loadCurrentLink();'],
+      ['after-admission', 'const currentAfterAdmission = await loadCurrentLink();'],
+      ['after-native-replay', 'if (!await loadCurrentLink()) {'],
+    ]],
+    ['api/session/external/backgroundFollow/externalSessionBackgroundFollowMetadata.ts', [
+      ['status-write', 'const rawSession = await fetchSessionById({'],
+    ]],
+  ].flatMap(([sourcePath, boundaries]) => {
+    const lines = readFileSync(new URL(sourcePath, cliSource), 'utf8').split('\n');
+    return boundaries.flatMap(([boundary, anchor]) => {
+      const matches = lines.flatMap((line, index) => line.trim() === anchor ? [index + 1] : []);
+      return matches.length === 1 ? [[boundary, `${sourcePath}:${matches[0]}:`]] : [];
+    });
+  });
   const socketUrl = process.env.HAPPIER_E2E_REQUEST_WITNESS_SOCKET;
   if (socketUrl) {
     const { Socket } = await import(socketUrl);
@@ -108,11 +129,17 @@ if (witnessDir && axiosUrl) {
     }
     const push = pendingPush.getStore();
     const custody = stack.includes('reconcilePendingProviderInputCustodyBeforeMaterialization');
+    const followBoundary = externalFollowBoundaries.find(([, site]) => stack.includes(site))?.[0];
     const owner = stack.includes('readPendingQueueV2ActivationEligibilityFromServer') ? 'activation'
       : stack.includes('listPendingQueueV2ResetStartDemands') ? 'reset'
       : custody && push ? 'custody-push'
       : custody && stack.includes('sessionProviderInputConsumer.ts') ? 'custody-preclaim'
       : stack.includes('snapshotSync.ts') && stack.includes('runHostSessionRuntime.ts') && stack.includes('workflowOriginInput.ts') ? 'workflow-origin'
+      : stack.includes('loadCommittedTranscriptLocalIdBaseline') && stack.includes('committedTranscriptLocalIdBaseline.ts')
+        && stack.includes('sessionClient.ts') ? 'cold-host-transcript-baseline'
+      : stack.includes('sessionMessageCatchUp.ts') ? 'host-transcript-catch-up'
+      : stack.includes('activatePendingInactiveSession.ts') ? 'activation-session-detail'
+      : followBoundary ? `external-follow:${followBoundary}`
       : stack.includes('memoryIndexer.ts') ? 'memory' : 'unknown';
     return callers.run({ owner, push }, () => original.call(this, config, ...args));
   };
