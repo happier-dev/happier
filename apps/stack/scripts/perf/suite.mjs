@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
-import { readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
+import { createStackRequestSampler, readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
 import { parseBackendProfileRoles, writeBackendProfileArtifacts } from './backend-capture.mjs';
 import { readRequestOrigin } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
 import { joinWholeFlow } from './whole-flow.mjs';
@@ -143,15 +143,16 @@ export async function runSuite(args, cwd = process.cwd()) {
   const paths = [values['home-log'], values['daemon-log']].filter(Boolean).map(path => resolve(cwd, path));
   const records = paths.length ? await readLocalJourneyRecords(paths, { wholeFlow: true }) : null;
   const liveNames = cdp ? names.filter(name => journeys[name].browser && (!journeys[name].browser.explicit || flow)) : [];
-  const observer = values.stack ? await startHostObserver(values.stack) : null;
+  const sampleRequests = values.stack && !roles.length ? await createStackRequestSampler(values.stack) : null;
+  const observer = roles.length ? await startHostObserver(values.stack) : null;
   try {
-  const initial = observer?.readiness.initial;
-  const hasJoin = Boolean(observer || records);
+  const initial = observer?.readiness.initial ?? await sampleRequests?.({ startMs: Date.now() });
+  const hasJoin = Boolean(initial || records);
   const collectFlow = async (name, window, browser) => {
-    const profile = roles.length ? await observer.finishBackendProfiles() : null;
-    const snapshot = await observer?.sample({ ...window, wholeFlow: true });
+    const profile = observer ? await observer.finishBackendProfiles() : null;
+    const snapshot = observer ? await observer.sample({ ...window, wholeFlow: true }) : await sampleRequests?.(window);
     if (snapshot) {
-      for (const role of ['server', 'daemon']) {
+      for (const role of observer || initial.daemon ? ['server', 'daemon'] : ['server']) {
         const identity = snapshot.identity.roles[role];
         const before = initial.identity.roles[role];
         if (!identity?.loaded || identity.selected !== identity.loaded || identity.loaded !== before?.loaded
@@ -176,7 +177,7 @@ export async function runSuite(args, cwd = process.cwd()) {
   };
   const live = liveNames.length ? await runLive({ ...values, flows: liveNames.join(','), requests: true,
     attribution: hasJoin,
-    beginFlow: roles.length ? async () => {
+    beginFlow: observer ? async () => {
       const begun = await observer.startBackendProfiles(roles);
       if (begun.status !== 'RECORDING') throw new Error('Backend profile setup incomplete');
     } : undefined,

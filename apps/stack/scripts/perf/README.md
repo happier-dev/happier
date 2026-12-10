@@ -587,10 +587,12 @@ flow executes Home's configured `GET /v1/plans` and validates a seeded plan.
 
 With `--stack`, the report joins browser CDP traffic with Home completions
 from the daemon, CLI, Session host and runner in the action window. It also
-includes tagged outgoing daemon RPCs, available daemon and CLI log spans,
-daemon event-loop freezes, and daemon spans over 100 ms. Run it on a registered,
-colocated disposable QA bed. Add `--backend-profile=server,daemon` to a CDP
-run for CPU and event-loop capture through the host observer.
+includes tagged outgoing daemon RPCs. Request-only runs read the Home host
+for the named QA stack, including on split-host stacks. When Home and the
+daemon are colocated, the report also includes available daemon and CLI log
+spans, daemon event-loop freezes, and daemon spans over 100 ms.
+On a registered, colocated disposable QA bed, add `--backend-profile=server,daemon`
+to a CDP run for CPU and event-loop capture through the host observer.
 Artifacts are written beside the report in
 `REPORT.json.profiles/FLOW`. `--home-log` and `--daemon-log` can replay saved
 logs. A browser-only capture reports `wholeFlow.status: unavailable`.

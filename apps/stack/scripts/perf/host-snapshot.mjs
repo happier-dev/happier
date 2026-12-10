@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { isLogRecordStart, parseLogRecords, shouldIncludeLogRecord } from './analysis.mjs';
 import { isPidOwnedByStack } from '../utils/proc/ownership.mjs';
+import { resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { isWholeFlowRecord } from './whole-flow.mjs';
 import { startBackendCapture } from './backend-capture.mjs';
 import { readPerfStackRuntime } from './stack-runtime.mjs';
@@ -66,7 +67,7 @@ export function processSnapshot(pid) {
   } catch { return null; }
 }
 
-export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessionLogsOnly = false, wholeFlow = false }) {
+export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessionLogsOnly = false, wholeFlow = false, homeOnly = false }) {
   const root = resolve(stackBaseDir);
   const state = readPerfStackRuntime({ stackBaseDir, stack });
   const sampledAtMs = Date.now();
@@ -74,14 +75,15 @@ export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessio
   const ownedProcess = async pid => Number.isSafeInteger(pid) && await isPidOwnedByStack(pid, {
     stackName: stack, envPath: join(root, 'env'), cliHomeDir: join(root, 'cli'),
   }) ? processSnapshot(pid) : null;
-  const server = await ownedProcess(serverPid), daemon = await ownedProcess(daemonPid);
+  const server = await ownedProcess(serverPid), daemon = homeOnly ? null : await ownedProcess(daemonPid);
   const files = [];
   let homeLogAvailable = false;
-  for (const directory of [join(root, 'logs'), join(root, 'cli', 'logs')]) {
+  const directories = homeOnly ? [join(root, 'logs')] : [join(root, 'logs'), join(root, 'cli', 'logs')];
+  for (const directory of directories) {
     if (!existsSync(directory)) continue;
     for (const name of readdirSync(directory)) {
       const sessionLog = endMs !== undefined && directory === join(root, 'cli', 'logs') && sessionLogFileName.test(name);
-      const serverOrDaemonLog = homeLogFileName.test(name) || name.endsWith('-daemon.log');
+      const serverOrDaemonLog = homeLogFileName.test(name) || (!homeOnly && name.endsWith('-daemon.log'));
       if (!sessionLog && (sessionLogsOnly || !serverOrDaemonLog)) continue;
       const path = join(directory, name);
       if (directory === join(root, 'logs') && name === 'server.log') homeLogAvailable = true;
@@ -107,6 +109,41 @@ export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessio
       roles: Object.fromEntries(['server', 'daemon'].map(role => [role, { selected: state?.sourceRuntimeIdentities?.[role]?.selected, loaded: state?.sourceRuntimeIdentities?.[role]?.loaded }])), startedAt: state?.startedAt },
     server, daemon,
     logs: { files, records, homeLogAvailable } };
+}
+
+export async function createStackRequestSampler(stack) {
+  if (!/^agent-qa-[a-zA-Z0-9._-]+$/u.test(stack)) throw new Error('Perf request joining requires an exact named QA stack');
+  const { loadDevTargetsConfig } = await import('../utils/dev_targets/config.mjs');
+  const { config, path: configPath } = await loadDevTargetsConfig({ stackName: stack });
+  const serverTarget = config.runtimePlacement?.server?.target;
+  const homeOnly = serverTarget !== config.runtimePlacement?.daemon?.target;
+  const target = config.targets.find(candidate => candidate.name === serverTarget);
+  if (!target) {
+    if (serverTarget) throw new Error('Configured Home target is unavailable');
+    const { baseDir } = resolveStackEnvPath(stack);
+    return ({ startMs, endMs }) => snapshotHost({ stackBaseDir: baseDir, stack, homeOnly, wholeFlow: true, startMs, endMs });
+  }
+  const { resolveRemoteStackStatePaths } = await import('../utils/dev_targets/remote_commands.mjs');
+  const { runDevTargetCommand } = await import('../utils/dev_targets/executor.mjs');
+  const { stackBaseDir } = resolveRemoteStackStatePaths(target, { stackName: stack, runtimeMode: 'controlled' });
+  return async ({ startMs, endMs }) => {
+    let projected;
+    const prefix = 'HAPPIER_PERF_HOST=';
+    const options = { stackBaseDir, stack, homeOnly, wholeFlow: true, startMs, endMs };
+    const result = await runDevTargetCommand({
+      target, stackBaseDir: dirname(configPath),
+      commandArgs: ['node', 'apps/stack/scripts/perf/host-snapshot.mjs', JSON.stringify(options)],
+      sourceAdmission: 'skip', workspacePreparation: 'skip', dependencyAdmission: 'skip', provenance: 'skip',
+      silent: true, persistOutput: false,
+      onLine: ({ stream, line }) => {
+        if (stream === 'stdout' && line.startsWith(prefix)) projected = line.slice(prefix.length);
+      },
+    });
+    if (result.code === 0 && projected) {
+      try { return JSON.parse(projected); } catch { /* Do not expose malformed output. */ }
+    }
+    throw new Error('Home snapshot unavailable; raw diagnostics suppressed');
+  };
 }
 
 // Keep the existing projection at the source while debug logs rotate. Raw log
