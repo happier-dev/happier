@@ -610,7 +610,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             actor: { accountId: account.accountId, readXWingPublicKey: async () => account.currentRecipient.publicKey },
         });
         await db.managedMachinePreset.update({ where: { id: presetId },
-            data: { launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...original }) } });
+            data: { launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee',
+                content: original.content, recipients: [...original.recipients] }) } });
         const accountRecipient = projectVerifiedOtherResourceRecipientV1(accountBinding.binding);
         const accountCurrentness = await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, account.accountId));
         if (accountCurrentness?.mode !== 'e2ee') throw new Error('Expected the current E2EE Account');
