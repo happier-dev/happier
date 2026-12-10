@@ -97,6 +97,19 @@ export function asProtocolZod<TInput, TOutput>(
         decode: parseValue,
         encode: parseValue,
       });
+      const parse = adapter._zod.parse;
+      // A codec marks callback issues as aborted. Keep the existing forward
+      // contract that a parent refinement can explicitly observe rejected input.
+      function allowOptedInRefinements(result: mini.core.ParsePayload): mini.core.ParsePayload {
+        if (result.aborted) delete result.aborted;
+        return result;
+      }
+      adapter._zod.run = adapter._zod.parse = (payload, context) => {
+        const keepAbortState = context.direction === 'backward' || payload.aborted || payload.issues.length > 0;
+        const result = parse(payload, context);
+        if (keepAbortState) return result;
+        return result instanceof Promise ? result.then(allowOptedInRefinements) : allowOptedInRefinements(result);
+      };
       // Each native adapter projects its own canonical write or stored-read
       // document only when a JSON exporter actually traverses it.
       adapter._zod.processJSONSchema = (_context, jsonSchema, params) => {
