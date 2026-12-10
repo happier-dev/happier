@@ -1600,7 +1600,7 @@ function assertAgentRunnerAuthoring(
 ): void {
     const declaresFactory = facts.customRuntime || facts.cloudRuntime;
     if (declaresFactory && definition.factory === undefined) {
-        throw new TypeError(`Agent '${localId}' requires its declared runtime factory`);
+        throw new TypeError(`Agent '${localId}' requires a runtime factory`);
     }
     if (!declaresFactory && definition.factory !== undefined) {
         throw new TypeError(`Agent '${localId}' requires a custom or Cloud runtime declaration to publish a runtime factory`);

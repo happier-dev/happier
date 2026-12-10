@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCodexAgentRuntimeDescriptorV1,
   readCanonicalCodexAgentRuntimeDescriptorV1,
+  readStrictCanonicalCodexAgentRuntimeDescriptorV1,
   readCodexCloudNavigation,
   readExactCodexProviderSessionId,
 } from './runtimeDescriptorV1.js';
@@ -19,7 +20,11 @@ describe('Codex runtime descriptor v1', () => {
     const savedEnvironmentId = ' team~asenvcfg_e/AB+  ';
     const threadId = '5db9d20b-19f9-41b8-a786-0f42369fd81d';
     const descriptor = buildCodexAgentRuntimeDescriptorV1({ backendMode: 'appServer', appServerTransport: 'cloud', savedEnvironmentId });
-    expect(readCanonicalCodexAgentRuntimeDescriptorV1(descriptor)).toMatchObject({ savedEnvironmentId, providerSessionId: null });
+    expect(descriptor.agent).toMatchObject({ source: 'cloud' });
+    expect(readStrictCanonicalCodexAgentRuntimeDescriptorV1(descriptor)).toMatchObject({ savedEnvironmentId, providerSessionId: null });
+    expect(readStrictCanonicalCodexAgentRuntimeDescriptorV1({
+      ...descriptor, agent: { ...descriptor.agent, source: 'local' },
+    })).toBeNull();
     expect(readCodexCloudNavigation(descriptor)).toEqual({ url: 'https://chatgpt.com/codex/cloud', threadId: null, resumeCommand: null });
     expect(readCodexCloudNavigation(descriptor, threadId)).toMatchObject({ threadId, resumeCommand: `codex resume --cloud ${threadId}` });
     expect(readCodexCloudNavigation(buildCodexAgentRuntimeDescriptorV1({

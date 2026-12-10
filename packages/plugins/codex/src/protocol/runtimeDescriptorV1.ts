@@ -39,6 +39,8 @@ type CodexAgentRuntimeDescriptorAgentPayload = Readonly<{
   providerSessionId?: string;
   appServerEndpoint?: string;
   appServerTransport?: CodexAppServerTransport;
+  /** Shared hosted Session selection, derived from the exact Codex transport. */
+  source?: 'cloud';
   savedEnvironmentId?: string;
   homePath?: string;
   home?: 'user' | 'connectedService';
@@ -316,6 +318,7 @@ export function buildCodexAgentRuntimeDescriptorV1(
       ...(providerSessionId ? { providerSessionId } : {}),
       ...(appServerEndpoint ? { appServerEndpoint } : {}),
       ...(appServerTransport ? { appServerTransport } : {}),
+      ...(appServerTransport === 'cloud' ? { source: 'cloud' as const } : {}),
       ...(savedEnvironmentId === undefined ? {} : { savedEnvironmentId }),
       ...(home ? { home } : {}),
       ...(connectedServiceFields.connectedServiceId ? { connectedServiceId: connectedServiceFields.connectedServiceId } : {}),
@@ -393,6 +396,7 @@ export function readStrictCanonicalCodexAgentRuntimeDescriptorV1(
         'providerSessionId',
         'appServerEndpoint',
         'appServerTransport',
+        'source',
         'savedEnvironmentId',
         'vendorSessionId',
         'homePath',
@@ -405,6 +409,10 @@ export function readStrictCanonicalCodexAgentRuntimeDescriptorV1(
       ]),
     )
   ) {
+    return null;
+  }
+  if (payload.source !== undefined && (payload.source !== 'cloud'
+    || readCanonicalCodexAgentRuntimeDescriptorV1(value)?.appServerTransport !== 'cloud')) {
     return null;
   }
   const extraInput = payload.agentExtra ?? payload.providerExtra;
