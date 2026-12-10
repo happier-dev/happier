@@ -54,6 +54,7 @@ import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useWorkspaceOpenActions } from '@/components/appShell/workspace/useWorkspaceOpenActions';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
+import { SessionBotRowHoverCard, type SessionBotRowHoverFacts } from '@/components/sessions/bots/SessionBotRowHoverCard';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { getPreferredLanguage, t } from '@/text';
@@ -1301,6 +1302,14 @@ const SessionItemContent = React.memo(
         }, [activeTags, tagsEnabled]);
         const collectionRowDensity = resolveCollectionRowDensity('minimal');
         const workFacts = sessionWorkStatusFactsFromStatus(resolvedSession, sessionStatus);
+        // A Bot's row in the Sessions list previews the Bot on hover (lab session-orchestration list-L1 hover); its
+        // facts are the row's own (awareness, the request its status selected), read by the card only while it shows.
+        const botHoverEnabled = isWeb && !touchPrimaryPointer && Boolean(resolvedSessionMetadata?.bot)
+            && !workflowOccurrence && actionMenuSurface !== 'botsRoster';
+        const botHoverFacts = React.useMemo<SessionBotRowHoverFacts | null>(() => botHoverEnabled ? {
+            session: resolvedSession, serverId: serverId ?? null, name: sessionNameResolved,
+            awareness: sessionStatus.awareness, request: workFacts.currentRequest,
+        } : null, [botHoverEnabled, resolvedSession, serverId, sessionNameResolved, sessionStatus.awareness, workFacts.currentRequest]);
         // An ended Session's reason takes precedence over observations from its former writer.
         const endReasonKey = !session.active && session.lifecycleStateReason ? 'session.machineDeleted'
             : machineAccessRemoved ? 'session.accessWithdrawn' : null;
@@ -2099,7 +2108,12 @@ const SessionItemContent = React.memo(
                     onFocus={isWeb ? handleRowFocus : undefined}
                     onBlur={isWeb ? handleRowBlur : undefined}
                 >
-                    {itemContent}
+                    {botHoverFacts ? (
+                        <SessionBotRowHoverCard facts={botHoverFacts} onOpen={handleRowPress}
+                            testID={`session-bot-hover-${occurrenceTestId}`}>
+                            {itemContent}
+                        </SessionBotRowHoverCard>
+                    ) : itemContent}
                     {menuNodes}
                     {followEditorNode}
                 </GlassSurface>

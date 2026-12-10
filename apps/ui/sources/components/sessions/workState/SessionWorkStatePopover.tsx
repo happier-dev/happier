@@ -146,15 +146,24 @@ export function SessionWorkStatePopover(props: Readonly<{
     );
 }
 
-function SessionWorkStateNextRun({ homeId, sessionId }: Readonly<{ homeId: string; sessionId: string }>) {
+/**
+ * The next scheduled run of this Session's automations, and when it runs ("14:00"): read only while a surface that
+ * shows it is mounted (the Work popover, a Bot row's hover card); its clock wakes only at that run's next boundary.
+ */
+export function useSessionNextScheduledRun(homeId: string, sessionId: string): Readonly<{ title: string; when: string }> | null {
     const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: homeId, sessionId }), [homeId, sessionId]);
     const { selectedRows } = useResourceAutomationPreview(subject);
     const { nextRun } = React.useMemo(() => projectComingUp(selectedRows), [selectedRows]);
     const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRun?.atMs ?? null, nowMs), [nextRun]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, nextRun !== null);
+    return nextRun ? { title: nextRun.title, when: formatNextScheduledRunTime(nextRun.atMs, true, nowMs) } : null;
+}
+
+function SessionWorkStateNextRun({ homeId, sessionId }: Readonly<{ homeId: string; sessionId: string }>) {
+    const nextRun = useSessionNextScheduledRun(homeId, sessionId);
     return nextRun ? <ItemGroup>
         <Item testID="session-work-state-next-run" mode="info" title={t('sessionWork.comingUp.title')}
-            subtitle={nextRun.title} detail={formatNextScheduledRunTime(nextRun.atMs, true, nowMs)} />
+            subtitle={nextRun.title} detail={nextRun.when} />
     </ItemGroup> : null;
 }
 
