@@ -3,6 +3,7 @@
  * every number the page says (a KPI, a deploy marker, an issue's page count) is decided here once and tested here.
  * The read shapes stay owned by the daemon modules; this file only imports their types.
  */
+import { seoCheck, seoPageChangeTitle } from '../checkRegistry.js';
 import type { Site } from '../sites.js';
 import type { Finding, KeywordMetric } from '../checks.js';
 import type { CrawlerPurpose } from '../robots.js';
@@ -359,85 +360,6 @@ export type SeoIssue = Readonly<{
   pages: readonly string[];
 }>;
 
-/** Each check said in plain words: what is wrong as the title, why it matters as the reason. */
-const ISSUE_COPY: Readonly<
-  Record<string, Readonly<{ title: string; reason: string }>>
-> = {
-  noindex: {
-    title: 'Hidden from search',
-    reason: 'noindex on a page in your sitemap',
-  },
-  http_error: {
-    title: 'Broken pages',
-    reason: '404 or 5xx on pages your site links to',
-  },
-  broken_canonical: {
-    title: 'Canonical points away',
-    reason: 'The canonical URL fails or is invalid',
-  },
-  sitemap_mismatch: {
-    title: 'Sitemap lists pages it should not',
-    reason: 'Redirects, errors or noindex in the sitemap',
-  },
-  missing_title: {
-    title: 'Missing titles',
-    reason: 'Search writes its own headline',
-  },
-  duplicate_title: {
-    title: 'Duplicate titles',
-    reason: 'Same <title> on several pages',
-  },
-  missing_meta_description: {
-    title: 'Missing meta description',
-    reason: 'Search writes its own snippet',
-  },
-  duplicate_meta_description: {
-    title: 'Duplicate meta descriptions',
-    reason: 'Same snippet on several pages',
-  },
-  missing_h1: { title: 'No main heading', reason: 'Pages without an H1' },
-  missing_og_card: {
-    title: 'No social card',
-    reason: 'Shares show a bare link',
-  },
-  invalid_json_ld: {
-    title: 'Broken structured data',
-    reason: 'A JSON-LD block does not parse',
-  },
-  no_static_json_ld: {
-    title: 'No structured data',
-    reason: 'Not detected in the initial HTML',
-  },
-  retired_schema: {
-    title: 'Retired rich results',
-    reason: 'FAQ and HowTo no longer show in Google',
-  },
-  ai_search_bot_blocked: {
-    title: 'Blocked from AI search',
-    reason: 'robots.txt blocks an AI search crawler',
-  },
-  broken_llms_link: {
-    title: 'Broken links in llms.txt',
-    reason: 'Links in llms.txt return errors',
-  },
-  gsc_keyword_cannibalization: {
-    title: 'Two pages compete for one search',
-    reason: 'Impressions split between pages',
-  },
-  page_inconclusive: {
-    title: 'Pages that did not answer',
-    reason: 'Rate-limited or briefly unavailable',
-  },
-  sitemap_inconclusive: {
-    title: 'Sitemap could not be read',
-    reason: 'The sitemap did not answer cleanly',
-  },
-  llms_inconclusive: {
-    title: 'llms.txt could not be read',
-    reason: 'The probe did not answer cleanly',
-  },
-};
-
 const SEVERITY_RANK: Readonly<Record<SeoSeverity, number>> = {
   Critical: 0,
   Warning: 1,
@@ -464,14 +386,14 @@ export function auditIssues(audit: SeoAuditRead): SeoIssue[] {
   for (const finding of audit.extensions) add(finding, finding.source);
   return [...issues.entries()]
     .map(([id, { finding, source, pages }]) => {
-      const copy = ISSUE_COPY[finding.code];
+      const check = seoCheck(finding.code);
       return {
         id,
         code: finding.code,
         severity: finding.severity,
         source,
-        title: copy?.title ?? finding.message,
-        reason: copy?.reason ?? null,
+        title: check?.title ?? finding.message,
+        reason: check?.why ?? null,
         pages: [...pages],
       };
     })
@@ -653,21 +575,6 @@ export type SeoChangeRow = Readonly<{
   after: string | null;
 }>;
 
-const CHANGE_WORDS: Readonly<Record<string, string>> = {
-  became_noindex: 'became hidden from search',
-  became_error: 'stopped loading',
-  canonical_moved_away: 'points its canonical away',
-  page_missing: 'is missing',
-  became_redirect: 'now redirects',
-  dropped_from_sitemap: 'left the sitemap',
-  title_removed: 'lost its title',
-  title_changed: 'changed its title',
-  meta_description_removed: 'lost its meta description',
-  h1_removed: 'lost its main heading',
-  page_added: 'was added',
-  ttfb_changed: 'changed response time',
-};
-
 export function changeRows(diff: SeoDiff, baseUrl?: string): SeoChangeRow[] {
   return diff.changes.map((change) => {
     const pair = (
@@ -698,7 +605,7 @@ export function changeRows(diff: SeoDiff, baseUrl?: string): SeoChangeRow[] {
       id: `${change.url}:${change.code}`,
       severity: change.severity,
       path: pagePath(change.url, baseUrl),
-      title: CHANGE_WORDS[change.code] ?? change.code,
+      title: seoPageChangeTitle(change.code) ?? change.code,
       before,
       after,
     };

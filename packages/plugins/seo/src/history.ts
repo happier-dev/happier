@@ -1,3 +1,4 @@
+import { SEO_PAGE_CHANGES, type SeoSeverity } from './checkRegistry.js';
 import { randomUUID } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -120,31 +121,31 @@ export async function listCloudPages(input: ReturnType<typeof pagesInput.parse>,
     return { items: page.items.map(row => projectPage(readPage(row))), nextCursor: page.hasMore ? page.items.at(-1)!.url : null };
 }
 
-export type Severity = 'Critical' | 'Warning' | 'Info';
-type Change = { code: string; severity: Severity; ttfbDeltaMs?: number };
+export type Severity = SeoSeverity;
+type Change = { code: keyof typeof SEO_PAGE_CHANGES; severity: Severity; ttfbDeltaMs?: number };
 const successful = (page: Page) => page.statusCode !== null && page.statusCode >= 200 && page.statusCode < 300;
 export function classifyPageChange(prev: Page | null, cur: Page | null): Change[] {
-    if (!prev) return cur ? [{ code: 'page_added', severity: 'Info' }] : [];
-    if (!cur) return [{ code: 'page_missing', severity: 'Critical' }];
+    if (!prev) return cur ? [{ code: 'page_added', severity: SEO_PAGE_CHANGES.page_added.severity }] : [];
+    if (!cur) return [{ code: 'page_missing', severity: SEO_PAGE_CHANGES.page_missing.severity }];
     if (cur.fetchError === 'inconclusive') return [];
     const changes: Change[] = [];
-    if (successful(prev) && (cur.fetchError || (cur.statusCode ?? 0) >= 400)) changes.push({ code: 'became_error', severity: 'Critical' });
-    if (successful(prev) && cur.redirectUrl) changes.push({ code: 'became_redirect', severity: 'Critical' });
-    if (!noindex(prev.robotsMeta) && noindex(cur.robotsMeta)) changes.push({ code: 'became_noindex', severity: 'Critical' });
-    if (cur.canonicalUrl && cur.canonicalUrl !== cur.url && cur.canonicalUrl !== prev.canonicalUrl) changes.push({ code: 'canonical_moved_away', severity: 'Critical' });
-    if (prev.inSitemap && !cur.inSitemap) changes.push({ code: 'dropped_from_sitemap', severity: 'Critical' });
+    if (successful(prev) && (cur.fetchError || (cur.statusCode ?? 0) >= 400)) changes.push({ code: 'became_error', severity: SEO_PAGE_CHANGES.became_error.severity });
+    if (successful(prev) && cur.redirectUrl) changes.push({ code: 'became_redirect', severity: SEO_PAGE_CHANGES.became_redirect.severity });
+    if (!noindex(prev.robotsMeta) && noindex(cur.robotsMeta)) changes.push({ code: 'became_noindex', severity: SEO_PAGE_CHANGES.became_noindex.severity });
+    if (cur.canonicalUrl && cur.canonicalUrl !== cur.url && cur.canonicalUrl !== prev.canonicalUrl) changes.push({ code: 'canonical_moved_away', severity: SEO_PAGE_CHANGES.canonical_moved_away.severity });
+    if (prev.inSitemap && !cur.inSitemap) changes.push({ code: 'dropped_from_sitemap', severity: SEO_PAGE_CHANGES.dropped_from_sitemap.severity });
     if (successful(cur)) {
-        if (prev.title && !cur.title) changes.push({ code: 'title_removed', severity: 'Warning' });
-        else if (prev.title && cur.title && prev.title !== cur.title) changes.push({ code: 'title_changed', severity: 'Warning' });
-        if (prev.metaDescription && !cur.metaDescription) changes.push({ code: 'meta_description_removed', severity: 'Warning' });
+        if (prev.title && !cur.title) changes.push({ code: 'title_removed', severity: SEO_PAGE_CHANGES.title_removed.severity });
+        else if (prev.title && cur.title && prev.title !== cur.title) changes.push({ code: 'title_changed', severity: SEO_PAGE_CHANGES.title_changed.severity });
+        if (prev.metaDescription && !cur.metaDescription) changes.push({ code: 'meta_description_removed', severity: SEO_PAGE_CHANGES.meta_description_removed.severity });
         else if (prev.metaDescription && cur.metaDescription && prev.metaDescription !== cur.metaDescription) {
-            changes.push({ code: 'meta_description_changed', severity: 'Warning' });
+            changes.push({ code: 'meta_description_changed', severity: SEO_PAGE_CHANGES.meta_description_changed.severity });
         }
-        if (prev.h1 && !cur.h1) changes.push({ code: 'h1_removed', severity: 'Warning' });
-        else if (prev.h1 && cur.h1 && prev.h1 !== cur.h1) changes.push({ code: 'h1_changed', severity: 'Warning' });
+        if (prev.h1 && !cur.h1) changes.push({ code: 'h1_removed', severity: SEO_PAGE_CHANGES.h1_removed.severity });
+        else if (prev.h1 && cur.h1 && prev.h1 !== cur.h1) changes.push({ code: 'h1_changed', severity: SEO_PAGE_CHANGES.h1_changed.severity });
     }
     if (prev.ttfbMs !== null && cur.ttfbMs !== null && prev.ttfbMs !== cur.ttfbMs) {
-        changes.push({ code: 'ttfb_changed', severity: 'Info', ttfbDeltaMs: cur.ttfbMs - prev.ttfbMs });
+        changes.push({ code: 'ttfb_changed', severity: SEO_PAGE_CHANGES.ttfb_changed.severity, ttfbDeltaMs: cur.ttfbMs - prev.ttfbMs });
     }
     return changes;
 }

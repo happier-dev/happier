@@ -90,6 +90,19 @@ describe('audit issues', () => {
     expect(issues.filter((issue) => issue.severity === 'Info')).toHaveLength(2);
   });
 
+  it('explains a built-in redirect finding and keeps contributed findings readable', () => {
+    const urls = ['https://example.test/old', 'https://example.test/new'];
+    const findings = auditIssues({
+      ...AUDIT,
+      findings: [{ code: 'redirect_chain', kind: 'review', severity: 'Warning', message: 'Redirect chain observed.', urls }],
+      extensions: [{ code: 'custom_check', kind: 'review', severity: 'Info', message: 'Custom advice.', urls, source: 'Example integration' }],
+    });
+    expect(findings).toEqual([
+      expect.objectContaining({ code: 'redirect_chain', reason: expect.any(String), pages: urls }),
+      expect.objectContaining({ code: 'custom_check', title: 'Custom advice.', reason: null, source: 'Example integration' }),
+    ]);
+  });
+
   it('says site health from the latest crawl without counting a page twice', () => {
     const health = siteHealth(AUDIT, issues)!;
     expect(health).toMatchObject({

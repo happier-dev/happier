@@ -1,3 +1,4 @@
+import { seoFindingFor } from './checks.js';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -170,8 +171,8 @@ export function keywordCannibalization(rows: readonly { keyword: string; url: st
         const sum = [...group.values()].reduce((total, impressions) => total + impressions, 0);
         const urls = [...group].filter(([, impressions]) => tracked.has(keyword) || impressions * 10 >= sum).map(([url]) => url);
         if (urls.length < 2 || !tracked.has(keyword) && [...group.values()].some(impressions => impressions * 5 > sum * 4)) return [];
-        return [{ kind: 'review' as const, severity: 'Info' as const, code: 'gsc_keyword_cannibalization',
-            message: 'Multiple pages share search impressions for "' + keyword.slice(0, 200) + '".', urls }];
+        return [seoFindingFor('gsc_keyword_cannibalization',
+            'Multiple pages share search impressions for "' + keyword.slice(0, 200) + '".', urls)];
     });
 }
 
