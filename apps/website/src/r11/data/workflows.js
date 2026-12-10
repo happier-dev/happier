@@ -1,8 +1,8 @@
 // Round 11 · Workflows v9. Copy: the locked Copy Sheet r11/copy/workflows.md, verbatim. Accuracy and structure:
 // r11/briefs/workflows-complete-inventory.md §3. Composition: centred hero over one "Prepare a release" Run → the 48px
-// dotted brand wall (#workflows-wall) → the 18-row `gets` index in five jobs (#gets) → the Plain-English Sentence builder
-// with Live events (#sentence) → the approval-gated `loop` over one Run (#one-run) → three alternating spotlights with
-// R11's own 2× exports (#describe, #action-checks, #automations-everywhere) → the ten built-in patterns, picked in place
+// dotted brand wall (#workflows-wall) → the Plain-English Sentence builder
+// with Live events (#sentence) → the approval-gated `loop` over one Run (#one-run) → two alternating spotlights with
+// R11's own 2× exports (#action-checks, #automations-everywhere) → the ten built-in patterns, picked in place
 // (#patterns) → starter and Session-habit recipe cards (#recipes) → four Ship & operate tabs, one whole visual or real
 // JSON/CLI panel each (#more) → fifteen linked extras → the four-row ledger (#specs) → thirteen FAQs (JSON-LD synced by the
 // renderer) → the close. R12: the headline story, "The multi-agent workflows people love in Claude, for every agent" (`custom`,
@@ -14,7 +14,7 @@
 // H13, H14, I6, J11) stay off the page. Before-Action checks "run before" an Action. Workflows are JSON.
 // Inbound webhooks appear only as the developer-preview signed GitHub delivery (verify, rotate the secret, replay a dead
 // letter; docs extras/automations "Setting up durable push"), worded the same as Software factory. No capacity, timeout or budget promises. Agent rows name Antigravity.
-import { BUILTIN_WORKFLOW_COUNT, WORKFLOW_STARTERS } from '../generated/workflow-starters.js';
+import { WORKFLOW_STARTERS } from '../generated/workflow-starters.js';
 import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, composer as auiComposer, run as auiRun, row as auiRow, group as auiGroup, btn as auiBtn, notice as auiNotice } from '../engines/aui.js';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { stepRailHTML, armStepRail, stepTabIds } from '../engines/step-rail.js';
@@ -30,7 +30,6 @@ const REVIEW = { lab: 'workflows/review-V1', size: [2880, 1880] };
 // trigger and the Environment's Automations (workflow-events `?c=actrig|automations&v=v&s=before|env&vp=wide`), the failed
 // Run (workflows/run.html `?c=run&v=R1&s=failed`) and the phone review sheet (`?c=rsheet&v=R4`, carrying the shipped
 // "Generate result and continue" label). No personal names or internal hostnames; every crop keeps the lab's "new" pill out of frame.
-const FLOW = { r11: 'workflows/flow-F2-edit', size: [2880, 1880] };
 const BEFORE = { r11: 'workflows/actrig-before', size: [2880, 2160] };
 const ENV = { r11: 'workflows/automations-env', size: [2880, 3142] };
 const FAILED = { r11: 'workflows/run-R1-failed', size: [2880, 1880] };
@@ -47,9 +46,6 @@ const REPAIR = [880, 260, 1628, 872];
 // R13: the review drawer alone (Step 2 · Changelog lane, Waiting for your review, the result's Version, Summary and
 // Highlights, Use this result and Generate result and continue), so the controls the text names are readable.
 const HELD = [1990, 40, 890, 1500];
-// The Flow view: title row with Unsaved changes · Save and Run now, the graph with its If branch and review loop, and the
-// Step inspector; the sidebar is cut away.
-const GRAPH = [504, 0, 2376, 1880];
 // The failed Run: Run again and Retry step, the failure sentence, the lanes, and What went wrong with its own Retry step.
 const FAILURE = [496, 0, 2384, 1520];
 // The Pre-deploy checks trigger card (Before an Action, Wait for its result, Refuse / Let a person approve) and Step 1.
@@ -287,52 +283,6 @@ const CLI_COPY = `happier workflow run start \\
   --machine-id "$HAPPIER_MACHINE_ID" \\
   --project-directory "$HAPPIER_PROJECT_DIRECTORY" \\
   --json`;
-
-/* ── What you can do (#gets): the 18-row index in five jobs, two hairline columns of 36px dot icons (the `gets` row markup,
-   grouped). Every row jumps to the section that shows it. ─────────────────────────────────────────────────────────────── */
-const GETS = [
-  ['Build', [
-    ['agent', '#describe', 'Describe it, an agent builds it', 'Create or edit a Workflow with an agent; nothing saves until you do.'],
-    ['workflow', '#sentence', 'Sentence, Steps and Flow views', 'Read a Workflow as one sentence, or edit it step by step.'],
-    ['check', '#describe', 'Test run before you schedule', 'Run the saved version in place and watch each step’s output.'],
-    ['subagents', '#patterns', `${BUILTIN_WORKFLOW_COUNT} built-ins and ${WORKFLOW_STARTERS.length} starters`, 'Multi-agent patterns from Run…, and starters with editable triggers.'],
-  ]],
-  ['Start', [
-    ['clock', '#workflows-wall', 'Schedules, GitHub, MCP events and more', 'Cron in your timezone, PRs and checks, supported MCP events, new errors, plugin events.'],
-    ['sessions', '#recipes', 'After a turn, in the Session', 'When this turn finishes, keep going until done, watch a PR.'],
-    ['lock', '#action-checks', 'Before or after any Action', 'A check before a deploy; a review after a commit.'],
-    ['server', '#automations-everywhere', 'Any Machine, database or health check', 'Automate this one, or any of that kind you can see.'],
-    ['chat', '#more', 'From chat or CI', 'A Discord, Telegram, Slack or Email message, or a CI job, starts a Run.'],
-  ]],
-  ['Run', [
-    ['subagents', '#in-session', 'One-off Workflows inside a session', 'Your agent drafts the stages; watch, steer or pause each one live.'],
-    ['terminal', '#one-run', 'Agents, commands, webhooks and Actions', 'Mix Claude, Codex, Antigravity, shell commands and Happier Actions.'],
-    ['branch', '#one-run', 'If, Repeat and Side by side', 'Branch on typed results, repeat until done, fan lanes out.'],
-    ['folder', '#one-run', 'A worktree for any step', 'Any step can work in its own new Git worktree.'],
-    ['team', '#one-run', 'Roles for this run', 'Swap the agent behind a role for one Run without editing it.'],
-  ]],
-  ['Control', [
-    ['lock', '#approvals', 'Approvals where you mark them', 'Before it starts, Wait for you, held results, checks before a deploy.'],
-    ['review', '#one-run', 'Pause for review', 'Hold any step; later steps get exactly what you approve.'],
-    ['bell', '#runs', 'Every Run in one place', 'Needs you first, live slots per Machine, then each Workflow’s history.'],
-    ['pulse', '#more', 'Retry, investigate, run again', 'Retry one step, ask why it failed, or try another agent.'],
-    ['key', '#approvals', 'Shared approval profiles', 'One approval policy for people, Teams and Groups.'],
-  ]],
-  ['Ship', [
-    ['file', '#more', 'Version in Git, start from CI', 'Commit a Workflow as JSON and start it from any CI job.'],
-    ['homes', '#specs', 'Private on your Machines', 'Runs execute on your Machines; E2EE Accounts keep them encrypted.'],
-  ]],
-];
-const getsHTML = () => `<div class="wfg" data-quiet>${GETS.map(([job, rows]) => `<section class="wfg__job" aria-labelledby="wfg-${job.toLowerCase()}"><h3 class="wfg__h" id="wfg-${job.toLowerCase()}">${job}</h3><ol class="ed-gets__list wfg__list">${rows.map(([ic, href, t, x]) => `<li><a class="ed-gets__row" href="${href}">${dotIcon(ic, 36)}<b>${esc(t)}<i class="ed-gets__jump" aria-hidden="true">↓</i></b><span>${esc(x)}</span></a></li>`).join('')}</ol></section>`).join('')}</div>`;
-// Rows into #more or #recipes open the tab they name.
-function mountGets(sec) {
-  paintAll(sec);
-  const TAB = { 'After a turn, in the Session': 'wfr-tab-habits', 'From chat or CI': 'more-t-ci', 'Retry, investigate, run again': 'more-t-failures', 'Version in Git, start from CI': 'more-t-repo-file' };
-  sec.addEventListener('click', (e) => {
-    const a = e.target.closest('a[href="#more"], a[href="#recipes"]'); if (!a) return;
-    const id = TAB[a.querySelector('b').firstChild.textContent]; if (id) document.getElementById(id)?.click();
-  });
-}
 
 /* ── Ship & operate (#more) panels ────────────────────────────────────────────────────────────────────────────────────── */
 const REPO_CODE = {
@@ -893,19 +843,10 @@ export default {
 
     {
       type: 'custom',
-      id: 'gets',
-      eyebrow: 'WHAT YOU CAN DO',
-      title: 'Automate multi-step agent work without losing&nbsp;control.',
-      html: getsHTML(),
-      mount: mountGets,
-    },
-
-    {
-      type: 'custom',
       id: 'sentence',
       eyebrow: 'PLAIN-ENGLISH AUTOMATIONS',
       title: 'Say when it starts. Say what it&nbsp;does.',
-      lede: 'Build an automation in one readable sentence, or click a live event from your repo or servers to wire it up in seconds. Open it in Steps or Flow view anytime, select any step, and use Side Chat to revise the draft in place before you save.',
+      lede: 'Describe it and an agent drafts the steps, build it in one readable sentence, or click a live event from your repo or servers to wire it up in seconds. Open it in Steps or Flow view anytime, use Side Chat to revise the draft, and test-run it in place: nothing saves until you do.',
       html: sentenceHTML(),
       mount: mountSentence,
     },
@@ -992,19 +933,6 @@ export default {
       id: 'spotlights',
       label: 'Build, guard and automate',
       items: [
-        {
-          id: 'describe',
-          eyebrow: 'NO-CODE BUILDER',
-          title: 'Describe a workflow and test-run it in&nbsp;place.',
-          text: 'Explain what you want in plain English and let an agent draft the steps. Switch freely between Sentence, Steps, and Flow views, test-run safely, and save explicitly with Undo.',
-          points: [
-            'Describe a multi-step job in plain English and let an agent draft the steps for you',
-            'Switch between Sentence, Steps, and Flow views with branching and parallel lanes',
-            'Test-run safely in place with explicit Save and Undo; nothing overwrites live triggers silently',
-          ],
-          pic: { ...FLOW, crop: GRAPH, alt: 'Prepare a release in the Flow view: Unsaved changes with Save and Run now; Manual start, Check the build, an If the build fails branch to Fix the failures, Review until it converges with Start review and Resolve the disputes, and Write the release notes; the Step inspector shows the prompt and its returns.' },
-          cap: 'Visual workflow graph with parallel lanes, branches, and explicit save controls.',
-        },
         {
           id: 'action-checks',
           eyebrow: 'ACTION HOOKS',

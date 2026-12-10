@@ -234,22 +234,6 @@ export const TOOLS = [
   { id: 'voice', label: 'Talk to it', win: 'voice.hero.glass-strong', p: 'Your voice goes to the session you pick. Mute, interrupt or end at any point.' },
 ];
 
-export const SEAL = {
-  can: { title: 'The server can see', icon: 'search', rows: [
-    ['Sealed messages', 'Ciphertext, and a key envelope it cannot open.'],
-    ['Identifiers and shape', 'Ids, sequence numbers, timestamps and sizes.'],
-    ['Which side spoke', 'User or agent, filed by your client.'],
-    ['A small activity state', 'Unread, waiting on you, thinking. Never a word of what was said.'],
-  ] },
-  cannot: { title: 'The server cannot read', icon: 'lock', rows: [
-    ['What you and the agent said', 'The transcript is the ciphertext. No second copy, no index.'],
-    ['Where a session runs', 'Project path, hostname and home directory are sealed too.'],
-    ['Your provider sign-ins', 'Sealed on your device before upload.'],
-    ['Your repository', 'Never synced. It stays on the machine that runs the agent.'],
-  ] },
-  note: 'For an end-to-end encrypted account, the default. Plaintext is a self-host choice. Cloud agents and connected services still receive what you send them.',
-};
-
 export const DEPTHS = [
   { id: 'skim', label: '30 sec', name: 'Skim: thirty seconds', says: 'Headlines and one big picture per section.' },
   { id: 'read', label: '3 min', name: 'Read: three minutes', says: 'One line and one picture for each feature.' },

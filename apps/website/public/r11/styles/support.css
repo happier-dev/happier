@@ -1,7 +1,7 @@
 /* Plans, open, supporters and badges: what these four pages share on top of lab.css. Type, rhythm and sections repeat the
    home page's values so the pages read as one site; the pass, the badge chips and the money marks live here too. */
 :root {
-  --band: clamp(88px, 9vw, 144px); --gut: clamp(20px, 2.6vw, 36px); --frame-inset: 12px; --frame-top: 72px;
+  --band: clamp(56px, 4.8vw, 80px); --gut: clamp(20px, 2.6vw, 36px); --frame-inset: 12px; --frame-top: 72px;
   --rule: var(--line); --rule-2: var(--line-2);
   --gold: #e8a93e; --gold-ink: #ffcf86;
   --frame-fill: rgba(14, 13, 12, 0.46); --frame-pool: rgba(12, 11, 10, 0.86);
@@ -22,6 +22,8 @@ h3 { font-size: var(--fs-h3); font-weight: 500; line-height: 1.3; letter-spacing
 .ul:hover { text-decoration-color: var(--fg-3); }
 .kicker { display: inline-flex; align-items: center; gap: 9px; margin: 0 0 16px; font-size: 15px; font-weight: 500; letter-spacing: -0.008em; color: var(--fg-2); }
 .kicker canvas, .kicker svg { flex: none; }
+
+@media (max-width: 680px) { :root { --band: 48px; } }
 
 /* ── Sections: a rule above each, the home page's bands ─────────────────────────────────────────────────── */
 main { position: relative; }

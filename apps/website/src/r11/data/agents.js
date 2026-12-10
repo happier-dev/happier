@@ -36,7 +36,6 @@ import { theme } from '../engines/runtime.ts';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
 import { pickerOrbitHTML } from '../engines/machine-picker.js';
-import { workerPoolHTML, mountWorkerPool } from '../engines/worker-pool.js';
 import { wireStage, armTabKeys, srcColHTML, TOOLS_HUB_CSS } from '../engines/tools-hub.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
@@ -1010,7 +1009,7 @@ export default {
         // Delegate
         { icon: 'subagents', href: '#subagents-vs-sessions', title: 'Cross-engine subagents', text: 'Claude Code runs a Codex, Antigravity or OpenCode subagent inside the same session.' },
         { icon: 'terminal', href: '/features/plugins#code-mode', title: 'Code Mode', text: 'Your agent chains MCP tools and Happier Actions in one script instead of many round-trips.' },
-        { icon: 'machines', href: '#sync-and-workers', title: 'Workspace sync & remote command pools', text: 'Sync your repo across machines and offload heavy tests, typechecks, builds, and searches to a pool of worker machines.' },
+        { icon: 'machines', href: '/features/remote-workspaces#worker-pool', title: 'Workspace sync & remote command pools', text: 'Sync your repo across machines and offload heavy tests, typechecks, builds, and searches to a pool of worker machines.' },
         { icon: 'plan', href: '#orchestrate', title: 'Approve the plan first', text: 'Nothing runs until you approve the task list.' },
         { icon: 'chat', href: '#session-tools', title: 'Message many sessions at once', text: 'Send one follow-up to dozens of sessions and retry any that failed.' },
         { icon: 'target', href: '/features/sessions#side-questions', title: 'Side questions with /btw', text: 'Ask about the work while the agent keeps going; the answer stays out of the main chat.' },
@@ -1201,16 +1200,6 @@ export default {
       title: 'Run sessions on your desk, in local sandboxes or on cloud&nbsp;machines.',
       lede: 'Every new session opens the same machine picker: straight on your computer, in a Docker container or Lima VM on it, on your own Hetzner, DigitalOcean or SSH server, or in a cloud sandbox that starts when you press Send and is removed when you archive. <a href="/features/machines#topology">See every place a session can run →</a>',
       html: pickerOrbitHTML({ plate: true, crop: 'presets', label: 'Machine providers in the picker' }),
-    },
-
-    {
-      type: 'custom',
-      id: 'sync-and-workers',
-      eyebrow: 'SYNC & COMPUTE POOL',
-      title: 'Keep your repo in sync across machines, and send heavy commands to a&nbsp;pool.',
-      lede: 'You and your agent keep editing on your laptop while Happier keeps the same repo in sync on your other machines. Tests, typechecks, builds and searches run on whichever worker is free, and every result comes straight back, so your laptop stays cool and quiet. <a href="/features/remote-workspaces#worker-pool">Set up a worker pool →</a>',
-      html: workerPoolHTML({ id: 'agents-pool' }),
-      mount: mountWorkerPool,
     },
 
     {

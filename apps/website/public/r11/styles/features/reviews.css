@@ -50,7 +50,7 @@
 .rv-btn--ghost { background: transparent; box-shadow: none; color: var(--fg-2); padding: 0 8px; }
 .rv-btn--ghost:hover { background: var(--fill-2); color: var(--fg); }
 .rv-btn[aria-pressed="true"].rv-btn--done, .rv-btn[data-done] { color: var(--live); background: color-mix(in srgb, var(--live) 13%, transparent); box-shadow: none; }
-.rv-seg button:focus-visible, .rv-btn:focus-visible, .rv-chip:focus-visible, .rv-filt button:focus-visible, .rv-f__head:focus-visible, .rv-k__toc button:focus-visible, .rv-opt:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.rv-seg button:focus-visible, .rv-btn:focus-visible, .rv-chip:focus-visible, .rv-filt button:focus-visible, .rv-f__head:focus-visible, .rv-opt:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
 .rv-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 32px; flex-wrap: wrap; margin-top: 18px; }
 .ed .rv-status { min-height: 1.45em; max-width: 64ch; margin: 0; font-size: 16px; line-height: 1.45; color: var(--fg); text-wrap: pretty; outline: none; }
 .ed .rv-note { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--fg-3); }
@@ -129,41 +129,6 @@
 .rv-btn[data-rd-ask] { min-height: 32px; height: auto; padding-block: 6px; white-space: normal; text-align: left; border-radius: 14px; }
 .rv-d__bar .rv-push { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
 
-/* ── #walkthrough: stops beside the captured code, Mark reviewed and the quality line ───────────────────────────────── */
-.rv-k__win { max-width: 1020px; margin-inline: auto; }
-.rv-q { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg-2); }
-.rv-q b { font-weight: 600; color: var(--fg); }
-.rv-k__scores { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-.rv-k__scores[hidden] { display: none; }
-.rv-k__scores div { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 2px 8px; padding: 8px 10px; border-radius: 10px; background: var(--fill-2); }
-.rv-k__scores canvas { grid-row: span 2; display: block; width: 18px; height: 18px; }
-.rv-k__scores b { font-size: 13px; font-weight: 500; color: var(--fg); }
-.rv-k__scores em { grid-row: span 2; font: 500 13px/1 var(--mono); font-style: normal; color: var(--fg); }
-.rv-k__scores div[data-low] em { color: var(--attention); }
-.rv-k__scores small { font-size: 11.5px; color: var(--fg-3); }
-.rv-k__body { display: grid; grid-template-columns: clamp(200px, 23vw, 268px) minmax(0, 1fr); min-height: 380px; }
-.rv-k__toc { display: grid; align-content: start; gap: 10px; padding: 14px 12px; border-right: 1px solid var(--line); }
-.rv-k__toc > p { margin: 0 4px; font-size: 12px; font-weight: 500; color: var(--fg-3); }
-.rv-k__toc ol { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
-.rv-k__toc button { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 8px; border-radius: 9px; text-align: left; transition: background-color .15s; }
-.rv-k__toc button:hover { background: var(--fill-2); }
-.rv-k__toc button[aria-current="step"] { background: var(--fill-2); box-shadow: 0 0 0 1px var(--line-2) inset; }
-.rv-k__toc button > span:last-child { display: grid; gap: 1px; min-width: 0; }
-.rv-k__toc b { font-size: 13px; font-weight: 500; line-height: 1.3; color: var(--fg); }
-.rv-k__toc small { overflow: hidden; font: 400 11px/1.3 var(--mono); color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
-.rv-k__prog { display: grid; gap: 6px; margin: 4px 4px 0 !important; font-size: 12.5px !important; color: var(--fg-2) !important; }
-.rv-k__bar { position: relative; display: block; height: 6px; border-radius: 999px; overflow: hidden; background: radial-gradient(circle at 3px 3px, var(--fg-4) 1.2px, transparent 1.5px) 0 0 / 6px 6px repeat-x; }
-.rv-k__bar i { position: absolute; inset: 0 auto 0 0; width: var(--p, 0%); border-radius: 999px; background: var(--live); transition: width .45s var(--ease-out); }
-.rv-k__main { display: grid; align-content: start; gap: 12px; min-width: 0; padding: 18px 20px; }
-.rv-k__stop[hidden] { display: none; }
-.rv-k__stop { display: grid; gap: 10px; min-width: 0; }
-.rv-k__n { margin: 0; font: 500 12px/1 var(--mono); color: var(--fg-3); }
-.rv-k__stop h3 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; line-height: 1.3; color: var(--fg); }
-.rv-k__gist { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 10px 12px; border-radius: 10px; font-size: 13.5px; line-height: 1.5; color: var(--fg-2); background: color-mix(in srgb, var(--sun) 8%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 24%, transparent) inset; }
-.rv-k__gist b { flex: none; font-size: 12px; font-weight: 600; color: var(--sun-ink); }
-.rv-k__file { display: flex; align-items: center; gap: 8px; margin: 0; font: 400 12px/1 var(--mono); color: var(--fg-3); }
-.rv-k__nav { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--line); }
-.rv-k__nav .rv-btn[data-rk-mark][aria-pressed="true"] { color: var(--live); background: color-mix(in srgb, var(--live) 13%, transparent); }
 
 /* ── #rounds: two rounds on one record, coverage, verdict and the Activity feed ─────────────────────────────────────── */
 
@@ -182,7 +147,7 @@
 .rv-chip[aria-pressed="true"] { background: var(--fill-2); box-shadow: var(--gl-top), inset 0 0 0 1px color-mix(in srgb, var(--live) 34%, transparent); }
 .rv-chip[aria-disabled="true"] { background: transparent; box-shadow: none; }
 .rv-b__sum { background: var(--gl-fill); box-shadow: var(--gl-top), var(--gl-edge), var(--gl-lift); }
-.rv-d__bar, .rv-k__nav, .rv-r__cov, .rv-r__verdict { border-top-color: var(--gl-rule); }
+.rv-d__bar, .rv-r__cov, .rv-r__verdict { border-top-color: var(--gl-rule); }
 
 /* Avatars: a teammate is drawn as a person, never as a bot glyph. */
 .rv-av { display: inline-grid; place-items: center; flex: none; width: var(--av, 22px); height: var(--av, 22px); border-radius: 50%; font: 650 calc(var(--av, 22px) * .4)/1 var(--sans); letter-spacing: -.02em; color: #fff; background: var(--av-bg); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 0 0 1.5px var(--bg-1); }
@@ -297,18 +262,12 @@
   .rv-win__bar > .rv-push { margin-left: 0; }
   .rv-f__head .rv-pill { justify-self: start; }
   .rv-d__bar .rv-push { margin-left: 0; }
-  .rv-k__scores { grid-template-columns: minmax(0, 1fr); }
-  .rv-k__body { grid-template-columns: minmax(0, 1fr); min-height: 0; }
-  .rv-k__toc { border-right: 0; border-bottom: 1px solid var(--line); }
-  .rv-k__toc small { display: none; }
-  .rv-k__main { padding: 14px 12px; }
-  .rv-k__stop h3 { font-size: 16.5px; }
   .rv-diff { font-size: 11.5px; padding: 10px; }
   .rv-r__rows li .rv-pill { justify-self: start; }
   .ed .rv-status { font-size: 15px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .rv-in, .rv-k__bar i, .rv-r__rows li, .rv-crew__spin { animation: none; transition: none; }
+  .rv-in, .rv-r__rows li, .rv-crew__spin { animation: none; transition: none; }
 }
 
 
@@ -570,16 +529,13 @@
 /* R19 X5 · Every Reviews demo on phones sits a little tighter (controls, frame and caption spacing).
    #build-a-review: pick who reviews; the summary beside the picker (it repeats the checked reviewers) returns on wider
    screens. #decide-fix: the finding's title says what is wrong, so its longer explanation returns on wider screens and the
-   thread keeps the question and the answer. #walkthrough: the quality line in the header and the note about synced marks
-   return on wider screens. #walkthrough-tour: its note about reading order returns on wider screens. */
+   thread keeps the question and the answer.
+   #walkthrough-tour: its note about reading order returns on wider screens. */
 @media (max-width: 720px) {
   .rv-top { margin-bottom: 10px; }
   .rv-foot { margin-top: 12px; }
   .ed--reviews .rv-stage { padding: 8px 6px 10px; }
-  .rv-b .rv-b__side, [data-rd] .rp-f__sum, .rv-k .rv-q, .ed--reviews :is(#walkthrough, #walkthrough-tour) .rv-note { display: none; }
-  /* #walkthrough fits one screen at 390: the stop list reads as the contents without its label, and the header tightens. */
-  .rv-k .rv-k__toc > p:first-child { display: none; }
-  .rv-k .rv-win__bar { padding-block: 8px; }
+  .rv-b .rv-b__side, [data-rd] .rp-f__sum, .ed--reviews #walkthrough-tour .rv-note { display: none; }
 }
 
 /* ── Incoming pull requests (#incoming-pr): the captured head reads as an id; the privacy line closes the card quietly. ── */
@@ -590,16 +546,13 @@
    #build-a-review: the Start a review sheet keeps one height and scrolls inside, as the app's sheet does, so a filter, an
    added step or the DeepSec acknowledgement never moves the page; beside it, the roster and the command scroll past their
    longest common length. #decide-fix: the Review page keeps one window height and scrolls inside, with the fix dock pinned
-   to the window's foot. #walkthrough: every stop holds the same cell and the reviewer scores drop over the stop. #rounds:
+   to the window's foot. #rounds:
    Activity scrolls inside the findings' height (newest at the bottom), and Submit review opens over the page. Captions
    hold their longest line (engines/reserve.js). */
 .rv-b__body { height: 656px; overflow-y: auto; scrollbar-width: thin; }
 .rv-b__conv ul { max-height: 162px; overflow-y: auto; scrollbar-width: thin; }
 .rv-b__side .ed-code pre { max-height: 258px; overflow-y: auto; scrollbar-width: thin; }
 [data-rd] .rp-page { height: 800px; overflow-y: auto; scrollbar-width: thin; }
-.rv-k__stop { grid-area: 1 / 1; }
-.ed--reviews .rv-k__main > .rv-k__stop[hidden] { display: grid !important; visibility: hidden; } /* beats .rv [hidden] */
-.rv-k__scores { position: absolute; z-index: 3; left: 0; right: 0; background: var(--bg-1); box-shadow: 0 18px 30px -22px rgba(0, 0, 0, .5); }
 [data-rr] .rr-body { position: relative; }
 [data-rr] .rr-body > .rp-log { position: absolute; inset: 18px 0 0; margin: 0; overflow-y: auto; scrollbar-width: thin; }
 [data-rr] .rr-body > .rp-log::before { display: none; }

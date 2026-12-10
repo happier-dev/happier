@@ -1,13 +1,12 @@
 // Round 11 · Reviews v10 (locked Copy Sheet v2 r11/copy/reviews.md, applied verbatim; accuracy fixes from
 // r11/briefs/reviews-complete-inventory.md §1; COMPONENT-CATALOG §3). Centred hero over one verified blocker → the dotted
-// wall (6 reviewers, 4 engines, 4 forges) → an 18-row feature index (`gets`, every row a jump link) → the five-step review
-// loop (#loop) → five bespoke blocks: #build-a-review (the Start a review sheet beside its CLI twin), #decide-fix (findings,
+// wall (6 reviewers, 4 engines, 4 forges) → the five-step review
+// loop (#loop) → four bespoke blocks: #build-a-review (the Start a review sheet beside its CLI twin), #decide-fix (findings,
 // decisions, reviewer questions, Explain, fix destinations), #walkthrough-tour (a PR read as ordered stops vs Files A–Z;
-// plan 2026-10-02-changes-walkthrough), #walkthrough (stops, Mark reviewed, quality line), #rounds
+// plan 2026-10-02-changes-walkthrough), #rounds
 // (Round 1 / Round 2 marks, coverage, a person-only verdict, Activity) → three spotlights (#fixes line comments on the phone,
-// #publish the private PR preview, #codebase-scans the Clawpatch/DeepSec Hunt) → #cards as a five-tab showcase (one whole lab
-// capture, the real review-rules.json or the real `happier` CLI per tab; gets rows jump to `#cards-p-<tab>` and /features/reviews
-// selects that tab) → fourteen #more extras (every linked tile is a whole-tile href) → a four-row ledger → ten FAQ → dusk.
+// #publish the private PR preview, #codebase-scans the Clawpatch/DeepSec Hunt) → #cards as a three-tab showcase (one whole lab
+// capture per tab) → fourteen #more extras (every linked tile is a whole-tile href) → a four-row ledger → ten FAQ → dusk.
 //
 // Accuracy (brief §1): no reproduction test promised for every blocker (the Double-check is read-only and re-checks findings;
 // reproduction evidence is Clawpatch's), Round 2 marks findings exactly and you decide what is fixed, the external-author
@@ -853,87 +852,6 @@ function mountTour(sec) {
   new IntersectionObserver(([e]) => { if (e.isIntersecting && !played) { played = true; intro(); } }, { threshold: 0.35 }).observe(sec);
 }
 
-/* ── Read the change in order (#walkthrough) ─────────────────────────────────────────────────────────────────────────
-   The Walkthrough tab: Contents on the left, one stop at a time beside its captured code with a one-sentence gist, Mark
-   reviewed per stop (synced to your Account), and the round's quality line, "Quality 3/5 · Lowest of 3 reviewers", whose
-   Show all opens each reviewer's score. */
-const STOPS = [
-  { t: 'Why the modal remounted', file: 'SettingsModal.tsx', gist: 'The tab body was keyed by the active tab, so every switch threw it away and built it again.',
-    diff: ['   <Tabs value={activeTab} onChange={setActiveTab}>', '-    <Body key={activeTab} tab={activeTab} />', '+    {TABS.map((tab) => (', '+      <Body key={tab} tab={tab} hidden={tab !== activeTab} />', '+    ))}', '   </Tabs>'] },
-  { t: 'Save the draft before closing', file: 'useSettingsDraft.ts', gist: 'Closing now waits for the pending save, so a draft is never cleared mid-write.',
-    diff: ['   async function close() {', '+    await flushDraft();', '     clearDraft();', '     onClose();', '   }'] },
-  { t: 'Subscribe to the store once', file: 'SettingsTabs.tsx', gist: 'The effect subscribes once per handler and cleans up when the tabs unmount.',
-    diff: ['-  useEffect(() => store.subscribe(onChange));', '+  useEffect(() => store.subscribe(onChange), [onChange]);'] },
-  { t: 'Keep focus on the active tab', file: 'SettingsTabs.tsx', gist: 'Arrow keys move between tabs without losing focus, now that the bodies stay mounted.',
-    diff: ['   <TabList', '+    onKeyDown={(e) => moveFocus(e.key)}', '     aria-label="Settings sections"', '   >'] },
-  { t: 'Tests for switching and closing', file: 'settingsModal.test.tsx', gist: 'Two new tests switch tabs and close the modal during a save.',
-    diff: ['+  it(\'keeps the draft when switching tabs\', async () => {', '+    await user.click(tab(\'Privacy\'));', '+    expect(draft()).toEqual(saved);', '+  });'] },
-];
-const SCORES = [{ m: 'claude', n: 'Claude Code', s: 4, why: 'Clear fix, one test gap' }, { m: 'codex', n: 'Codex', s: 3, why: 'Store subscription unconfirmed' }, { m: 'coderabbit', n: 'CodeRabbit', s: 4, why: 'Style notes only' }];
-
-const rkSayStop = (i) => `Stop ${i + 1} of ${STOPS.length}: ${STOPS[i].t.toLowerCase()}.`;
-const RK_SAY_ALL = 'All 5 stops reviewed. Your marks sync to every device signed in to your Account.';
-const RK_SAY_SCORES = 'Each reviewer scores the change; the round shows the lowest. Choose lowest or median in Settings. It is a signal, not a merge check.';
-/* The caption's lines as ghosts (engines/reserve.js): every stop, the marks and the scores line keep one height. */
-const RK_SAYS = [...STOPS.map((_, i) => rkSayStop(i)), RK_SAY_ALL, RK_SAY_SCORES, `Stop ${STOPS.length} is no longer marked reviewed.`, `${STOPS.length - 1} of ${STOPS.length} reviewed. Your mark syncs to your other devices.`];
-const walkHTML = () => `<div class="rv rv-k" data-rk>
-    <div class="rv-top" data-quiet><p class="rv-hint">Mark each stop reviewed, or jump to any stop in Contents.</p><button type="button" class="ed-bars__replay" data-rk-reset>${AGAIN}<span>Reset</span></button></div>
-    <div class="ed-plate rv-stage" data-palette="indigo" data-disc="0.58,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <figure class="rv-win rv-k__win" aria-label="A Review's Walkthrough tab">
-        <div class="rv-win__bar"><b>Walkthrough</b><small>Fix settings modal remount · 5 stops</small><span class="rv-q rv-push"><span><b>Quality 3/5</b> · Lowest of 3 reviewers</span><button type="button" class="rv-btn rv-btn--ghost" data-rk-all aria-expanded="false" aria-controls="rk-scores">Show all</button></span></div>
-        <div class="rv-k__scores" id="rk-scores" hidden>${SCORES.map((x) => `<div${x.s === 3 ? ' data-low' : ''}>${dotMark(x.m, 18)}<b>${x.n}</b><em>${x.s}/5</em><small>${x.why}</small></div>`).join('')}</div>
-        <div class="rv-k__body">
-          <nav class="rv-k__toc" aria-label="Contents"><p>Contents</p>
-            <ol>${STOPS.map((s, i) => `<li><button type="button" data-rk-stop="${i}"${i === 0 ? ' aria-current="step"' : ''}>${tick}<span><b>${esc(s.t)}</b><small>${esc(s.file)}</small></span></button></li>`).join('')}</ol>
-            <p class="rv-k__prog"><span data-rk-n>0 of ${STOPS.length} reviewed</span><span class="rv-k__bar" aria-hidden="true"><i></i></span></p>
-          </nav>
-          <div class="rv-k__main">${STOPS.map((s, i) => `<section class="rv-k__stop" data-rk-p="${i}"${i ? ' hidden' : ''} aria-label="Stop ${i + 1}">
-              <p class="rv-k__n">Stop ${i + 1} of ${STOPS.length}</p><h3>${esc(s.t)}</h3>
-              <p class="rv-k__gist"><b>Gist</b><span>${esc(s.gist)}</span></p>
-              <p class="rv-k__file">${dotIcon('file', 14)}${esc(s.file)}</p>
-              <pre class="rv-diff">${diffHTML(s.diff)}</pre>
-            </section>`).join('')}</div>
-        </div>
-        <div class="rv-k__nav"><button type="button" class="rv-btn rv-btn--ghost" data-rk-go="-1">Previous</button><button type="button" class="rv-btn" data-rk-mark aria-pressed="false">Mark reviewed</button><button type="button" class="rv-btn rv-btn--ghost" data-rk-go="1">Next</button></div>
-      </figure>
-    </div>
-    <div class="rv-foot" data-quiet><p class="rv-status ed-reserve"><span aria-live="polite" data-rk-status>${esc(rkSayStop(0))}</span>${reserveHTML(RK_SAYS.map(esc))}</p><p class="rv-note">Reviewed marks sync to your Account and stay through line shifts.</p></div>
-  </div>`;
-
-function mountWalk(sec) {
-  const root = sec.querySelector('[data-rk]');
-  const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
-  let cur = 0; const done = new Set(); let timer = 0;
-  const go = (i, { focus = false } = {}) => {
-    cur = (i + STOPS.length) % STOPS.length;
-    qa('[data-rk-stop]').forEach((b, k) => { if (k === cur) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); b.toggleAttribute('data-done', done.has(k)); });
-    qa('[data-rk-p]').forEach((p, k) => { p.hidden = k !== cur; });
-    const m = q('[data-rk-mark]'), on = done.has(cur);
-    m.setAttribute('aria-pressed', String(on)); m.textContent = on ? '✓ Reviewed' : 'Mark reviewed';
-    q('[data-rk-n]').textContent = `${done.size} of ${STOPS.length} reviewed`;
-    q('.rv-k__bar i').style.setProperty('--p', `${(done.size / STOPS.length) * 100}%`);
-    if (focus) qa('[data-rk-stop]')[cur].focus();
-  };
-  qa('[data-rk-stop]').forEach((b) => b.addEventListener('click', () => { clearTimeout(timer); go(+b.dataset.rkStop); q('[data-rk-status]').textContent = rkSayStop(cur); }));
-  qa('[data-rk-go]').forEach((b) => b.addEventListener('click', () => { clearTimeout(timer); go(cur + +b.dataset.rkGo); q('[data-rk-status]').textContent = rkSayStop(cur); }));
-  q('[data-rk-mark]').addEventListener('click', () => {
-    clearTimeout(timer);
-    if (done.has(cur)) { done.delete(cur); go(cur); q('[data-rk-status]').textContent = `Stop ${cur + 1} is no longer marked reviewed.`; return; }
-    done.add(cur); go(cur);
-    if (done.size === STOPS.length) { q('[data-rk-status]').textContent = RK_SAY_ALL; return; }
-    q('[data-rk-status]').textContent = `${done.size} of ${STOPS.length} reviewed. Your mark syncs to your other devices.`;
-    const nextOpen = [...Array(STOPS.length).keys()].map((k) => (cur + 1 + k) % STOPS.length).find((k) => !done.has(k));
-    timer = setTimeout(() => go(nextOpen), reduced() ? 0 : 520);
-  });
-  q('[data-rk-all]').addEventListener('click', (e) => {
-    const p = q('#rk-scores'); p.hidden = !p.hidden; e.currentTarget.setAttribute('aria-expanded', String(!p.hidden)); e.currentTarget.textContent = p.hidden ? 'Show all' : 'Hide';
-    if (!p.hidden) q('[data-rk-status]').textContent = RK_SAY_SCORES;
-  });
-  q('[data-rk-reset]').addEventListener('click', () => { clearTimeout(timer); done.clear(); go(0); q('[data-rk-status]').textContent = rkSayStop(0); });
-  go(0);
-  paintAll(root);
-}
-
 /* ── Incoming pull requests (#incoming-pr): one newly opened PR from an outside author, its captured head, and setup held
    until you approve. Truth: packages/protocol/src/workflows/builtins/pullRequestReview.ts (captured head, external-author
    setup hold, Quick or Standard composition) and .happier/review-rules.json filters. An app recreation on the shared .aui
@@ -998,36 +916,6 @@ export default {
         { mark: 'gitlab', label: 'GitLab' },
         { mark: 'bitbucket', label: 'Bitbucket' },
         { mark: 'azure', label: 'Azure DevOps' },
-      ],
-    },
-
-    {
-      type: 'gets',
-      id: 'gets',
-      eyebrow: 'WHAT YOU CAN DO',
-      title: 'Catch bugs before they ever reach a pull request.',
-      items: [
-        // Start
-        { icon: 'agent', href: '#build-a-review', title: 'Agents, engines, Bots and teammates as reviewers', text: 'Teammates review in Happier, comment on lines and give a verdict in the same round as every agent.' },
-        { icon: 'lock', href: '#loop', title: 'Private pre-push reviews', text: 'Review pending changes, a branch or a whole session on your Machine before anything is pushed.' },
-        { icon: 'check', href: '#loop', title: 'Double-check findings before they reach you', text: 'A read-only Double-check re-checks every finding and says how it was verified.' },
-        { icon: 'bookmark', href: '#walkthrough', title: 'Walkthrough with plain-English hunks & Mark reviewed', text: 'Read the change in order with a one-sentence gist per stop, and mark each one reviewed.' },
-        { icon: 'gauge', href: '#walkthrough', title: 'Quality score across reviewers', text: 'Each reviewer scores the change; the round shows the lowest score, or the median if you prefer.' },
-        // Decide
-        { icon: 'chat', href: '#decide-fix', title: 'Ask reviewers follow-up questions', text: 'Ask about any finding and the reviewer answers in that finding’s own thread.' },
-        { icon: 'markdown', href: '#decide-fix', title: 'Explain any finding in plain English', text: 'Explain the findings for context on why they matter, labelled “not a verdict”.' },
-        { icon: 'sessions', href: '#decide-fix', title: 'Send approved fixes to any session', text: 'This session, another session or a new session draft, or copy the fix prompt.' },
-        { icon: 'issue', href: '#decide-fix', title: 'Create a tracked task from a finding', text: 'Send selected findings to a Triage task with a link back to the Review.' },
-        { icon: 'review', href: '#rounds', title: 'Round 2 re-check & continuity', text: 'Round 2 marks each finding Not found, Still there or New, on the same Review.' },
-        // Ship
-        { icon: 'devices', href: '#fixes', title: 'Leave line-anchored diff comments on desktop or phone', text: 'Notes stay anchored when lines shift; send the whole batch in one turn.' },
-        { icon: 'rocket', href: '#publish', title: 'Preview pull-request comments before publishing', text: 'Pick your verdict and the exact findings to post to GitHub, GitLab, Bitbucket, or Azure DevOps.' },
-        { icon: 'clock', href: '#cards-p-habits', title: 'Auto-review after every turn', text: 'A fresh read-only reviewer checks each turn that changed files.' },
-        { icon: 'file', href: '#cards-p-rules', title: 'Committed PR review rules', text: 'One committed file decides which pull requests get an automated review.' },
-        { icon: 'key', href: '#cards-p-panels', title: 'Specialist security & review engines', text: 'Run CodeRabbit, DeepSec, and RoboRev; each keeps its own result, and DeepSec confirms paid starts.' },
-        { icon: 'search', href: '#codebase-scans', title: 'Whole-repository codebase scans', text: 'Scan the whole repository slice by slice with Clawpatch, on demand or on a schedule.' },
-        { icon: 'bell', href: '#cards-p-inbox', title: 'Reviews inbox & Needs your decision', text: 'Every review in one list; you are notified only when a review needs you.' },
-        { icon: 'branch', href: '#trust', title: 'Full commit and round history', text: 'Every round, fix commit and verdict stays on one end-to-end encrypted record.' },
       ],
     },
 
@@ -1117,19 +1005,9 @@ export default {
       id: 'walkthrough-tour',
       eyebrow: 'GUIDED CHANGES WALKTHROUGH',
       title: 'Read a pull request in the order it makes&nbsp;sense.',
-      lede: 'Skip the alphabetical file list. Open a pull request at Stop A and follow it from cause to fix to tests, with each idea explained beside its code.',
+      lede: 'Skip the alphabetical file list. Open a pull request at Stop A and follow it from cause to fix to tests, with a one-line gist beside every hunk. Mark each stop reviewed from your desk or phone, and see one quality score from all reviewers.',
       html: tourHTML(),
       mount: mountTour,
-    },
-
-    {
-      type: 'custom',
-      id: 'walkthrough',
-      eyebrow: 'GUIDED DIFF WALKTHROUGH',
-      title: 'Understand every changed hunk and track what you reviewed.',
-      lede: 'Within each stop, a one-line gist sits beside every hunk. Mark stops reviewed from desktop or phone, and see one quality score from all reviewers.',
-      html: walkHTML(),
-      mount: mountWalk,
     },
 
     {
@@ -1206,8 +1084,8 @@ export default {
       type: 'tabs',
       id: 'cards',
       eyebrow: 'AUTOMATION & TEAM STANDARDS',
-      title: 'Panels, auto-review habits, repo rules, and one quiet inbox.',
-      lede: 'See how Happier runs specialist panels, checks every turn automatically, enforces repo rules, and notifies you only when a decision is needed.',
+      title: 'Panels, auto-review habits, and one quiet inbox.',
+      lede: 'See how Happier runs specialist panels, checks every turn automatically, and notifies you only when a decision is needed.',
       items: [
         {
           id: 'panels', label: 'Specialist panels',
@@ -1241,55 +1119,6 @@ export default {
             'Sort reviews into private smart or manual spaces synced across your devices',
           ],
           pic: { lab: 'reviews/session-card', size: [2880, 1880], crop: INBOX, alt: 'A Review card in the session marked Needs decision: 2 blockers found, both verified, with 4 more findings and 1 question behind Show and an Open review link.' },
-        },
-        {
-          id: 'rules', label: 'Repo PR rules',
-          title: 'Commit team review rules in <code>.happier/<wbr><span>review-rules.json</span></code>.',
-          text: 'Define which models and specialist engines review which paths or pull requests right inside your repository, applied consistently across your team.',
-          points: [
-            'Commit .happier/review-rules.json beside your code to standardize automated PR reviews',
-            'Filter by base branch, draft status, ignored paths, and inline severity threshold',
-            'Hold PRs from external authors for explicit approval before setting up a workspace',
-          ],
-          pic: {
-            code: {
-              title: '.happier/review-rules.json',
-              copy: '{\n  "baseRefs": ["main", "release/*"],\n  "authorKinds": ["human"],\n  "skipDrafts": true,\n  "ignorePaths": ["**/*.lock", "generated/**"],\n  "inlineThreshold": "high"\n}',
-              html: `{
-  <span class="c-sun">"baseRefs"</span>: ["main", "release/*"],
-  <span class="c-sun">"authorKinds"</span>: ["human"],   <span class="c-dim">// GitHub</span>
-  <span class="c-sun">"skipDrafts"</span>: true,
-  <span class="c-sun">"ignorePaths"</span>: [
-    "**/*.lock", "generated/**"
-  ],
-  <span class="c-sun">"inlineThreshold"</span>: "high"
-}`,
-            },
-          },
-        },
-        {
-          id: 'cli', label: 'CLI & CI',
-          title: 'Run multi-model reviews from your terminal or CI.',
-          text: 'Trigger reviews directly from the Happier CLI or headless CI jobs with structured JSON output and honest timeout reporting.',
-          points: [
-            'Start multi-engine reviews from any terminal or CI job with happier session review start',
-            'Poll pending decisions and inspect records via reviews list and review get --json',
-            'Keep final Approve, Request changes, and Comment verdicts strictly person-only',
-          ],
-          pic: {
-            code: {
-              title: 'Terminal · Happier CLI',
-              copy: 'happier session review start fix-settings-modal --engines claude,codex,coderabbit --base-branch main --json',
-              html: `<span class="c-dim"># Claude, Codex and CodeRabbit on one branch</span>
-<span class="c-sun">$</span> happier session review start fix-settings-modal \\
-    --engines claude,codex,coderabbit \\
-    --base-branch main \\
-    --json
-
-<span class="c-dim"># What still needs a person?</span>
-<span class="c-sun">$</span> happier reviews list --needs-decision --json`,
-            },
-          },
         },
       ],
     },

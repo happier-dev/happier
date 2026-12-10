@@ -65,7 +65,6 @@ const AUTH_DIR      = { r11: 'teams/auth-directory',    size: [2880, 1880], crop
 // Join card: the invitation panel only (right column of the capture), whole card with its buttons, nothing clipped.
 const JOIN_CARD     = { r11: 'teams/join-card',         size: [2880, 1800], crop: [1600, 40, 1280, 1150] };
 // Clean recapture (synthetic Team, no internal ids): the share sheet plus a little of the page around it.
-const CRED_SHARE    = { r11: 'teams/cred-share',        size: [2880, 1880], crop: [840, 150, 1200, 760] };
 const TEAM_SETUP    = { r11: 'teams/team-setup',        size: [2880, 3056], crop: [460, 1590, 1340, 920] };
 const HOME_TILE     = { r11: 'teams/home-tile',         size: [2880, 1800], crop: [440, 120, 2000, 1480] };
 const NEW_MEMBERS   = { r11: 'teams/new-members-admin', size: [2880, 2680], crop: [940, 1140, 1700, 1440] };
@@ -73,10 +72,6 @@ const TEAM_DEFAULTS = { r11: 'teams/team-defaults',     size: [2880, 1880], crop
 const HOME_ADMIN    = { r11: 'teams/home-admin',        size: [2880, 1880], crop: [1290, 1110, 1240, 650] };
 
 // Existing 2x lab/r11 visuals for reusable setups.
-const BOT_TPL       = { r11: 'bots/tpl-setup',          size: [2880, 1880], crop: [540, 100, 1800, 1520] };
-const WF_FLOW       = { r11: 'workflows/flow-F2-edit',  size: [2880, 1880], crop: [504, 0, 2376, 1880] };
-const SHARE_SECRET  = { lab: 'secrets/share-secret',    size: [2880, 1880], crop: [540, 100, 1800, 1520] };
-const SECRET_DETAIL = { lab: 'secrets/secret-detail',   size: [2880, 3000], crop: [540, 100, 1800, 1520] };
 
 const AGAIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.6h4.6"/></svg>';
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -117,18 +112,21 @@ const SHARE_GROUPS = [
       note: 'Brokered: they run models with it and the key never leaves Maya’s Mac. Giving the key directly is optional, and the sheet says so.' },
     { id: 'secret', g: 'shield', name: 'Saved secrets', levels: 'Can use', head: 'shield', item: 'STAGING_STRIPE_KEY', sub: 'Saved secret · end-to-end encrypted',
       rows: [[...P_MAYA, 'Owner'], ['SK', 'rose', 'Sam Kim', 'Ready', 'Can use'], ['JC', 'live', 'Jules Chen', 'Preparing encrypted access', 'Can use']],
-      note: 'This one gives them the value, encrypted end to end to their devices. Each person shows Ready before they can use it.' },
+      note: 'This one gives them the value, end-to-end encrypted or Home-managed, with reveal history. Each person shows Ready before they can use it.' },
+    { id: 'onepassword', g: 'key', name: '1Password references', levels: 'Can use', head: 'key', item: 'MAPBOX_TOKEN', sub: '1Password reference · each member’s own vault',
+      rows: [[...P_MAYA, 'Owner'], ['FE', 'live', 'Frontend', 'Group · 5 people', 'Can use']],
+      note: 'Every member resolves the reference from their own 1Password vault. Move a saved secret to 1Password from Settings.' },
   ] },
   { title: 'How you work', items: [
     { id: 'workflow', g: 'workflow', name: 'Workflows & roles', levels: 'Can use · Can edit · Admin', head: 'workflow', item: 'Prepare a release', sub: 'Workflow · 4 steps',
       rows: [[...P_MAYA, 'Owner'], ['JC', 'live', 'Jules Chen', 'Person', 'Can edit'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
-      note: 'Runs stay with whoever starts them. Prefer a snapshot? Send a copy instead.' },
+      note: 'Runs stay with whoever starts them, and the Team sees each Run and trigger History. Prefer a snapshot? Send a copy as JSON.' },
     { id: 'profile', g: 'sliders', name: 'Launch profiles', levels: 'Can use · Can edit · Admin', head: 'sliders', item: 'web · staging', sub: 'Launch profile · 2 secret references',
       rows: [[...P_MAYA, 'Owner'], ['FE', 'live', 'Frontend', 'Group · 5 people', 'Can use']],
-      note: 'A shared profile carries references to secrets, never their values. Sharing the secret itself is a separate choice.' },
+      note: 'A shared profile carries references to secrets and refuses a pasted value. Sharing the secret itself is a separate choice.' },
     { id: 'source', g: 'folder', name: 'Project setups', levels: 'Can use', head: 'folder', item: 'northstar/web', sub: 'Project source · ports, scripts, presets',
       rows: [[...P_MAYA, 'Owner'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
-      note: 'Teammates import the repo’s setup by link and review each update. Their own Git sign-in opens the repo.' },
+      note: 'Teammates import the repo’s setup by link onto the clone they have, keep their own choices and review each update. Each worktree gets its own ports.' },
     { id: 'bot', g: 'sparkle', name: 'Bot templates', levels: 'Make my own', head: 'sparkle', item: 'Visual review', sub: 'Bot template · triggers start paused',
       rows: [[...P_MAYA, 'Owner'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
       note: 'Teammates make their own copy and connect their own accounts: a template carries no credentials.' },
@@ -1121,15 +1119,6 @@ const LEDGER_CLI_CODE = {
 <span class="c-sun">$</span> happier home audit list --limit 25 --json`,
 };
 
-const LEDGER_E2EE_CODE = {
-  title: 'End-to-end encrypted Teams · Key envelopes',
-  html: `<span class="c-sun">key_envelopes</span>   per-recipient wrapped keys; never a plaintext fallback
-<span class="c-sun">readiness</span>       Ready · Needs preparing · Setup required
-<span class="c-sun">re_wrap</span>         Prepare encrypted access &amp; Re-prepare from any online keyholder
-<span class="c-sun">labels</span>          Groups, shared credentials, API keys, and Machine Pools encrypted
-<span class="c-sun">saved_secrets</span>   explicit switch between Home-managed and E2EE storage`,
-};
-
 const PUBLIC_LINK_SHEET = sheet('Share Fix checkout retries', 'Claude Code · northstar/web', `
   ${A.group({ title: 'Public link', desc: 'Anyone with this link can view anonymously. Delete or regenerate it to revoke access for everyone.', rows: [
     A.row({ g: 'globe', title: 'Public link is active', sub: 'Read-only · active', right: A.btn('Copy link') }),
@@ -1140,15 +1129,6 @@ const PUBLIC_LINK_SHEET = sheet('Share Fix checkout retries', 'Claude Code · no
   ] })}
   <p class="aui-note">Public links are read-only. Permission approvals are not available.</p>
   <div class="aui-acts">${A.btn('Delete public link', 'danger')}${A.btn('Regenerate public link')}</div>`);
-
-const LAUNCH_PROFILE_SHEET = sheet('web · staging', 'Launch profile · shared with you by Maya', `
-  ${A.group({ title: 'Environment', desc: 'Secrets travel as references. Publishing refuses a pasted secret value.', rows: [
-    A.row({ g: 'sliders', title: 'NODE_ENV', sub: 'development' }),
-    A.row({ g: 'shield', title: 'STRIPE_KEY', sub: 'Saved secret · Staging Stripe key', meta: 'Reference' }),
-    A.row({ g: 'lock', title: 'MAPBOX_TOKEN', sub: '1Password · each member’s own vault', meta: 'Reference' }),
-    A.row({ g: 'key', title: 'DATABASE_URL', sub: 'Pasted value', right: '<span class="aui-pill aui-pill--needs"><i></i>Refused</span>' }),
-  ] })}
-  <div class="aui-acts">${A.btn('Start a session with it', 'primary')}</div>`);
 
 const GITHUB_ORG_SHEET = sheet('GitHub', 'Team sign-in · Northstar Studio', `
   ${A.group({ title: 'Who can sign in', rows: [
@@ -1163,18 +1143,6 @@ const GITHUB_ORG_SHEET = sheet('GitHub', 'Team sign-in · Northstar Studio', `
   ${A.group({ title: 'Directory Sync', desc: 'GitHub org teams become Team Groups.', rows: [
     A.row({ title: 'Check for changes', right: A.seg(['5 min', '30 min', 'Daily'], 1) }),
   ] })}`);
-
-const SOURCE_UPDATE_SHEET = sheet('northstar/web', 'Project source · Can use · Northstar Studio', `
-  ${A.group({ title: 'Update from the Team', desc: 'Review what changes before it applies to your checkout.', rows: [
-    A.row({ g: 'plus', title: 'Port 5174', sub: 'Storybook', meta: 'Added' }),
-    A.row({ g: 'pencil', title: 'test:e2e', sub: 'Now runs against the shared Postgres', meta: 'Changed' }),
-    A.row({ g: 'monitor', title: 'Machine preset web-ci', sub: 'Team preset', meta: 'Added' }),
-  ] })}
-  ${A.group({ title: 'Your worktrees', desc: 'Each worktree gets its own ports, so the same service runs twice without a clash.', rows: [
-    A.row({ g: 'branch', title: 'main', sub: 'Storybook on port 5174', meta: 'Running' }),
-    A.row({ g: 'branch', title: 'fix-checkout', sub: 'Storybook on port 5184', meta: 'Running' }),
-  ] })}
-  <div class="aui-acts">${A.btn('Not now', 'text')}${A.btn('Apply update', 'primary')}</div>`);
 
 /* ── Team Project Context (#team-context): a Team Project's context, where attaching a document never grants access to
    it, beside the separate permissions for collaborators, clients and runtime approvals. Shared .aui sheet rows. ── */
@@ -1226,19 +1194,6 @@ export default {
         { mark: 'docker', label: 'Docker' },
         { mark: 'tailscale', label: 'Tailscale' },
         { mark: 'onepassword', label: '1Password' },
-      ],
-    },
-
-    {
-      type: 'gets',
-      id: 'capabilities',
-      eyebrow: 'How Teams work',
-      title: 'Invite people, share the work, keep approvals yours, reuse what works',
-      items: [
-        { icon: 'rocket', title: 'Invite', text: 'Bring people in by link, email or QR. A keyholder online prepares encrypted Team access once they accept.', href: '#day-one' },
-        { icon: 'team', title: 'Share', text: 'Sessions, machines, keys, workflows and setups, each at its own level for each person.', href: '#share' },
-        { icon: 'check', title: 'Approve', text: 'Steer together while tool approvals stay with the people you choose.', href: '#together' },
-        { icon: 'folder', title: 'Reuse', text: 'Project Context, templates, Launch Profiles and saved setups the whole Team starts from.', href: '#team-context' },
       ],
     },
 
@@ -1365,15 +1320,6 @@ export default {
 
     {
       type: 'custom',
-      id: 'keys',
-      eyebrow: 'Credentials',
-      title: 'Share a key only if you want to, and pick how',
-      lede: 'Broker a model account and teammates run models with it while the key stays on your machine. When someone truly needs the value, give it as a direct share, encrypted end to end to their devices.',
-      html: keysHTML(),
-    },
-
-    {
-      type: 'custom',
       id: 'together',
       eyebrow: 'Live session collaboration',
       title: 'Run agents together, keep approvals yours',
@@ -1411,80 +1357,6 @@ export default {
       lede: 'They see everything shared with them, what applies to their account, and what still needs setting up on their machine. One click handles it all with no .env files or setup wiki, pausing in place only when a sudo password or GitHub code needs them. If a step fails, Retry picks up from that step, and the finished setup becomes their defaults in New Session.',
       html: teamSetupHTML(),
       mount: mountTeamSetup,
-    },
-
-    {
-      type: 'tabs',
-      id: 'reusable',
-      eyebrow: 'Reusable setups',
-      title: 'Share all of it: templates, profiles, workflows, accounts and secrets',
-      lede: 'Bot templates, Launch Profiles, Workflows and Roles, connected accounts, saved secrets, 1Password references and repo setups can all be shared. Profiles and templates travel without raw values, and anything that gives someone a key says so.',
-      railLabel: 'Reusable setups and secrets',
-      items: [
-        {
-          id: 'connected-accounts',
-          label: 'Connected accounts',
-          icon: 'key',
-          title: 'Connected accounts',
-          text: 'Share a model account with a Team, then pick which machine its use runs through and who in the Team gets it. Members’ agents use it through your machine: they never see the sign-in, and you can remove access any time.',
-          pic: { ...CRED_SHARE, alt: 'Share ChatGPT Pro: choose a Team, the Platform Engineering Team has access, and members’ agents use it through your machine without seeing it.' },
-          cap: 'Connected accounts are used through your Machine, never handed over.',
-        },
-        {
-          id: 'bot-templates',
-          label: 'Bot templates',
-          icon: 'bot',
-          title: 'Bot templates',
-          text: 'A template has no field for credentials and starts with triggers paused. Teammates click Make my own to copy the setup and connect their own accounts.',
-          pic: { ...BOT_TPL, alt: 'Bot template Make my own setup without carried credentials.' },
-          cap: 'Templates carry instructions and skills, never raw credentials.',
-        },
-        {
-          id: 'launch-profiles',
-          label: 'Launch Profiles',
-          icon: 'plan',
-          title: 'Launch Profiles',
-          text: 'Publish Launch Profiles under Shared with you. Happier refuses raw secret values, so Saved Secrets travel strictly as references.',
-          pic: { html: LAUNCH_PROFILE_SHEET, ar: 1.05, w: 500, alt: 'A shared launch profile: NODE_ENV, a Stripe key and a Mapbox token as references, and a pasted database URL refused.' },
-          cap: 'Launch Profiles reject raw environment values and reference Saved Secrets instead.',
-        },
-        {
-          id: 'workflows-roles',
-          label: 'Workflows & Roles',
-          icon: 'workflow',
-          title: 'Workflows & Roles',
-          text: 'Share Workflows at Can use, Can edit, or Admin with Team-visible Runs and trigger History, share Roles, or Send a copy instead as JSON.',
-          pic: { ...WF_FLOW, alt: 'Shared Workflow graph and Role assignments.' },
-          cap: 'Share live Workflows with Team-visible Runs, or Send a copy instead as JSON.',
-        },
-        {
-          id: 'saved-secrets',
-          label: 'Saved Secrets',
-          icon: 'lock',
-          title: 'Saved Secrets',
-          text: 'Share a Saved Secret with people, a Group, or the Team ("Give them the value"). Recipients can see and copy it, with per-recipient readiness, reveal history, and a switch between Home-managed and end-to-end encrypted storage. For keys nobody should see, share a Connected account through the broker instead.',
-          pic: { ...SHARE_SECRET, alt: 'Saved Secret sharing sheet with Give them the value disclosure.' },
-          cap: 'Saved Secrets state clearly when you are giving someone the value.',
-        },
-        {
-          id: 'onepassword',
-          label: '1Password references',
-          icon: 'key',
-          title: '1Password references',
-          text: 'Share 1Password secret references with your Team so every member resolves values from their own vault, or Move to 1Password from Settings.',
-          pic: { ...SECRET_DETAIL, alt: 'Secret detail showing 1Password reference and vault resolution.' },
-          cap: 'Each member resolves 1Password references from their own vault.',
-        },
-        {
-          id: 'project-sources',
-          label: 'Project setups',
-          icon: 'folder',
-          title: 'Share how a repo runs, and keep your own choices',
-          text: 'Share a project’s setup (scripts, services, ports and machine presets) at Can use, even when you do not own the repository. A teammate imports it by link onto the clone they already have. Their own choices stay on top, every update from the Team is shown before it applies, and each worktree gets its own ports so two copies of a service never collide. A personal setup can move to the Team when it becomes shared.',
-          pic: { html: SOURCE_UPDATE_SHEET, ar: 1.0, w: 500, alt: 'An update from the Team for northstar/web: a new Storybook port, a changed test script and a new machine preset, and two worktrees running Storybook on different ports.' },
-          cap: 'Team updates are reviewed before they apply; each worktree runs on its own ports.',
-        },
-      ],
     },
 
     {
@@ -1530,6 +1402,15 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'keys',
+      eyebrow: 'Credentials',
+      title: 'Share a key only if you want to, and pick how',
+      lede: 'Broker a model account and teammates run models with it while the key stays on your machine. When someone truly needs the value, give it as a direct share, encrypted end to end to their devices.',
+      html: keysHTML(),
+    },
+
+    {
       type: 'spotlights',
       id: 'brokered-credentials',
       label: 'Brokered model credentials and External broker API',
@@ -1537,8 +1418,8 @@ export default {
         {
           id: 'credentials',
           eyebrow: 'Brokered model credentials',
-          title: 'Everyone uses the Team’s models, while one person holds the key',
-          text: 'Share a connected account, a pool of accounts or a model source with the Team. The key stays on the machine that holds it, and you decide which models, how much reasoning effort and which sessions can use it. The usage view shows who used how much, by day.',
+          title: 'Decide what a shared model account serves, and who uses it',
+          text: 'Share a connected account, a pool of accounts or a model source with the Team, then decide which models, how much reasoning effort and which sessions can use it. The usage view shows who used how much, by day.',
           points: [
             '<b>Pick what it serves.</b> Choose the allowed models and reasoning effort; models Happier has not checked yet are labeled as such.',
             '<b>Pick where it works.</b> Any session you allow, only sessions in this Team, or sessions this Team can see.',
@@ -1711,7 +1592,7 @@ export default {
       type: 'ledger',
       id: 'under-the-hood',
       eyebrow: 'Under the hood',
-      title: 'Full CLI parity, end-to-end encryption, brokered APIs, and strict policy',
+      title: 'Full CLI parity, brokered APIs, and strict policy',
       rows: [
         {
           title: 'Typed Actions & CLI',
@@ -1725,19 +1606,6 @@ export default {
           ],
           code: LEDGER_CLI_CODE,
           cap: 'Typed Actions across app, CLI, and MCP with human confirmation on mutations.',
-        },
-        {
-          title: 'End-to-end encrypted Teams',
-          claim: 'Wrapped keys, no plaintext fallback',
-          body: 'Home admins manage membership and policies, never your Session keys. Sharing stays locked until recipient envelopes are ready.',
-          specs: [
-            ['Key envelopes', 'Per-recipient wrapped keys; never a plaintext fallback'],
-            ['Readiness', 'Prepare encrypted access & Re-prepare from any online keyholder'],
-            ['Encrypted labels', 'Groups, shared credentials, API keys, and Machine Pools'],
-            ['Direct secrets', 'Saved Secrets switch between Home-managed and E2EE'],
-          ],
-          code: LEDGER_E2EE_CODE,
-          cap: 'Per-recipient wrapped key envelopes prepared on keyholding devices.',
         },
         {
           title: 'Credential broker & external API',
@@ -1779,16 +1647,8 @@ export default {
           'No. On end-to-end encrypted accounts, Home admins govern membership, identity, and policies, not your Session keys. Recipient key envelopes are prepared directly on keyholding members’ devices.',
         ],
         [
-          'How do credential limits work, and what do they cover?',
-          'Limits can cap requests, tokens, or reported cost per whole credential, per member, per Group, or per person on a daily, weekly, or monthly window. They cover brokered and external-API requests (external API tracks request counts only); direct delivery bypasses limits, and cost limits require a price for every allowed model.',
-        ],
-        [
           'If I give a teammate Can steer on my Session, can they approve bash commands on my laptop?',
           'No. Runtime permission approval is a separate per-person switch ("Can approve runtime permission requests"). Without it, teammates can send prompts and queue follow-ups, while every tool approval still comes to you.',
-        ],
-        [
-          'What is the difference between sharing a Connected account and sharing a Saved Secret?',
-          'Sharing a Connected account through Happier’s broker lets teammates use the model while the raw key stays on your Machine. Sharing a Saved Secret ("Give them the value") gives recipients the actual value so they can see and copy it.',
         ],
         [
           'Can I share a Session with someone outside my Team?',

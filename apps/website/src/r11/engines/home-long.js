@@ -1,10 +1,10 @@
 // The long home (the default): the room, the feature map, six chapters with the example day and its following line, the
-// Bots, the same app on every screen, everything else, and the closing argument. It is the hub of the feature pages: every
+// Bots, the same app on every screen, the toolbox, and the closing argument. It is the hub of the feature pages: every
 // chapter header, ledger row, card and map entry leads to its page (features-index.js names them, page-data.js says which).
 // Rendered before home.js wires the parts it owns. /?short=1 shows the short home instead (home-short.js).
 import { isDark, reduced, onTheme, armReveals } from './lab-shim.js';
 import { paintDotIcon, DOT_ICONS } from './doticon.js';
-import { CHAPTERS, STOPS, STATIONS, TOOLS, SEAL, DEPTHS, HUES, LANDED } from './page-data.js';
+import { CHAPTERS, STOPS, STATIONS, TOOLS, DEPTHS, HUES, LANDED } from './page-data.js';
 import { screenOf, deviceHTML, deviceAr, cropStyle } from './phone.js';
 import { GROUPS, FEATURES, featureHref } from './features-index.js';
 import { paintPlate, castReady } from './plate-art.js';
@@ -66,7 +66,7 @@ const slotBox = (what) => `<div class="frag" style="--ar:1.6">${shot('session-vi
 // ── Figures: painted when near, from the app's own renderers (cast.js) ──────────────────────────────────────────────
 const fig = (attrs) => `<span class="fig" ${attrs}></span>`;
 const icon = (name, size, extra = '') => `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"${extra}></canvas>`;
-// The icon size of "Everything else you didn't know you needed", wherever a machine or tool stands in a row.
+// The icon size wherever a machine or tool stands in a row.
 const EX_ICON_ATTRS = 'data-size="56" data-pitch="2.3"';
 const exIcon = (name) => `<span class="fig"><canvas data-dot-icon="${name}" ${EX_ICON_ATTRS} aria-hidden="true"></canvas></span>`;
 
@@ -211,14 +211,13 @@ const threadHTML = () => `<div class="trail" id="trail"><div class="thread" id="
     <div class="trail__end" id="trailEnd"><p data-quiet>From first conversation to post‑deploy diagnosis.</p><span class="trail__sub" data-quiet>All in one workspace, on your machines or with Happier Cloud keeping triggers awake.</span><div class="trail__gos"><a class="btn btn--solid" href="/use-cases">See concrete use cases${ARROW}</a><a class="btn btn--ghost" href="${featureHref('software-factory')}">See the software factory${ARROW}</a></div></div>
   </div>`;
 
-// ── Yours: the seat, the proof, the table, the stack, the money ──────────────────────────────────────────────────────
-const sealCol = (c) => `<div class="seal__col"><div class="seal__head">${icon(c.icon, 40)}<h3>${esc(c.title)}</h3></div><dl>${c.rows.map(([t, d]) => `<div><dt>${esc(t)}</dt><dd>${esc(d)}</dd></div>`).join('')}</dl></div>`;
+// ── Yours: the seat, the proof, the stack, the money ──────────────────────────────────────────────────────
 
 // ── Render ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 CHAPTERS.forEach((ch, i) => {
   const page = $(`#${ch.id} [data-ch-body]`); if (!page) return;
   const sec = $(`#${ch.id}`); sec.dataset.hue = ch.hue;
-  if (ch.id === 'yours') { $('#yoursKick').outerHTML = `<p class="ch__kick" data-reveal>${icon(ch.icon, 40)}</p>`; $('#sealTable').innerHTML = sealCol(SEAL.can) + sealCol(SEAL.cannot); $('#sealNote').textContent = SEAL.note; return; }
+  if (ch.id === 'yours') { $('#yoursKick').outerHTML = `<p class="ch__kick" data-reveal>${icon(ch.icon, 40)}</p>`; return; }
   page.innerHTML = chHead(ch, i) + (MOMENT[ch.id]?.(ch) || '') + (ch.id === 'production' ? threadHTML() : '') + ledgerHTML(ch, i) + cardsHTML(ch) + (AFTER[ch.id]?.() || '');
 });
 const ctpRoot = $('#run-anywhere'); if (ctpRoot) mountComputeTopology(ctpRoot);

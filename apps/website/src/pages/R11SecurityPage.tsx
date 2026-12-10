@@ -66,6 +66,50 @@ const FAQ_PLUS_SVG = (
     </svg>
 );
 
+/** One "Keys, pairing and storage" topic in the page's item list: the first paragraph leads, and the rest of its facts sit
+ *  one press away in the site's disclosure, so six topics read as two rows instead of two columns of prose. */
+function ArchItem({
+    icon,
+    section,
+    title,
+    paragraphs,
+    more,
+    after,
+}: {
+    icon: string;
+    section: string;
+    title: string;
+    paragraphs: ReadonlyArray<string>;
+    more?: ReactNode;
+    after?: ReactNode;
+}) {
+    const [lead, ...rest] = paragraphs;
+    return (
+        <li className="ed-bn__item" data-section={section}>
+            <div className="ed-bn__head">
+                <canvas data-dot-icon={icon} data-size={22} aria-hidden="true" />
+                <h3>{title}</h3>
+            </div>
+            <p>{lead}</p>
+            {rest.length > 0 || more ? (
+                <details className="ed-qa sec-arch__more">
+                    <summary>
+                        <span>More detail</span>
+                        {FAQ_PLUS_SVG}
+                    </summary>
+                    <div className="ed-qa__a">
+                        {rest.map((paragraph) => (
+                            <p key={paragraph.slice(0, 32)}>{paragraph}</p>
+                        ))}
+                        {more}
+                    </div>
+                </details>
+            ) : null}
+            {after}
+        </li>
+    );
+}
+
 export function R11SecurityPage() {
     const {
         pageProse: { PAGE_PROSE },
@@ -110,52 +154,32 @@ export function R11SecurityPage() {
                 line-height: 1.58;
                 color: var(--fg-2);
               }
-              .sec-arch-grid {
-                display: grid;
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: clamp(32px, 4vw, 56px) var(--gap);
-                border-top: 1px solid var(--line);
-                padding-top: clamp(28px, 3vw, 40px);
+              .sec-arch .ed-bn__item > p + p {
+                margin-top: 12px;
               }
-              .sec-arch-block {
-                min-width: 0;
-                display: flex;
-                flex-direction: column;
-                gap: 14px;
-                padding-bottom: clamp(24px, 2.8vw, 36px);
-                border-bottom: 1px solid var(--line);
+              .sec-arch__more {
+                margin-top: 18px;
               }
-              .sec-arch-block__head {
-                display: flex;
-                align-items: center;
-                gap: 10px;
+              .sec-arch__more summary {
+                padding-block: 14px;
+                font-size: 15px;
               }
-              .sec-arch-block__head canvas {
-                width: 22px;
-                height: 22px;
-                flex: none;
+              .sec-arch__more .ed-qa__a {
+                padding-right: 0;
               }
-              .sec-arch-block h3 {
-                font-size: clamp(21px, 1.8vw, 25px);
-                line-height: 1.18;
-                letter-spacing: -0.026em;
-              }
-              .sec-arch-block p {
-                font-size: 15.5px;
-                line-height: 1.62;
-                color: var(--fg-2);
-                text-wrap: pretty;
-              }
-              .sec-arch-block a {
+              .sec-arch a:not(.btn) {
                 color: var(--fg);
                 text-decoration: underline;
                 text-decoration-color: var(--line-2);
                 text-underline-offset: 3px;
                 transition: color .2s, text-decoration-color .2s;
               }
-              .sec-arch-block a:hover {
+              .sec-arch a:not(.btn):hover {
                 color: var(--sun-ink);
                 text-decoration-color: var(--sun-ink);
+              }
+              .sec-arch__acts {
+                margin-top: 18px;
               }
               .sec-link-strip {
                 display: flex;
@@ -265,11 +289,6 @@ export function R11SecurityPage() {
               }
               @media (max-width: 820px) {
                 .sec-pq-notes {
-                  grid-template-columns: minmax(0, 1fr);
-                }
-              }
-              @media (max-width: 820px) {
-                .sec-arch-grid {
                   grid-template-columns: minmax(0, 1fr);
                 }
               }
@@ -469,98 +488,74 @@ export function R11SecurityPage() {
                             </p>
                         </div>
 
-                        <div className="sec-arch-grid">
-                            <article className="sec-arch-block" data-section="security-keys">
-                                <div className="sec-arch-block__head">
-                                    <canvas data-dot-icon="key" data-size={22} aria-hidden="true" />
-                                    <h3>{PAGE_PROSE.securityPage.p6}</h3>
-                                </div>
-                                {SECURITY_KEYS.map((paragraph) => (
-                                    <p key={paragraph.slice(0, 32)}>{paragraph}</p>
-                                ))}
-                            </article>
-
-                            <article className="sec-arch-block" data-section="security-pairing">
-                                <div className="sec-arch-block__head">
-                                    <canvas data-dot-icon="devices" data-size={22} aria-hidden="true" />
-                                    <h3>{PAGE_PROSE.securityPage.p7}</h3>
-                                </div>
-                                {SECURITY_PAIRING.map((paragraph) => (
-                                    <p key={paragraph.slice(0, 32)}>{paragraph}</p>
-                                ))}
-                                <p>
-                                    <a className="ed-quiet" href="/features/self-hosting#linked-homes">
-                                        <span>On a new device</span> Find your linked Homes →
-                                    </a>
-                                </p>
-                            </article>
-
-                            <article className="sec-arch-block" data-section="security-storage">
-                                <div className="sec-arch-block__head">
-                                    <canvas data-dot-icon="database" data-size={22} aria-hidden="true" />
-                                    <h3>{PAGE_PROSE.securityPage.p8}</h3>
-                                </div>
-                                {SECURITY_STORAGE.map((paragraph) => (
-                                    <p key={paragraph.slice(0, 32)}>{paragraph}</p>
-                                ))}
-                                <p>
-                                    {rich(PAGE_PROSE.securityPage.p0, {
-                                        1: (c: ReactNode) => <a href={localeHref('/enterprise')}>{c}</a>,
-                                    })}
-                                </p>
-                            </article>
-
-                            <article className="sec-arch-block" data-section="security-notifications">
-                                <div className="sec-arch-block__head">
-                                    <canvas data-dot-icon="bell" data-size={22} aria-hidden="true" />
-                                    <h3>{PAGE_PROSE.securityPage.p9}</h3>
-                                </div>
-                                {SECURITY_NOTIFICATIONS.map((paragraph) => (
-                                    <p key={paragraph.slice(0, 32)}>{paragraph}</p>
-                                ))}
-                            </article>
-
-                            <article className="sec-arch-block" data-section="security-selfhost">
-                                <div className="sec-arch-block__head">
-                                    <canvas data-dot-icon="cloud" data-size={22} aria-hidden="true" />
-                                    <h3>{PAGE_PROSE.securityPage.p10}</h3>
-                                </div>
-                                {SECURITY_SELF_HOST.map((paragraph) => (
-                                    <p key={paragraph.slice(0, 32)}>{paragraph}</p>
-                                ))}
-                                <p>
-                                    Explore the <a href="/features/self-hosting">self-hosting and Personal Home architecture</a>, or inspect{' '}
-                                    <a href="/features/secrets">credentials and secrets handling</a> for connected accounts.
-                                </p>
-                            </article>
-
-                            <article className="sec-arch-block" data-section="security-source">
-                                <div className="sec-arch-block__head">
-                                    <canvas data-dot-icon="file" data-size={22} aria-hidden="true" />
-                                    <h3>{PAGE_PROSE.securityPage.p11}</h3>
-                                </div>
-                                {SECURITY_SOURCE.map((paragraph) => (
-                                    <p key={paragraph.slice(0, 32)}>{paragraph}</p>
-                                ))}
-                                <p>
-                                    {rich(PAGE_PROSE.securityPage.p1, {
-                                        1: (c: ReactNode) => (
-                                            <a href={SECURITY_DOCS_URL} target="_blank" rel="noreferrer">
-                                                {c}
-                                            </a>
-                                        ),
-                                    })}
-                                </p>
-                                <div className="ed-acts" style={{ marginTop: 8 }}>
-                                    <a className="btn btn--ghost" href={GITHUB_REPO_URL} target="_blank" rel="noreferrer">
-                                        Inspect source on GitHub →
-                                    </a>
-                                    <a className="ed-quiet" href={LICENSE_URL} target="_blank" rel="noreferrer">
-                                        MIT License →
-                                    </a>
-                                </div>
-                            </article>
-                        </div>
+                        {/* The section's facts as the page's item list: each topic leads with its first paragraph, the rest one press away. */}
+                        <ul className="ed-bn sec-arch" style={{ '--bn-cols': 3 } as CSSProperties} data-quiet="">
+                            <ArchItem icon="key" section="security-keys" title={PAGE_PROSE.securityPage.p6} paragraphs={SECURITY_KEYS} />
+                            <ArchItem
+                                icon="devices"
+                                section="security-pairing"
+                                title={PAGE_PROSE.securityPage.p7}
+                                paragraphs={SECURITY_PAIRING}
+                                more={
+                                    <p>
+                                        <a href="/features/self-hosting#linked-homes">On a new device, find your linked Homes →</a>
+                                    </p>
+                                }
+                            />
+                            <ArchItem
+                                icon="database"
+                                section="security-storage"
+                                title={PAGE_PROSE.securityPage.p8}
+                                paragraphs={SECURITY_STORAGE}
+                                more={
+                                    <p>
+                                        {rich(PAGE_PROSE.securityPage.p0, {
+                                            1: (c: ReactNode) => <a href={localeHref('/enterprise')}>{c}</a>,
+                                        })}
+                                    </p>
+                                }
+                            />
+                            <ArchItem icon="bell" section="security-notifications" title={PAGE_PROSE.securityPage.p9} paragraphs={SECURITY_NOTIFICATIONS} />
+                            <ArchItem
+                                icon="cloud"
+                                section="security-selfhost"
+                                title={PAGE_PROSE.securityPage.p10}
+                                paragraphs={SECURITY_SELF_HOST}
+                                after={
+                                    <p>
+                                        Explore the <a href="/features/self-hosting">self-hosting and Personal Home architecture</a>, or inspect{' '}
+                                        <a href="/features/secrets">credentials and secrets handling</a> for connected accounts.
+                                    </p>
+                                }
+                            />
+                            <ArchItem
+                                icon="file"
+                                section="security-source"
+                                title={PAGE_PROSE.securityPage.p11}
+                                paragraphs={SECURITY_SOURCE}
+                                more={
+                                    <p>
+                                        {rich(PAGE_PROSE.securityPage.p1, {
+                                            1: (c: ReactNode) => (
+                                                <a href={SECURITY_DOCS_URL} target="_blank" rel="noreferrer">
+                                                    {c}
+                                                </a>
+                                            ),
+                                        })}
+                                    </p>
+                                }
+                                after={
+                                    <div className="ed-acts sec-arch__acts">
+                                        <a className="btn btn--ghost" href={GITHUB_REPO_URL} target="_blank" rel="noreferrer">
+                                            Inspect source on GitHub →
+                                        </a>
+                                        <a className="ed-quiet" href={LICENSE_URL} target="_blank" rel="noreferrer">
+                                            MIT License →
+                                        </a>
+                                    </div>
+                                }
+                            />
+                        </ul>
                     </div>
                 </section>
 

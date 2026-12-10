@@ -5,7 +5,6 @@ import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { shot } from '../editorialRenderer';
 import { computeTopologyHTML, mountComputeTopology, bindComputeTopologyLinks } from '../engines/compute-topology.js';
-import { workerPoolHTML, mountWorkerPool } from '../engines/worker-pool.js';
 import { pickerOrbitHTML, pickerFigure, providerOrbitHTML } from '../engines/machine-picker.js';
 import { PROVIDERS, PROVIDER_COUNT, providerNames, listNames } from '../engines/machine-providers.js';
 import { RUNNER_HTML } from '../shared/happierRunner.js';
@@ -794,51 +793,6 @@ export default {
     },
 
     {
-      type: 'gets',
-      id: 'gets',
-      eyebrow: 'ONE WORKSPACE · EVERY KIND OF COMPUTER',
-      title: 'Use your laptop, sandboxes, team servers and cloud sandboxes together',
-      items: [
-        {
-          icon: 'machines',
-          href: '#picker',
-          title: 'Direct on machines you own',
-          text: 'Run straight on your MacBook, Linux workstation, Windows PC or own server, with your SDKs, simulators and Git setup.',
-        },
-        {
-          icon: 'lock',
-          href: '#isolation',
-          title: 'Sandboxes on your machines &amp; servers',
-          text: 'Put risky or unattended runs in a Docker or Lima sandbox on your own computers. Your folders are never mounted, and changes come back for review.',
-        },
-        {
-          icon: 'server',
-          href: '#fleet-tabs',
-          title: 'Dedicated cloud compute',
-          text: 'Connect always-on cloud servers and build boxes on Hetzner, DigitalOcean or your own network, shared by your team or grouped into pools.',
-        },
-        {
-          icon: 'cloud',
-          href: '#lazy-start',
-          title: 'Remote cloud sandboxes',
-          text: 'A Vercel, E2B or Daytona sandbox starts when you send your first message and is deleted when you archive the session.',
-        },
-        {
-          icon: 'folder',
-          href: '#project-files',
-          title: 'Your files stay yours',
-          text: 'Copy uncommitted work in, clone private repos without putting your tokens inside, and review every change before it reaches your computer.',
-        },
-        {
-          icon: 'pulse',
-          href: '#handoff',
-          title: 'Move sessions, watch every machine',
-          text: 'Hand a live session to another machine, open supported Linux SSH and Coder folders with a temporary helper, and keep an eye on CPU, memory and storage.',
-        },
-      ],
-    },
-
-    {
       type: 'custom',
       id: 'picker',
       eyebrow: 'ONE PICKER FOR EVERY COMPUTER',
@@ -966,16 +920,6 @@ export default {
       lede: 'The agent is halfway through a long task and you have to leave. Hand the live session from your laptop to a cloud machine or your own server: the conversation and your uncommitted changes move with it, the agent carries on from the same message, and your laptop can sleep.',
       html: handoffHTML(),
       mount: mountHandoff,
-    },
-
-    {
-      type: 'custom',
-      id: 'sync-pool',
-      eyebrow: 'SYNC & COMPUTE POOL',
-      title: 'Keep your repo in sync across machines, and send heavy commands to a pool',
-      lede: 'You and your agent keep editing on your laptop while Happier keeps the same repo in sync on your other machines. Heavy tests, typechecks, builds and searches run on whichever worker is free, and every result comes straight back so your laptop stays cool and quiet.',
-      html: workerPoolHTML({ id: 'machines-pool' }),
-      mount: mountWorkerPool,
     },
 
     {
@@ -1114,10 +1058,10 @@ export default {
       title: 'Built for real daily work across every OS and team',
       items: [
         {
-          icon: 'sessions',
-          href: '#handoff',
-          title: 'Live session handoff',
-          text: 'Move a running Claude, OpenCode, or supported Codex session between machines or into a new preset, keeping the same session and every message.',
+          icon: 'machines',
+          href: '/features/remote-workspaces#worker-pool',
+          title: 'Sync and a compute pool',
+          text: 'Keep a repo in sync across your machines and send heavy tests, typechecks, builds and searches to whichever worker is free.',
         },
         {
           icon: 'devices',
