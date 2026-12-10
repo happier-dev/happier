@@ -25,7 +25,8 @@ import { publishHomeGovernanceChangedInTx, readHomeGovernanceChangeAccountIdsInT
 export async function acquireAccountLifecycleAdmissionInTx(
     tx: Tx,
     input: Readonly<{ accountId: string; additionalAccountIds?: readonly string[];
-        additionalSessionIds?: readonly string[]; includeLifecyclePublications?: boolean }>,
+        additionalSessionIds?: readonly string[]; includeLifecyclePublications?: boolean;
+        accountErasure?: true }>,
 ): Promise<void> {
     const [homeAudience, teamAudience] = await Promise.all([
         readHomeGovernanceChangeAccountIdsInTx(tx),
@@ -33,7 +34,12 @@ export async function acquireAccountLifecycleAdmissionInTx(
     ]);
     await acquireSessionAccountStatusCursorLocksInTx(tx, {
         accountId: input.accountId,
-        additionalAccountIds: [input.accountId, ...(input.additionalAccountIds ?? []), ...homeAudience, ...teamAudience],
+        additionalAccountIds: [input.accountId, ...(input.additionalAccountIds ?? []), ...teamAudience,
+            ...(input.accountErasure ? [] : homeAudience)],
+        // Erasure needs exclusive admission for authority and resources. A
+        // Home administrator who only receives the roster change needs a
+        // cursor fence, compatible with unrelated Session content admission.
+        publicationOnlyAccountIds: input.accountErasure ? homeAudience : undefined,
         intent: "exclusive",
         additionalSessionIds: input.additionalSessionIds,
         includeLifecyclePublications: input.includeLifecyclePublications,
@@ -75,6 +81,7 @@ export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput)
     await acquireAccountLifecycleAdmissionInTx(tx, {
         accountId: input.targetAccountId,
         additionalAccountIds: accountIds,
+        accountErasure: input.authority === "account_erasure" ? true : undefined,
     });
     for (const accountId of accountIds) {
         try {

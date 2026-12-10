@@ -25,6 +25,8 @@ import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams
 
 export type SessionAccountCursorLockOptions = Readonly<{
   includeLifecyclePublications?: boolean;
+  /** Cursor recipients that only need the weaker fence unless the resource census also includes them. */
+  publicationOnlyAccountIds?: readonly string[];
   intent?: AccountAdmissionIntent;
   /** Prospective recipients/authority scopes supplied by the mutation owner.
    * Pure census only: the write's one census repeats this read on replay. */
@@ -474,6 +476,7 @@ async function tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
   if (
     resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) !== 'postgres' ||
     options?.includeLifecyclePublications === true ||
+    options?.publicationOnlyAccountIds?.length ||
     options?.readAdditionalAccountIdsInTx !== undefined ||
     requestedSessionIds.length === 0 ||
     requestedSessionIds.length > POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS ||
@@ -896,7 +899,7 @@ export async function acquireSessionAccountCursorLocksInTx(
   const requestedAccountIds = [...new Set(additionalAccountIds)].sort();
   const requestedIntent = options?.intent ?? 'content';
   const matchHeldScopes = (context: SessionAudienceContext | undefined) =>
-    context?.[heldSessionAudiences]?.filter(
+    options?.publicationOnlyAccountIds?.length ? undefined : context?.[heldSessionAudiences]?.filter(
       (scope) =>
         sameIds(scope.sessionIds, requestedSessionIds) &&
         requestedAccountIds.every((id) => scope.accountIds.has(id)) &&
@@ -965,7 +968,7 @@ export async function fenceSessionAccountCursorAudienceInTx(
   tx: Tx,
   {
     projectionSessionIds,
-    accountIds,
+    accountIds: resourceAccountIds,
   }: Readonly<{
     projectionSessionIds: readonly string[];
     accountIds: readonly string[];
@@ -974,6 +977,11 @@ export async function fenceSessionAccountCursorAudienceInTx(
   additionalAccountIds: readonly string[],
   options?: SessionAccountCursorLockOptions,
 ): Promise<readonly string[]> {
+  const resourceAccounts = new Set(resourceAccountIds);
+  const serializingAccountIds = new Set(options?.publicationOnlyAccountIds?.filter(id => !resourceAccounts.has(id)));
+  const accountIds = serializingAccountIds.size
+    ? [...resourceAccountIds, ...serializingAccountIds].sort()
+    : resourceAccountIds;
   if (projectionSessionIds.length === 0 && accountIds.length === 0) return [];
   const dialect = resolveDbSqlDialect(
     getDbProviderFromEnv(process.env, 'postgres'),
@@ -982,6 +990,7 @@ export async function fenceSessionAccountCursorAudienceInTx(
   if (
     dialect === 'postgres' &&
     !options?.includeLifecyclePublications &&
+    serializingAccountIds.size === 0 &&
     projectionSessionIds.length > 0 &&
     accountIds.length > 0
   ) {
@@ -1000,6 +1009,7 @@ export async function fenceSessionAccountCursorAudienceInTx(
     await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
       includeSingleAccount: true,
       intent,
+      serializingAccountIds,
     });
     // Direct captured-audience callers still reserve SQLite's single writer,
     // without querying independently lockable resource scopes it does not have.
@@ -1027,7 +1037,7 @@ export async function fenceSessionAccountCursorAudienceInTx(
       options?.includeLifecyclePublications === true,
     readAdditionalAccountIdsInTx: options?.readAdditionalAccountIdsInTx,
     projectionSessionIds: new Set(projectionSessionIds),
-    accountIds: new Set(accountIds),
+    accountIds: resourceAccounts,
   });
   return accountIds;
 }

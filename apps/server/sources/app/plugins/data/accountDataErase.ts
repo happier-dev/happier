@@ -851,6 +851,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 ...(admittingActorAccountId ? [admittingActorAccountId] : [])],
             additionalSessionIds: captured.sessionIds,
             includeLifecyclePublications: true,
+            accountErasure: true,
         });
         // A wait may expose a newly authored/received grant or cleanup resource.
         // Replay complete admission; never extend its sorted cohort afterward.

@@ -428,7 +428,8 @@ function scheduleAccountProjectionWakes(
 export async function acquireAccountChangePublicationLocksInTx(
     tx: Tx,
     recipientAccountIds: readonly string[],
-    options?: Readonly<{ includeSingleAccount?: boolean; intent?: AccountAdmissionIntent; sqliteWriterAlreadyHeld?: true }>,
+    options?: Readonly<{ includeSingleAccount?: boolean; intent?: AccountAdmissionIntent;
+        sqliteWriterAlreadyHeld?: true; serializingAccountIds?: ReadonlySet<string> }>,
 ): Promise<void> {
     const accountIds = [...new Set(recipientAccountIds)].sort();
     if (accountIds.length === 0) return;
@@ -439,7 +440,9 @@ export async function acquireAccountChangePublicationLocksInTx(
     }
     recordPublicationAudience(state, accountIds);
     if (options?.sqliteWriterAlreadyHeld && getDbProviderFromEnv(process.env, 'postgres') === 'sqlite') return;
-    await acquireAccountSessionOwnerMetadataFencesInTx(tx, accountIds, options?.intent ?? 'content');
+    await acquireAccountSessionOwnerMetadataFencesInTx(
+        tx, accountIds, options?.intent ?? 'content', undefined, options?.serializingAccountIds,
+    );
 }
 
 /**

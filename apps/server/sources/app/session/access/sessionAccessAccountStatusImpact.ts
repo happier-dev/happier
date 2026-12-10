@@ -51,12 +51,14 @@ async function resolveAccountStatusAffectedSessionIdsInTx(tx: Tx, accountId: str
 export async function acquireSessionAccountStatusCursorLocksInTx(
     tx: Tx,
     input: Readonly<{ accountId: string; additionalAccountIds: readonly string[]; intent?: AccountAdmissionIntent;
-        additionalSessionIds?: readonly string[]; includeLifecyclePublications?: boolean }>,
+        additionalSessionIds?: readonly string[]; includeLifecyclePublications?: boolean;
+        publicationOnlyAccountIds?: readonly string[] }>,
 ): Promise<void> {
     await acquireSessionAccessTransitionCursorLocksInTx(tx,
         [...await resolveAccountStatusAffectedSessionIdsInTx(tx, input.accountId), ...(input.additionalSessionIds ?? [])],
         [input.accountId, ...input.additionalAccountIds], {
             intent: input.intent, includeLifecyclePublications: input.includeLifecyclePublications,
+            publicationOnlyAccountIds: input.publicationOnlyAccountIds,
         });
 }
 

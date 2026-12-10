@@ -17,7 +17,10 @@ type AdmissionContext = {
     [attributionSymbol]?: boolean;
 };
 
-function assertManagedAdmissionAudience(tx: Tx, ids: readonly string[], strength: number) {
+function assertManagedAdmissionAudience(
+    tx: Tx, ids: readonly string[], strength: number, serializingAccountIds?: ReadonlySet<string>,
+) {
+    const strengthFor = (id: string) => serializingAccountIds?.has(id) ? admissionStrength.serializing : strength;
     const context = getTransactionContext(tx, { optional: true });
     // Unmanaged callers retain the primitive SQL contract. Read snapshots do
     // not participate in a managed write transaction's publication ordering.
@@ -25,9 +28,9 @@ function assertManagedAdmissionAudience(tx: Tx, ids: readonly string[], strength
     const owner = context as typeof context & AdmissionContext;
     const admitted = owner[admissionSymbol];
     if (!admitted) {
-        return owner[admissionSymbol] = new Map(ids.map(id => [id, { strength, held: false }]));
+        return owner[admissionSymbol] = new Map(ids.map(id => [id, { strength: strengthFor(id), held: false }]));
     }
-    if (ids.some(id => !admitted.has(id) || strength > admitted.get(id)!.strength)) {
+    if (ids.some(id => !admitted.has(id) || strengthFor(id) > admitted.get(id)!.strength)) {
         // The first batch must contain all prospective publication recipients.
         // Never acquire a newly discovered or stronger lock after domain work.
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
@@ -278,12 +281,16 @@ export async function acquireAccountSessionOwnerMetadataFencesInTx(
     accountIds: readonly string[],
     intent: AccountAdmissionIntent,
     provider: DbProvider = getDbProviderFromEnv(process.env, "postgres"),
+    serializingAccountIds?: ReadonlySet<string>,
 ): Promise<readonly string[]> {
     const ids = [...new Set(accountIds)].sort();
     if (ids.length === 0) return [];
     const dialect = resolveDbSqlDialect(provider);
+    const serializing = dialect === "postgres" && intent === "exclusive" && serializingAccountIds?.size
+        ? serializingAccountIds : undefined;
     const admitted = dialect !== "sqlite"
-        ? assertManagedAdmissionAudience(tx, ids, admissionStrength[dialect === "mysql" ? "exclusive" : intent]) : undefined;
+        ? assertManagedAdmissionAudience(tx, ids, admissionStrength[dialect === "mysql" ? "exclusive" : intent], serializing)
+        : undefined;
     // Native row locks survive until the containing attempt ends. Nested
     // owners need no second SQL/budget refresh for an already-held cohort.
     // Missing rows and failed acquisitions must never count as held locks;
@@ -329,10 +336,30 @@ export async function acquireAccountSessionOwnerMetadataFencesInTx(
         const attribution = ensurePostgresTransactionAttributionInTx(tx);
         if (attribution) await attribution;
     }
-    const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
-        query,
-        ...(dialect === "mysql" || ids.length === 1 ? ids : [ids]),
-    );
+    // Visit the one sorted cohort once. A recipient can require cursor writes
+    // without requiring exclusion of its independent Session content writers.
+    const rows = serializing
+        ? await tx.$queryRawUnsafe<Array<{ id: string }>>(
+            `WITH candidates AS MATERIALIZED (
+                SELECT "id" FROM "Account" WHERE "id" = ANY($1::text[]) ORDER BY "id"
+            )
+            SELECT COALESCE(authority."id", publication."id") AS "id"
+            FROM candidates
+            LEFT JOIN LATERAL (
+                SELECT "id" FROM "Account" WHERE "id" = candidates."id"
+                    AND NOT (candidates."id" = ANY($2::text[])) FOR UPDATE
+            ) authority ON true
+            LEFT JOIN LATERAL (
+                SELECT "id" FROM "Account" WHERE "id" = candidates."id"
+                    AND candidates."id" = ANY($2::text[]) FOR NO KEY UPDATE
+            ) publication ON true
+            WHERE authority."id" IS NOT NULL OR publication."id" IS NOT NULL`,
+            ids, [...serializing],
+        )
+        : await tx.$queryRawUnsafe<Array<{ id: string }>>(
+            query,
+            ...(dialect === "mysql" || ids.length === 1 ? ids : [ids]),
+        );
     const present = rows.map(row => row.id);
     if (new Set(present).size !== present.length) {
         throw new Error(`Account Session owner-metadata fence requires exactly one Account row for ${ids.join(", ")}`);
