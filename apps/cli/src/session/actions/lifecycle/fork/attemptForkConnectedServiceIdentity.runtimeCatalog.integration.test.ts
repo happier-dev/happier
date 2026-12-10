@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ForkBackendResolution,
   ForkInheritedOverrides,
-  ForkLifecycleRawSession,
   ForkSpawnSession,
 } from './forkLifecycleTypes';
 import type { ForkSurfaceV1 } from '@happier-dev/agents';
@@ -16,19 +15,15 @@ import {
   type SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
+import type { ProviderNativeForkHandler } from '@/session/fork/providerNativeForkHandler';
 
 const mocks = vi.hoisted(() => ({
-  dispatchProviderNativeFork: vi.fn(),
   updateSessionMetadataWithRetry: vi.fn(),
   fetchForkChildSessionOrThrow: vi.fn(),
   cleanupForkChildBestEffort: vi.fn(),
   archiveSessionBestEffort: vi.fn(),
   createConfiguredAcpBackend: vi.fn(),
   materializeConfiguredAcpEnvironment: vi.fn(),
-}));
-
-vi.mock('@/session/fork/providerNativeForkDispatch', () => ({
-  dispatchProviderNativeFork: (...args: unknown[]) => mocks.dispatchProviderNativeFork(...args),
 }));
 
 vi.mock('@/session/metadata/updateSessionMetadataWithRetry', () => ({
@@ -49,8 +44,7 @@ vi.mock('@/agent/acp/catalog/configured/materializeEnvironment', () => ({
   materializeConfiguredAcpEnvironment: (...args: unknown[]) => mocks.materializeConfiguredAcpEnvironment(...args),
 }));
 
-import { attemptAcpLatestFork } from './attemptAcpLatestFork';
-import { attemptProviderNativeFork } from './attemptProviderNativeFork';
+import { attemptSurfaceNativeFork } from './attemptSurfaceNativeFork';
 
 const CONNECTED_SERVICES = {
   v: 2,
@@ -102,29 +96,6 @@ function createOpenCodeForkResolution(): ForkBackendResolution {
   } as unknown as ForkBackendResolution;
 }
 
-function createConfiguredAcpForkResolution(): ForkBackendResolution {
-  return {
-    ok: true,
-    catalogAgentId: null,
-    agentHintAgentId: 'acp:review-bot',
-    backendTargetV2: {
-      kind: 'backend',
-      backendId: 'review-bot',
-      configuredBackendId: 'review-bot',
-      sourceKind: 'configured',
-    },
-    backendTarget: { kind: 'configuredAcpBackend', backendId: 'review-bot' },
-    replayFlavor: 'acp:review-bot',
-    metadataOverlay: {
-      acpConfiguredBackendV1: {
-        v: 1,
-        backendId: 'review-bot',
-        title: 'Review Bot',
-      },
-    },
-  } as unknown as ForkBackendResolution;
-}
-
 function createConnectedServiceInheritedOverrides(): ForkInheritedOverrides {
   return {
     metadata: { connectedServices: CONNECTED_SERVICES },
@@ -137,12 +108,6 @@ let updatedCanonicalMetadata: Record<string, unknown> | null = null;
 function readUpdatedMetadata(): Record<string, unknown> {
   if (!updatedCanonicalMetadata) throw new Error('Expected canonical metadata update');
   return updatedCanonicalMetadata;
-}
-
-function createParentRawSessionFixture(): ForkLifecycleRawSession {
-  // The fork modules pass the raw parent session through to the dispatch boundary; this unit test
-  // does not exercise the transport session shape itself.
-  return { id: 'parent-session', metadata: '{}' } as unknown as ForkLifecycleRawSession;
 }
 
 // The Agent minted the forked child's id. Its surrounding whitespace, embedded
@@ -177,23 +142,6 @@ describe('fork connected-service child materialization identity', () => {
     updatedCanonicalMetadata = null;
     mocks.cleanupForkChildBestEffort.mockResolvedValue(undefined);
     mocks.archiveSessionBestEffort.mockResolvedValue(undefined);
-    mocks.dispatchProviderNativeFork.mockImplementation(async (params: {
-      forkSurface?: ForkSurfaceV1 | null;
-      parentSessionId: string;
-      parentMetadata: Record<string, unknown>;
-      directory: string;
-      forkPoint: { type: 'latest' } | { type: 'seq'; upToSeqInclusive: number };
-    }) => {
-      const forkPoint = params.forkPoint.type === 'seq'
-        ? { kind: 'message_seq' as const, upToSeqInclusive: params.forkPoint.upToSeqInclusive }
-        : { kind: 'latest' as const };
-      return await params.forkSurface?.fork?.({
-        parentSessionId: params.parentSessionId,
-        parentMetadata: params.parentMetadata,
-        directory: params.directory,
-        forkPoint,
-      }) ?? null;
-    });
     mocks.fetchForkChildSessionOrThrow.mockResolvedValue({ id: 'child-session', metadata: '{}' });
     mocks.updateSessionMetadataWithRetry.mockImplementation(async (params: {
       updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
@@ -242,16 +190,14 @@ describe('fork connected-service child materialization identity', () => {
       .mockResolvedValue({ type: 'success', sessionId: 'child-native' });
 
     const input = {
-      requestedStrategy: 'provider_native',
+      route: 'surface' as const,
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
-      parentSession: createParentRawSessionFixture(),
       parentMetadata: {
         connectedServiceMaterializationIdentityV1: PARENT_MATERIALIZATION_IDENTITY,
       },
       directory: '/tmp/project',
       forkPoint: { type: 'latest' as const },
-      targetSeqInclusive: 10,
       effectiveCutoffSeqInclusive: 10,
       spawnNonce: 'native-nonce',
       forkBackendResolution: createBuiltInForkResolution(),
@@ -260,19 +206,14 @@ describe('fork connected-service child materialization identity', () => {
       spawnSession,
       stopSession: vi.fn(),
     };
-    const result = await attemptProviderNativeFork(input);
+    const result = await attemptSurfaceNativeFork(input);
 
     const spawnIdentity = spawnSession.mock.calls[0]?.[0].connectedServiceMaterializationIdentityV1;
     const updatedMetadata = readUpdatedMetadata();
     expect(result).toEqual({ ok: true, childSessionId: 'child-native' });
-    expect(mocks.dispatchProviderNativeFork).toHaveBeenCalledWith(expect.objectContaining({
-      forkSurface: input.forkSurface,
-    }));
     expect(fork).toHaveBeenCalledWith({
       parentSessionId: 'parent-session',
-      parentMetadata: {
-        connectedServiceMaterializationIdentityV1: PARENT_MATERIALIZATION_IDENTITY,
-      },
+      parentMetadata: {},
       directory: '/tmp/project',
       forkPoint: { kind: 'latest' },
     });
@@ -294,6 +235,32 @@ describe('fork connected-service child materialization identity', () => {
       .not.toBe(OPAQUE_FORKED_PROVIDER_SESSION_ID.trim());
   });
 
+  it('reports an interrupted provider-native dispatch as an unknown outcome without spawning', async () => {
+    const spawnSession = vi.fn<ForkSpawnSession>();
+    const result = await attemptSurfaceNativeFork({
+      route: 'surface',
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
+      parentSessionId: 'parent-session',
+      parentMetadata: {},
+      directory: '/tmp/project',
+      forkPoint: { type: 'latest' },
+      effectiveCutoffSeqInclusive: 10,
+      spawnNonce: 'interrupted-native-fork',
+      forkBackendResolution: createBuiltInForkResolution(),
+      inheritedForkOverrides: { metadata: {}, spawn: {} },
+      forkSurface: { fork: async () => { throw new Error('transport interrupted after provider fork dispatch'); } },
+      spawnSession,
+      stopSession: vi.fn(),
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+      errorMessage: expect.stringContaining('outcome is unknown'),
+    });
+    expect(spawnSession).not.toHaveBeenCalled();
+  });
+
   it('fails closed without spawning when provider-native fork returns an empty vendor session id', async () => {
     const fork = vi.fn().mockResolvedValue({
       providerSessionId: '   ',
@@ -303,14 +270,12 @@ describe('fork connected-service child materialization identity', () => {
       .mockResolvedValue({ type: 'success', sessionId: 'child-native' });
 
     const input = {
-      requestedStrategy: 'provider_native',
+      route: 'surface' as const,
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
-      parentSession: createParentRawSessionFixture(),
       parentMetadata: {},
       directory: '/tmp/project',
       forkPoint: { type: 'latest' as const },
-      targetSeqInclusive: 10,
       effectiveCutoffSeqInclusive: 10,
       spawnNonce: 'native-nonce',
       forkBackendResolution: createBuiltInForkResolution(),
@@ -323,7 +288,7 @@ describe('fork connected-service child materialization identity', () => {
       stopSession: vi.fn(),
     };
 
-    const result = await attemptProviderNativeFork(input);
+    const result = await attemptSurfaceNativeFork(input);
 
     expect(result).toEqual({
       ok: false,
@@ -346,15 +311,13 @@ describe('fork connected-service child materialization identity', () => {
     const spawnSession = vi.fn<ForkSpawnSession>()
       .mockResolvedValue({ type: 'success', sessionId: 'child-native' });
 
-    const result = await attemptProviderNativeFork({
-      requestedStrategy: 'provider_native',
+    const result = await attemptSurfaceNativeFork({
+      route: 'surface',
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
-      parentSession: createParentRawSessionFixture(),
       parentMetadata: {},
       directory: '/tmp/project',
       forkPoint: { type: 'latest' },
-      targetSeqInclusive: 10,
       effectiveCutoffSeqInclusive: 10,
       spawnNonce: 'private-state-nonce',
       forkBackendResolution: createBuiltInForkResolution(),
@@ -387,15 +350,13 @@ describe('fork connected-service child materialization identity', () => {
         errorMessage: 'Timed out waiting for session webhook',
       });
 
-    const result = await attemptProviderNativeFork({
-      requestedStrategy: 'auto',
+    const result = await attemptSurfaceNativeFork({
+      route: 'surface',
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
-      parentSession: createParentRawSessionFixture(),
       parentMetadata: {},
       directory: '/tmp/project',
       forkPoint: { type: 'latest' as const },
-      targetSeqInclusive: 10,
       effectiveCutoffSeqInclusive: 10,
       spawnNonce: 'native-timeout-nonce',
       forkBackendResolution: createBuiltInForkResolution(),
@@ -428,15 +389,13 @@ describe('fork connected-service child materialization identity', () => {
         errorMessage: 'spawn rejected after vendor fork',
       });
 
-    const result = await attemptProviderNativeFork({
-      requestedStrategy: 'auto',
+    const result = await attemptSurfaceNativeFork({
+      route: 'surface',
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
-      parentSession: createParentRawSessionFixture(),
       parentMetadata: {},
       directory: '/tmp/project',
       forkPoint: { type: 'latest' as const },
-      targetSeqInclusive: 10,
       effectiveCutoffSeqInclusive: 10,
       spawnNonce: 'native-error-nonce',
       forkBackendResolution: createBuiltInForkResolution(),
@@ -473,15 +432,13 @@ describe('fork connected-service child materialization identity', () => {
       Object.assign(new Error('still active'), { code: 'session_active' }),
     );
 
-    const result = await attemptProviderNativeFork({
-      requestedStrategy: 'auto',
+    const result = await attemptSurfaceNativeFork({
+      route: 'surface',
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
-      parentSession: createParentRawSessionFixture(),
       parentMetadata: {},
       directory: '/tmp/project',
       forkPoint: { type: 'latest' as const },
-      targetSeqInclusive: 10,
       effectiveCutoffSeqInclusive: 10,
       spawnNonce: 'native-finalization-failure',
       forkBackendResolution: createBuiltInForkResolution(),
@@ -533,15 +490,13 @@ describe('fork connected-service child materialization identity', () => {
       },
     );
     const stopSession = vi.fn();
-    const attempt = attemptProviderNativeFork({
-      requestedStrategy: 'auto',
+    const attempt = attemptSurfaceNativeFork({
+      route: 'surface',
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
-      parentSession: createParentRawSessionFixture(),
       parentMetadata: {},
       directory: '/tmp/project',
       forkPoint: { type: 'latest' as const },
-      targetSeqInclusive: 10,
       effectiveCutoffSeqInclusive: 10,
       spawnNonce: 'native-auth-failure',
       forkBackendResolution: createBuiltInForkResolution(),
@@ -609,15 +564,13 @@ describe('fork connected-service child materialization identity', () => {
     const spawnSession = vi.fn<ForkSpawnSession>()
       .mockResolvedValue({ type: 'success', sessionId: 'child-opencode' });
 
-    const result = await attemptProviderNativeFork({
-      requestedStrategy: 'provider_native',
+    const result = await attemptSurfaceNativeFork({
+      route: 'surface',
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
-      parentSession: createParentRawSessionFixture(),
       parentMetadata: {},
       directory: '/tmp/project',
       forkPoint: { type: 'latest' as const },
-      targetSeqInclusive: 10,
       effectiveCutoffSeqInclusive: 10,
       spawnNonce: 'native-nonce',
       forkBackendResolution: createOpenCodeForkResolution(),
@@ -650,37 +603,6 @@ describe('fork connected-service child materialization identity', () => {
     });
   });
 
-  it('does not infer ACP latest-fork authority for an Account-configured backend', async () => {
-    const fork = vi.fn().mockResolvedValue({
-      providerSessionId: 'vendor-child-acp',
-      launch: {},
-    });
-    const spawnSession = vi.fn<ForkSpawnSession>()
-      .mockResolvedValue({ type: 'success', sessionId: 'child-acp' });
-
-    const result = await attemptAcpLatestFork({
-      requestedStrategy: 'acp_fork_latest',
-      credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
-      parentSessionId: 'parent-session',
-      parentMetadata: {
-        connectedServiceMaterializationIdentityV1: PARENT_MATERIALIZATION_IDENTITY,
-      },
-      directory: '/tmp/project',
-      effectiveCutoffSeqInclusive: 10,
-      spawnNonce: 'acp-nonce',
-      forkBackendResolution: createConfiguredAcpForkResolution(),
-      inheritedForkOverrides: createConnectedServiceInheritedOverrides(),
-      forkSurface: { fork } satisfies ForkSurfaceV1,
-      spawnSession,
-      stopSession: vi.fn(),
-    });
-
-    expect(result).toBeNull();
-    expect(fork).not.toHaveBeenCalled();
-    expect(mocks.createConfiguredAcpBackend).not.toHaveBeenCalled();
-    expect(spawnSession).not.toHaveBeenCalled();
-  });
-
   it('uses a bridge-resolved built-in fork surface for ACP latest fork without catalog fallback', async () => {
     const fork = vi.fn().mockResolvedValue({
       providerSessionId: OPAQUE_FORKED_PROVIDER_SESSION_ID,
@@ -702,7 +624,8 @@ describe('fork connected-service child materialization identity', () => {
       .mockResolvedValue({ type: 'success', sessionId: 'child-acp-surface' });
 
     const input = {
-      requestedStrategy: 'acp_fork_latest',
+      route: 'acp_latest' as const,
+      forkPoint: { type: 'latest' as const },
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
       parentMetadata: {
@@ -725,12 +648,18 @@ describe('fork connected-service child materialization identity', () => {
       stopSession: vi.fn(),
     };
 
-    const result = await attemptAcpLatestFork(input);
+    const result = await attemptSurfaceNativeFork(input);
 
     expect(result).toEqual({ ok: true, childSessionId: 'child-acp-surface' });
     expect(fork).toHaveBeenCalledWith({
       parentSessionId: 'parent-session',
-      parentMetadata: input.parentMetadata,
+      parentMetadata: {
+        runtimeDescriptorV1: {
+          v: 1,
+          agentId: 'codex',
+          agent: { providerSessionId: 'vendor-parent' },
+        },
+      },
       directory: '/tmp/project',
       forkPoint: { kind: 'latest' },
     });
@@ -757,8 +686,9 @@ describe('fork connected-service child materialization identity', () => {
     const spawnSession = vi.fn<ForkSpawnSession>()
       .mockResolvedValue({ type: 'success', sessionId: 'child-acp' });
 
-    const result = await attemptAcpLatestFork({
-      requestedStrategy: 'acp_fork_latest',
+    const result = await attemptSurfaceNativeFork({
+      route: 'acp_latest',
+      forkPoint: { type: 'latest' },
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
       parentMetadata: {},
@@ -797,8 +727,9 @@ describe('fork connected-service child materialization identity', () => {
     });
     const spawnSession = vi.fn<ForkSpawnSession>();
 
-    const result = await attemptAcpLatestFork({
-      requestedStrategy: 'acp_fork_latest',
+    const result = await attemptSurfaceNativeFork({
+      route: 'acp_latest',
+      forkPoint: { type: 'latest' },
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
       parentMetadata: {},
@@ -830,8 +761,9 @@ describe('fork connected-service child materialization identity', () => {
         errorMessage: 'Timed out waiting for session webhook',
       });
 
-    const result = await attemptAcpLatestFork({
-      requestedStrategy: 'auto',
+    const result = await attemptSurfaceNativeFork({
+      route: 'acp_latest',
+      forkPoint: { type: 'latest' },
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
       parentMetadata: {},
@@ -868,8 +800,9 @@ describe('fork connected-service child materialization identity', () => {
         errorMessage: 'ACP spawn rejected after vendor fork',
       });
 
-    const result = await attemptAcpLatestFork({
-      requestedStrategy: 'auto',
+    const result = await attemptSurfaceNativeFork({
+      route: 'acp_latest',
+      forkPoint: { type: 'latest' },
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
       parentMetadata: {},
@@ -910,8 +843,9 @@ describe('fork connected-service child materialization identity', () => {
       Object.assign(new Error('still active'), { code: 'session_active' }),
     );
 
-    const result = await attemptAcpLatestFork({
-      requestedStrategy: 'auto',
+    const result = await attemptSurfaceNativeFork({
+      route: 'acp_latest',
+      forkPoint: { type: 'latest' },
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
       parentMetadata: {},
@@ -949,6 +883,38 @@ describe('fork connected-service child materialization identity', () => {
     );
   });
 
+  it('cancels the in-flight ACP fork before a child can start', async () => {
+    const controller = new AbortController();
+    const cancelled = new DOMException('Fork cancelled', 'AbortError');
+    const fork: ProviderNativeForkHandler = async ({ signal }) => {
+      expect(signal).toBe(controller.signal);
+      controller.abort(cancelled);
+      signal?.throwIfAborted();
+      return { providerSessionId: 'native-child', launch: {} };
+    };
+    const spawnSession = vi.fn<ForkSpawnSession>()
+      .mockResolvedValue({ type: 'success', sessionId: 'child-acp' });
+    const input = {
+      route: 'acp_latest' as const,
+      forkPoint: { type: 'latest' as const },
+      credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
+      parentSessionId: 'parent-session',
+      parentMetadata: {},
+      directory: '/tmp/project',
+      effectiveCutoffSeqInclusive: 10,
+      signal: controller.signal,
+      spawnNonce: 'acp-fork-cancelled',
+      forkBackendResolution: createBuiltInForkResolution(),
+      inheritedForkOverrides: { metadata: {}, spawn: {} },
+      forkSurface: { fork },
+      spawnSession,
+      stopSession: vi.fn(),
+    };
+
+    await expect(attemptSurfaceNativeFork(input)).rejects.toBe(cancelled);
+    expect(spawnSession).not.toHaveBeenCalled();
+  });
+
   it('waits for one machine-local stop before propagating an ACP post-spawn authentication error', async () => {
     const authenticationError = Object.assign(new Error('expired credentials'), {
       response: { status: 403 },
@@ -967,8 +933,9 @@ describe('fork connected-service child materialization identity', () => {
       },
     );
     const stopSession = vi.fn();
-    const attempt = attemptAcpLatestFork({
-      requestedStrategy: 'auto',
+    const attempt = attemptSurfaceNativeFork({
+      route: 'acp_latest',
+      forkPoint: { type: 'latest' },
       credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
       parentMetadata: {},

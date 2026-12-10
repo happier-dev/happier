@@ -16,16 +16,39 @@ const route = (agentId: string, groupId: string, appliedProfileId?: string) => (
 describe('evaluateNativeForkEligibility', () => {
   it('selects native conversation fork and gives an exact-cutoff reason', () => {
     const input = { ...codex, metadata: { flavor: 'codex', codexBackendMode: 'appServer' } };
-    expect(evaluateNativeForkEligibility(input)).toEqual({ strategy: 'native' });
+    expect(evaluateNativeForkEligibility(input)).toEqual({ strategy: 'native', route: 'open', fallback: null });
     expect(evaluateNativeForkEligibility({ ...input, forkPoint: { type: 'seq', upToSeqInclusive: 2 } }))
       .toEqual({ strategy: 'replay', reason: 'agent_conversation_only' });
+  });
+
+  it('selects a registered-surface route only for an admitted native Action intent', () => {
+    const input = {
+      ...codex,
+      metadata: {},
+      sessionCapabilities: { open: ['create', 'resume'] as const },
+    };
+    for (const requestedStrategy of ['auto', 'native', 'provider_native'] as const) {
+      expect(evaluateNativeForkEligibility({
+        ...input,
+        action: { requestedStrategy, inPlaceWorkspace: false },
+      })).toEqual({ strategy: 'native', route: 'surface' });
+    }
+    expect(evaluateNativeForkEligibility({
+      ...input,
+      action: { requestedStrategy: 'replay', inPlaceWorkspace: false },
+    }).strategy).toBe('replay');
+    expect(evaluateNativeForkEligibility({
+      ...input,
+      agentId: null,
+      action: { requestedStrategy: 'provider_native', inPlaceWorkspace: false },
+    }).strategy).toBe('replay');
   });
 
   it('honors runtime-published cutoff capabilities', () => {
     const input = { ...codex, agentId: 'opencode', forkPoint: { type: 'seq' as const, upToSeqInclusive: 2 } };
     expect(evaluateNativeForkEligibility({ ...input, metadata: {
       agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionFork: { conversation: 'supported', fromMessage: 'supported' } } },
-    } })).toEqual({ strategy: 'native' });
+    } })).toEqual({ strategy: 'native', route: 'open', fallback: null });
     expect(evaluateNativeForkEligibility({ ...input, metadata: {
       agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' } } },
     } })).toEqual({ strategy: 'replay', reason: 'agent_unsupported' });
@@ -47,15 +70,14 @@ describe('evaluateNativeForkEligibility', () => {
     const input = { ...codex, metadata: {}, run: {
       parent: route('codex', 'pool', 'old-member'),
       child: route('happier.agent.codex/codex', 'pool', 'new-member'),
-      acpOnly: false,
       workspaceMatches: true,
     } };
-    expect(evaluateNativeForkEligibility(input)).toEqual({ strategy: 'native' });
+    expect(evaluateNativeForkEligibility(input)).toEqual({ strategy: 'native', route: 'open', fallback: null });
     expect(evaluateNativeForkEligibility({ ...input, run: { ...input.run, child: route('codex', 'other-pool') } }))
       .toEqual({ strategy: 'replay', reason: 'child_route_changed' });
     expect(evaluateNativeForkEligibility({ ...input, run: { ...input.run, child: route('other.agent/codex', 'pool') } }))
       .toEqual({ strategy: 'replay', reason: 'child_route_changed' });
-    expect(evaluateNativeForkEligibility({ ...input, run: { ...input.run, acpOnly: true } }))
+    expect(evaluateNativeForkEligibility({ ...input, metadata: { codexBackendMode: 'acp' } }))
       .toEqual({ strategy: 'replay', reason: 'agent_unsupported' });
     expect(evaluateNativeForkEligibility({ ...input, run: { ...input.run, workspaceMatches: false } }))
       .toEqual({ strategy: 'replay', reason: 'workspace' });

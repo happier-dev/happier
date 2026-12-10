@@ -1,4 +1,4 @@
-import { areSameAgentRoutingIdentity, normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
+import { areSameAgentRoutingIdentity, normalizeBundledAgentRoutingId } from '../../agentRoutingIdentity.js';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 
@@ -78,7 +78,7 @@ function resolveLegacyRuntimeBackendModeEligibility(metadata: Record<string, unk
   return null;
 }
 
-export function isAcpForkEligibleForAgent(params: Readonly<{ agentId: string; metadata: unknown }>): boolean {
+export function usesAcpForkProtocol(params: Readonly<{ agentId: string; metadata: unknown }>): boolean {
   const agentId = normalizeBundledAgentRoutingId(params.agentId.trim());
   if (!agentId) return false;
 

@@ -6,15 +6,16 @@ import type {
     PluginProjectedAgentV2,
     PluginProjectionV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { requiresReplayForSessionForkWorkspace } from '@happier-dev/protocol/sessions/fork';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { parseExternalSessionsSourceForDeclaration } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { AgentSessionCompactionAvailabilityV1 } from '@happier-dev/protocol/plugins/agents';
 import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import {
+    areSameAgentRoutingIdentity,
     evaluateAgentSessionCapabilitySupport,
     evaluateAgentSessionCompactionAvailability,
+    evaluateNativeForkEligibility,
     readPublishedAgentSessionRollbackModes,
     type AgentSessionCapabilityKey,
 } from '@happier-dev/agents';
@@ -249,7 +250,8 @@ export function supportsAgentLifecycleCapability(query: AgentLifecycleCapability
     const agentId = readLifecycleAgentId(query);
     if (!agentId) return false;
 
-    const currentAgent = query.currentAgentCapabilities?.agentId === agentId
+    const currentAgent = query.currentAgentCapabilities
+        && areSameAgentRoutingIdentity(query.currentAgentCapabilities.agentId, agentId)
         ? query.currentAgentCapabilities
         : null;
 
@@ -261,15 +263,14 @@ export function supportsAgentLifecycleCapability(query: AgentLifecycleCapability
                 && supportsSessionCapability(query, agentId, 'usageReporting', true);
         case 'sessionFork.conversation':
         case 'sessionFork.fromMessage':
-            // Only the live publication advertises an exact transcript cutoff.
-            return !requiresReplayForSessionForkWorkspace(currentAgent?.capabilities.sessions, query.metadata)
-                && supportsSessionCapability(
-                    query,
-                    agentId,
-                    query.capability,
-                    query.capability === 'sessionFork.conversation'
-                        && supportsCurrentProjectedAgentSessionOpen(currentAgent, 'fork'),
-                );
+            return evaluateNativeForkEligibility({
+                agentId,
+                metadata: query.metadata,
+                forkPoint: query.capability === 'sessionFork.conversation'
+                    ? { type: 'latest' }
+                    : { type: 'seq', upToSeqInclusive: 1 },
+                sessionCapabilities: currentAgent?.capabilities.sessions,
+            }).strategy === 'native';
         case 'sessionRollback.conversation':
             return supportsSessionCapability(
                 query,

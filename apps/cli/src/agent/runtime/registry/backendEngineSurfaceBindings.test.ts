@@ -439,6 +439,36 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
     await expect(extraction).rejects.toThrow(/retired runtime generation/i);
   });
 
+  it('cancels the plugin fork with the host Action signal', async () => {
+    const controller = new AbortController();
+    const cancelled = new DOMException('Fork cancelled', 'AbortError');
+    const surfaces = resolveBackendExecutionSurfacesFromNativeAgentRuntime({
+      backend: createBackend(),
+      runtime: {
+        executionRuns: { open: async () => { throw new Error('unexpected Run open'); } },
+        surfaces: { fork: { fork: async (_request, context) => {
+          controller.abort(cancelled);
+          context.signal.throwIfAborted();
+          return { providerSessionId: 'native-child', launch: {} };
+        } } },
+      },
+      agentId: 'acme.runtime.provider',
+      isCurrent: () => true,
+      declaredAgentSurfaceFamilies: new Set(),
+      diagnostics: [],
+      createAgentRuntimeSurfaceInvocationContext: async () => ({ signal: new AbortController().signal } as never),
+    });
+    const request = {
+      parentSessionId: 'parent-session',
+      parentMetadata: {},
+      directory: '/repo',
+      forkPoint: { kind: 'latest' as const },
+      signal: controller.signal,
+    };
+
+    await expect(surfaces.fork!.fork!(request)).rejects.toBe(cancelled);
+  });
+
   it('projects host ACP fork operations through the author-owned fork boundary', async () => {
     const signal = new AbortController().signal;
     const fork = vi.fn(async (request: AgentRuntimeForkRequest) => {

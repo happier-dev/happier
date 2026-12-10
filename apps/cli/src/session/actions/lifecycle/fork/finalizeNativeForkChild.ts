@@ -1,4 +1,16 @@
 import { isAuthenticationError } from '@/api/client/httpStatusError';
+import type { ForkResultV1 } from '@happier-dev/agents';
+import {
+    SPAWN_SESSION_ERROR_CODES,
+    type SpawnSessionOptions,
+} from '@/session/shared/spawnSessionContract';
+import { createConnectedServiceForkLaunchContext } from '@/session/fork/connectedServiceForkLaunchContext';
+import { isAmbiguousSpawnSessionFailure } from '@/session/shared/spawnNonce';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
+import { prepareForkSessionBirth } from './prepareForkSessionBirth';
+
 import type { ExactTrackedRunnerStopWitness } from '@/daemon/sessions/stopSession';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 
@@ -7,7 +19,15 @@ import {
     cleanupForkChildBestEffort,
     fetchForkChildSessionOrThrow,
 } from './forkChildSessionRecovery';
-import type { ForkLifecycleCredentials, ForkLifecycleMetadata, ForkStopSession } from './forkLifecycleTypes';
+import type {
+    ForkBackendResolution,
+    ForkInheritedOverrides,
+    ForkLifecycleCredentials,
+    ForkLifecycleMetadata,
+    ForkSpawnSession,
+    ForkStopSession,
+    ForkStrategyAttemptResult,
+} from './forkLifecycleTypes';
 import { resolveEstablishedForkLineageCutoff } from './resolveEstablishedForkLineageCutoff';
 
 export async function persistNativeForkChildLineage(params: Readonly<{
@@ -75,4 +95,116 @@ export async function recoverFailedNativeForkChild(params: Readonly<{
     } catch {
         // Recovery must preserve the initiating failure.
     }
+}
+
+export async function spawnForkResultChild(params: Readonly<{
+    forked: ForkResultV1;
+    strategy: 'provider_native' | 'acp_fork_latest';
+    credentials: ForkLifecycleCredentials;
+    parentSessionId: string;
+    parentMetadata: ForkLifecycleMetadata;
+    directory: string;
+    effectiveCutoffSeqInclusive: number;
+    signal?: AbortSignal;
+    requestId?: string | null;
+    spawnNonce: string;
+    forkBackendResolution: ForkBackendResolution;
+    inheritedForkOverrides: ForkInheritedOverrides;
+    spawnSession: ForkSpawnSession;
+    stopSession: ForkStopSession;
+}>): Promise<ForkStrategyAttemptResult> {
+    const label = params.strategy === 'acp_fork_latest' ? 'ACP' : 'Provider-native';
+    const providerSessionId = readNonBlankOpaqueIdentifier(params.forked.providerSessionId);
+    if (!providerSessionId) {
+        return {
+            ok: false,
+            errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+            errorMessage: `${label} fork returned an empty providerSessionId`,
+        };
+    }
+    const launchMetadata = applyAgentAuthoredSessionStateUpdatesToMetadata(
+        {},
+        params.forked.launch.sessionStateUpdates ?? [],
+        'fork.launch.sessionStateUpdates',
+    );
+    const runtimeDescriptorV1 = readRuntimeDescriptorV1FromMetadata(launchMetadata) ?? undefined;
+    const backendMode = typeof runtimeDescriptorV1?.agent.backendMode === 'string'
+        ? runtimeDescriptorV1.agent.backendMode.trim()
+        : '';
+    const agentHint = {
+        agentId: params.forkBackendResolution.agentHintAgentId,
+        ...(backendMode ? { backendMode } : {}),
+        agentSessionId: providerSessionId,
+    };
+    const inheritedForkOverrides = createConnectedServiceForkLaunchContext({
+        inherited: params.inheritedForkOverrides,
+    }).inherited;
+    const launchProfile = params.inheritedForkOverrides.nativeLaunchProfile;
+    const directory = params.forked.launch.directory ?? params.directory;
+
+    params.signal?.throwIfAborted();
+    const result = await params.spawnSession({
+        directory,
+        backendTarget: params.forkBackendResolution.backendTargetV2,
+        approvedNewDirectoryCreation: true,
+        spawnNonce: params.spawnNonce,
+        resume: providerSessionId,
+        ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
+        ...(params.forked.launch.environmentVariables ? { environmentVariables: { ...params.forked.launch.environmentVariables } } : {}),
+        ...inheritedForkOverrides.spawn,
+        ...launchProfile,
+        ...prepareForkSessionBirth(params, { directory, profile: launchProfile }),
+    } satisfies SpawnSessionOptions);
+
+    if (isAmbiguousSpawnSessionFailure(result)) {
+        return {
+            ok: false,
+            errorCode: result.errorCode,
+            errorMessage: result.errorMessage,
+        };
+    }
+
+    if (result.type !== 'success' || !result.sessionId) {
+        return {
+            ok: false,
+            errorCode: (result as { errorCode?: string })?.errorCode ?? SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+            errorMessage: (result as { errorMessage?: string })?.errorMessage ?? `Failed to spawn ${label} fork session`,
+            ...(result.type === 'error' && result.errorDetail ? { errorDetail: result.errorDetail } : {}),
+        };
+    }
+
+    const childSessionId = result.sessionId;
+    if (childSessionId === params.parentSessionId) {
+        return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'Fork spawn returned parent session id' };
+    }
+    try {
+        await persistNativeForkChildLineage({
+            credentials: params.credentials,
+            sessionId: childSessionId,
+            parentSessionId: params.parentSessionId,
+            cutoffSeqInclusive: params.effectiveCutoffSeqInclusive,
+            strategy: params.strategy,
+            requestId: params.requestId,
+            signal: params.signal,
+            metadataOverlay: {
+                ...inheritedForkOverrides.metadata,
+                ...params.forkBackendResolution.metadataOverlay,
+                ...launchMetadata,
+            },
+            agentHint,
+        });
+    } catch (error) {
+        await recoverFailedNativeForkChild({
+            credentials: params.credentials,
+            fallbackStopSession: params.stopSession,
+            sessionId: childSessionId,
+            error,
+        });
+        return {
+            ok: false,
+            errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+            errorMessage: error instanceof Error ? error.message : 'Failed to load forked child session metadata',
+        };
+    }
+    return { ok: true, childSessionId };
 }

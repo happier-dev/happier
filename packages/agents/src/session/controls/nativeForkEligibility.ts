@@ -4,10 +4,11 @@ import {
   type ConnectedServiceBindingsV2,
 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { PluginAgentCapabilitiesV2 } from '@happier-dev/protocol/plugins/contributions/v2';
-import { requiresReplayForSessionForkWorkspace, type SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
+import { requiresReplayForSessionForkWorkspace, type SessionForkPoint, type SessionForkStrategy } from '@happier-dev/protocol/sessions/fork';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 
 import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
+import { usesAcpForkProtocol } from './acpForkProtocol.js';
 import { isProviderBoundSessionMetadata } from '../state/metadataReaders.js';
 import { evaluateAgentSessionCapabilitySupport, type AgentSessionCapabilityKey } from './sessionCapabilities.js';
 
@@ -25,8 +26,11 @@ export type NativeForkUnavailableReason =
   | 'workspace'
   | 'child_route_changed';
 
+type SurfaceForkRoute = 'acp_latest' | 'surface';
+
 export type NativeForkEligibility = Readonly<
-  | { strategy: 'native' }
+  | { strategy: 'native'; route: 'open'; fallback: 'acp_latest' | null }
+  | { strategy: 'native'; route: SurfaceForkRoute }
   | { strategy: 'replay'; reason: NativeForkUnavailableReason }
 >;
 
@@ -57,18 +61,20 @@ export function evaluateNativeForkEligibility(params: Readonly<{
   metadata: unknown;
   forkPoint: SessionForkPoint;
   sessionCapabilities?: ForkCapabilities | null;
-  /** Generic SDK open requires the executable declaration as well as runtime support. */
-  requireSessionOpen?: boolean;
+  /** Only the daemon Action can resolve a registered surface or prove a retained checkpoint. */
+  action?: Readonly<{
+    requestedStrategy: SessionForkStrategy;
+    inPlaceWorkspace: boolean;
+  }>;
   /** Run children keep the source workspace and only support the SDK open transport. */
   run?: Readonly<{
     parent: NativeForkRoute;
     child: NativeForkRoute;
-    acpOnly: boolean;
     workspaceMatches: boolean;
     usesProviderModel?: boolean;
   }>;
 }>): NativeForkEligibility {
-  const { agentId, metadata, sessionCapabilities, run } = params;
+  const { agentId, metadata, sessionCapabilities, run, action } = params;
   if (run ? !run.workspaceMatches : requiresReplayForSessionForkWorkspace(sessionCapabilities, metadata)) {
     return { strategy: 'replay', reason: 'workspace' };
   }
@@ -76,23 +82,37 @@ export function evaluateNativeForkEligibility(params: Readonly<{
   if (run && !areSameForkRoute(run.parent, run.child)) return { strategy: 'replay', reason: 'child_route_changed' };
 
   const descriptor = readRuntimeDescriptorV1FromMetadata(metadata);
-  const declaresForkOpen = sessionCapabilities?.open.includes('fork') === true;
-  if (!agentId || (descriptor && !areSameAgentRoutingIdentity(descriptor.agentId, agentId))
-    || ((run || params.requireSessionOpen) && !declaresForkOpen) || run?.acpOnly) {
+  if (!agentId || (descriptor && !areSameAgentRoutingIdentity(descriptor.agentId, agentId))) {
     return { strategy: 'replay', reason: 'agent_unsupported' };
   }
 
-  const supports = (capability: AgentSessionCapabilityKey) => evaluateAgentSessionCapabilitySupport({
-    agentId,
-    capability,
-    metadata,
-    // The CLI's SDK open can carry an exact source proof. The UI only advertises
-    // point fork when the opened runtime publishes support for that cutoff.
-    declaredSupport: declaresForkOpen && (capability === 'sessionFork.conversation' || params.requireSessionOpen)
-      ? 'supported' : 'unsupported',
-  }) === 'supported';
-  const cutoff = params.forkPoint.type === 'latest' ? 'sessionFork.conversation' : 'sessionFork.fromMessage';
-  if (supports(cutoff)) return { strategy: 'native' };
-  return { strategy: 'replay', reason: cutoff === 'sessionFork.fromMessage' && supports('sessionFork.conversation')
-    ? 'agent_conversation_only' : 'agent_unsupported' };
+  const requestedStrategy = action?.requestedStrategy;
+  const latest = params.forkPoint.type === 'latest';
+  const acp = (run || (action && latest && !action.inPlaceWorkspace))
+    ? usesAcpForkProtocol({ agentId, metadata })
+    : false;
+  if ((run && acp) || requestedStrategy === 'replay') return { strategy: 'replay', reason: 'agent_unsupported' };
+
+  let surfaceRoute: SurfaceForkRoute | null = null;
+  if (action && !action.inPlaceWorkspace) {
+    if (acp && requestedStrategy !== 'provider_native') surfaceRoute = 'acp_latest';
+    else if (requestedStrategy !== 'acp_fork_latest') surfaceRoute = 'surface';
+  }
+
+  if (requestedStrategy !== 'acp_fork_latest' && sessionCapabilities?.open.includes('fork')) {
+    const supports = (capability: AgentSessionCapabilityKey) => evaluateAgentSessionCapabilitySupport({
+      agentId,
+      capability,
+      metadata,
+      // The daemon can prove an unpublished historical cutoff by resolving its exact checkpoint.
+      declaredSupport: capability === 'sessionFork.conversation' || action ? 'supported' : 'unsupported',
+    }) === 'supported';
+    if (supports(latest ? 'sessionFork.conversation' : 'sessionFork.fromMessage')) {
+      return { strategy: 'native', route: 'open', fallback: requestedStrategy === 'auto' && surfaceRoute === 'acp_latest' ? surfaceRoute : null };
+    }
+    if (!surfaceRoute && !latest && supports('sessionFork.conversation')) {
+      return { strategy: 'replay', reason: 'agent_conversation_only' };
+    }
+  }
+  return surfaceRoute ? { strategy: 'native', route: surfaceRoute } : { strategy: 'replay', reason: 'agent_unsupported' };
 }

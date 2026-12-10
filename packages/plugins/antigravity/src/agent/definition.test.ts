@@ -81,9 +81,9 @@ describe('Antigravity agent definition', () => {
     });
     const evaluate = (metadata: unknown, forkPoint: { type: 'latest' } | { type: 'seq'; upToSeqInclusive: number }) =>
       evaluateNativeForkEligibility({
-        agentId: 'antigravity', metadata, forkPoint, sessionCapabilities: sessions, requireSessionOpen: true,
+        agentId: 'antigravity', metadata, forkPoint, sessionCapabilities: sessions,
       });
-    expect(evaluate(published('supported'), { type: 'latest' })).toEqual({ strategy: 'native' });
+    expect(evaluate(published('supported'), { type: 'latest' })).toEqual({ strategy: 'native', route: 'open', fallback: null });
     expect(evaluate(published('unsupported'), { type: 'latest' }).strategy).toBe('replay');
     expect(evaluate(published('supported'), { type: 'seq', upToSeqInclusive: 3 }).strategy).toBe('replay');
   });

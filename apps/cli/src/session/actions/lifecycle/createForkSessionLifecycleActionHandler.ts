@@ -1,5 +1,4 @@
 import type { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
-import { isAcpForkEligibleForAgent } from '@/agent/acp/acpForkEligibility';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { readStoredCredentials } from '@/persistence';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
@@ -19,9 +18,8 @@ import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/contr
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 
-import { attemptAcpLatestFork } from './fork/attemptAcpLatestFork';
 import { attemptNativeForkOpen } from './fork/attemptNativeForkOpen';
-import { attemptProviderNativeFork } from './fork/attemptProviderNativeFork';
+import { attemptSurfaceNativeFork } from './fork/attemptSurfaceNativeFork';
 import { createReplayForkSession } from './fork/createReplayForkSession';
 import type { ForkLifecycleResult } from './fork/forkLifecycleTypes';
 import { readReplayTextLimitFromEnv } from '@/session/replay/readReplayTextLimitFromEnv';
@@ -163,12 +161,13 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         const sessionCapabilities = forkAgentId === null ? null : readAgentSessionCapabilities(
             readAgentCatalogSnapshot().agentDefinitionsById.get(forkAgentId)?.richDefinition?.definition,
         );
+        const inPlaceFork = readSessionCreationCorrespondence(parentMetadata)?.recipe.inPlaceWorkspace !== undefined;
         const nativeFork = evaluateNativeForkEligibility({
             agentId: forkAgentId,
             metadata: parentMetadata,
             forkPoint,
             sessionCapabilities,
-            requireSessionOpen: true,
+            action: { requestedStrategy, inPlaceWorkspace: inPlaceFork },
         });
         const nativeRefusal = nativeFork.strategy === 'replay' ? nativeFork.reason : null;
         const workspaceRequiresReplay = nativeRefusal === 'workspace';
@@ -189,8 +188,6 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             },
         );
         const providerBoundFork = nativeRefusal === 'provider_bound';
-        // A guest path is usable only through the child launch owner.
-        const inPlaceFork = readSessionCreationCorrespondence(parentMetadata)?.recipe.inPlaceWorkspace !== undefined;
         if (
             providerBoundFork
             && requestedStrategy !== 'auto'
@@ -262,28 +259,8 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         const forkPromise = (async (): Promise<ForkLifecycleResult> => {
             if (!await isCurrent()) return requesterUnavailable();
             const spawnNonce = createStableSpawnNonce('session.fork', forkAttemptIdentity);
-            // `native` is the generic user intent the fork strategy modal sends.
-            // It enables exactly the native attempts `auto` enables, in the same
-            // order; the tail check below is what keeps it from ever falling
-            // through to Replay, which the user did not choose.
-            const genericNativeIntent = !workspaceRequiresReplay && (requestedStrategy === 'auto' || requestedStrategy === 'native');
-            const shouldAttemptAcpForkLatest =
-                !inPlaceFork &&
-                !workspaceRequiresReplay &&
-                !providerBoundFork &&
-                (genericNativeIntent || requestedStrategy === 'acp_fork_latest') &&
-                forkPoint.type === 'latest' &&
-                forkAgentId !== null &&
-                isAcpForkEligibleForAgent({
-                    agentId: forkAgentId,
-                    metadata: parentMetadata,
-                });
-
-            let skipLegacyProviderFork = false;
-            if (
-                nativeFork.strategy === 'native'
-                && (genericNativeIntent || requestedStrategy === 'provider_native')
-            ) {
+            let surfaceRoute = nativeFork.strategy === 'native' && nativeFork.route !== 'open' ? nativeFork.route : null;
+            if (nativeFork.strategy === 'native' && nativeFork.route === 'open') {
                 const nativeForkOpen = await attemptNativeForkOpen({
                     credentials,
                     parentSessionId,
@@ -310,7 +287,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     if (requestedStrategy !== 'auto'
                         || nativeForkOpen.errorCode !== 'agent_session_fork_unavailable'
                         || nativeForkOpen.effectAttempted !== false) return nativeForkOpen;
-                    skipLegacyProviderFork = true;
+                    surfaceRoute = nativeFork.fallback;
                 }
             }
 
@@ -321,50 +298,25 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 forkBackendResolution.backendTargetV2.backendId,
             )).fork;
 
-            // An agent-owned fork surface can implement both native and ACP
-            // modes. Route ACP-backed sessions directly to the ACP lifecycle so
-            // one surface invocation has one authoritative persisted strategy.
-            if (!skipLegacyProviderFork && !workspaceRequiresReplay && !inPlaceFork && !providerBoundFork && !(genericNativeIntent && shouldAttemptAcpForkLatest)) {
-                const providerNativeFork = await attemptProviderNativeFork({
-                    requestedStrategy,
+            if (surfaceRoute) {
+                const surfaceFork = await attemptSurfaceNativeFork({
+                    route: surfaceRoute,
                     credentials,
                     parentSessionId,
-                    parentSession,
                     parentMetadata,
                     directory,
-                    forkPoint,
-                    targetSeqInclusive,
+                    forkPoint: surfaceRoute === 'acp_latest' ? { type: 'latest' } : forkPoint,
                     effectiveCutoffSeqInclusive,
                     ...(context?.signal ? { signal: context.signal } : {}),
                     requestId: forkRequestId,
-                    spawnNonce: `${spawnNonce}:native`,
+                    spawnNonce: `${spawnNonce}:${surfaceRoute === 'acp_latest' ? 'acp_fork_latest' : 'native'}`,
                     forkBackendResolution,
                     inheritedForkOverrides,
                     forkSurface,
                     spawnSession,
                     stopSession: params.handlers.stopSession,
                 });
-                if (providerNativeFork) return providerNativeFork;
-                if (context?.signal?.aborted) return cancelled();
-            }
-
-            if (shouldAttemptAcpForkLatest) {
-                const acpLatestFork = await attemptAcpLatestFork({
-                    requestedStrategy,
-                    credentials,
-                    parentSessionId,
-                    parentMetadata,
-                    directory,
-                    effectiveCutoffSeqInclusive,
-                    requestId: forkRequestId,
-                    spawnNonce: `${spawnNonce}:acp_fork_latest`,
-                    forkBackendResolution,
-                    inheritedForkOverrides,
-                    forkSurface,
-                    spawnSession,
-                    stopSession: params.handlers.stopSession,
-                });
-                if (acpLatestFork) return acpLatestFork;
+                if (surfaceFork) return surfaceFork;
                 if (context?.signal?.aborted) return cancelled();
             }
 

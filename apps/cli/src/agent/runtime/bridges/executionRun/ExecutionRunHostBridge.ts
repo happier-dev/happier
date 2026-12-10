@@ -7,7 +7,6 @@ import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDe
 import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/controls/nativeForkEligibility';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import { isAcpForkEligibleForAgent } from '@/agent/acp/acpForkEligibility';
 import { readAgentSessionCapabilities, readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -3028,7 +3027,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             run: {
               parent: { agentId: parentAgentId, connectedServices: parent.connectedServices },
               child: { agentId, connectedServices: current.connectedServices },
-              acpOnly: isAcpForkEligibleForAgent({ agentId: parentAgentId, metadata }),
               workspaceMatches: (current.cwd ?? this.cwd) === metadata.path,
               usesProviderModel: usesExecutionRunProviderModel(parent) || usesExecutionRunProviderModel(current),
             },

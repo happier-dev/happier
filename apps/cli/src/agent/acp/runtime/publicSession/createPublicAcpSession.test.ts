@@ -6255,8 +6255,8 @@ describe('createPublicAcpSession', () => {
       try {
         expect(evaluateNativeForkEligibility({
           agentId: agent.id, metadata: { flavor: agent.id }, forkPoint: { type: 'latest' },
-          sessionCapabilities: readAgentSessionCapabilities(agent), requireSessionOpen: true,
-        })).toEqual({ strategy: 'native' });
+          sessionCapabilities: readAgentSessionCapabilities(agent),
+        })).toEqual({ strategy: 'native', route: 'open', fallback: null });
         const request = {
           kind: 'fork', sessionId, cwd: dir,
           source: { sessionId: 'happier-parent', providerSessionId, cwd: dir },

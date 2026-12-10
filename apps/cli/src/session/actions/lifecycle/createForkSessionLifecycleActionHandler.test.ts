@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
   attemptNativeForkOpen: vi.fn(),
   attemptAcpLatestFork: vi.fn(),
   createReplayForkSession: vi.fn(),
-  isAcpForkEligibleForAgent: vi.fn(),
   forkAgentId: 'codex',
   nativeForkOpenModes: [] as string[],
   nativeForkRetainsWorkspace: false,
@@ -80,20 +79,14 @@ vi.mock('@/session/transport/encryption/sessionEncryptionContext', () => ({
   ),
 }));
 
-vi.mock('@/agent/acp/acpForkEligibility', () => ({
-  isAcpForkEligibleForAgent: (...args: unknown[]) => mocks.isAcpForkEligibleForAgent(...args),
-}));
-
-vi.mock('./fork/attemptProviderNativeFork', () => ({
-  attemptProviderNativeFork: (...args: unknown[]) => mocks.attemptProviderNativeFork(...args),
+vi.mock('./fork/attemptSurfaceNativeFork', () => ({
+  attemptSurfaceNativeFork: (input: { route: 'surface' | 'acp_latest' }) => input.route === 'acp_latest'
+    ? mocks.attemptAcpLatestFork(input)
+    : mocks.attemptProviderNativeFork(input),
 }));
 
 vi.mock('./fork/attemptNativeForkOpen', () => ({
   attemptNativeForkOpen: (...args: unknown[]) => mocks.attemptNativeForkOpen(...args),
-}));
-
-vi.mock('./fork/attemptAcpLatestFork', () => ({
-  attemptAcpLatestFork: (...args: unknown[]) => mocks.attemptAcpLatestFork(...args),
 }));
 
 vi.mock('./fork/createReplayForkSession', () => ({
@@ -193,7 +186,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
     mocks.attemptNativeForkOpen.mockResolvedValue(null);
     mocks.attemptAcpLatestFork.mockResolvedValue(null);
     mocks.createReplayForkSession.mockResolvedValue({ ok: true, childSessionId: 'child-replay' });
-    mocks.isAcpForkEligibleForAgent.mockReturnValue(false);
     mocks.forkAgentId = 'codex';
     mocks.nativeForkOpenModes.length = 0;
     mocks.declarationSource = 'cold';
@@ -217,7 +209,7 @@ describe('createForkSessionLifecycleActionHandler', () => {
       strategy: 'auto',
     })).resolves.toEqual({ ok: true, childSessionId: 'child-replay' });
 
-    expect(mocks.attemptProviderNativeFork).toHaveBeenCalledOnce();
+    expect(mocks.attemptProviderNativeFork).not.toHaveBeenCalled();
     expect(mocks.attemptAcpLatestFork).not.toHaveBeenCalled();
     expect(mocks.createReplayForkSession).toHaveBeenCalledOnce();
   });
@@ -488,7 +480,7 @@ describe('createForkSessionLifecycleActionHandler', () => {
     })).resolves.toEqual({ ok: true, childSessionId: 'child-native' });
     expect(mocks.attemptProviderNativeFork).toHaveBeenCalledWith(
       expect.objectContaining({
-        requestedStrategy: 'native',
+        route: 'surface',
         requestId: 'provider-native-request',
       }),
     );
@@ -496,7 +488,11 @@ describe('createForkSessionLifecycleActionHandler', () => {
   });
 
   it('routes the generic native intent to the ACP lifecycle when the parent is ACP-forkable', async () => {
-    mocks.isAcpForkEligibleForAgent.mockReturnValue(true);
+    mocks.tryDecryptSessionOwnerMetadataView.mockReturnValue({
+      path: '/tmp/project',
+      flavor: 'codex',
+      agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionFork: { protocol: 'acp' } } },
+    });
     mocks.attemptAcpLatestFork.mockResolvedValue({ ok: true, childSessionId: 'child-acp' });
     const handler = createForkSessionLifecycleActionHandler({
       sessionHostBridge: createBridge({ forkSurface: { fork: vi.fn() } }),
@@ -821,7 +817,11 @@ describe('createForkSessionLifecycleActionHandler', () => {
   });
 
   it('uses distinct spawn nonces for ACP-latest and replay fork strategy attempts', async () => {
-    mocks.isAcpForkEligibleForAgent.mockReturnValue(true);
+    mocks.tryDecryptSessionOwnerMetadataView.mockReturnValue({
+      path: '/tmp/project',
+      flavor: 'codex',
+      agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionFork: { protocol: 'acp' } } },
+    });
     const handler = createForkSessionLifecycleActionHandler({
       sessionHostBridge: createBridge({ forkSurface: { fork: vi.fn() } }),
       handlers: {
@@ -849,12 +849,7 @@ describe('createForkSessionLifecycleActionHandler', () => {
     const nativeForkPromise = new Promise<{ ok: true; childSessionId: string }>((resolve) => {
       releaseNativeFork = () => resolve({ ok: true, childSessionId: 'child-native' });
     });
-    mocks.attemptProviderNativeFork.mockImplementation(async (params: { requestedStrategy: string }) => {
-      if (params.requestedStrategy === 'auto') {
-        return nativeForkPromise;
-      }
-      return null;
-    });
+    mocks.attemptProviderNativeFork.mockImplementationOnce(() => nativeForkPromise);
     mocks.createReplayForkSession.mockResolvedValue({ ok: true, childSessionId: 'child-replay' });
     const handler = createForkSessionLifecycleActionHandler({
       sessionHostBridge: createBridge({ forkSurface: null }),
@@ -891,6 +886,7 @@ describe('createForkSessionLifecycleActionHandler', () => {
       path: '/tmp/project',
       flavor: 'codex',
       providerBindingV1,
+      agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionFork: { protocol: 'acp' } } },
       modelSelectionIntentV1: {
         v: 1,
         updatedAt: 1,
@@ -901,7 +897,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
         },
       },
     });
-    mocks.isAcpForkEligibleForAgent.mockReturnValue(true);
     const handler = createForkSessionLifecycleActionHandler({
       sessionHostBridge: createBridge({ forkSurface: { fork: vi.fn() } }),
       handlers: { spawnSession: vi.fn(), stopSession: vi.fn() },

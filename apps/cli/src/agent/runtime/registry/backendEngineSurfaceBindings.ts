@@ -483,13 +483,17 @@ function bindNativeAgentForkSurface(params: Readonly<{
         ...(fork.fork
             ? {
                 fork: async (
-                    request: HostForkRequestV1,
+                    request: HostForkRequestV1 & Readonly<{ signal?: AbortSignal }>,
                 ) => {
-                    const context = await resolveNativeAgentSurfaceInvocationContext({
+                    const invocationContext = await resolveNativeAgentSurfaceInvocationContext({
                         ...params,
                         cwd: request.directory,
                         happierSessionId: request.parentSessionId,
                     });
+                    const context = request.signal
+                        ? { ...invocationContext, signal: AbortSignal.any([invocationContext.signal, request.signal]) }
+                        : invocationContext;
+                    assertCurrentNativeAgentSurfaceInvocation(params, context);
                     const result = await fork.fork!(
                         projectHostForkRequestForAgentRuntime({
                             request,
@@ -499,7 +503,7 @@ function bindNativeAgentForkSurface(params: Readonly<{
                         }),
                         context,
                     );
-                    assertCurrentNativeAgentSurfaceGeneration(params);
+                    assertCurrentNativeAgentSurfaceInvocation(params, context);
                     return result;
                 },
             }

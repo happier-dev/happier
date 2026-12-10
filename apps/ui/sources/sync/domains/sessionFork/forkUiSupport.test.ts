@@ -163,6 +163,27 @@ describe('forkUiSupport', () => {
 });
 
 describe('resolveSessionForkStrategyAvailability', () => {
+  it('does not offer Native for a published fork fact without an executable route', () => {
+    const session = makeSession({
+      machineId: 'm1',
+      flavor: 'opencode',
+      runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server' } },
+      agentRuntimeCapabilitiesV1: {
+        sessionCapabilities: { sessionFork: { conversation: 'supported', fromMessage: 'supported' } },
+      },
+    });
+    expect(resolveSessionForkStrategyAvailability({
+      session,
+      forkPoint: { type: 'latest' },
+      replayEnabled: true,
+      agentSwitchingEnabled: false,
+      currentAgentCapabilities: {
+        ...opencodeCapabilities,
+        capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+      },
+    })).toMatchObject({ native: false, replay: true, nativeUnavailableReason: 'agent_unsupported' });
+  });
+
   it('uses a current external Agent declaration for native fork and not presentation backing', () => {
     const session = makeSession({
       machineId: 'm1',
