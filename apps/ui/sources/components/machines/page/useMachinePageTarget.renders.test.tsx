@@ -40,7 +40,9 @@ it('keeps the enrolled Machine name when its admitted managed record stays opaqu
         serverIdentityId: read.machine.homeId, accountId: 'owner' }],
         route: request => request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [read] }) : undefined });
     const serverId = homes.homes.a!.id;
-    const page = createMachineFixture({ id: 'page-machine', metadata: { ...createMachineFixture().metadata!, displayName: 'Retained box' } });
+    const page = createMachineFixture({ id: 'page-machine',
+        managedMachineRef: { homeId: read.machine.homeId, managedId: read.machine.id },
+        metadata: { ...createMachineFixture().metadata!, displayName: 'Retained box' } });
     store.getState().applyMachines([page], true, { sourceServerId: serverId });
     const hook = await renderHook(useMachinePageTarget);
     try {
@@ -242,6 +244,7 @@ it('joins the admitted managed name for page titles and sentences, including sam
     ], route: request => request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [managed] }) : undefined });
     const serverId = homes.homes.a!.id;
     const page = createMachineFixture({ id: 'page-machine', active: true, activeAt: Date.now(),
+        managedMachineRef: { homeId: managed.homeId, managedId: managed.id },
         metadata: { ...createMachineFixture().metadata!, displayName: '', host: 'lima-happier-generated-provider-host' } });
     const other = createMachineFixture({ id: 'other-machine', metadata: { ...page.metadata!, displayName: 'Build box', host: 'other-host' } });
     store.getState().applyMachines([page, other], true, { sourceServerId: serverId });

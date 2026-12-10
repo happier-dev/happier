@@ -193,7 +193,7 @@ it.each([
     await fixture.settle(800);
     expect({ mountVisits, idlePublicationVisits, overviewPublicationVisits,
         retainedOverviewVisits: fixture.takeVisits() }).toEqual({
-        mountVisits: 0, idlePublicationVisits: 0, overviewPublicationVisits: 2_000, retainedOverviewVisits: 0,
+        mountVisits: 0, idlePublicationVisits: 0, overviewPublicationVisits: 1, retainedOverviewVisits: 0,
     });
 });
 
@@ -212,7 +212,7 @@ it('projects one Activity summary for a Session transition and updates the heade
     fixture.takeVisits();
     await fixture.settle(0);
     expect(screen.getTextContent()).toContain(t('machineAttention.machine.working', { count: 4 }));
-    expect(fixture.takeVisits()).toBe(2_000);
+    expect(fixture.takeVisits()).toBe(1);
     await act(async () => { router.setParams({ tab: 'overview' }); });
     const expectWorking = (count: number) => {
         expect(screen.getTextContent()).toContain(t('machineAttention.machine.working', { count }));
@@ -222,7 +222,7 @@ it('projects one Activity summary for a Session transition and updates the heade
     fixture.takeVisits();
     await fixture.settle(400);
     expectWorking(3);
-    expect(fixture.takeVisits()).toBe(2_000);
+    expect(fixture.takeVisits()).toBe(1);
 });
 
 /** Selecting chrome on a stopped Machine never starts it, and the column Action goes away with the page. */
