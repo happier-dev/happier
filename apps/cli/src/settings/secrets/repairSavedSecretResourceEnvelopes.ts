@@ -10,6 +10,8 @@ import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protoc
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { getRandomBytes } from '@/api/encryption';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
@@ -54,8 +56,11 @@ export async function repairSavedSecretResourceEnvelopesForOperation(input: Read
         const homeId = pqcWriterActivationEnabled ? readAuthenticatedServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
             serverUrl: base, token: input.credentials.token, signal: input.signal,
         })) : undefined;
+        const accountId = readAccountIdFromToken(input.credentials.token);
+        if (pqcWriterActivationEnabled && !accountId) return;
         const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
             recipients, resourceDataKey, randomBytes: getRandomBytes, homeId, purpose: 'saved-secret',
+            actor: accountId ? { accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials) } : null,
         });
         if (keyEnvelopes.length === 0) return;
         await input.assertCurrent();

@@ -43,6 +43,7 @@ export type ManagedMachinePresetE2eeCustodyV1 = Readonly<{
     open(params: ProjectionOpenParams): ManagedMachinePresetContentV1 | null | Promise<ManagedMachinePresetContentV1 | null>;
     openDataKey(envelope: string): Promise<Uint8Array | null>;
     openCurrentDataKey(envelope: string): Promise<Uint8Array | null>;
+    readXWingPublicKey(): Promise<Uint8Array | undefined>;
     /** Run an in-memory same-DEK operation before this copied key is disposed. */
     withAccountKey<TResult>(operation: (params: Readonly<{ accountId: string; accountKey: Uint8Array }>) => TResult): TResult | null;
     dispose(): void;
@@ -170,6 +171,13 @@ export async function captureManagedMachinePresetCustodyV1(params: Readonly<{
             },
             openDataKey,
             openCurrentDataKey: (envelope: string) => openDataKey(envelope, true),
+            readXWingPublicKey: async () => {
+                assertCurrent();
+                if (disposed) return undefined;
+                const publicKey = await encryption.readOwnAccountXWingPublicKey();
+                assertCurrent();
+                return disposed ? undefined : publicKey;
+            },
             withAccountKey: operation => {
                 assertCurrent();
                 return disposed || !accountKey ? null : operation({ accountId: params.account.accountId, accountKey });

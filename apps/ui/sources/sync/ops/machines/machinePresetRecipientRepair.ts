@@ -37,6 +37,7 @@ export async function commitMachinePresetRecipientRepair(scope: ServerAccountSco
     if (audienceIsPreparedAndCurrent) return null;
     const recipients = await rewrapManagedMachinePresetRecipientsV1({
         recipients: raw.recipients, accountId: key.accountId, openDataKey: key.openDataKey, homeId: raw.homeId,
+        readXWingPublicKey: key.readXWingPublicKey,
         recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
     });
     if (!recipients || sameRecipientEnvelopes(raw.recipients, recipients)) return null;

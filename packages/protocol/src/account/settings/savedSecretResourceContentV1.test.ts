@@ -68,13 +68,25 @@ describe('savedSecretResourceContentV1', () => {
       envelopeStatus: 'stale', signedXWingRecipient: proof.value, recipientEd25519Pk: ed25519Pk,
     });
     const dataKey = new Uint8Array(32).fill(18);
-    const params = { recipients: [row], resourceDataKey: dataKey, randomBytes: deterministicRandomBytes, purpose: 'saved-secret' as const };
+    const params = { actor: null, recipients: [row], resourceDataKey: dataKey, randomBytes: deterministicRandomBytes, purpose: 'saved-secret' as const };
     const [prepared] = await sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId });
     const kem = await loadXWingDraft11();
     const [current, old] = await Promise.all([
       createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))),
       createXWingDraft11Recipient(new Uint8Array(32).fill(19)),
     ]);
+    await expect(sealSavedSecretResourceRecipientEnvelopesV1({
+      ...params, homeId, actor: { accountId, readXWingPublicKey: async () => old.publicKey },
+    })).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+    await expect(sealSavedSecretResourceRecipientEnvelopesV1({
+      ...params, homeId, actor: { accountId, readXWingPublicKey: async () => null },
+    })).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+    const [ownEnvelope] = await sealSavedSecretResourceRecipientEnvelopesV1({
+      ...params, homeId, actor: { accountId, readXWingPublicKey: async () => current.publicKey },
+    });
+    expect(openEncryptedDataKeyEnvelopeV1({
+      envelope: decodeBase64(ownEnvelope!.encryptedDataKey), purpose: 'saved-secret', recipient: current, kem,
+    })).toEqual(dataKey);
     const envelope = decodeBase64(prepared!.encryptedDataKey);
     expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'saved-secret', recipient: current, kem })).toEqual(dataKey);
     expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'saved-secret', recipient: old, kem })).toBeNull();

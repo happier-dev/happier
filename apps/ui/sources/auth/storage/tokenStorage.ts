@@ -2692,6 +2692,7 @@ export type AccountDirectoryCredentialCustody = Readonly<{
         readReportedMode: (signal?: AbortSignal) => Promise<'plain' | 'e2ee' | null>,
         signal?: AbortSignal,
     ) => Promise<'plain' | 'e2ee' | null>;
+    readXWingPublicKey?: (signal?: AbortSignal) => Promise<Uint8Array | null>;
     decryptEncryptionKey?: (encryptedDataKey: string, signal?: AbortSignal) => Promise<Uint8Array | null>;
     issue: <T>(request: () => Promise<T>) => Promise<T>;
     logout: () => Promise<boolean>;
@@ -2721,6 +2722,23 @@ function createAccountDirectoryCredentialCustody(
     const readCapturedCredentials = async (): Promise<TokenOnlyAuthCredentials | null> => {
         const record = await readCapturedRecord();
         return record ? { token: record.credentials.token } : null;
+    };
+    const readXWingPublicKey = async (signal?: AbortSignal): Promise<Uint8Array | null> => {
+        throwIfAborted(signal);
+        const record = await readCapturedRecord();
+        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+        const encodedRoot = record?.retainedContentKey?.contentRoot;
+        if (!encodedRoot) return null;
+        const root = decodeBase64(encodedRoot, 'base64');
+        try {
+            const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const publicKey = await deriveAccountXWingDraft11PublicKey(root);
+            throwIfAborted(signal);
+            if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+            return publicKey;
+        } finally {
+            root.fill(0);
+        }
     };
     const decryptEncryptionKey = async (
         encryptedDataKey: string,
@@ -2800,6 +2818,7 @@ function createAccountDirectoryCredentialCustody(
             return await admission.issued;
         },
         resolveContentEncryptionMode,
+        readXWingPublicKey,
         decryptEncryptionKey,
         logout: async () => await logoutAccountDirectoryTarget(
             normalized,

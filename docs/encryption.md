@@ -617,6 +617,14 @@ their end-to-end readiness or expose a token through an Action result.
 
 ## Saved Secret recipient envelopes (0.3 development source)
 
+With the current-recipient writers enabled, the shared census sealer checks a
+client's own Account row against the X-Wing public key derived from its local
+content root. Saved Secret repairs, private labels and managed Machine preset
+writes carry the acting Account identity even when key custody is unavailable.
+A missing or mismatched local key refuses its owed envelope. Peer rows use the
+captured Home's admitted bindings. Already prepared envelopes are retained
+for same-DEK repairs.
+
 Personal vault-backed secrets extend the same resource content and envelope.
 The existing `v: 1` inline content remains readable; `v: 2` external content
 holds the plugin contribution identity, account and field reference, never a

@@ -23,7 +23,6 @@ import {
   requireOwnAccountSealRecipientV1,
   resolveVerifiedResourceRecipientV1,
   sealAccountRecipientDataKey,
-  type OwnAccountRecipientCustodyV1,
 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import type {
@@ -114,10 +113,16 @@ export function prepareSavedSecretResourceRecipientEnvelopesV1(params: Readonly<
     }]);
 }
 
+/** Client custody identifies the actor even when it cannot supply a current key. */
+export type AccountResourceSealActorV1 = Readonly<{
+  accountId: string;
+  readXWingPublicKey?: () => Promise<Uint8Array | null | undefined>;
+}>;
+
 /**
  * Saved Secret-shaped audiences already carry the Home's owed decision. For
  * a fresh data key all addressed recipients must receive a new envelope.
- * The caller's own row is admitted against `ownAccount`, its local custody.
+ * A client actor's own row requires its local key. Home-originated writers pass null.
  */
 export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readonly<{
   recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
@@ -126,19 +131,25 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
   purpose: 'saved-secret' | 'private-label' | 'machine-preset';
   homeId?: string | null;
   freshKey?: boolean;
-  ownAccount?: OwnAccountRecipientCustodyV1 | null;
+  actor: AccountResourceSealActorV1 | null;
 }>): Promise<readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>[]> {
   if (!pqcWriterActivationEnabled) return prepareSavedSecretResourceRecipientEnvelopesV1(params);
   const prepared = [];
   for (const row of params.recipients) {
     if (!params.freshKey && row.envelopeStatus === 'prepared') continue;
     if (!row.signedXWingRecipient && row.readiness.status !== 'available' && !params.freshKey) continue;
-    if (!params.homeId || !row.signedXWingRecipient || !row.recipientEd25519Pk) {
+    if (!params.homeId || !row.signedXWingRecipient) {
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
-    const recipient = params.ownAccount?.accountId === row.account.accountId
-      ? (await requireOwnAccountSealRecipientV1({ ...row, homeId: params.homeId, own: params.ownAccount })).recipient
-      : await resolveVerifiedResourceRecipientV1({ ...row, homeId: params.homeId, accountId: row.account.accountId });
+    const accountId = row.account.accountId;
+    const isOwnAccount = params.actor?.accountId === accountId;
+    const xWingPublicKey = isOwnAccount ? await params.actor?.readXWingPublicKey?.() : null;
+    const recipient = isOwnAccount
+      ? (await requireOwnAccountSealRecipientV1({
+        signedXWingRecipient: row.signedXWingRecipient, homeId: params.homeId,
+        own: xWingPublicKey ? { accountId, xWingPublicKey } : null,
+      })).recipient
+      : await resolveVerifiedResourceRecipientV1({ ...row, homeId: params.homeId, accountId });
     if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     prepared.push(await sealAccountRecipientDataKey({
       recipient: { kind: 'other', recipient },

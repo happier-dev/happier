@@ -325,6 +325,22 @@ async function writeSavedSecretResourceRecipientEnvelopes(params: Readonly<{
     const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
         recipients: params.recipients, resourceDataKey: params.resourceDataKey, randomBytes: getRandomBytes,
         purpose: 'saved-secret', homeId: getServerProfileById(params.scope.serverId)?.serverIdentityId,
+        actor: {
+            accountId: params.scope.accountId,
+            readXWingPublicKey: async () => {
+                const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+                const account = await captureLazyActionAccountContext(params.scope.serverId, params.signal);
+                try {
+                    if (account.accountId !== params.scope.accountId) return null;
+                    const { encryption } = await account.resolveAccountEncryption(params.signal);
+                    const publicKey = await encryption?.readOwnAccountXWingPublicKey();
+                    account.assertCurrent();
+                    return publicKey;
+                } finally {
+                    account.dispose();
+                }
+            },
+        },
     });
     if (keyEnvelopes.length === 0) return true;
     const repaired = await requestHomeDomain({

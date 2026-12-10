@@ -22,6 +22,7 @@ import {
   prepareSavedSecretResourceRecipientEnvelopesV1,
   sealSavedSecretResourceRecipientEnvelopesV1,
   sealSavedSecretResourceRecipientEnvelopeV1,
+  type AccountResourceSealActorV1,
 } from '../../account/settings/savedSecretResourceContentV1.js';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import {
@@ -177,6 +178,7 @@ export type ManagedMachinePresetContentSealParamsV1 =
       recipientCensus: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
       /** Fresh key from the scoped arm. Every recipient receives a new envelope. */
       copyDataKey?: Uint8Array;
+      actor?: AccountResourceSealActorV1 | null;
       homeId?: string | null;
       randomBytes: (length: number) => Uint8Array;
     }>;
@@ -250,6 +252,7 @@ function sealEncryptedPresetContentForRecipients(
   recipientCensus: readonly SavedSecretResourceEnvelopeCensusRecipientV1[],
   randomBytes: (length: number) => Uint8Array,
   homeId: string | null | undefined,
+  actor: AccountResourceSealActorV1 | null | undefined,
   options: Readonly<{ allowPreparedRecipients?: boolean; copyDataKey?: Uint8Array }> = {},
 ): ManagedMachinePresetContentSealV1 | Promise<ManagedMachinePresetContentSealV1> {
   const { allowPreparedRecipients = false, copyDataKey } = options;
@@ -266,8 +269,8 @@ function sealEncryptedPresetContentForRecipients(
       if (prepared.length !== recipients.length) throw new Error('managed_preset_recipient_census_incomplete');
       return { content: sealedContent, recipients: toManagedPresetRecipientEnvelopes(prepared) };
     };
-    if (homeId !== undefined) {
-      return sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId, purpose: 'machine-preset', freshKey: true })
+    if (homeId !== undefined && actor !== undefined) {
+      return sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId, actor, purpose: 'machine-preset', freshKey: true })
         .then(finish).finally(() => dataKey.fill(0));
     }
     if (pqcWriterActivationEnabled) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
@@ -519,6 +522,7 @@ export type ManagedMachinePresetAuthorContentReplacementParamsV1 =
       content: unknown;
       accountId: string;
       accountKey?: Uint8Array;
+      readXWingPublicKey?: AccountResourceSealActorV1['readXWingPublicKey'];
       openDataKey?: (envelope: string) => Promise<Uint8Array | null>;
       /** Server-owned current owner/member/custodian census. */
       recipientCensus: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
@@ -567,7 +571,8 @@ export function replaceManagedMachinePresetAuthorContentV1(
       const content = incumbent ? replace(incumbent) : null;
       if (content === null) return null;
       return sealEncryptedPresetContentForRecipients(
-        params.presetId, content, params.recipientCensus, params.randomBytes, params.homeId, { allowPreparedRecipients: true },
+        params.presetId, content, params.recipientCensus, params.randomBytes, params.homeId,
+        { accountId: params.accountId, readXWingPublicKey: params.readXWingPublicKey }, { allowPreparedRecipients: true },
       );
     };
     if (params.openDataKey) {
@@ -636,6 +641,7 @@ export type ManagedMachinePresetSavedSecretSourceReferenceRewriteCreateParamsV1 
       projection: unknown;
       accountId: string;
       accountKey?: Uint8Array;
+      readXWingPublicKey?: AccountResourceSealActorV1['readXWingPublicKey'];
       openDataKey?: (envelope: string) => Promise<Uint8Array | null>;
       rewrites: readonly ManagedMachinePresetSavedSecretReferenceRewriteV1[];
       /** Server-owned current owner/member/custodian census. */
@@ -676,7 +682,8 @@ export function createManagedMachinePresetSavedSecretSourceReferenceRewriteV1(
       const content = incumbent ? replace(incumbent) : null;
       if (content === null) return null;
       return sealEncryptedPresetContentForRecipients(
-        params.presetId, content, params.recipientCensus, params.randomBytes, params.homeId, { allowPreparedRecipients: true },
+        params.presetId, content, params.recipientCensus, params.randomBytes, params.homeId,
+        { accountId: params.accountId, readXWingPublicKey: params.readXWingPublicKey }, { allowPreparedRecipients: true },
       );
     };
     if (params.openDataKey) {
@@ -776,6 +783,7 @@ export type ManagedMachinePresetRecipientRewrapParamsV1 = Readonly<{
   recipients: readonly unknown[];
   accountId: string;
   accountKey?: Uint8Array;
+  readXWingPublicKey?: AccountResourceSealActorV1['readXWingPublicKey'];
   openDataKey?: (envelope: string) => Promise<Uint8Array | null>;
   /** The server-owned current census decides who remains, joins, or needs rewrapping. */
   recipientCensus: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
@@ -831,7 +839,10 @@ export function rewrapManagedMachinePresetRecipientsV1(
       if (!dataKey) return null;
       const input = { recipients: recipientCensus, resourceDataKey: dataKey, randomBytes: params.randomBytes };
       if (params.homeId !== undefined) {
-        return sealSavedSecretResourceRecipientEnvelopesV1({ ...input, purpose: 'machine-preset', homeId: params.homeId })
+        return sealSavedSecretResourceRecipientEnvelopesV1({
+          ...input, purpose: 'machine-preset', homeId: params.homeId,
+          actor: { accountId: accountId.data, readXWingPublicKey: params.readXWingPublicKey },
+        })
           .then(finish).catch(() => null).finally(() => dataKey.fill(0));
       }
       try {
@@ -850,7 +861,7 @@ export function rewrapManagedMachinePresetRecipientsV1(
 
 /** Seal through the captured Account mode; Plain is intentionally keyless. */
 export function sealManagedMachinePresetContentV1(
-  params: ManagedMachinePresetContentSealParamsV1 & Readonly<{ homeId: string | null }>,
+  params: ManagedMachinePresetContentSealParamsV1 & Readonly<{ homeId: string | null; actor: AccountResourceSealActorV1 | null }>,
 ): ManagedMachinePresetContentSealV1 | Promise<ManagedMachinePresetContentSealV1>;
 export function sealManagedMachinePresetContentV1(
   params: ManagedMachinePresetContentSealParamsV1 & Readonly<{ homeId?: undefined }>,
@@ -870,6 +881,7 @@ export function sealManagedMachinePresetContentV1(
     params.recipientCensus,
     params.randomBytes,
     params.homeId,
+    params.actor,
     params.copyDataKey === undefined ? undefined : { copyDataKey: params.copyDataKey, allowPreparedRecipients: true },
   );
 }

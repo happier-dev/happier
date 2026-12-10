@@ -305,7 +305,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
             return { status: 'enrolled', enrollment: proof.enrollment };
         },
     });
-    readCredentialMock.mockResolvedValueOnce({ token: 'account-service-token', accountContentPrivateKey });
+    readCredentialMock.mockResolvedValueOnce({ token: 'account-service-token', accountContentPrivateKey, accountContentRoot: contentRoot });
     census.post('/v1/account-directory/private-labels/recipient-census', async () => ({
       contentEncryptionMode: 'e2ee',
       recipients: [{

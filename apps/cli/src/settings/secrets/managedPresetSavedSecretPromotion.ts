@@ -1,4 +1,5 @@
 import axios from '@/api/client/credentialAxios';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readServerIdentityIdFromFeaturesSnapshot, fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createManagedPresetHydrator } from '@/machines/managed/presetHydration';
@@ -107,6 +108,7 @@ async function createManagedPresetSavedSecretReader(params: ManagedPresetSavedSe
           return null;
         }
       },
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(params.credentials),
       openE2eeDataKey: hydrator.openE2eeDataKey ? envelope => hydrator.openE2eeDataKey!(envelope, params.signal) : undefined,
       withE2eeAccountKey: async operation => {
         try {

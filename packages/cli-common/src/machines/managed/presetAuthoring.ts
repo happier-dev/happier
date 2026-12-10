@@ -39,7 +39,7 @@ export type AdmittedManagedMachinePresetAuthorCensusV1 = Readonly<{
 export async function prepareManagedMachinePresetAuthoringV1(
   request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
   deps: Readonly<{
-    custody: Pick<ManagedMachinePresetSavedSecretPromotionReaderV1, 'accountId' | 'open' | 'openE2eeDataKey' | 'withE2eeAccountKey' | 'readRecipientCensus'> & Readonly<{
+    custody: Pick<ManagedMachinePresetSavedSecretPromotionReaderV1, 'accountId' | 'open' | 'openE2eeDataKey' | 'readXWingPublicKey' | 'withE2eeAccountKey' | 'readRecipientCensus'> & Readonly<{
       readWriterMode(): Promise<ManagedMachinePresetV1['contentEncryptionMode'] | null>;
     }>;
     admittedRecipientCensus?: AdmittedManagedMachinePresetAuthorCensusV1;
@@ -105,14 +105,16 @@ export async function prepareManagedMachinePresetAuthoringV1(
           const replacement = { presetId: input.id, mode: 'e2ee' as const,
             projection: projectManagedMachinePresetForRecipientV1({ content: incumbent.content,
               recipients: incumbent.recipients, recipientAccountId: deps.custody.accountId }),
-            content: draft, homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes };
+            content: draft, homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes,
+            readXWingPublicKey: deps.custody.readXWingPublicKey };
           sealed = deps.custody.openE2eeDataKey
             ? await replaceManagedMachinePresetAuthorContentV1({ ...replacement, accountId: deps.custody.accountId,
               openDataKey: deps.custody.openE2eeDataKey })
             : await deps.custody.withE2eeAccountKey(key => replaceManagedMachinePresetAuthorContentV1({ ...replacement, ...key }));
         } else {
           sealed = await sealManagedMachinePresetContentV1({ presetId: input.id, mode: 'e2ee', content: draft,
-            homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes });
+            homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes,
+            actor: { accountId: deps.custody.accountId, readXWingPublicKey: deps.custody.readXWingPublicKey } });
         }
       } catch { return failure('invalid_request'); }
       if (!sealed) return failure('content_unavailable');

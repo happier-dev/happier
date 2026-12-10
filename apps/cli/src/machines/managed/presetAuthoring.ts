@@ -3,6 +3,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { prepareManagedMachinePresetAuthoringV1, projectAccountManagedProvisioners } from '@happier-dev/cli-common/machines/managed';
 import { readCurrentAccountPluginExecutionDeclarations } from '@/plugins/runtime/accountPluginActivationSource';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createManagedPresetHydrator } from './presetHydration';
@@ -19,6 +20,7 @@ export async function prepareCliManagedMachinePresetAuthoring(
   const hydrator = createManagedPresetHydrator({ credentials, serverUrl: input.serverUrl });
   return prepareManagedMachinePresetAuthoringV1(request, {
     custody: { accountId,
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials),
       readWriterMode: async () => (await readAccountEncryptionCurrentnessForRead({ token: credentials.token, credentials,
         serverBaseUrl: input.serverUrl, signal: request.context.signal })).mode,
       open: params => hydrator.openRecipientProjection({ ...params, signal: request.context.signal }),

@@ -227,6 +227,11 @@ export async function linkCliHomeToAccountService(input: Readonly<{
           endpoint: selection.endpoint,
           token: credential.token,
           accountId: issuer.accountId,
+          readXWingPublicKey: async () => {
+            if (!credential.accountContentRoot) return null;
+            const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            return deriveAccountXWingDraft11PublicKey(credential.accountContentRoot);
+          },
           homeId: selection.serverIdentityId,
           accountMode: issuer.encryptionMode,
           recipientCensusPath: ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,

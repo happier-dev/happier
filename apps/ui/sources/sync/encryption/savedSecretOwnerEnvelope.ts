@@ -23,8 +23,6 @@ export async function sealOwnerSavedSecretResourceEnvelope(
 ): Promise<Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>> {
     if (pqcWriterActivationEnabled) {
         if (!context.request || !context.serverIdentityId) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
-        const xWingPublicKey = await encryption.readOwnAccountXWingPublicKey();
-        if (!xWingPublicKey) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
         context.assertCurrent();
         const response = await context.request(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -39,7 +37,7 @@ export async function sealOwnerSavedSecretResourceEnvelope(
         const [prepared] = await sealSavedSecretResourceRecipientEnvelopesV1({
             recipients: census.data.recipients, resourceDataKey, purpose: 'saved-secret',
             randomBytes: getRandomBytes, homeId: context.serverIdentityId, freshKey: true,
-            ownAccount: { accountId: context.accountId, xWingPublicKey },
+            actor: { accountId: context.accountId, readXWingPublicKey: () => encryption.readOwnAccountXWingPublicKey() },
         });
         context.assertCurrent();
         if (!prepared) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');

@@ -176,6 +176,7 @@ export function createAccountDirectoryClient(
                     body: await request('/v1/account-directory/private-labels/recipient-census', init,
                         PrivateLabelRecipientCensusResponseV1Schema),
                 }),
+                readXWingPublicKey: custody.readXWingPublicKey,
                 decryptEncryptionKey: custody.decryptEncryptionKey,
             }),
         };

@@ -65,6 +65,7 @@ import { SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema 
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { z } from 'zod/mini';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 
 import {
   createAuthenticationHttpStatusError,
@@ -692,6 +693,8 @@ export function createAccountServerActionDeps(input: Readonly<{
         method: 'POST', path, body }));
       try {
         return await prepareCliPrivateLabels({ endpoint, token: custody.credentials.token, accountMode: storage.mode,
+          accountId: readAccountIdFromToken(custody.credentials.token),
+          readXWingPublicKey: () => readOwnAccountXWingPublicKey(custody.credentials),
           homeId: readVerifiedDaemonReplayHome(context) ?? serverIdentityId,
           recipientCensusPath: path, authorizationHeaders, owner: request.owner, labels: request.labels,
           ...(request.signal ? { signal: request.signal } : {}) });

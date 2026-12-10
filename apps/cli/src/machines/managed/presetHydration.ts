@@ -3,7 +3,7 @@ import { ManagedMachinePresetRecipientCensusResultV1Schema, type ManagedMachineP
     type ManagedMachinePresetRecipientCensusResultV1, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import axios from '@/api/client/credentialAxios';
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
-import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { MachineSetupSourceFactsMapV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
@@ -485,6 +485,7 @@ export function createManagedPresetHydrator(input: Readonly<{
                 if (census?.kind !== 'ready' || census.contentEncryptionMode !== 'e2ee') return prepared;
                 const recipients = await rewrapManagedMachinePresetRecipientsV1({ recipients: snapshot.recipients,
                     accountId: account.accountId, accountKey: account.accountKey, openDataKey: account.openDataKey,
+                    readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials),
                     recipientCensus: census.recipients, homeId: machine.homeId, randomBytes });
                 return recipients && !sameStrictJsonValue(recipients, snapshot.recipients)
                     ? { ...prepared, presetRecipients: recipients } : prepared;

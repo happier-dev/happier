@@ -1,7 +1,7 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import tweetnacl from 'tweetnacl';
 
-import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceRecipientEnvelopesV1, type AccountResourceSealActorV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
@@ -47,6 +47,7 @@ type PrepareCliPrivateLabelInput = Readonly<{
   endpoint: string;
   token: string;
   accountId: string;
+  readXWingPublicKey?: AccountResourceSealActorV1['readXWingPublicKey'];
   homeId?: string | null;
   /** The caller's already-admitted persisted Account mode. */
   accountMode: PrivateLabelRecipientCensusResponseV1['contentEncryptionMode'];
@@ -126,6 +127,7 @@ export async function prepareCliPrivateLabel(input: PrepareCliPrivateLabelInput)
 
 /** One captured audience prepares all labels belonging to the same semantic effect. */
 export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabelInput, 'binding' | 'value' | 'accountId' | 'owner'> & Readonly<{
+  accountId: string | null;
   owner: PrivateLabelRecipientCensusOwnerV1;
   labels: readonly Readonly<{ binding: PrivateLabelBindingV1; value: string }>[];
 }>): Promise<PrivateLabelStoredV1[]> {
@@ -152,10 +154,12 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
         labels.push(sealPrivateLabelV1({ mode: 'plain', binding: label.binding, value: label.value }));
         continue;
       }
+      if (pqcWriterActivationEnabled && !input.accountId) throw new CliPrivateLabelError();
       const dataKey = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
       try {
         const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
           recipients: census.recipients, homeId, purpose: 'private-label', freshKey: true,
+          actor: input.accountId ? { accountId: input.accountId, readXWingPublicKey: input.readXWingPublicKey } : null,
           resourceDataKey: dataKey,
           randomBytes: tweetnacl.randomBytes,
         });

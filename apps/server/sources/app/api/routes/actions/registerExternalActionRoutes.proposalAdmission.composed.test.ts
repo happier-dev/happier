@@ -195,7 +195,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             });
             // The network census is substituted; semantic preparation and the CLI cipher owner stay real.
             const prepare: NonNullable<ActionExecutorDeps['privateLabelPrepare']> = async request => await prepareCliPrivateLabels({
-                endpoint: 'http://home.test', token: 'captured-account-token', accountMode: 'e2ee',
+                endpoint: 'http://home.test', token: 'captured-account-token', accountMode: 'e2ee', accountId: 'account',
                 recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, owner: request.owner, labels: request.labels,
             });
             const wire = intent.groupId !== undefined
@@ -277,7 +277,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             });
             // The network census is substituted; semantic preparation and the CLI cipher owner stay real.
             const wire = await prepareTeamGroupUpdateActionInput(intent, async request => await prepareCliPrivateLabels({
-                endpoint: 'http://home.test', token: 'captured-account-token', accountMode: 'e2ee',
+                endpoint: 'http://home.test', token: 'captured-account-token', accountMode: 'e2ee', accountId: 'account',
                 recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, owner: request.owner, labels: request.labels,
             }), { surface: 'agent' });
             const request = bindHomeDomainActionHttpRequestV1(actionId, wire);

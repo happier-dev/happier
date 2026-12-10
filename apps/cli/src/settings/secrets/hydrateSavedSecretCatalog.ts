@@ -617,12 +617,10 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
         || census.recipients[0]?.account.accountId !== input.accountId) {
         throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
       }
-      const xWingPublicKey = await readOwnAccountXWingPublicKey(input.credentials);
-      if (!xWingPublicKey) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
       keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
         recipients: census.recipients, resourceDataKey, purpose: 'saved-secret', randomBytes,
         homeId: readAuthenticatedServerIdentityIdFromFeaturesSnapshot(features), freshKey: true,
-        ownAccount: { accountId: input.accountId, xWingPublicKey },
+        actor: { accountId: input.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials) },
       });
     } else {
       const recipientMachineKey = encryption.type === 'legacy' ? resolveAccountContentSecretKey(encryption) : null;

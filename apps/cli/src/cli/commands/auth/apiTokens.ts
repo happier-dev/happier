@@ -417,6 +417,10 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
           endpoint: serverUrl,
           token: credentials.token,
           accountId: profile.id,
+          readXWingPublicKey: async () => {
+            const { readOwnAccountXWingPublicKey } = await import('@/api/encryption/resourceDataKey');
+            return readOwnAccountXWingPublicKey(credentials);
+          },
           accountMode: currentness.mode,
           recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
           binding: { entity: 'account_api_token', field: 'label', id: tokenId },

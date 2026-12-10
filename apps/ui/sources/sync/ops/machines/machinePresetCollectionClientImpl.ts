@@ -484,6 +484,11 @@ async function withManagedMachinePresetSavedSecretPromotionReader<T>(context: Ma
             assertManagedMachinePresetSavedSecretCaptureCurrent(context);
             return captured ? openManagedMachinePresetRecipientProjectionAtCustodyV1({ ...input, custody: captured }) : null;
         },
+        readXWingPublicKey: async () => {
+            const captured = await custody('e2ee');
+            assertManagedMachinePresetSavedSecretCaptureCurrent(context);
+            return captured?.mode === 'e2ee' ? captured.readXWingPublicKey() : undefined;
+        },
         openE2eeDataKey: async envelope => {
             const captured = await custody('e2ee');
             assertManagedMachinePresetSavedSecretCaptureCurrent(context);
@@ -610,7 +615,8 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 try {
                     const envelope = await replaceManagedMachinePresetAuthorContentV1({
                         presetId: input.presetId, mode: 'e2ee', projection: input.current.recipientProjection,
-                        content, accountId: reader.accountId, openDataKey: reader.openDataKey, homeId: input.censusInput.homeId,
+                        content, accountId: reader.accountId, openDataKey: reader.openDataKey,
+                        readXWingPublicKey: reader.readXWingPublicKey, homeId: input.censusInput.homeId,
                         recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
                     });
                     return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
@@ -621,7 +627,16 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
             const envelope = writerMode === 'plain'
                 ? await sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'plain', content })
                 : await sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'e2ee', content,
-                    homeId: input.censusInput.homeId, recipientCensus: [...census.recipients], randomBytes: getRandomBytes });
+                    homeId: input.censusInput.homeId, recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
+                    actor: { accountId: scope.accountId, readXWingPublicKey: async () => {
+                        const reader = await resolveReaderKey(scope, input.signal);
+                        try {
+                            return await reader?.readXWingPublicKey();
+                        } finally {
+                            reader?.dispose();
+                        }
+                    } },
+                });
             return { kind: 'sealed', contentEncryptionMode: writerMode,
                 content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus };
         } catch (error) {

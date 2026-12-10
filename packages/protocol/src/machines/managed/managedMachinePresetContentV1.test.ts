@@ -143,7 +143,7 @@ describe('managed machine preset content envelope', () => {
     const accountKey = new Uint8Array(32).fill(17);
     const copyDataKey = new Uint8Array(32).fill(23);
     const account = recipientCensus('author', accountKey);
-    const input = { presetId, homeId, mode: 'e2ee' as const, content, randomBytes: randomBytesFactory(90) };
+    const input = { presetId, homeId, actor: null, mode: 'e2ee' as const, content, randomBytes: randomBytesFactory(90) };
     const source = await sealManagedMachinePresetContentV1({ ...input, recipientCensus: [account] });
     const copy = await sealManagedMachinePresetContentV1({ ...input, copyDataKey,
       recipientCensus: [{ ...account, envelopeStatus: 'prepared' }] });
@@ -187,8 +187,15 @@ describe('managed machine preset content envelope', () => {
     const joined = await enroll('joined', 83);
     const retired = await createXWingDraft11Recipient(new Uint8Array(32).fill(84));
     const kem = await loadXWingDraft11();
-    const sealed = await sealManagedMachinePresetContentV1({ presetId, homeId, mode: 'e2ee', content, randomBytes,
-      recipientCensus: [author.census, member.census] });
+    const input = { presetId, homeId, mode: 'e2ee' as const, content, randomBytes,
+      recipientCensus: [author.census, member.census] };
+    await expect(sealManagedMachinePresetContentV1({
+      ...input, actor: { accountId: 'author', readXWingPublicKey: async () => retired.publicKey },
+    })).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+    const readXWingPublicKey = async () => author.recipient.publicKey;
+    const sealed = await sealManagedMachinePresetContentV1({
+      ...input, actor: { accountId: 'author', readXWingPublicKey },
+    });
     expect(sealed.recipients.map(entry => entry.accountId)).toEqual(['author', 'member']);
     expect(sealed.recipients.map(({ envelope }) => readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(envelope.encryptedDataKey))))
       .toEqual([ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG]);
@@ -201,8 +208,13 @@ describe('managed machine preset content envelope', () => {
     await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection: memberProjection,
       openDataKey: open(retired) })).resolves.toBeNull();
     const repaired = await rewrapManagedMachinePresetRecipientsV1({ homeId, accountId: 'author', randomBytes,
-      recipients: sealed.recipients, openDataKey: open(author.recipient),
+      recipients: sealed.recipients, openDataKey: open(author.recipient), readXWingPublicKey,
       recipientCensus: [{ ...author.census, envelopeStatus: 'prepared' }, joined.census] });
+    await expect(rewrapManagedMachinePresetRecipientsV1({
+      homeId, accountId: 'author', randomBytes, recipients: sealed.recipients,
+      openDataKey: open(author.recipient), readXWingPublicKey: async () => retired.publicKey,
+      recipientCensus: [{ ...author.census, envelopeStatus: 'stale' }, joined.census],
+    })).resolves.toBeNull();
     expect(repaired?.map(row => row.accountId)).toEqual(['author', 'joined']);
     expect(repaired?.[0]).toEqual(sealed.recipients[0]);
     expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(repaired![1]!.envelope.encryptedDataKey))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);

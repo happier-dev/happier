@@ -95,6 +95,10 @@ describe('CLI private label Account boundary', () => {
     }));
     const input = {
       endpoint: 'https://home.example', token: 'signed-in-token', homeId, accountId, binding, value: 'Rotated label',
+      readXWingPublicKey: async () => {
+        const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        return deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret));
+      },
       accountMode: 'e2ee' as const, recipientCensusPath: accountRecipientCensusPath,
     };
     const stored = await prepareCliPrivateLabel(input);

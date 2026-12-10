@@ -95,6 +95,7 @@ export type PrivateLabelAccountContextV1 = Readonly<{
     /** Captured Account mode is the authority for a new label; a census only names its audience. */
     resolveContentEncryptionMode: (signal?: AbortSignal) => Promise<'plain' | 'e2ee' | null>;
     request: (path: string, init: RequestInit, signal?: AbortSignal) => Promise<PrivateLabelAccountContextResponseV1 | null>;
+    readXWingPublicKey?: (signal?: AbortSignal) => Promise<Uint8Array | null | undefined>;
     decryptEncryptionKey?: (encryptedDataKey: string, signal?: AbortSignal) => Promise<Uint8Array | null>;
 }>;
 
@@ -154,6 +155,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
                 try {
                     const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
                         recipients: census.recipients, purpose: 'private-label', homeId: context.homeId, freshKey: true,
+                        actor: { accountId: context.accountId, readXWingPublicKey: async () => context.readXWingPublicKey?.(input.signal) },
                         resourceDataKey: dataKey,
                         randomBytes: getRandomBytes,
                     });
@@ -222,7 +224,8 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
             if (!dataKey || openPrivateLabelV1({ binding: input.binding, label: input.label,
                 readPolicy: { kind: 'team-resource' }, dataKey }) === null) return null;
             const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({ recipients: input.recipients,
-                resourceDataKey: dataKey, randomBytes: getRandomBytes, purpose: 'private-label', homeId: context.homeId });
+                resourceDataKey: dataKey, randomBytes: getRandomBytes, purpose: 'private-label', homeId: context.homeId,
+                actor: { accountId: context.accountId, readXWingPublicKey: async () => context.readXWingPublicKey?.(input.signal) } });
             assertContextCurrent(context, input.signal);
             if (!prepared.length || prepared.length !== input.recipients.length) return null;
             return { content: input.label.content, recipients: prepared.map(recipient => ({
@@ -264,6 +267,12 @@ export function createPrivateLabelClientForActionAccountContext(account: Private
             const body = await response.json().catch(() => null);
             account.assertCurrent();
             return { ok: response.ok, body };
+        },
+        readXWingPublicKey: async signal => {
+            const { encryption } = await account.resolveAccountEncryption(signal);
+            const publicKey = await encryption?.readOwnAccountXWingPublicKey();
+            account.assertCurrent();
+            return publicKey;
         },
         decryptEncryptionKey: async (encryptedDataKey, signal) => {
             const { encryption } = await account.resolveAccountEncryption(signal);
@@ -352,6 +361,19 @@ export function createPrivateLabelClient(scope: ServerAccountScope) {
             } catch (error) {
                 rethrowLifecycleFailure(error, signal);
                 return null;
+            } finally {
+                account.dispose();
+            }
+        },
+        readXWingPublicKey: async signal => {
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const account = await captureLazyActionAccountContext(scope.serverId, signal);
+            try {
+                if (account.accountId !== scope.accountId) return null;
+                const { encryption } = await account.resolveAccountEncryption(signal);
+                const publicKey = await encryption?.readOwnAccountXWingPublicKey();
+                account.assertCurrent();
+                return publicKey;
             } finally {
                 account.dispose();
             }
