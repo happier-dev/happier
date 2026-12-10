@@ -10,7 +10,7 @@ export const POPOVER_PORTAL_Z_INDEX = POPOVER_Z_INDEX;
 export const HOVER_CARD_PORTAL_Z_INDEX = HOVER_CARD_Z_INDEX;
 
 type OverlayPortalDispatch = Readonly<{
-    setPortalNode: (id: string, node: React.ReactNode) => void;
+    setPortalNode: (id: string, node: React.ReactNode, options?: Readonly<{ skipEqualityCheck?: boolean }>) => void;
     removePortalNode: (id: string) => void;
 }>;
 
@@ -50,7 +50,7 @@ export function useNativeOverlayPortalNode(params: Readonly<{
 
         lastBridgeRef.current = bridgeSurface;
         lastContentRef.current = content;
-        overlayPortal.setPortalNode(portalId, bridgeSurface(content));
+        overlayPortal.setPortalNode(portalId, bridgeSurface(content), { skipEqualityCheck: true });
     }, [bridgeSurface, content, enabled, overlayPortal, portalId]);
 }
 

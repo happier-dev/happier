@@ -421,22 +421,22 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
     }, [groupsById]);
 
     const handleReturnToWorkspace = React.useCallback(() => {
-        props.pane.closeDetailsOverlay?.();
-    }, [props.pane]);
+        stablePane.closeDetailsOverlay?.();
+    }, [stablePane]);
     const handleRevealRightPane = React.useCallback(() => {
         // The right pane may be parked below the outer Details pane on narrow
         // layouts. Close that host pane, rather than merely toggling a second
         // overlay flag, so its incumbent layout owner reveals the retained
         // right state with no remount or local visibility store.
-        props.pane.closeDetails();
-        props.pane.openRight();
-    }, [props.pane]);
+        stablePane.closeDetails();
+        stablePane.openRight();
+    }, [stablePane]);
     const handleFocusWorkspace = React.useCallback(() => {
         if (overlay?.returnFocusedGroupId) {
-            props.pane.focusDetailsGroup?.(overlay.returnFocusedGroupId);
+            stablePane.focusDetailsGroup?.(overlay.returnFocusedGroupId);
         }
-        props.pane.closeDetailsOverlay?.();
-    }, [overlay?.returnFocusedGroupId, props.pane]);
+        stablePane.closeDetailsOverlay?.();
+    }, [overlay?.returnFocusedGroupId, stablePane]);
     const detailsModalBoundary = useModalPaneBoundary({
         active: overlay !== null,
         label: t('ui.modalPane.details'),
@@ -524,7 +524,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
                             testID="details-workspace-overlay-close"
                             accessibilityRole="button"
                             accessibilityLabel={t('common.close')}
-                            onPress={props.pane.closeDetails}
+                            onPress={stablePane.closeDetails}
                             style={styles.overlayAction}
                         >
                             <Text style={styles.overlayActionText}>{t('common.close')}</Text>

@@ -19,7 +19,7 @@ import type {
     SplitCanvasNode,
     SplitCanvasState,
 } from '../model/splitCanvasTypes';
-import { collectSplitCanvasLeafRects, countSplitCanvasLeaves, findSplitCanvasLeaf, splitCanvasSubtreeContainsLeaf } from '../model/splitCanvasTree';
+import { collectSplitCanvasLeafRects, splitCanvasSubtreeContainsLeaf } from '../model/splitCanvasTree';
 
 function resolveFlexDirection(axis: SplitCanvasAxis): 'row' | 'column' {
     return axis === 'row' ? 'row' : 'column';
@@ -166,7 +166,21 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
     const dividerSizePx = React.useMemo<DividerSizes>(() => props.gutterSizePx === undefined
         ? SPLIT_CANVAS_DIVIDER_SIZE_PX : { row: props.gutterSizePx, column: props.gutterSizePx }, [props.gutterSizePx]);
     const keyboardEnabled = props.keyboardEnabled ?? true;
-    const leafCount = countSplitCanvasLeaves(props.state.root);
+    const leavesById = React.useMemo(() => {
+        const map = new Map<string, SplitCanvasLeafNode<TLeafPayload>>();
+        const visit = (node: SplitCanvasNode<TLeafPayload> | null): void => {
+            if (!node) return;
+            if (node.kind === 'leaf') {
+                map.set(node.id, node);
+                return;
+            }
+            visit(node.first);
+            visit(node.second);
+        };
+        visit(props.state.root);
+        return map;
+    }, [props.state.root]);
+    const leafCount = leavesById.size;
     const hasMultipleLeaves = leafCount > 1;
     const leafSizesRef = React.useRef<Map<string, MinimumSize>>(new Map());
     const hostSizeRef = React.useRef<MinimumSize | null>(null);
@@ -176,13 +190,13 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         setContentSlots(current => {
             const keys = Object.keys(current);
             if (keys.length === 0) return current;
-            const removed = keys.filter(leafId => !findSplitCanvasLeaf(props.state.root, leafId));
+            const removed = keys.filter(leafId => !leavesById.has(leafId));
             if (removed.length === 0) return current;
             const next = { ...current };
             for (const leafId of removed) delete next[leafId];
             return next;
         });
-    }, [props.state.root]);
+    }, [leavesById]);
     const handleContentSlotLayout = React.useCallback((leafId: string, { x, y }: Readonly<{ x: number; y: number }>) => {
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
         setContentSlots(current => current[leafId]?.x === x && current[leafId]?.y === y ? current : { ...current, [leafId]: { x, y } });
@@ -235,7 +249,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         } else if (props.state.maximizedLeafId) {
             return null;
         }
-        const leaf = findSplitCanvasLeaf(props.state.root, leafId);
+        const leaf = leavesById.get(leafId);
         if (!size || !leaf) return null;
         const axis = direction === 'left' || direction === 'right' ? 'row' : 'column';
         const extent = axis === 'row' ? size.width : size.height;
@@ -245,7 +259,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         if (!Number.isFinite(availableSizePx) || availableSizePx <= 0
             || !Number.isFinite(minimumExistingSizePx) || minimumExistingSizePx < 0) return null;
         return { availableSizePx, minimumExistingSizePx };
-    }, [dividerSizePx, hostSize, normalLeafRectsById, props.getLeafMinimumSizePx, props.state.maximizedLeafId, props.state.root]);
+    }, [dividerSizePx, hostSize, leavesById, normalLeafRectsById, props.getLeafMinimumSizePx, props.state.maximizedLeafId, props.state.root]);
     React.useLayoutEffect(() => {
         if (!props.controlsRef) return;
         const controls: SplitCanvasHostControls = {
@@ -271,7 +285,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
     // new pane gets one too (every pane here sizes by the same leaf minimum). Below that the whole
     // pane is the centre (lab C2s "Too narrow to split").
     const isSplitOffered = React.useCallback((leafId: string, direction: SplitCanvasDirection) => {
-        const leaf = findSplitCanvasLeaf(props.state.root, leafId);
+        const leaf = leavesById.get(leafId);
         if (!leaf) return false;
         if (!props.getLeafMinimumSizePx) return true;
         const measurement = readSplitMeasurement(leafId, direction);
@@ -279,10 +293,10 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         const minimum = props.getLeafMinimumSizePx(leaf);
         const minimumNewSizePx = direction === 'left' || direction === 'right' ? minimum.width : minimum.height;
         return measurement.minimumExistingSizePx + minimumNewSizePx <= measurement.availableSizePx;
-    }, [props.getLeafMinimumSizePx, props.state.root, readSplitMeasurement]);
+    }, [leavesById, props.getLeafMinimumSizePx, readSplitMeasurement]);
     const splitCanvasDnD = useSplitCanvasDnD({
         entityDrop: props.entityDrop,
-        isLeafCurrent: leafId => Boolean(findSplitCanvasLeaf(props.state.root, leafId))
+        isLeafCurrent: leafId => leavesById.has(leafId)
             && (!props.state.maximizedLeafId || props.state.maximizedLeafId === leafId),
         readSplitMeasurement,
         isSplitOffered,
@@ -410,7 +424,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
             {renderNode(props.state.root)}
             <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }}>
                 {leafRects.map(rect => {
-                    const leaf = findSplitCanvasLeaf(props.state.root, rect.leafId);
+                    const leaf = leavesById.get(rect.leafId);
                     if (!leaf) return null;
                     const visible = !props.state.maximizedLeafId || props.state.maximizedLeafId === leaf.id;
                     const maximized = props.state.maximizedLeafId === leaf.id;

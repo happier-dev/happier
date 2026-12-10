@@ -220,11 +220,11 @@ export function createEntityDragDropRuntime(options: Readonly<{
             : active.enclosing && target.acceptedKinds.includes(active.enclosing.kind) ? active.enclosing.item : null;
     const matchesScope = (target: EntityDropTarget, item: EntityDragItemV1) => target.scopeMode === 'source'
         || entityDragScopesEqualV1(item.scope, target.scope);
-    const resolve = (active: Carry, target: EntityDropTarget, hitBounds?: WindowBounds, resolvedItem?: EntityDragItemV1 | null): EntityDropAdmissionV1 => {
-        if (!targetCurrent(target)) return refused('target-retired');
+    const resolve = (active: Carry, target: EntityDropTarget, hitBounds?: WindowBounds, resolvedItem?: EntityDragItemV1 | null, preverified = false): EntityDropAdmissionV1 => {
+        if (!preverified && !targetCurrent(target)) return refused('target-retired');
         const item = resolvedItem ?? itemFor(active, target) ?? active.item;
         if (!matchesScope(target, item)) return refused('scope-mismatch');
-        if (!accepts(target, item)) return refused('kind-not-accepted');
+        if (!preverified && !accepts(target, item)) return refused('kind-not-accepted');
         try {
             const parent = target.parentId === undefined ? undefined : targets.get(target.parentId);
             return target.resolve({
@@ -301,10 +301,10 @@ export function createEntityDragDropRuntime(options: Readonly<{
         if (!sourceCurrent(active)) { cancel('source-retired'); return; }
         const hit = active.input === 'pointer' ? hitTarget(active) : null;
         const target = active.input === 'pointer' ? hit?.target ?? null : active.selected;
-        if (target && !targetCurrent(target)) { cancel('target-retired'); return; }
+        if (!hit && target && !targetCurrent(target)) { cancel('target-retired'); return; }
         active.selected = target;
         const resolvedItem = hit ? hit.item : target ? itemFor(active, target) : null;
-        const admission = target ? resolve(active, target, hit?.bounds, resolvedItem) : null;
+        const admission = target ? resolve(active, target, hit?.bounds, resolvedItem, hit !== null) : null;
         if (carry !== active) return;
         const destinationKey = target && admission?.status === 'allowed'
             ? target.getDestinationKey ? target.getDestinationKey({ item: resolvedItem ?? active.item,

@@ -8,6 +8,15 @@ import { resolveWorkBoardEntityDrop, workBoardCanvasKey } from '../model/workBoa
 import type { WorkBoardEntityBinding } from '../model/workBoardEntityBinding';
 import { widgetEntitySourceRef, widgetMovementRefused } from '@/sync/ops/actions/widgetEntityMovement';
 
+const BOARD_CANVAS_ACCEPTED_KINDS = Object.freeze([
+    'work-board-item',
+    'work-board-widget',
+    'home-section',
+    'session-board-item',
+    'companion-item',
+    'widget-area-instance',
+] as const);
+
 /** Fast ref-shape check (0 layout reads): true when `readWindowBounds` can measure synchronously on demand. */
 function hasSyncWindowBounds(node: unknown): boolean {
     const ref = toTreeDropMeasurableRef(node);
@@ -103,7 +112,7 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
             };
         };
         syncActiveListeners();
-        const unsubscribe = runtime.subscribe(syncActiveListeners);
+        const unsubscribe = (runtime.subscribePhase ?? runtime.subscribe)(syncActiveListeners);
         return () => {
             unsubscribe();
             detachWindow?.();
@@ -130,7 +139,7 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
         };
     }, [contentBounds]);
     useEntityDropTarget(runtime, {
-        id: targetId, scope: binding.scope, acceptedKinds: ['work-board-item', 'work-board-widget', 'home-section', 'session-board-item', 'companion-item', 'widget-area-instance'],
+        id: targetId, scope: binding.scope, acceptedKinds: BOARD_CANVAS_ACCEPTED_KINDS,
         isCurrent: () => latest.current.binding.isCurrent(), getBounds,
         getDestinationKey: () => null,
         listDestinations: item => {

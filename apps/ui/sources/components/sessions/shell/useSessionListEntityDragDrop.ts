@@ -198,7 +198,25 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
     const setAttentionMoveHeld = useSessionListAttentionActivity();
     const runtime = useEntityDragDropRuntime();
     const targetId = `session-list:${React.useId()}`;
-    const bindings = useServerCredentialAccountScopeBindings(input.getCommitContext().latestItems.map(item => item.serverId));
+    const latestItems = input.getCommitContext().latestItems;
+    const serverIdsCacheRef = React.useRef<Readonly<{ items: readonly SessionListIndexItem[]; serverIds: readonly string[] }> | null>(null);
+    let uniqueServerIds: readonly string[];
+    if (serverIdsCacheRef.current && serverIdsCacheRef.current.items === latestItems) {
+        uniqueServerIds = serverIdsCacheRef.current.serverIds;
+    } else {
+        const seen = new Set<string>();
+        const collected: string[] = [];
+        for (let i = 0; i < latestItems.length; i += 1) {
+            const sid = latestItems[i]!.serverId;
+            if (sid && !seen.has(sid)) {
+                seen.add(sid);
+                collected.push(sid);
+            }
+        }
+        uniqueServerIds = collected;
+        serverIdsCacheRef.current = { items: latestItems, serverIds: uniqueServerIds };
+    }
+    const bindings = useServerCredentialAccountScopeBindings(uniqueServerIds);
     const bindingsRef = React.useRef(bindings);
     bindingsRef.current = bindings;
     const inputRef = React.useRef(input);
@@ -372,13 +390,12 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             scope: current,
             getItem: () => item,
             isCurrent: () => {
-                if (!live || !binding.isCurrent()) return false;
-                const context = buildContext(current);
-                if (!context) return false;
-                if (!sourceMetadata && item.kind === 'session') return context.latestItems.some(candidate => candidate.type === 'session'
+                if (!live || !binding.isCurrent() || !bindingForScope(current)) return false;
+                const baseContext = inputRef.current.getCommitContext();
+                if (!sourceMetadata && item.kind === 'session') return baseContext.latestItems.some(candidate => candidate.type === 'session'
                     && candidate.serverId === item.address.serverId && candidate.sessionId === item.address.sessionId);
                 if (!sourceMetadata) return false;
-                const row = resolveSessionListDragTree(context).rowMetadataById.get(sourceMetadata.rowId);
+                const row = resolveSessionListDragTree(baseContext).rowMetadataById.get(sourceMetadata.rowId);
                 return row?.kind === sourceMetadata.kind && row.serverId === sourceMetadata.serverId;
             },
             describe: () => {
@@ -436,7 +453,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
         setAttentionMoveHeld(true);
         retirement = binding.onRetire(source.dispose);
         let engaged = false;
-        unsubscribe = runtime.subscribe(() => {
+        unsubscribe = (runtime.subscribePhase ?? runtime.subscribe)(() => {
             const state = runtime.getSnapshot();
             if (state.sourceId === sourceId && (state.phase === 'carrying' || state.phase === 'pending')) {
                 engaged = true;

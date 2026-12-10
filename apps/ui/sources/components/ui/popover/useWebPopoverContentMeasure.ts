@@ -10,8 +10,15 @@ export function useWebPopoverContentMeasure(params: Readonly<{
     publish: React.Dispatch<React.SetStateAction<PopoverWindowRect | null>>;
 }>): void {
     const { enabled, getContentElement, layout, publish } = params;
+    const triggerMeasureRef = React.useRef<(() => void) | null>(null);
+    const didInitialMeasureRef = React.useRef(false);
+
     React.useLayoutEffect(() => {
-        if (!enabled) return;
+        if (!enabled) {
+            triggerMeasureRef.current = null;
+            didInitialMeasureRef.current = false;
+            return;
+        }
 
         let isCancelled = false;
         let cancelScheduledMeasure: (() => void) | null = null;
@@ -34,7 +41,7 @@ export function useWebPopoverContentMeasure(params: Readonly<{
                 }
             }
             const { width, height } = contentEl.getBoundingClientRect();
-            if (![width, height].every(Number.isFinite) || width <= 0 || height <= 0) return false;
+            if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
             publish(prev => (
                 prev && Math.abs(prev.width - width) <= 1 && Math.abs(prev.height - height) <= 1
                     ? prev
@@ -46,6 +53,7 @@ export function useWebPopoverContentMeasure(params: Readonly<{
         // Retain the existing recovery for a portal whose DOM or size is not ready.
         const scheduleMeasure = (attempt: number) => {
             if (isCancelled) return;
+            cancelScheduledMeasure?.();
             let didRun = false;
             let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
             let frameHandle: number | null = null;
@@ -76,11 +84,28 @@ export function useWebPopoverContentMeasure(params: Readonly<{
             };
         };
 
-        if (!measure()) scheduleMeasure(1);
+        const run = () => {
+            if (!measure()) scheduleMeasure(1);
+        };
+        triggerMeasureRef.current = run;
+        didInitialMeasureRef.current = true;
+        run();
+
         return () => {
             isCancelled = true;
+            triggerMeasureRef.current = null;
+            didInitialMeasureRef.current = false;
             cancelScheduledMeasure?.();
             resizeObserver?.disconnect();
         };
-    }, [enabled, getContentElement, layout.maxHeight, layout.maxWidth, layout.placement, publish]);
+    }, [enabled, getContentElement, publish]);
+
+    React.useLayoutEffect(() => {
+        if (!enabled) return;
+        if (didInitialMeasureRef.current) {
+            didInitialMeasureRef.current = false;
+            return;
+        }
+        triggerMeasureRef.current?.();
+    }, [enabled, layout.maxHeight, layout.maxWidth, layout.placement]);
 }

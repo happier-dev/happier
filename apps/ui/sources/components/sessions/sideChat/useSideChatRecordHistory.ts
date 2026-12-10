@@ -14,6 +14,19 @@ type State = Readonly<{
     failed: boolean;
 }>;
 
+function sameRows(left: readonly Row[], right: readonly Row[]): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        const a = left[i]!;
+        const b = right[i]!;
+        if (a.sessionId !== b.sessionId || a.createdAt !== b.createdAt || a.serverId !== b.serverId) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function applyRowChange(rows: readonly Row[], { sessionId, row }: RowChange): readonly Row[] {
     const index = rows.findIndex(existing => existing.sessionId === sessionId);
     if (index >= 0) return row ? rows : [...rows.slice(0, index), ...rows.slice(index + 1)];
@@ -39,7 +52,7 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
             if (pending) return;
             pending = new Map();
             cursor = next;
-            setState(current => ({ ...current, loading: true, failed: false }));
+            setState(current => (current.loading && !current.failed ? current : { ...current, loading: true, failed: false }));
             try {
                 const page = await loadRecordSessionHistory({
                     scope: { serverId, accountId }, record: { kind, id }, cursor: next,
@@ -50,7 +63,9 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                 setState(current => {
                     const known = next ? new Set(current.rows.map(row => row.sessionId)) : null;
                     const rows = known ? [...current.rows, ...page.sessions.filter(row => !known.has(row.sessionId))] : page.sessions;
-                    return { rows: changes.reduce<readonly Row[]>(applyRowChange, rows), nextCursor: page.nextCursor, loading: false, failed: false };
+                    const nextRows = changes.reduce<readonly Row[]>(applyRowChange, rows);
+                    const retainedRows = sameRows(current.rows, nextRows) ? current.rows : nextRows;
+                    return { rows: retainedRows, nextCursor: page.nextCursor, loading: false, failed: false };
                 });
             } catch {
                 if (!lifetime.signal.aborted) setState(current => ({ ...current, loading: false, failed: true }));
@@ -90,5 +105,5 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
         if (next) load.current(next);
     }, []);
     const retry = React.useCallback(() => { load.current(); }, []);
-    return { ...state, loadNext, retry };
+    return React.useMemo(() => ({ ...state, loadNext, retry }), [loadNext, retry, state]);
 }

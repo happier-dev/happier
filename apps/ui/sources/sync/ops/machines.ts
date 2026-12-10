@@ -24,7 +24,7 @@ import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } 
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { delay } from '@/utils/timing/time';
+import { delayUnlessAborted } from '@/utils/timing/time';
 
 export type MachineResolveSpawnSessionByNonceResult =
     | SpawnSessionNonceResolution
@@ -46,15 +46,18 @@ export async function completePendingMachineSpawnAttemptCustodyForSession(
     return await clearCreatedSpawnAttemptCustodyForSession({ scope, sessionId });
 }
 
-export async function machineResolveSpawnSessionByNonce(params: Readonly<{
-    machineId: string;
-    spawnNonce: string;
-    serverId?: string | null;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-}>): Promise<MachineResolveSpawnSessionByNonceResult> {
+async function resolveSpawnSessionByNonceAttempt(
+    params: Readonly<{
+        machineId: string;
+        spawnNonce: string;
+        serverId?: string | null;
+        timeoutMs?: number;
+        signal?: AbortSignal;
+    }>,
+    preferLegacyMethod = false,
+): Promise<Readonly<{ result: MachineResolveSpawnSessionByNonceResult; usedLegacyFallback: boolean }>> {
     const spawnNonce = params.spawnNonce.trim();
-    if (!spawnNonce) return { status: 'not_found' };
+    if (!spawnNonce) return { result: { status: 'not_found' }, usedLegacyFallback: preferLegacyMethod };
 
     try {
         const callResolver = async (method: string) => await machineRpcWithServerScope<unknown, { spawnNonce: string }>({
@@ -65,33 +68,51 @@ export async function machineResolveSpawnSessionByNonce(params: Readonly<{
             timeoutMs: params.timeoutMs,
             ...(params.signal ? { signal: params.signal } : {}),
         });
-        try {
-            return normalizeSpawnSessionNonceResolution(
-                await callResolver(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE),
-            );
-        } catch (error) {
-            const rpcErrorCode = readRpcErrorCode(error);
-            if (
-                rpcErrorCode !== RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-                && rpcErrorCode !== RPC_ERROR_CODES.METHOD_NOT_FOUND
-            ) {
-                throw error;
+        if (!preferLegacyMethod) {
+            try {
+                return {
+                    result: normalizeSpawnSessionNonceResolution(
+                        await callResolver(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE),
+                    ),
+                    usedLegacyFallback: false,
+                };
+            } catch (error) {
+                const rpcErrorCode = readRpcErrorCode(error);
+                if (
+                    rpcErrorCode !== RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+                    && rpcErrorCode !== RPC_ERROR_CODES.METHOD_NOT_FOUND
+                ) {
+                    throw error;
+                }
             }
         }
         const legacyResult = await callResolver(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE);
-        return legacyResult === undefined
-            ? { status: 'unsupported' }
-            : normalizeSpawnSessionNonceResolution(legacyResult);
+        return {
+            result: legacyResult === undefined
+                ? { status: 'unsupported' }
+                : normalizeSpawnSessionNonceResolution(legacyResult),
+            usedLegacyFallback: true,
+        };
     } catch (error) {
         const rpcErrorCode = readRpcErrorCode(error);
         if (
             rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
             || rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
         ) {
-            return { status: 'unsupported' };
+            return { result: { status: 'unsupported' }, usedLegacyFallback: true };
         }
-        return { status: 'transport_error' };
+        return { result: { status: 'transport_error' }, usedLegacyFallback: preferLegacyMethod };
     }
+}
+
+export async function machineResolveSpawnSessionByNonce(params: Readonly<{
+    machineId: string;
+    spawnNonce: string;
+    serverId?: string | null;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+}>): Promise<MachineResolveSpawnSessionByNonceResult> {
+    return (await resolveSpawnSessionByNonceAttempt(params, false)).result;
 }
 
 function normalizeMachineSpawnNonceRecoveryDuration(value: number | undefined, fallback: number): number {
@@ -122,14 +143,17 @@ export async function machineResolveSpawnSessionByNonceUntilSettled(params: Read
         DEFAULT_MACHINE_SPAWN_NONCE_RESOLUTION_POLL_INTERVAL_MS,
     );
     let lastResolutionWasTransportError = false;
+    let preferLegacyMethod = false;
     const settled = await settleSpawnSessionNonce({
         spawnNonce: params.spawnNonce,
         signal: params.signal,
-        resolve: async (_spawnNonce, remainingTimeoutMs) => {
-            const result = await machineResolveSpawnSessionByNonce({
+        resolve: async (_spawnNonce: string, remainingTimeoutMs: number) => {
+            const attempt = await resolveSpawnSessionByNonceAttempt({
                 ...params,
                 timeoutMs: remainingTimeoutMs,
-            });
+            }, preferLegacyMethod);
+            if (attempt.usedLegacyFallback) preferLegacyMethod = true;
+            const result = attempt.result;
             if (result.status === 'transport_error') {
                 lastResolutionWasTransportError = true;
                 return { status: 'pending' };
@@ -139,7 +163,13 @@ export async function machineResolveSpawnSessionByNonceUntilSettled(params: Read
         },
         timeoutMs,
         pollIntervalMs: Math.max(1, pollIntervalMs),
-        sleep: async (ms) => { await delay(ms); },
+        sleep: async (ms: number) => {
+            try {
+                await delayUnlessAborted(ms, params.signal);
+            } catch {
+                // settleSpawnSessionNonce checks params.signal.aborted immediately on wakeup.
+            }
+        },
     });
 
     return settled.status === 'timeout'
@@ -318,59 +348,60 @@ export async function machinePreviewEnv(
             return { supported: false };
         }
 
+        const rawValues = result.values as Record<string, unknown>;
+        const values: Record<string, PreviewEnvValue> = {};
+        for (const k in rawValues) {
+            if (!Object.hasOwn(rawValues, k)) continue;
+            const v = rawValues[k];
+            if (!isPlainObject(v)) {
+                values[k] = {
+                    value: null,
+                    isSet: false,
+                    isSensitive: false,
+                    isForcedSensitive: false,
+                    sensitivitySource: 'none',
+                    display: 'unset',
+                };
+                continue;
+            }
+
+            const display = v.display;
+            const safeDisplay =
+                display === 'full' || display === 'redacted' || display === 'hidden' || display === 'unset'
+                    ? display
+                    : 'unset';
+
+            const value = v.value;
+            const safeValue = typeof value === 'string' ? value : null;
+
+            const isSet = v.isSet;
+            const safeIsSet = typeof isSet === 'boolean' ? isSet : safeValue !== null;
+
+            const isSensitive = v.isSensitive;
+            const safeIsSensitive = typeof isSensitive === 'boolean' ? isSensitive : false;
+
+            // Back-compat for intermediate daemons: default to “not forced” if missing.
+            const isForcedSensitive = v.isForcedSensitive;
+            const safeIsForcedSensitive = typeof isForcedSensitive === 'boolean' ? isForcedSensitive : false;
+
+            const sensitivitySource = v.sensitivitySource;
+            const safeSensitivitySource: PreviewEnvSensitivitySource =
+                sensitivitySource === 'forced' || sensitivitySource === 'hinted' || sensitivitySource === 'none'
+                    ? sensitivitySource
+                    : (safeIsSensitive ? 'hinted' : 'none');
+
+            values[k] = {
+                value: safeValue,
+                isSet: safeIsSet,
+                isSensitive: safeIsSensitive,
+                isForcedSensitive: safeIsForcedSensitive,
+                sensitivitySource: safeSensitivitySource,
+                display: safeDisplay,
+            };
+        }
         const response: PreviewEnvResponse = {
             policy: result.policy as EnvPreviewSecretsPolicy,
-            values: Object.fromEntries(
-                Object.entries(result.values as Record<string, unknown>).map(([k, v]) => {
-                    if (!isPlainObject(v)) {
-                        const fallback: PreviewEnvValue = {
-                            value: null,
-                            isSet: false,
-                            isSensitive: false,
-                            isForcedSensitive: false,
-                            sensitivitySource: 'none',
-                            display: 'unset',
-                        };
-                        return [k, fallback] as const;
-                    }
-
-                    const display = v.display;
-                    const safeDisplay =
-                        display === 'full' || display === 'redacted' || display === 'hidden' || display === 'unset'
-                            ? display
-                            : 'unset';
-
-                    const value = v.value;
-                    const safeValue = typeof value === 'string' ? value : null;
-
-                    const isSet = v.isSet;
-                    const safeIsSet = typeof isSet === 'boolean' ? isSet : safeValue !== null;
-
-                    const isSensitive = v.isSensitive;
-                    const safeIsSensitive = typeof isSensitive === 'boolean' ? isSensitive : false;
-
-                    // Back-compat for intermediate daemons: default to “not forced” if missing.
-                    const isForcedSensitive = v.isForcedSensitive;
-                    const safeIsForcedSensitive = typeof isForcedSensitive === 'boolean' ? isForcedSensitive : false;
-
-                    const sensitivitySource = v.sensitivitySource;
-                    const safeSensitivitySource: PreviewEnvSensitivitySource =
-                        sensitivitySource === 'forced' || sensitivitySource === 'hinted' || sensitivitySource === 'none'
-                            ? sensitivitySource
-                            : (safeIsSensitive ? 'hinted' : 'none');
-
-                    const entry: PreviewEnvValue = {
-                        value: safeValue,
-                        isSet: safeIsSet,
-                        isSensitive: safeIsSensitive,
-                        isForcedSensitive: safeIsForcedSensitive,
-                        sensitivitySource: safeSensitivitySource,
-                        display: safeDisplay,
-                    };
-
-                    return [k, entry] as const;
-                }),
-            ) as Record<string, PreviewEnvValue>,
+            values,
         };
         return { supported: true, response };
     } catch {

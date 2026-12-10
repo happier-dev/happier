@@ -9,7 +9,7 @@ import type { SplitCanvasLeafHostRef } from '../model/splitCanvasTypes';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 
 type WebSplitCanvasHostElement = EventTarget & SplitCanvasLeafHostRef & {
-    addEventListener: (type: string, listener: EventListener) => void;
+    addEventListener: (type: string, listener: EventListener, options?: AddEventListenerOptions) => void;
     removeEventListener: (type: string, listener: EventListener) => void;
 };
 
@@ -66,7 +66,7 @@ export const SplitCanvasLeafFrame = React.memo((props: Readonly<{
         }
         const nextHostElement = hostElement as WebSplitCanvasHostElement;
 
-        nextHostElement.addEventListener('pointerdown', promoteFocus);
+        nextHostElement.addEventListener('pointerdown', promoteFocus, { passive: true });
         nextHostElement.addEventListener('focusin', promoteFocus);
         attachedHostRef.current = nextHostElement;
         props.onHostRefChange?.(nextHostElement);

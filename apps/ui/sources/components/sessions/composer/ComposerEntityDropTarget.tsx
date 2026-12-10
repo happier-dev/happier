@@ -3,7 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import * as React from 'react';
 import type { ComposerRefV1} from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { EntityDragKindV1, EntityDragScopeV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
+import type { EntityDragItemV1, EntityDragKindV1, EntityDragScopeV1, EntityDropAdmissionV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { useEntityDragDropRuntime, useEntityDropTarget, useEntityDropTargetState, TreeDropOutline,
     type WindowBounds, type WindowPointer } from '@/components/ui/treeDragDrop';
 import { useDragSessionCachedRead } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
@@ -67,7 +67,7 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
 }>): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
     const catalog = useOptionalWorkspaceNavigation(selectWorkspaceCatalog);
-    const executor = React.useMemo(() => createDefaultActionExecutor(), []);
+    const executorRef = React.useRef<ReturnType<typeof createDefaultActionExecutor> | null>(null);
     const platform = resolvePluginUiClientExecutablePlatform();
     // Carry frames reuse the canonical normalized map; they do not normalize
     // every plugin family or recompile attachment schemas while hovering.
@@ -82,6 +82,25 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         ?? accountDragSources
         ?? EMPTY_PLUGIN_UI_PROJECTION.dragSourcesById;
     const dropPosition = React.useRef<Readonly<{ pointer: WindowPointer; offset: number }> | null>(null);
+    type HoverResolutionCache = Readonly<{
+        item: EntityDragItemV1;
+        snapshot: unknown;
+        attachmentComposition: unknown;
+        sessionRow: unknown;
+        recordingVisibility: unknown;
+        atOffset: number | null;
+        editable: boolean;
+        scopeServerId: string;
+        scopeAccountId: string;
+        refValue: ComposerRefV1;
+        fileScope: FileSuggestionScope | null | undefined;
+        referenceHost: ComposerReferenceSearchHost | null | undefined;
+        dragSources: typeof dragSources;
+        catalog: typeof catalog;
+        itemLabel: string | undefined;
+        admission: EntityDropAdmissionV1;
+    }>;
+    const hoverResolutionCache = React.useRef<HoverResolutionCache | null>(null);
     const current = React.useRef(props);
     current.current = props;
     React.useEffect(() => {
@@ -175,7 +194,9 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 }
             }
         }
-        for (const source of Object.values(dragSources)) {
+        for (const key in dragSources) {
+            if (!Object.hasOwn(dragSources, key)) continue;
+            const source = dragSources[key]!;
             if (source.definition.composerAttachment) kinds.add(`plugin:${source.pluginId}/${source.definition.id}`);
         }
         return [...kinds];
@@ -199,6 +220,7 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         measureBounds: async pointer => {
             cachedBounds.invalidate();
             cachedClearBounds.invalidate();
+            hoverResolutionCache.current = null;
             dropPosition.current = null;
             if (!pointer) return;
             const offset = await props.inputRef.current?.offsetAtPoint(pointer);
@@ -210,25 +232,55 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
             const sessionId = props.refValue.kind === 'session' ? props.refValue.sessionId : null;
             const needsItemLabel = item.kind !== 'session' && item.kind !== 'repository-file' && item.kind !== 'plugin';
             const needsWorkspace = item.kind === 'repository-file' || item.kind === 'destination';
-            return resolveComposerEntityDrop(item, {
+            const atOffset = pointer && dropPosition.current?.pointer.x === pointer.x && dropPosition.current.pointer.y === pointer.y
+                ? dropPosition.current.offset : null;
+            const rawSnapshot = readMountedComposerPresentationSnapshot({ scope: props.scope, ref: props.refValue });
+            const attachmentComposition = item.kind === 'plugin'
+                ? readMountedComposerAttachmentComposition({ scope: props.scope, ref: props.refValue })
+                : null;
+            const sessionRow = item.kind === 'session'
+                ? storage.getState().sessionListRowsByServerId?.[props.scope.serverId]?.[item.address.sessionId] ?? null
+                : null;
+            const recordingVisibility = item.kind === 'session' ? readSessionRecordingVisibility() : null;
+            const itemLabel = needsItemLabel ? runtime.describeSource(runtime.getSnapshot().sourceId ?? '')?.title : undefined;
+            const cached = hoverResolutionCache.current;
+            const cacheEligible = pointer !== null && item.kind !== 'plugin' && !needsWorkspace && isCurrent();
+            if (
+                cacheEligible
+                && cached
+                && cached.item === item
+                && cached.snapshot === rawSnapshot
+                && cached.attachmentComposition === attachmentComposition
+                && cached.sessionRow === sessionRow
+                && cached.recordingVisibility === recordingVisibility
+                && cached.atOffset === atOffset
+                && cached.editable === props.editable
+                && cached.scopeServerId === props.scope.serverId
+                && cached.scopeAccountId === props.scope.accountId
+                && cached.refValue === props.refValue
+                && cached.fileScope === props.fileScope
+                && cached.referenceHost === props.referenceHost
+                && cached.dragSources === dragSources
+                && cached.catalog === catalog
+                && cached.itemLabel === itemLabel
+            ) {
+                return cached.admission;
+            }
+            const admission = resolveComposerEntityDrop(item, {
                 scope: props.scope, ref: props.refValue,
-                at: pointer && dropPosition.current?.pointer.x === pointer.x && dropPosition.current.pointer.y === pointer.y
-                    ? { kind: 'offset', offset: dropPosition.current.offset } : { kind: 'caret' },
-                itemLabel: needsItemLabel ? runtime.describeSource(runtime.getSnapshot().sourceId ?? '')?.title : undefined,
-                snapshot: (() => {
-                    const snapshot = readMountedComposerPresentationSnapshot({ scope: props.scope, ref: props.refValue });
-                    return snapshot && !props.editable ? { ...snapshot, state: { ...snapshot.state, editable: false } } : snapshot;
-                })(),
+                at: atOffset !== null ? { kind: 'offset', offset: atOffset } : { kind: 'caret' },
+                itemLabel,
+                snapshot: rawSnapshot && !props.editable ? { ...rawSnapshot, state: { ...rawSnapshot.state, editable: false } } : rawSnapshot,
                 sessions: item.kind === 'session' ? readComposerSessionSuggestionItems({
                     serverId: props.scope.serverId, currentSessionId: sessionId, candidateSessionId: item.address.sessionId,
-                }, readSessionRecordingVisibility()) : [],
+                }, recordingVisibility!) : [],
                 workspace: needsWorkspace ? (props.fileScope ?? (sessionId ? resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId }) : null)) : null,
                 readWorkspaceRefs: () => readProjectWorkspaceRefs(storage.getState()),
                 referenceHost: props.referenceHost,
                 platform,
                 dragSources,
                 isDragSourcesCurrent: isCurrent,
-                attachmentComposition: item.kind === 'plugin' ? readMountedComposerAttachmentComposition({ scope: props.scope, ref: props.refValue }) : null,
+                attachmentComposition,
                 resolveDestinationFile: href => {
                     if (!catalog) return null;
                     const destination = resolveDestinationRefFromHref(catalog, href);
@@ -245,9 +297,29 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 preview,
                 reason: describeComposerEntityDropReason,
             });
+            hoverResolutionCache.current = cacheEligible ? {
+                item,
+                snapshot: rawSnapshot,
+                attachmentComposition,
+                sessionRow,
+                recordingVisibility,
+                atOffset,
+                editable: props.editable,
+                scopeServerId: props.scope.serverId,
+                scopeAccountId: props.scope.accountId,
+                refValue: props.refValue,
+                fileScope: props.fileScope,
+                referenceHost: props.referenceHost,
+                dragSources,
+                catalog,
+                itemLabel,
+                admission,
+            } : null;
+            return admission;
         },
         execute: async effect => {
             if (!isCurrent()) return { status: 'refused', reason: { code: 'scopeMismatch', message: describeComposerEntityDropReason('scopeMismatch') } };
+            const executor = executorRef.current ?? (executorRef.current = createDefaultActionExecutor());
             const result = await executor.execute(effect.actionId as ActionId, effect.input,
                 { surface: 'ui', serverId: props.scope.serverId, expectedAccountId: props.scope.accountId });
             if (result.ok) {

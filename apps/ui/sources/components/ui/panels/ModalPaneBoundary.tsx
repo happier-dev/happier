@@ -193,6 +193,9 @@ export function useModalPaneBoundary(options: ModalPaneBoundaryOptions): ModalPa
     const setNativeOverlayFocusRef = React.useCallback<React.RefCallback<unknown>>((node) => {
         nativeOverlayFocusRef.current = node;
     }, []);
+    const handleRequestClose = React.useCallback(() => {
+        optionsRef.current.onRequestClose();
+    }, []);
 
     useWebOverlayFocusContainment({
         active: isWeb && options.active && !suppressedByRetainedAncestor,
@@ -266,26 +269,26 @@ export function useModalPaneBoundary(options: ModalPaneBoundaryOptions): ModalPa
         accessibilityLabel: options.active ? options.label : undefined,
         accessibilityViewIsModal: !isWeb && options.active ? true : undefined,
         nativeBackLayer: options.active && !suppressedByRetainedAncestor
-            ? { active: true, onRequestClose: options.onRequestClose }
+            ? { active: true, onRequestClose: handleRequestClose }
             : undefined,
         nativeAccessibilityFocusAnchor: !isWeb && options.active && !suppressedByRetainedAncestor
             ? { ref: setNativeOverlayFocusRef, label: options.label }
             : undefined,
     }), [
+        handleRequestClose,
         isWeb,
         options.active,
         options.label,
-        options.onRequestClose,
         setNativeOverlayFocusRef,
         suppressedByRetainedAncestor,
     ]);
 
-    return {
+    return React.useMemo(() => ({
         setUnderlayFocusRef,
         setOverlayFocusRef,
         underlayProps,
         overlayProps,
-    };
+    }), [overlayProps, setOverlayFocusRef, setUnderlayFocusRef, underlayProps]);
 }
 
 function resolveWebFocusableElement(node: unknown, isWeb: boolean): HTMLElement | null {
@@ -355,9 +358,11 @@ export function useModalPanePresentation(input: ModalPanePresentationInput): Rea
 
     React.useEffect(() => () => clearPendingClose(), [clearPendingClose]);
 
+    const onCloseRef = React.useRef(input.onClose);
+    onCloseRef.current = input.onClose;
     const requestClose = React.useCallback(() => {
         if (!input.overlay || !presence.present || reduceMotion) {
-            input.onClose();
+            onCloseRef.current();
             return;
         }
         if (closeInFlightRef.current) return;
@@ -367,15 +372,15 @@ export function useModalPanePresentation(input: ModalPanePresentationInput): Rea
         clearPendingClose();
         closeTimeoutRef.current = setTimeout(() => {
             closeTimeoutRef.current = null;
-            input.onClose();
+            onCloseRef.current();
         }, durationMs);
-    }, [clearPendingClose, durationMs, input, presence.present, reduceMotion]);
+    }, [clearPendingClose, durationMs, input.overlay, presence.present, reduceMotion]);
 
-    return {
+    return React.useMemo(() => ({
         ...presence,
         durationMs,
         useNativeDriver,
         closing,
         requestClose,
-    };
+    }), [closing, durationMs, presence, requestClose, useNativeDriver]);
 }

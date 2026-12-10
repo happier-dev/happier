@@ -1,6 +1,11 @@
 import { Platform } from 'react-native';
 import type { PopoverWindowRect } from './_types';
 
+function isValidWindowRect(x: number, y: number, width: number, height: number): boolean {
+    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height)
+        && width > 0 && height > 0;
+}
+
 function resolveDomElement(candidate: any): any {
     let current: any = candidate;
     const visited = new Set<any>();
@@ -45,11 +50,10 @@ export function measureDomRectInWindow(candidate: any): PopoverWindowRect | null
         const y = rect?.top ?? rect?.y;
         const width = rect?.width;
         const height = rect?.height;
-        if (![x, y, width, height].every(n => Number.isFinite(n))) return null;
         // Treat 0x0 rects as invalid: on iOS (and occasionally RN-web), refs can report 0x0
         // for a frame while layout settles. Using these values causes menus to overlap the
         // trigger and prevents subsequent recomputes from correcting placement.
-        if (width <= 0 || height <= 0) return null;
+        if (!isValidWindowRect(x, y, width, height)) return null;
         return { x, y, width, height };
     } catch {
         return null;
@@ -77,14 +81,14 @@ export function measureInWindow(node: any): Promise<PopoverWindowRect | null> {
             // `measure()` if `measureInWindow` is missing or transiently invalid.
             if (Platform.OS !== 'web' && typeof node.measureInWindow === 'function') {
                 node.measureInWindow((x: number, y: number, width: number, height: number) => {
-                    if ([x, y, width, height].every(n => Number.isFinite(n)) && width > 0 && height > 0) {
+                    if (isValidWindowRect(x, y, width, height)) {
                         resolve({ x, y, width, height });
                         return;
                     }
 
                     if (typeof node.measure === 'function') {
                         node.measure((mx: number, my: number, mw: number, mh: number, pageX: number, pageY: number) => {
-                            if (![pageX, pageY, mw, mh].every(n => Number.isFinite(n)) || mw <= 0 || mh <= 0) {
+                            if (!isValidWindowRect(pageX, pageY, mw, mh)) {
                                 resolve(null);
                                 return;
                             }
@@ -100,7 +104,7 @@ export function measureInWindow(node: any): Promise<PopoverWindowRect | null> {
 
             if (typeof node.measureInWindow === 'function') {
                 node.measureInWindow((x: number, y: number, width: number, height: number) => {
-                    if (![x, y, width, height].every(n => Number.isFinite(n)) || width <= 0 || height <= 0) {
+                    if (!isValidWindowRect(x, y, width, height)) {
                         if (Platform.OS === 'web') {
                             const rect = measureDomRectInWindow(node);
                             if (rect) return resolve(rect);
@@ -114,7 +118,7 @@ export function measureInWindow(node: any): Promise<PopoverWindowRect | null> {
 
             if (Platform.OS !== 'web' && typeof node.measure === 'function') {
                 node.measure((x: number, y: number, width: number, height: number, pageX: number, pageY: number) => {
-                    if (![pageX, pageY, width, height].every(n => Number.isFinite(n)) || width <= 0 || height <= 0) {
+                    if (!isValidWindowRect(pageX, pageY, width, height)) {
                         return resolve(null);
                     }
                     resolve({ x: pageX, y: pageY, width, height });
@@ -139,7 +143,7 @@ export function measureLayoutRelativeTo(node: any, relativeToNode: any): Promise
             node.measureLayout(
                 relativeToNode,
                 (x: number, y: number, width: number, height: number) => {
-                    if (![x, y, width, height].every(n => Number.isFinite(n)) || width <= 0 || height <= 0) {
+                    if (!isValidWindowRect(x, y, width, height)) {
                         resolve(null);
                         return;
                     }

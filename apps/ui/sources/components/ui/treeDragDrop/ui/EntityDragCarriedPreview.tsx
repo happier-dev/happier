@@ -95,38 +95,49 @@ function CarriedCardPosition(props: EntityDragCarriedPreviewProps): React.ReactE
         setSize((previous) => (previous.width === width && previous.height === height ? previous : { width, height }));
     }, []);
     const touch = props.density === 'touch';
-    // Pointer frames never render this component: it wakes only when a pointer appears or leaves and when
-    // the card flips sides. The card's position rides shared values written from the pointer channel.
-    const hasPointer = React.useSyncExternalStore(runtime.subscribePointer, () => runtime.getPointer() !== null, () => false);
-    const side = React.useSyncExternalStore(runtime.subscribePointer, () => {
-        const point = runtime.getPointer();
-        return touch || !point ? 'right' : resolveHappierCarriedPreviewPlacement({ pointer: point, size, viewport }).side;
-    }, () => 'right' as const);
+    const baseLeft = touch ? TOUCH_CARD_INSET_PX : 0;
+    // CarriedCardPointerGate already unmounts this shell whenever runtime.getPointer() === null.
+    // Keep one pointer subscription for the carry lifetime and compute placement once per frame.
+    const [side, setSide] = React.useState<'right' | 'left'>('right');
+    const sideRef = React.useRef<'right' | 'left'>('right');
     const placementRef = React.useRef<HappierCarriedPreviewPlacement>({ left: 0, top: 0, side: 'right' });
+    const latestLayoutRef = React.useRef({ touch, size, viewport, targetId, baseLeft });
+    latestLayoutRef.current = { touch, size, viewport, targetId, baseLeft };
     const placeX = useSharedValue(0);
     const placeY = useSharedValue(0);
-    const baseLeft = touch ? TOUCH_CARD_INSET_PX : 0;
+    const place = React.useCallback(() => {
+        const point = runtime.getPointer();
+        if (!point) return;
+        const layout = latestLayoutRef.current;
+        const basePlacement = layout.touch
+            ? { left: TOUCH_CARD_INSET_PX, top: Math.max(0, point.y - TOUCH_CARD_LIFT_PX), side: 'right' as const }
+            : resolveHappierCarriedPreviewPlacement({ pointer: point, size: layout.size, viewport: layout.viewport });
+        const nextSide = layout.touch ? 'right' : basePlacement.side;
+        if (sideRef.current !== nextSide) {
+            sideRef.current = nextSide;
+            setSide(nextSide);
+        }
+        const placement = layout.touch
+            ? basePlacement
+            : keepCarriedPreviewClear({
+                placement: basePlacement, size: layout.size, viewport: layout.viewport,
+                clear: layout.targetId ? runtime.getTargetClearBounds(layout.targetId) : null,
+            });
+        placementRef.current = placement;
+        placeX.value = placement.left - layout.baseLeft;
+        placeY.value = placement.top;
+    }, [runtime, placeX, placeY]);
     React.useLayoutEffect(() => {
-        const place = () => {
-            const point = runtime.getPointer();
-            if (!point) return;
-            const placement = touch
-                ? { left: TOUCH_CARD_INSET_PX, top: Math.max(0, point.y - TOUCH_CARD_LIFT_PX), side: 'right' as const }
-                : keepCarriedPreviewClear({
-                    placement: resolveHappierCarriedPreviewPlacement({ pointer: point, size, viewport }), size, viewport,
-                    clear: targetId ? runtime.getTargetClearBounds(targetId) : null,
-                });
-            placementRef.current = placement;
-            placeX.value = placement.left - baseLeft;
-            placeY.value = placement.top;
-        };
         place();
         return runtime.subscribePointer(place);
-    }, [runtime, hasPointer, touch, size, viewport, targetId, baseLeft, placeX, placeY]);
+    }, [runtime, place]);
+    React.useLayoutEffect(() => {
+        place();
+    }, [place, touch, size, viewport, targetId, baseLeft]);
     const returnX = useSharedValue(0);
     const returnY = useSharedValue(0);
     const opacity = useSharedValue(1);
-    const returning = returningSnapshot !== null && hasPointer;
+    const returning = returningSnapshot !== null;
     React.useEffect(() => {
         cancelAnimation(returnX);
         cancelAnimation(returnY);
@@ -164,7 +175,6 @@ function CarriedCardPosition(props: EntityDragCarriedPreviewProps): React.ReactE
         transform: [{ translateX: placeX.value + returnX.value }, { translateY: placeY.value + returnY.value }],
         opacity: opacity.value,
     }));
-    if (!hasPointer) return null;
     return (
         <View
             pointerEvents="none"
