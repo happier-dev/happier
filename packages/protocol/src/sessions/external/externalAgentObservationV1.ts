@@ -103,7 +103,11 @@ export const ExternalAgentObservationWatchFileChangesV1Schema = lazyZodSchema(()
   topologyDirectories: z.optional(z.array(
     z.string().check(z.refine(isCanonicalAbsoluteObservationTopologyDirectoryPath, 'Observation topology directories must be canonical absolute non-root paths.')),
   ).check(z.minLength(1), z.maxLength(2))),
+  refreshOnDirectoryChanges: z.optional(z.literal(true)),
 }).check(z.superRefine((value, ctx) => {
+  if (value.refreshOnDirectoryChanges && !value.topologyDirectories) {
+    ctx.addIssue({ code: 'custom', path: ['refreshOnDirectoryChanges'], message: 'Directory content observation requires topology directories.' });
+  }
   const seenFiles = new Set<string>();
   value.files.forEach((file, index) => {
     if (seenFiles.has(file)) {

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { AccountEncryptionCurrentnessResponseSchema, RPC_METHODS, V2SessionByIdResponseSchema,
+import { AccountEncryptionCurrentnessResponseSchema, EXTERNAL_AGENT_OBSERVATION_MAX_WATCH_FILES_V1, RPC_METHODS, V2SessionByIdResponseSchema,
   projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -21,7 +21,7 @@ import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountE
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readExternalSessionOperationSharedPresentation, assertExternalSessionOperationProgressCanBeSelected } from './operationProgressPublisher';
 import { ExternalSessionOperationProgressV1Schema, EXTERNAL_SESSION_OPERATION_TIMELINES_V1 } from '@happier-dev/protocol/sessions/external/operationV1';
-import { readExternalSessionAttentionV1 } from '@happier-dev/protocol/sessions/external/linkedSessionMetadata';
+import { readExternalSessionAttentionV1, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linkedSessionMetadata';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -210,32 +210,56 @@ describe('host External Session follow semantic continuation', () => {
       method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET,
       request: { sessionId, enabled: true } }));
   });
-  it('pushes a linked Copilot transcript append after Follow is enabled by a plugin', async () => {
+  it.each(['copilot', 'fx'] as const)('pushes a linked %s native change after Follow is enabled by a plugin', async (agentId) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-plugin-follow-'));
     const nativeSessionId = 'plugin-follow-native';
-    const homeDir = join(root, '.copilot');
-    const file = join(homeDir, 'session-state', nativeSessionId, 'events.jsonl');
-    const timestamp = new Date().toISOString();
-    const line = (value: object) => JSON.stringify({ timestamp, ...value }) + '\n';
-    const pluginId = 'happier.agent.copilot';
+    const pluginId = `happier.agent.${agentId}`;
     vi.stubEnv('HOME', root);
+    vi.stubEnv('USERPROFILE', root);
     boundary.activeServerDir = root;
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     let registration: ReturnType<typeof registerMachineExternalSessionsRpcHandlers> | undefined;
     try {
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, line({ type: 'session.start', id: 'start',
-        data: { version: 1, sessionId: nativeSessionId, context: { cwd: root } } })
-        + line({ type: 'user.message', id: 'prompt', data: { content: 'Initial question' } }));
+      let source: { kind: string; storageRoot?: string; homeDir?: string };
+      let changeNativeHistory: () => Promise<void>;
+      if (agentId === 'fx') {
+        const storageRoot = join(root, '.fx', 'sessions');
+        const directory = join(storageRoot, nativeSessionId);
+        const resultDirectory = join(directory, 'tool-results');
+        const result = join(resultDirectory, 'result-read_file-1111111111111111-2222222222222222.txt');
+        await mkdir(resultDirectory, { recursive: true });
+        const capturedLog = new URL('../../../../../../packages/plugins/fx/src/agent/externalSessions/__fixtures__/fx-v0.0.14-events.jsonl', import.meta.url);
+        await writeFile(join(directory, 'events.jsonl'), await readFile(capturedLog));
+        await writeFile(join(directory, 'session.json'), JSON.stringify({ schema_version: 4,
+          id: nativeSessionId, origin_workspace_root: root, workspace_root: root, created_at_ms: 1792490400000, updated_at_ms: 1792490400010,
+          conversation_language: 'en', provider: 'openai', model: 'fixture-model', effort: 'medium',
+          fast_mode: false, title: 'Linked FX before sidecar change', subagent_child: false }));
+        await writeFile(result, 'initial result');
+        await Promise.all(Array.from({ length: EXTERNAL_AGENT_OBSERVATION_MAX_WATCH_FILES_V1 }, (_, index) =>
+          writeFile(join(resultDirectory, `retained-result-${index}.txt`), 'previous tool result')));
+        source = { kind: 'fxHome', storageRoot };
+        changeNativeHistory = () => writeFile(result, 'replacement body written only to the sidecar');
+      } else {
+        const homeDir = join(root, '.copilot');
+        const file = join(homeDir, 'session-state', nativeSessionId, 'events.jsonl');
+        const timestamp = new Date().toISOString();
+        const line = (value: object) => JSON.stringify({ timestamp, ...value }) + '\n';
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, line({ type: 'session.start', id: 'start',
+          data: { version: 1, sessionId: nativeSessionId, context: { cwd: root } } })
+          + line({ type: 'user.message', id: 'prompt', data: { content: 'Initial question' } }));
+        source = { kind: 'copilotHome', homeDir };
+        changeNativeHistory = () => appendFile(file, line({ type: 'assistant.message', id: 'answer', data: { content: 'Native append' } }));
+      }
       runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
         happyHomeDir: join(root, 'happier'), runtimeOptions: {
           pluginIds: [pluginId],
           contributes: createResolvedContributionRegistry(resolveBuiltInContributions()),
         },
       });
-      installSession({ agentId: 'copilot', remoteSessionId: nativeSessionId, source: { kind: 'copilotHome', homeDir },
-        qualifiedIdentity: { v: 1, agent: { pluginId, localId: 'copilot' },
-          source: { kind: 'copilotHome', contractVersion: 1 } } });
+      installSession({ agentId, remoteSessionId: nativeSessionId, source,
+        qualifiedIdentity: { v: 1, agent: { pluginId, localId: agentId },
+          source: { kind: source.kind, contractVersion: 1 } } });
       const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain' });
       registration = registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager: rpc, machineId,
         statusDemand: { machineId, channel: {
@@ -259,17 +283,22 @@ describe('host External Session follow semantic continuation', () => {
       } finally {
         debug.mockRestore();
       }
-      const readProgress = async () => {
+      const readFollowWitness = async () => {
         const result = await loadPersistedLinkedExternalSession({ credentials, sessionId });
-        if (!result.ok) throw new Error('Expected the persisted Copilot link');
+        if (!result.ok) throw new Error('Expected the persisted native link');
+        if (agentId === 'fx') {
+          const link = resolveLinkedExternalSessionMetadataV1(result.session.metadata, 'stored');
+          if (!link.ok) throw new Error('Expected the persisted FX Follow status');
+          return link.linkedSession.followStatusV1?.reason;
+        }
         return readExternalSessionAttentionV1(result.session.metadata.externalSessionAttentionV1)?.observedProgressToken;
       };
-      const baseline = await readProgress();
-      await appendFile(file, line({ type: 'assistant.message', id: 'answer', data: { content: 'Native append' } }));
+      const baseline = await readFollowWitness();
+      await changeNativeHistory();
       await vi.waitFor(async () => {
-        const token = await readProgress();
-        expect(token).toEqual(expect.any(String));
-        expect(token).not.toEqual(baseline);
+        const witness = await readFollowWitness();
+        expect(witness).toEqual(agentId === 'fx' ? 'follow_refresh_resynced' : expect.any(String));
+        expect(witness).not.toEqual(baseline);
       });
       expect(await follow(false)).toMatchObject({ ok: true, result: { ok: true, enabled: false, leaseActive: false } });
     } finally {

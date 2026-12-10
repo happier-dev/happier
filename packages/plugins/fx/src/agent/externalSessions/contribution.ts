@@ -371,6 +371,10 @@ export const fxExternalSessionObservation = createExternalSessionFileObservation
     const root = fxSessionsRoot(source, process.env);
     const store = await resolveFxSessionStore(root, remoteSessionId);
     signal.throwIfAborted();
-    return { files: [await fxFile(store.dir, store.transcript)] };
+    return {
+      files: [await fxFile(store.dir, store.transcript)],
+      topologyDirectories: fxSidecarDirectories(store).map(kind => join(store.dir, kind)),
+      refreshOnDirectoryChanges: true,
+    };
   },
 });

@@ -16,6 +16,7 @@ import type {
     AgentExternalSessionsResolvedIdentity,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type { Disposable } from '@happier-dev/plugin-sdk';
+import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/cli-common/path';
 import { dirname } from 'node:path';
 import {
     startDirectoryTopologyWatchers,
@@ -230,6 +231,7 @@ function watchFileChangesEqual(
     if (left === right) return true;
     if (!left || !right) return false;
     return stringArraysEqual(left.files, right.files)
+        && left.refreshOnDirectoryChanges === right.refreshOnDirectoryChanges
         && stringArraysEqual(left.topologyDirectories, right.topologyDirectories);
 }
 
@@ -1522,10 +1524,11 @@ export function createExternalSessionObservationReconciler(
                 ) !== 0;
                 resource.pendingResourceRedescriptionReasons
                     &= ~redescriptionReasons;
-                const changedFiles = new Set(resource.pendingChangedFiles);
+                const changedPaths = [...resource.pendingChangedFiles];
+                const changedFiles = new Set(changedPaths);
                 resource.pendingChangedFiles.clear();
                 const knownFiles = new Set([...resource.links].flatMap(link => link.identity.watchFileChanges?.files ?? []));
-                const redescribeWholeResource = redescriptionReasons !== 0 || [...changedFiles].some(file => !knownFiles.has(file));
+                const redescribeWholeResource = redescriptionReasons !== 0 || changedPaths.some(file => !knownFiles.has(file));
                 const currentLinks = [...resource.links].filter((link) => {
                     if (!isCurrentLink(link) || !isObserverDemanded(link.demand)) {
                         return false;
@@ -1571,7 +1574,7 @@ export function createExternalSessionObservationReconciler(
                                 resource: resource.identity,
                                 links: requestedLinks.map((link) => link.identity),
                                 signal: abortController.signal,
-                                observation: observationFor(resource, [...changedFiles], redescriptionReasons !== 0),
+                                observation: observationFor(resource, changedPaths, redescriptionReasons !== 0),
                             });
                             if (
                                 result.purpose !== 'resource_descriptors'
@@ -1682,22 +1685,28 @@ export function createExternalSessionObservationReconciler(
                         }
                         continue;
                     }
+                    const watchFileChanges = entry.result.link.watchFileChanges;
                     const changedRedescribedPath =
-                        entry.result.link.watchFileChanges?.files.some(
+                        watchFileChanges?.files.some(
                             (file) => changedFiles.has(file),
                         ) === true;
                     const originalFiles =
                         entry.original.identity.watchFileChanges?.files ?? [];
                     const redescribedFiles =
-                        entry.result.link.watchFileChanges?.files ?? [];
+                        watchFileChanges?.files ?? [];
                     const exactFileSetChanged = (
                         originalFiles.length !== redescribedFiles.length
                         || originalFiles.some(
                             (file) => !redescribedFiles.includes(file),
                         )
                     );
+                    const directoryContentsChanged = watchFileChanges?.refreshOnDirectoryChanges
+                        && (topologyRedescription || watchFileChanges.topologyDirectories?.some(
+                            (directory) => changedPaths.some((file) => isCanonicalAbsolutePathInsideRoot(directory, file)),
+                        ));
                     if (
                         changedRedescribedPath
+                        || directoryContentsChanged
                         || (topologyRedescription && exactFileSetChanged)
                     ) {
                         // Admit the demanded refresh after successful re-description

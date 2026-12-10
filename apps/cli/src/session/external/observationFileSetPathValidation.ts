@@ -189,5 +189,6 @@ export function validateExternalSessionObservationWatchFileChanges(params: Reado
     return {
         files,
         ...(topologyDirectories.length > 0 ? { topologyDirectories } : {}),
+        ...(parsed.data.refreshOnDirectoryChanges ? { refreshOnDirectoryChanges: true as const } : {}),
     };
 }

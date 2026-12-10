@@ -12109,6 +12109,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a plugin's `watch_file_changes` descriptor can set
+`refreshOnDirectoryChanges: true` alongside `topologyDirectories`. The daemon
+uses the existing validated topology watcher to refresh linked transcripts when
+unlisted sidecars change. Omission retains exact-file refresh and topology discovery.
+Plugins electing this behavior need the matching daemon. Existing descriptors,
+persisted Follow metadata and Home wire contracts keep their shapes.
+
 In unreleased 0.3, a native Agent model observation can include the optional
 finite `searchRank` supplied by that Agent. It breaks search relevance ties
 and carries no selection or eligibility authority. Earlier strict model-probe
