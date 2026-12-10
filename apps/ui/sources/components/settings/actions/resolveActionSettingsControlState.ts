@@ -156,8 +156,8 @@ export function resolveActionSettingsTargetControlState(
     });
 
     const hostId = ActionIdSchema.safeParse(params.actionId);
-    const spec = hostId.success ? getActionSpec(hostId.data) : undefined;
-    const permissionChanging = spec ? resolveActionPermissionChangingV1(spec) : false;
+    const spec = hostId.success ? getActionSpec(hostId.data) : { id: params.actionId };
+    const permissionChanging = resolveActionPermissionChangingV1(spec);
     const resourcePolicy = params.target?.resource ? { approvalPromptUnavailable: true as const } : {};
     if (!selected) {
         return {
@@ -183,7 +183,7 @@ export function resolveActionSettingsTargetControlState(
     const inheritsGlobalWaiver = value === 'default' && params.scope !== undefined
         && getActionTargetApprovalOverride({ ...params, scope: undefined }) === false;
     const effectiveMode = inheritsGlobalWaiver ? 'allowed' : value;
-    const approvalLooseningNotice = spec && effectiveMode === 'allowed' ? resolveActionApprovalLooseningNoticeData({
+    const approvalLooseningNotice = permissionChanging && effectiveMode === 'allowed' ? resolveActionApprovalLooseningNoticeData({
         spec, actionId: params.actionId, audience: approvalSurface, scope: params.scope,
         mode: effectiveMode, ...approvalPolicy,
         // Keep Ask first is the same choice as picking Ask first on this row: it restores inheritance

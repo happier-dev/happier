@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_ACTIONS_SETTINGS_V1} from '@happier-dev/protocol/account/settings/accountSettings';
 import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 
 import * as actionSettingsTargets from './actionSettingsTargets';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -192,6 +194,30 @@ describe('resolveActionSettingsTargetControlState', () => {
         expect(resolveControlState({ settings: ordinary, actionId: 'session.stop', targetId: 'agent' }))
             .not.toHaveProperty('approvalLooseningNotice');
     });
+
+    it('discloses a Database Workbench Access Set MCP waiver and restores its exact Ask first setting', () => {
+        const actionId = DATABASE_ACCESS_SET_ACTION_ID_V1;
+        const target = actionSettingsTargets.listActionSettingsTargetDefinitions({ surfaces: { mcp: true }, placements: [],
+            contributedAction: databaseActionMetadata[actionId] }).find(target => target.id === 'mcp')!;
+        const params = { actionId, targetId: target.id, target };
+        const siblingActionId = DATABASE_ACCESS_READ_ACTION_ID_V1;
+        const siblingTarget = actionSettingsTargets.listActionSettingsTargetDefinitions({ surfaces: { mcp: true }, placements: [],
+            contributedAction: databaseActionMetadata[siblingActionId] }).find(target => target.id === 'mcp')!;
+        const sibling = { actionId: siblingActionId, targetId: siblingTarget.id, target: siblingTarget };
+        const settings = applyControlState({ ...sibling, settings: DEFAULT_ACTIONS_SETTINGS_V1, value: 'ask_first' });
+        const allowed = applyControlState({ ...params, settings, value: 'allowed' });
+        const state = resolveControlState({ ...params, settings: allowed });
+        expect(state).toMatchObject({ kind: 'approval', value: 'allowed' });
+        expect(state).toMatchObject({ permissionChanging: true,
+            approvalLooseningNotice: { keepAskFirst: { actionId, audience: 'mcp', mode: 'default' } } });
+        if (state.kind !== 'approval' || !state.approvalLooseningNotice) throw new Error('Missing Database Workbench access warning');
+        const restored = applyActionPolicyMutation(allowed, state.approvalLooseningNotice.keepAskFirst).settings;
+        expect(resolveControlState({ ...params, settings: restored })).toMatchObject({ approvalRequiredByPolicy: true });
+        expect(resolveControlState({ ...params, settings: restored })).not.toHaveProperty('approvalLooseningNotice');
+        expect(resolveControlState({ ...sibling, settings: restored })).toEqual(resolveControlState({ ...sibling, settings }));
+        expect(resolveControlState({ ...sibling, settings: restored })).not.toHaveProperty('permissionChanging');
+    });
+
     it.each(['cli', 'agent', 'mcp'] as const)('restores default approval when Ask first is chosen again on %s', (targetId) => {
         const actionId = 'mcp.servers.signIn.start';
         const allowed = applyControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId, value: 'allowed' });
