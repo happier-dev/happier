@@ -988,9 +988,9 @@ export function createPluginUiPrivatePresentationHost(
             renderWorkflowRunsForSubject(input: import('@happier-dev/plugin-ui/components').WorkflowRunsForSubjectProps) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
                 if (!lifetime) return null;
-                return <React.Suspense fallback={null}>
+                return <PluginPageHostSection><React.Suspense fallback={null}>
                     <LazyWorkflowSubjectRuns {...input} accountLifetime={lifetime} />
-                </React.Suspense>;
+                </React.Suspense></PluginPageHostSection>;
             },
             renderAutomationSubjectPicker(input: import('@happier-dev/plugin-ui/components').AutomationSubjectPickerProps) {
                 return <React.Suspense fallback={null}>
