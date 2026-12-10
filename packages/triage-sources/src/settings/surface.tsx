@@ -192,14 +192,12 @@ export function createTriageSourceSettingsSurface(
     localId: identity.connectedAccountServiceLocalId,
   });
 
-  function savedDiscovery(result: ConnectedAccountList): TriageListInstancesResultV1 | null {
-    if (!createSavedAccountDraft) return null;
-    const candidates = result.accounts.flatMap(({ account, health }) => {
-      if (health === 'error') return [];
-      const draft = createSavedAccountDraft(account);
+  function savedDiscovery(result: ConnectedAccountList): TriageListInstancesResultV1 {
+    const candidates = result.accounts.flatMap(({ account }) => {
+      const draft = createSavedAccountDraft?.(account);
       return draft ? [draft] : [];
     });
-    return candidates.length ? { kind: 'complete', candidates, failures: [] } : null;
+    return { kind: 'complete', candidates, failures: [] };
   }
 
   function TriageSourceSettingsSurface(): React.ReactElement {
@@ -254,14 +252,10 @@ export function createTriageSourceSettingsSurface(
       // second request in the small cancellation-to-settlement gap.
       if (activeDiscovery.current !== null) return;
       const controller = new AbortController();
-      const invocation = (async () => {
-        const options = { signal: controller.signal };
-        if (createSavedAccountDraft) {
-          const saved = await readSavedAccounts({ service: connectedAccountService }, options);
-          if (saved.status !== 'success' || savedDiscovery(saved.result)) return;
-        }
-        if (!controller.signal.aborted) await runDiscovery({ v: 1 }, options);
-      })();
+      const options = { signal: controller.signal };
+      const invocation = (createSavedAccountDraft
+        ? readSavedAccounts({ service: connectedAccountService, usableOnly: true }, options)
+        : runDiscovery({ v: 1 }, options)).then(() => {});
       const active = { controller, invocation };
       activeDiscovery.current = active;
       const settled = () => {
@@ -372,9 +366,9 @@ export function createTriageSourceSettingsSurface(
     }, [DraftEditor, submit, submitDraft]);
 
     const savedRead = savedAccounts.execution;
-    const saved = React.useMemo(() => savedRead.status === 'success' ? savedDiscovery(savedRead.result) : null, [savedRead]);
-    const discoveryExecution = saved ? { status: 'success' as const, result: saved }
-      : createSavedAccountDraft && savedRead.status !== 'success' ? savedRead : discovery.execution;
+    const discoveryExecution = createSavedAccountDraft
+      ? savedRead.status === 'success' ? { status: 'success' as const, result: savedDiscovery(savedRead.result) } : savedRead
+      : discovery.execution;
     const discoveredRead = readTriageSourceDiscovery(discoveryExecution);
     // A settled host refusal has no discovery request to fail. Present the
     // existing unavailable state without fabricating loading or dispatching a
@@ -403,6 +397,7 @@ export function createTriageSourceSettingsSurface(
       outcomes,
       learned,
       sourceDisplayName,
+      inventory: createSavedAccountDraft ? 'savedAccounts' : 'sourceDiscovery',
       text,
     });
 

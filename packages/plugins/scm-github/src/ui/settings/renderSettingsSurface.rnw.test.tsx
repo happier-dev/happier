@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import {
@@ -22,8 +22,7 @@ import {
 } from '../../triage/contribution.js';
 
 import { renderSurface } from './renderSettingsSurface.js';
-import { GITHUB_PLUGIN } from '../../manifest.js';
-import { createStubGithubTransport, GITHUB_TEST_ACCOUNT } from '../../triage/testkit/githubTriage.test-support.js';
+import { GITHUB_TEST_ACCOUNT } from '../../triage/testkit/githubTriage.test-support.js';
 
 /**
  * What GitHub contributes to the shared PRs & Issues settings page.
@@ -53,7 +52,7 @@ async function executeAction(
   return { kind: 'read', status: 'complete', instances: [] };
 }
 
-const emptyConnectedAccounts: JsonValue = { accounts: [], pools: [], source: { completeness: 'complete', observedAtMs: null }, healthBasis: 'credentials' };
+const emptyConnectedAccounts = { accounts: [], pools: [], source: { completeness: 'complete', observedAtMs: null }, healthBasis: 'credentials' } satisfies JsonValue;
 const listConnectedAccounts = 'connectedServices.accounts.list';
 
 async function mountSettings(handler = executeAction, surfaceContext = createSurfaceContextFixture(),
@@ -82,38 +81,26 @@ afterEach(async () => {
 });
 
 describe('the mounted GitHub PRs & Issues settings page', () => {
-  it.each(['plain', 'e2ee'] as const)('enumerates and refreshes Account sources through the placement owner with zero Machines (%s)', async accountEncryptionMode => {
-    const transport = createStubGithubTransport({
-      respond: request => new URL(request.url).pathname === '/user'
-        ? { status: 200, body: { login: 'source-owner' } } : undefined,
-      listing: { status: 'complete', accounts: [{ account: GITHUB_TEST_ACCOUNT, displayName: 'Source owner', state: 'connected',
-        connectedAccountOrigins: ['https://api.github.com'], connectedAccountBases: [] }] },
-      nativeMaterialization() { throw new Error('Account discovery must not acquire native credentials'); },
+  it.each(['plain', 'e2ee'] as const)('refreshes saved Account identities with zero Machines (%s)', async accountEncryptionMode => {
+    let reads = 0;
+    const page = await mountSettings(executeAction, createSurfaceContextFixture({
+      accountEncryptionMode, machineExecutionReady: false, machineConnectionPending: false,
+    }), input => {
+      expect(input).toEqual({ service: GITHUB_CONNECTED_ACCOUNT_SERVICE, usableOnly: true });
+      reads += 1;
+      return { ...emptyConnectedAccounts, accounts: [{
+        account: { ref: GITHUB_TEST_ACCOUNT, authenticationModeId: 'fine-grained-pat', status: 'connected',
+          configurationReady: false, configurationRevision: null, displayName: reads === 1 ? 'Source owner' : 'Renamed owner', scopes: [],
+          revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' },
+        health: 'healthy',
+      }] };
     });
-    const github = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
-      resolveCurrentPluginMaterializationRef: () => null, services: {
-        http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
-      } });
-    try {
-      const page = await mountSettings(async ({ action, input }) => {
-        const ref = action as Readonly<{ pluginId: string; localId: string }>;
-        if (ref.pluginId === GITHUB_PLUGIN_ID) return await github.invokeAction(ref.localId, input as JsonValue);
-        return { kind: 'read', status: 'complete', instances: [] };
-      }, createSurfaceContextFixture({ accountEncryptionMode, machineExecutionReady: false, machineConnectionPending: false }));
-      await act(async () => { await vi.waitFor(() => expect(transport.materializeCount()).toBe(1)); });
-      await expect(page.getByRole('button', { name: 'Add source-owner to PRs & Issues' })).resolves.toBeDefined();
-      expect(transport.materializeCount()).toBe(1);
-      await act(async () => {
-        await page.press(await page.getByRole('button', { name: 'Refresh' }));
-        await vi.waitFor(() => expect(transport.materializeCount()).toBe(2));
-      });
-      await expect(page.getByRole('button', { name: 'Add source-owner to PRs & Issues' })).resolves.toBeDefined();
-      expect(transport.materializeCount()).toBe(2);
-      expect(transport.materializations.every(request => request.account.accountId === GITHUB_TEST_ACCOUNT.accountId)).toBe(true);
-    } finally { await github.dispose(); }
+    await expect(page.getByRole('button', { name: 'Add Source owner to PRs & Issues' })).resolves.toBeDefined();
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Refresh' })); });
+    await expect(page.getByRole('button', { name: 'Add Renamed owner to PRs & Issues' })).resolves.toBeDefined();
   });
 
-  it('offers a saved fine-grained token from Connected Accounts before probing a native login', async () => {
+  it('offers a saved fine-grained token from Connected Accounts for the exact source binding', async () => {
     const account = { ...GITHUB_TEST_ACCOUNT, accountId: 'saved-fine-grained-token' };
     const calls: unknown[] = [];
     const administrations: unknown[] = [];
@@ -130,21 +117,17 @@ describe('the mounted GitHub PRs & Issues settings page', () => {
       }
       return { kind: 'read', status: 'complete', instances: [] };
     }, createSurfaceContextFixture(), input => {
-      expect(input).toEqual({ service: GITHUB_CONNECTED_ACCOUNT_SERVICE });
+      expect(input).toEqual({ service: GITHUB_CONNECTED_ACCOUNT_SERVICE, usableOnly: true });
       return { accounts: [
           { account: { ref: account, authenticationModeId: 'fine-grained-pat', status: 'connected',
             configurationReady: false, configurationRevision: null, displayName: 'Saved GitHub identity', scopes: [],
             revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }, health: 'healthy' },
-          { account: { ref: { ...account, accountId: 'signed-out' }, authenticationModeId: 'fine-grained-pat',
-            status: 'needs_reauth', configurationReady: false, configurationRevision: null, displayName: 'Signed out identity', scopes: [],
-            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }, health: 'error' },
       ], pools: [], source: { completeness: 'complete', observedAtMs: null }, healthBasis: 'credentials' };
     });
 
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Add Saved GitHub identity to PRs & Issues' })); });
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Save selection' })); });
     expect(administrations).toMatchObject([{ kind: 'create', draft: { binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account } } }]);
-    await expect(page.queryByRole('button', { name: 'Add Signed out identity to PRs & Issues' })).resolves.toBeUndefined();
     expect(calls).not.toContainEqual({ pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_ACTION_IDS_V1.listInstances });
   });
 
@@ -187,10 +170,11 @@ describe('the mounted GitHub PRs & Issues settings page', () => {
       return { kind: 'reconfigured', sourceInstanceId };
     };
     let page = await mountSettings(handler);
+    await expect(page.getByText('In PRs & Issues. This page could not list it just now, so it may still be working.')).resolves.toBeDefined();
     const press = async (name: string, role: 'button' | 'radio' | 'checkbox' = 'button') => {
       await act(async () => { await page.press(await page.getByRole(role, { name })); });
     };
-    await press('Update Use this machine’s GitHub CLI login from the provider');
+    await press('Update Current login from the provider');
     expect(administrations).toEqual([]);
     await press('Selected…', 'radio');
     await expect(page.getByRole('button', { name: 'Save selection', state: { disabled: true } })).resolves.toBeDefined();
@@ -203,7 +187,7 @@ describe('the mounted GitHub PRs & Issues settings page', () => {
     await page.dispose(); mounted.splice(mounted.indexOf(page), 1);
     directoryAvailable = false;
     page = await mountSettings(handler);
-    await press('Update Use this machine’s GitHub CLI login from the provider');
+    await press('Update Current login from the provider');
     await press('Save selection');
     expect(administrations).toHaveLength(2);
     expect(saved.binding).toEqual(draft.binding);
@@ -212,12 +196,12 @@ describe('the mounted GitHub PRs & Issues settings page', () => {
     });
   });
 
-  it('asks its own plugin what it can reach, and the target for configured state', async () => {
-    await mountSettings();
-    expect(recorded).toHaveLength(3);
+  it('offers Connect from the Account inventory when there is no saved source identity', async () => {
+    const page = await mountSettings();
+    await expect(page.getByRole('button', { name: 'Connect account' })).resolves.toBeDefined();
+    expect(recorded).toHaveLength(2);
     expect(recorded).toEqual(expect.arrayContaining([
-      { action: listConnectedAccounts, input: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE } },
-      { action: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_ACTION_IDS_V1.listInstances }, input: { v: 1 } },
+      { action: listConnectedAccounts, input: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, usableOnly: true } },
       { action: TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
         input: { v: 1, source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } } },
     ]));

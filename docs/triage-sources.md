@@ -1767,19 +1767,16 @@ its entries out of the list while retaining the user's pins and Session links.
 
 ### Native GitHub source bindings (0.3 development)
 
-The canonical instance binding preserves the configured-account arm and adds
+GitHub's PRs & Issues settings lists usable GitHub identities from the same
+Connected Account profile as Credentials. The selected identity supplies
+the exact Account reference to the source draft. To use a GitHub CLI login
+for a new source, import it through Connect first.
+
+Previously configured instances can retain the native binding
 `{ purpose, source: 'native', service }`, where `service` is the qualified
-Connected Service identity. GitHub's PRs & Issues settings lists usable GitHub
-identities from the same Connected Account profile as Credentials. The selected
-identity supplies the exact account reference to the source draft. With no usable
-saved identities, discovery can offer the executing Machine's usable CLI login
-when no explicit account is selected. Source settings labels that option
-**Use this machine's GitHub CLI login** and persists either choice through
-`administerSourceInstanceAction`. Neither configuration path contains authentication material.
-When no account is selected and the machine login is unavailable, discovery
-retains the native service identity with the authentication failure
-`plugin_connected_account_native_unavailable`, exposing the sign-in remedy
-instead of silently returning an empty candidate list.
+Connected Service identity. The runtime can still discover that login and
+reports `plugin_connected_account_native_unavailable` when the Machine login
+is unavailable. Account and native bindings contain no authentication material.
 
 Instance identity and currentness use the canonical binding components; native
 bindings are distinct from configured accounts without a synthetic account id.

@@ -67,7 +67,10 @@ const ConfigurationView = z.strictObject({ status: z.enum(['ready', 'configurati
   missingFieldIds: z.array(z.string()) });
 export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
   ...CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_INPUT_SCHEMAS,
-  'connectedServices.accounts.list': z.strictObject({ service: z.optional(QualifiedConnectedAccountGroupRefSchema.shape.service) }),
+  'connectedServices.accounts.list': z.union([
+    z.strictObject({ service: z.optional(QualifiedConnectedAccountGroupRefSchema.shape.service) }),
+    z.strictObject({ service: QualifiedConnectedAccountGroupRefSchema.shape.service, usableOnly: z.literal(true) }),
+  ]),
   'connectedServices.accounts.credentials.save': z.strictObject({
     account: asProtocolZod(QualifiedConnectedAccountRefSchema), modeId: ConnectedAccountServiceConfigurationEntryV1Schema.shape.modeId,
     fields: ConnectedAccountAuthenticationCommandSchemas.submitManual.shape.fields,

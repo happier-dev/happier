@@ -14,6 +14,9 @@ export type ConnectedServicesConfigurationActionInputById = {
         expectedCredentialRevision?: string | undefined;
     };
     readonly "connectedServices.accounts.list": {
+        service: ActionDtoShape_66502e1ce6415529;
+        usableOnly: true;
+    } | {
         service?: undefined | ActionDtoShape_5527b1c29545edd0 | ActionDtoShape_ced0351403049665;
     };
     readonly "connectedServices.accounts.testConnection": {

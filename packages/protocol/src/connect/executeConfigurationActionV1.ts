@@ -8,7 +8,7 @@ import type { ConnectedMetadataCleanupV1 } from './connectedMetadataCatalogV1.js
 import type { QualifiedAcknowledgementSubject, QualifiedConnectedEntityRef } from './connectedAccountPresentationRowsV1.js';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from './qualifiedConnectedAccountGroupRequestsV4.js';
-import { qualifiedConnectedAccountGroupMemberSelectorKeyV4, readQualifiedConnectedAccountGroupMemberSelectorV4 } from './qualifiedConnectedAccountProjectionsV4.js';
+import { isQualifiedConnectedAccountProfileUsableV4, qualifiedConnectedAccountGroupMemberSelectorKeyV4, readQualifiedConnectedAccountGroupMemberSelectorV4 } from './qualifiedConnectedAccountProjectionsV4.js';
 import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountQuotaNotFoundV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from './qualifiedConnectedAccountsV4.js';
 import { assertConnectedAccountOperationTransportV1, buildConnectedAccountListDescriptionCommand, ConnectedAccountDaemonCommandSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, ConnectedAccountRevokeResponseV1Schema, type ConnectedAccountDaemonCommand, type ConnectedAccountDaemonControlCommand, type ConnectedAccountDaemonControlResponse } from './connectedAccountDaemonRpcV1.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from './configurationActionIdsV1.js';
@@ -329,6 +329,17 @@ export async function executeConnectedServiceConfigurationActionV1(
         || service.pluginId === args.service.pluginId && service.localId === args.service.localId;
       const accounts = profile.connectedAccountsV4.filter(account => matches(account.ref.service))
         .map(account => ({ account, health: deriveAccountHealth({ status: account.status, capacityPct: null }) }));
+      const source = { completeness: 'complete' as const, observedAtMs: 'timestamp' in raw ? profile.timestamp : null };
+      if ('usableOnly' in args) {
+        if (accounts.length === 0) return outputs[actionId].parse({ accounts, pools: [], source, healthBasis: 'credentials' });
+        const catalog = await host.readSetupCatalog?.({});
+        host.assertCurrent();
+        const authentication = catalog?.services.find(entry => matches(entry.service))?.descriptor?.authentication;
+        if (!authentication) return { ok: false, errorCode: 'connected_account_descriptor_unavailable', error: 'connected_account_descriptor_unavailable' };
+        const now = Date.now();
+        const usable = accounts.filter(({ account }) => isQualifiedConnectedAccountProfileUsableV4({ profile: account, authentication, now }));
+        return outputs[actionId].parse({ accounts: usable, pools: [], source, healthBasis: 'credentials' });
+      }
       const healthByAccount = new Map(accounts.map(({ account, health }) => [JSON.stringify([account.ref.service.pluginId, account.ref.service.localId, account.ref.accountId]), health]));
       const pools = profile.connectedAccountGroupsV4.filter(pool => matches(pool.ref.service)).map(pool => {
         const health = pool.members.filter(member => member.enabled).map(member => 'connectedAccountId' in member
@@ -336,7 +347,7 @@ export async function executeConnectedServiceConfigurationActionV1(
           : undefined);
         return { pool, health: health.some(value => value === undefined) ? null : worstAccountHealth(health.filter(value => value !== undefined)) };
       });
-      return outputs[actionId].parse({ accounts, pools, source: { completeness: 'complete', observedAtMs: 'timestamp' in raw ? profile.timestamp : null }, healthBasis: 'credentials' });
+      return outputs[actionId].parse({ accounts, pools, source, healthBasis: 'credentials' });
     }
     case CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1: {
       const selection = inputs[actionId].parse(input);

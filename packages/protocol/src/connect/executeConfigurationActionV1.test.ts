@@ -252,6 +252,52 @@ describe('connected-service configuration Action owner', () => {
         expect(reads).toHaveLength(1);
     });
 
+    it('lists only purpose-usable accounts for a service when requested by a chooser', async () => {
+        const id = 'connectedServices.accounts.list';
+        const modes = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'token', kind: 'manual',
+            title: 'Token', outcomeReconciliation: 'none', fields: [] });
+        const credential = { status: 'connected', authenticationModeId: 'token', configurationReady: false,
+            configurationRevision: null, revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' };
+        const accounts = [
+            { ...credential, ref: { service, accountId: 'current' } },
+            { ...credential, ref: { service, accountId: 'expired' }, expiresAt: 1 },
+            { ...credential, ref: { service, accountId: 'needs-configuration' }, authenticationModeId: 'configured' },
+        ];
+        let descriptorAvailable = true;
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request() { return { id: 'viewer', connectedAccountsV4: accounts, connectedAccountGroupsV4: [] }; },
+            async readSetupCatalog() {
+                return { status: 'ready', gateways: [], services: descriptorAvailable ? [{
+                    service, canAdd: false, reason: null,
+                    descriptor: { id: service.localId, serviceId: service.localId, pluginId: service.pluginId,
+                        title: 'Token account', provenance: 'first_party', sourceKind: 'bundled',
+                        availability: { state: 'available', reason: 'resolved' }, diagnostics: [], capabilities: [],
+                        authentication: { defaultModeId: 'token', modes: [
+                            modes,
+                            { ...modes, id: 'configured', configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [] } },
+                        ] } },
+                }] : [] };
+            },
+            async mutatePurposeBindings() { throw new Error('chooser_must_not_bind'); },
+            async resolveAgent() { throw new Error('chooser_must_not_probe'); },
+            async resetQuota() { throw new Error('chooser_must_not_refresh'); },
+        };
+        const executor = createActionExecutor({ connectedServiceAction: ({ actionId, input }) =>
+            executeConnectedServiceConfigurationActionV1(host, actionId, input) });
+        const context = { surface: 'plugin', authority: 'present_user',
+            actionCaller: { kind: 'plugin', pluginId: 'happier.scm.github', contributionLocalId: 'settings' } } as const;
+        const result = await executor.execute(id, { service, usableOnly: true }, context);
+        expect(result).toMatchObject({ ok: true, result: { accounts: [{ account: { ref: { service, accountId: 'current' } } }], pools: [] } });
+        expect(await executor.execute(id, { service }, context)).toMatchObject({
+            ok: true, result: { accounts: accounts.map(account => ({ account: { ref: account.ref } })) },
+        });
+        descriptorAvailable = false;
+        expect(await executor.execute(id, { service, usableOnly: true }, context)).toMatchObject({
+            ok: false, errorCode: 'connected_account_descriptor_unavailable',
+        });
+    });
+
     it('lists admitted setup descriptors with unavailable reasons and never starts authentication', async () => {
         const id = 'connectedServices.catalog.list';
         expect(ActionIdSchema.safeParse(id).success).toBe(true);

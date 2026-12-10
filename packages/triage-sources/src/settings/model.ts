@@ -764,6 +764,7 @@ export function projectTriageSourceSettingsRows(input: Readonly<{
   /** What a successful press taught this page, keyed by row key. */
   learned: Readonly<Record<string, TriageSourceSettingsRowLifecycleV1>>;
   sourceDisplayName: string;
+  inventory?: 'savedAccounts' | 'sourceDiscovery';
   text?: PluginTranslate;
 }>): readonly TriageSourceSettingsRowV1[] {
   const { configured, discovery, learned, outcomes, sourceDisplayName, text = ENGLISH_TEXT } = input;
@@ -804,7 +805,10 @@ export function projectTriageSourceSettingsRows(input: Readonly<{
         && (lifecycleFor(instance.key).kind === 'configured'
           || outcomes[instance.key] !== undefined)
       ))
-      .map((instance) => project(subjectFromConfigured(instance, presence))),
+      .map((instance) => {
+        const inInventory = input.inventory !== 'savedAccounts' || (instance.draft && 'account' in instance.draft.binding);
+        return project(subjectFromConfigured(instance, inInventory ? presence : 'unlisted'));
+      }),
   ];
 }
 
