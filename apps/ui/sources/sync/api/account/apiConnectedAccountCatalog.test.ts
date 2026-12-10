@@ -192,7 +192,8 @@ describe('Connected configuration Account transport', () => {
         const destinationMethods = requests.filter(request => request.path === destination).map(request => request.method);
         if (initial === 'active') expect(destinationMethods).toEqual(['GET', 'GET']);
         const absentWithoutLegacy = initial.startsWith('absent') && initial !== 'absent-legacy';
-        if (absentWithoutLegacy) expect(destinationMethods).toEqual(['GET', 'POST', 'GET']);
+        // An acknowledged initialization receipt is trusted, not read back (5ed0d5b74ee).
+        if (absentWithoutLegacy) expect(destinationMethods).toEqual(['GET', 'POST']);
         if (initial === 'absent-legacy') expect(destinationMethods.slice(0, 3)).toEqual(['GET', 'POST', 'GET']);
         const history = requests.filter(request => request.path.startsWith('/v2/account/settings/history'));
         if (initial === 'active' || absentWithoutLegacy) {

@@ -19,6 +19,7 @@ import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contribut
 import { readAccountAgentProviderRequirements, readAccountProviderDeclarations,
     type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { DaemonProviderBindingStatusResponseV1Schema } from '@happier-dev/protocol/rpc';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 const describeProviderBindingStatus = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
@@ -26,13 +27,15 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 }));
 const account = createProviderSettingsAccountHarness();
 let serverId = '';
+// Machine-targeted Actions admit only Machines the requester's Home lists (an unlisted one is access loss).
+const machines = ['machine-a', 'machine-b'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
 
 const { useProviderBindingStatus } = await import('./useProviderBindingStatus');
 
 describe('useProviderBindingStatus', () => {
     beforeEach(async () => {
         describeProviderBindingStatus.mockReset();
-        serverId = (await account.restore()).serverId;
+        serverId = (await account.restore({ machines })).serverId;
     });
     afterEach(async () => {
         standardCleanup();
@@ -57,7 +60,7 @@ describe('useProviderBindingStatus', () => {
 
     it('keeps the banner absent throughout a successful current read on the Session Home', async () => {
         serverId = await account.addHome({ name: 'Session Home', serverUrl: 'https://provider-binding-peer.test',
-            serverIdentityId: 'srv_binding_peer', accountId: 'peer-session', currentAccount: true, active: false });
+            serverIdentityId: 'srv_binding_peer', accountId: 'peer-session', currentAccount: true, active: false, machines });
         describeProviderBindingStatus.mockResolvedValue({ status: 'current' });
         const banners: unknown[] = [];
         const rendered = await renderHook(() => {
@@ -224,7 +227,7 @@ describe('useProviderBindingStatus', () => {
                 displayName: id, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 })),
             accountGrants: [{ v: 1, connectionId: 'pc_launch', connectionSecurityFingerprint: 'connection-security:v1:a', confirmedAt: 1 }],
         });
-        serverId = (await account.restore({ catalog })).serverId;
+        serverId = (await account.restore({ catalog, machines })).serverId;
         const scope = { serverId, accountId: 'account-a' };
         describeProviderBindingStatus.mockResolvedValue({ status: 'current' });
         const rendered = await renderHook(useBindingPresentation);
@@ -329,7 +332,7 @@ describe('useProviderBindingStatus', () => {
         expect(describeProviderBindingStatus).toHaveBeenCalledTimes(1);
 
         await act(async () => {
-            await account.restore({ accountId: 'account-b' });
+            await account.restore({ accountId: 'account-b', machines });
             await screen.update(<Harness />);
         });
 

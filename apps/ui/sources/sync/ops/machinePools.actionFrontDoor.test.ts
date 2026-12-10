@@ -5,6 +5,7 @@ import { type MachinePoolPrivateViewV1, type MachinePoolViewV1 } from '@happier-
 
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 
 let nativeConfirmationAccepted = false;
@@ -96,7 +97,7 @@ describe('machine pool Action front door', () => {
             const pathname = new URL(value).pathname;
             if (pathname === '/v1/auth/ping' || pathname === '/health') return Response.json({ ok: true });
             if (pathname === '/v1/features') return Response.json(features);
-            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }));
             boundary.requests.push(pathname);
             if (typeof init?.body === 'string') {
                 const bodies = boundary.bodies.get(pathname) ?? [];
@@ -108,6 +109,10 @@ describe('machine pool Action front door', () => {
             }
             if (pathname === '/v1/machines/pools/list') return Response.json({ pools: [createdWire] });
             if (pathname === '/v1/machines/pools/create') return Response.json(createdWire);
+            // Delete review: the confirmation names broker consequences before any effect (c3f515537c3).
+            if (pathname === '/v1/machines/pools/delete' && JSON.parse(String(init?.body)).prepareDelete === true) {
+                return Response.json({ witness: 'broker-assignment-witness' });
+            }
             throw new Error(`Unexpected Machine Pool request: ${pathname}`);
         });
     });
@@ -149,7 +154,7 @@ describe('machine pool Action front door', () => {
             const pathname = new URL(String(url)).pathname;
             if (pathname === '/v1/auth/ping' || pathname === '/health') return Response.json({ ok: true });
             if (pathname === '/v1/features') return Response.json(features);
-            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }));
             boundary.requests.push(pathname);
             if (typeof init?.body === 'string') {
                 const bodies = boundary.bodies.get(pathname) ?? [];
@@ -222,7 +227,9 @@ describe('machine pool Action front door', () => {
         await expect(deleteMachinePool(boundary.serverId, { poolId: created.pool.id, expectedRevision: created.pool.revision }))
             .rejects.toBeInstanceOf(MachinePoolActionRefusedError);
 
-        expect(boundary.requests).toEqual([]);
+        // Only the delete review is read before asking; a cancelled delete sends no effect.
+        expect(boundary.requests).toEqual(['/v1/machines/pools/delete']);
+        expect(boundary.bodies.get('/v1/machines/pools/delete')).toEqual([expect.objectContaining({ prepareDelete: true })]);
         expect(getStorage().getState().machinePoolListByServerId[boundary.serverId]).toEqual([created]);
     });
     it.each(['create', 'delete'] as const)('routes accepted native %s confirmation to Home B while Home A remains focused', async (operation) => {
@@ -245,10 +252,13 @@ describe('machine pool Action front door', () => {
             if (pathname === '/v1/features') return Response.json(features);
             if (pathname === '/v1/auth/ping' || pathname === '/health') return Response.json({ ok: true });
             requests.push({ host: target.host, authorization: new Headers(init?.headers).get('authorization') });
-            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }));
             if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 actionsSettingsV1: { v: 1, actions: { [`machines.pools.${operation}`]: { approvalRequiredSurfaces: ['ui'] } } },
             } }, version: 1 });
+            if (pathname === '/v1/machines/pools/delete' && JSON.parse(String(init?.body)).prepareDelete === true) {
+                return Response.json({ witness: 'broker-assignment-witness' });
+            }
             if (pathname === `/v1/machines/pools/${operation}`) {
                 effects.push(pathname);
                 return Response.json(operation === 'create' ? createdWire : { poolId: created.pool.id, deleted: true });

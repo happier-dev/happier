@@ -678,12 +678,16 @@ export function createProviderSettingsAccountHarness() {
         publishFeatures,
         publishMachines,
         selectMachine,
-        async addHome(options: AddHomeOptions & Readonly<{ features?: ReturnType<typeof createRootLayoutFeaturesResponse> }>) {
+        async addHome(options: AddHomeOptions & Readonly<{
+            features?: ReturnType<typeof createRootLayoutFeaturesResponse>;
+            /** This Home's own Machine census; Machine-targeted Actions admit only Machines their Home lists. */
+            machines?: readonly Machine[];
+        }>) {
             const targetServerId = await home.addHome(options);
             await publishFeatures(targetServerId, options.features ?? defaultFeatures(options.serverIdentityId));
             // Re-adding a fixture Home must not inherit another case's live
             // Machine census and become the selector's sole candidate.
-            await publishMachines(targetServerId, []);
+            await publishMachines(targetServerId, options.machines ?? []);
             for (const machine of installedProviderSettingsHarness.current?.state.machines ?? []) {
                 home.answer(targetServerId, `/v1/machines/${encodeURIComponent(machine.id)}`, {
                     body: { machine: { id: machine.id, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } },

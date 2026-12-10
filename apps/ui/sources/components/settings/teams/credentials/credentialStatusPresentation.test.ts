@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { teamCredentialResourceFixture } from '@/dev/testkit';
+import { teamCredentialDisplayNameFixture, teamCredentialResourceFixture } from '@/dev/testkit';
 import { t } from '@/text';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 
@@ -17,7 +17,7 @@ function recipientEntry(recoveryAction: 'select_broker' | 'retry') {
   return TeamCredentialResourceCatalogEntryV1Schema.parse({
     id: 'resource-1',
     teamId: 'team-1',
-    displayName: 'Shared Claude',
+    displayName: teamCredentialDisplayNameFixture('Shared Claude'),
     resourceRevision: 1,
     sourcePresentation: teamCredentialResourceFixture().sourcePresentation,
     readiness: { kind: 'broker_unavailable' },

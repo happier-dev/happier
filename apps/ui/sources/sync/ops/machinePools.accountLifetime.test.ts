@@ -11,6 +11,7 @@ import { switchConnectionToActiveServer } from '@/sync/runtime/orchestration/con
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { refreshMachinePools } from './machinePools';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 const initialStorageState = getStorage().getState();
 const boundary = {
@@ -84,6 +85,9 @@ async function switchActiveHomeToBob(): Promise<void> {
     expect(await TokenStorage.setCredentialsForServerUrl('https://home-a.test', { serverId: boundary.activeServerId }, { token: bobToken })).toBe(true);
 }
 
+// Home reads this boundary does not serve, named in the waiting assertion instead of lost in a rejection.
+const unexpectedPaths: string[] = [];
+
 describe('machine pool Account lifetime', () => {
     beforeEach(async () => {
         await loadSyncSingletonForTests();
@@ -108,12 +112,13 @@ describe('machine pool Account lifetime', () => {
         setRuntimeFetch(async (url) => {
             const value = String(url);
             const pathname = new URL(value).pathname;
-            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }));
             if (pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (pathname === '/v1/machines/pools/list') {
                 return await new Promise<Response>((resolve) => boundary.pendingResponses.push({ url: value, resolve }));
             }
+            unexpectedPaths.push(pathname);
             throw new Error(`Unexpected Machine Pool request: ${pathname}`);
         });
     });
@@ -124,8 +129,9 @@ describe('machine pool Account lifetime', () => {
     });
 
     it('does not publish an Alice response after the same Home switches to Bob', async () => {
+        unexpectedPaths.length = 0;
         const pending = refreshMachinePools(boundary.activeServerId);
-        await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(1));
+        await vi.waitFor(() => expect(boundary.pendingResponses, `unexpected Home reads: ${unexpectedPaths.join(', ')}`).toHaveLength(1));
 
         await switchActiveHomeToBob();
         boundary.pendingResponses[0]?.resolve(Response.json({ pools: [alicePoolWire] }));
@@ -148,7 +154,7 @@ describe('machine pool Account lifetime', () => {
         });
         setRuntimeFetch(async (url) => {
             const pathname = new URL(String(url)).pathname;
-            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }));
             if (pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
             boundary.pendingResponses.push({ url: String(url), resolve: () => {} });

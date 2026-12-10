@@ -22,6 +22,9 @@ import { upsertServerProfile, setServerProfileIdentityForUrl } from '@/sync/doma
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { serializeRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 
 installApprovalCommonModuleMocks();
 // Install the shared presentation boundaries before loading the real Account transport.
@@ -73,15 +76,22 @@ describe('managed Machine rebuild origination', () => {
             actionId, requestId: 'bob-original-rebuild',
             target: { kind: 'machine' as const, machineId: selectedController.machineId } };
         const effects: unknown[] = [];
+        // A throw inside this Home boundary reaches the caller only as outcome_unknown; keep its cause.
+        const boundaryFailures: string[] = [];
         let mintedEnvelope: unknown;
-        setRuntimeFetch(async (url, init) => {
+        setRuntimeFetch(async (url, init) => { try { return await answerHome(url, init); } catch (error) {
+            boundaryFailures.push(`${new URL(String(url)).pathname}: ${error instanceof Error ? error.message : String(error)}`); throw error;
+        } });
+        async function answerHome(url: Parameters<typeof fetch>[0], init: RequestInit | undefined) {
             const path = new URL(String(url)).pathname;
             expect(new URL(String(url)).origin).toBe(serverUrl);
+            // Home features are a public read, made before any Account credential is attached.
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
             // The captured Account's mode read uses the real reachability owner first.
             if (path === '/v1/auth/ping') return Response.json({});
-            if (path === '/v1/account/encryption') return Response.json({ mode: accountMode, updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
             if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
             // The Action Machine is read by id through the Machine rows reader (a532f4a1e0).
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, id => (
@@ -110,8 +120,7 @@ describe('managed Machine rebuild origination', () => {
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: selectedController.machineId,
                 installationId: selectedController.installationId, serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey })).toEqual(accountMode === 'e2ee'
-                    ? { token, secret: encodeBase64(new Uint8Array(32).fill(29)) } : { token });
+                installationPrivateKey: installation.secretKey })).toEqual(serializeRequesterAccountCredentials(accountMode, credentials));
             effects.push(body);
             const envelope = ExternalActionRequestEnvelopeSchema.parse(carried.envelope);
             if (envelope.v === 2 && material) return Response.json(prepareExternalActionResponseV2({ binding, request: envelope,
@@ -119,12 +128,13 @@ describe('managed Machine rebuild origination', () => {
                 execution: { ok: true, result: approval } }).response);
             return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: approval.actionId,
                 requestId: 'bob-original-rebuild', execution: { ok: true, result: approval } }));
-        });
+        }
         onTestFinished(resetRuntimeFetch);
         const account = await captureLazyActionAccountContext(homeId);
         onTestFinished(() => account.dispose());
         const result = await executeManagedMachineNativeAction({ account, actionId, input,
             context: { surface: 'ui', authority: 'present_user', actionRequestId: 'bob-original-rebuild' } });
+        expect(boundaryFailures).toEqual([]);
         expect(result).toEqual({ ok: true, result: approval });
         expect(effects).toHaveLength(1);
     });
@@ -166,9 +176,7 @@ describe('managed Machine rebuild origination', () => {
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
             if (parsedUrl.pathname === '/v1/auth/ping') return Response.json({});
-            if (parsedUrl.pathname === '/v1/account/encryption') {
-                return new Response(JSON.stringify({ mode: 'plain', updatedAt: 1 }), { status: 200 });
-            }
+            if (parsedUrl.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (parsedUrl.pathname === '/v1/machines/managed/actions/get') {
                 expect(applyingEnvironment).toBe(false);
                 expect(body).toEqual({ homeId, managedId: rebuildInput.managedMachineId });
@@ -192,7 +200,8 @@ describe('managed Machine rebuild origination', () => {
         onTestFinished(() => account.dispose());
         const result = await executeManagedMachineNativeAction({ account, actionId, input,
             context: { surface: 'ui', authority: 'present_user', actionRequestId: 'reviewed-rebuild-invocation' } });
-        expect(result).toEqual(revoked ? { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' }
+        // A refusal before dispatch says so (the transport's pre-effect admission owner).
+        expect(result).toEqual(revoked ? { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable', effectAttempted: false }
             : { ok: true, result: approval });
     });
 });
@@ -236,7 +245,7 @@ it.each(['admitted', 'voice-admitted', 'unreviewed', 'authored'] as const)(
             expect(headers.get(EXTERNAL_ACTION_EFFECT_ACTION_HEADER)).toBeNull();
             expect(headers.get(EXTERNAL_ACTION_REVIEWED_CHILD_HEADER)).toBeNull();
             if (path === '/v1/auth/ping') return Response.json({});
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machineId
                 ? { ...createPlainMachineRowFixture({ id, accountId }), installationId: 'author-installation',
                     installationPublicKey: encodeBase64(installation.publicKey) } : null);
@@ -303,7 +312,7 @@ it.each(['ui', 'voice'] as const)(
             const path = new URL(String(url)).pathname;
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
             if (path === '/v1/auth/ping') return Response.json({});
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machineId
                 ? createPlainMachineRowFixture({ id, accountId: 'reviewer' }) : null);
             expect(path).toBe('/v1/actions/machines.setup.plan');
