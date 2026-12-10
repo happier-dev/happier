@@ -82,10 +82,10 @@ export function parseProviderAccountUsageHistoryEntry(entry: Readonly<{ id: stri
 
 function parseHistoryRecord(payload: unknown): StoredProviderAccountUsageRecord {
     // Retained pages and exact witnesses share the persistence-only projection.
-    // Strict write validation still owns all recognized identities and invariants.
+    // The stored-read schema preserves the canonical identity and payload checks.
     const retained = createStoredReadSchema(UpsertProviderAccountUsageRecordSchema).safeParse(payload);
     if (!retained.success) throw new ProviderAccountUsagePayloadInvariantError(retained.error.message);
-    const parsed = parseProviderAccountUsageRecordWrite(retained.data);
+    const parsed = retained.data;
     return { ...parsed, fetchedAt: parsed.fetchedAt ?? null, staleAfterMs: parsed.staleAfterMs ?? null };
 }
 

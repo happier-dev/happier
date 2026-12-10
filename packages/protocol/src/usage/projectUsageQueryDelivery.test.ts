@@ -1,10 +1,10 @@
 import { bundledUsageModelPriceCatalog } from './usageModelPriceCatalog.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getUsageQueryKey, normalizeUsageQuery } from '../inputs/usageQuery.js';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../actions/externalActionLimits.js';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
 import { projectUsageAnalyticsSummary } from './usageSummary.js';
-import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
+import { mergeUsageAccountingSessionMembership, projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
 import { resolveUsagePageAggregation, resolveUsageComparisonQuery, UsageQueryBatchResultSchema } from './resolveUsagePageAggregation.js';
 import { projectUsageQueryDelivery } from './projectUsageQueryDelivery.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
@@ -13,6 +13,36 @@ import { composeUsageRecap } from './composeUsageRecap.js';
 import { UsageRecapPrivateComposeInputSchema } from './usageRecap.js';
 
 describe('agent Usage coverage delivery', () => {
+  it('admits and merges turns with zero serialized membership keys', () => {
+    const contributions = Array.from({ length: 2_077 }, (_, index) => ({
+      id: `row-${index}`, observedAtMs: index, sessionId: `usage-session-${index % 142}`, turnId: `turn-${index}`,
+      agentId: null, modelId: null, machineId: null, projectKey: null, workspaceId: null,
+      source: 'runtime', sourceContext: { path: 'runtime', execution: 'happier' } as const,
+      tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+      cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+    }));
+    const first = contributions[0]!;
+    const otherExecution = { ...first, sourceContext: { path: 'runtime', execution: 'outside' } as const };
+    const stringify = JSON.stringify;
+    let serialized = 0;
+    const observe = vi.spyOn(JSON, 'stringify').mockImplementation((value: unknown) => {
+      if (Array.isArray(value) && typeof value[0] === 'string' && value[0].startsWith('usage-session-')) serialized += 1;
+      return stringify(value);
+    });
+    let membership;
+    try {
+      membership = mergeUsageAccountingSessionMembership([
+        projectUsageAccountingSessionMembership(contributions),
+        projectUsageAccountingSessionMembership([otherExecution]),
+      ]);
+    } finally {
+      observe.mockRestore();
+    }
+    expect(membership.turns).toHaveLength(contributions.length);
+    expect(membership.turns[0]).toEqual({ sessionId: first.sessionId, turnId: first.turnId, executions: ['happier', 'outside'] });
+    expect(serialized).toBe(0);
+  });
+
   it('keeps the captured H62 omitted exact-history Slice valid at the public Action JSON boundary', () => {
     const input = { period: { relative: '7days' as const }, includeQuota: false, includeCoach: false,
       includeTranscriptEvidence: false, includeSessionEvidence: false, includeWorkEvidence: false };

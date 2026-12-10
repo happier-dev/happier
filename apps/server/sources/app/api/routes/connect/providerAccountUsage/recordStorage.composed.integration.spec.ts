@@ -45,6 +45,7 @@ import {
     writeProviderAccountUsageRecordWithPolicy,
 } from "./routeWritePolicy";
 import { publishUsageRecordChange } from './publishUsageRecordChange';
+import { UpsertProviderAccountUsageRecordSchema } from './schemas';
 import { normalizeAcquiredProviderAccountUsageSnapshot } from '../../../../../../../cli/src/daemon/connectedServices/accountUsage/acquiredSnapshot';
 import {
     ProviderAccountUsagePayloadInvariantError,
@@ -461,12 +462,22 @@ describe("provider account usage record storage (integration)", () => {
             ...write, unknownHistoryField: true, metadata: { unknownMetadata: true },
             snapshot: { ...snapshot, unknownSnapshotField: true, meters: snapshot.meters.map(meter => ({ ...meter, unknownMeterField: true })) },
         } } });
-        const page = await readProviderAccountUsageHistory({ accountId: account.id, recordId: snapshot.recordId,
-            history: { range: { startAtMs: snapshot.fetchedAtMs, endAtMs: snapshot.fetchedAtMs + 1 }, pageSize: 10 } });
+        const strictWriteParse = vi.spyOn(UpsertProviderAccountUsageRecordSchema, 'parse');
+        const { page, witness } = await (async () => {
+            try {
+                const page = await readProviderAccountUsageHistory({ accountId: account.id, recordId: snapshot.recordId,
+                    history: { range: { startAtMs: snapshot.fetchedAtMs, endAtMs: snapshot.fetchedAtMs + 1 }, pageSize: 10 } });
+                const witness = await readProviderAccountUsageHistoryWitness({ accountId: account.id, recordId: snapshot.recordId,
+                    witness: { id: row.id, observedAtMs: snapshot.fetchedAtMs } });
+                expect(strictWriteParse).toHaveBeenCalledTimes(0);
+                return { page, witness };
+            } finally {
+                strictWriteParse.mockRestore();
+            }
+        })();
         expect(page.entries[0]?.record.snapshot).toEqual(snapshot);
         expect(page.entries[0]?.record).not.toHaveProperty('unknownHistoryField');
-        expect(await readProviderAccountUsageHistoryWitness({ accountId: account.id, recordId: snapshot.recordId,
-            witness: { id: row.id, observedAtMs: snapshot.fetchedAtMs } })).toEqual(page.entries[0]);
+        expect(witness).toEqual(page.entries[0]);
         await db.providerAccountUsageRecord.update({ where: { accountId_recordId: { accountId: account.id, recordId: snapshot.recordId } },
             data: { recordKeyJson: { ...snapshot.recordKey, unknownKeyField: true },
                 metadata: { unknownMetadata: true },

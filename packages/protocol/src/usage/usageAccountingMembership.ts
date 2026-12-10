@@ -7,6 +7,24 @@ export const UsageAccountingSessionMembershipSchema = lazyZodSchema(() => z.stri
         executions: z.array(z.enum(['happier', 'outside', 'unknown'])).check(z.minLength(1)) })),
 }));
 export type UsageAccountingSessionMembership = z.infer<typeof UsageAccountingSessionMembershipSchema>;
+type UsageAccountingTurn = UsageAccountingSessionMembership['turns'][number];
+
+function collectUsageAccountingTurns() {
+    const turns: UsageAccountingTurn[] = [];
+    const bySession = new Map<string, Map<string, UsageAccountingTurn>>();
+    const add = (sessionId: string, turnId: string, execution: UsageAccountingTurn['executions'][number]) => {
+        let session = bySession.get(sessionId);
+        if (!session) bySession.set(sessionId, session = new Map());
+        let turn = session.get(turnId);
+        if (!turn) {
+            turn = { sessionId, turnId, executions: [] };
+            session.set(turnId, turn);
+            turns.push(turn);
+        }
+        if (!turn.executions.includes(execution)) turn.executions.push(execution);
+    };
+    return { turns, add };
+}
 
 /** Public accounting carries the same admission even when ordinary Session detail is not requested. */
 export function readUsageAccountingSessionMembership(accounting: UsageAnalyticsQueryResponse | undefined): Readonly<{
@@ -20,22 +38,24 @@ export function readUsageAccountingSessionMembership(accounting: UsageAnalyticsQ
 
 /** Accounting admits historical turns once, independently of how its event rows are delivered. */
 export function projectUsageAccountingSessionMembership(contributions: readonly UsageAnalyticsContribution[]): UsageAccountingSessionMembership {
-    return mergeUsageAccountingSessionMembership(contributions.flatMap(row => row.sessionId === null || row.turnId === null ? []
-        : [{ turns: [{ sessionId: row.sessionId, turnId: row.turnId, executions: [row.sourceContext?.execution ?? 'unknown'] }] }]));
+    const { turns, add } = collectUsageAccountingTurns();
+    for (const { sessionId, turnId, sourceContext } of contributions) {
+        if (sessionId !== null && turnId !== null) add(sessionId, turnId, sourceContext?.execution ?? 'unknown');
+    }
+    return { turns };
 }
 
 export function projectUsageAccountingSessionIds(contributions: readonly Pick<UsageAnalyticsContribution, 'sessionId'>[]): string[] {
-    return [...new Set(contributions.flatMap(row => row.sessionId === null ? [] : [row.sessionId]))];
+    const sessions = new Set<string>();
+    for (const { sessionId } of contributions) if (sessionId !== null) sessions.add(sessionId);
+    return [...sessions];
 }
 
 /** Preserve the first canonical occurrence of each turn and execution across dated partitions. */
 export function mergeUsageAccountingSessionMembership(parts: readonly UsageAccountingSessionMembership[]): UsageAccountingSessionMembership {
-    const turns = new Map<string, UsageAccountingSessionMembership['turns'][number]>();
+    const { turns, add } = collectUsageAccountingTurns();
     for (const part of parts) for (const row of part.turns) {
-        const key = JSON.stringify([row.sessionId, row.turnId]);
-        const turn = turns.get(key) ?? { sessionId: row.sessionId, turnId: row.turnId, executions: [] };
-        for (const execution of row.executions) if (!turn.executions.includes(execution)) turn.executions.push(execution);
-        turns.set(key, turn);
+        for (const execution of row.executions) add(row.sessionId, row.turnId, execution);
     }
-    return { turns: [...turns.values()] };
+    return { turns };
 }
