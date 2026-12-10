@@ -259,6 +259,24 @@ describe('expression search', () => {
     const search = buildEmojiRows('ship', [pack], []);
     expect(search.rows.every((row) => row.kind === 'emoji')).toBe(true);
   });
+  it('renders vector icons in the emoji category jump strip instead of raw emoji text', async () => {
+    const screen = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="compose"
+        onPick={noop}
+        onClose={noop}
+        gifSource={null}
+        askBeforeLoadingExternalGifs={false}
+        onAlwaysLoadGifs={noop}
+        onManagePacks={noop}
+      />,
+    );
+    const bar = screen.findByTestId('expression-picker-categories');
+    expect(bar).not.toBeNull();
+    const textNodes = bar!.findAll((node) => node.type === 'Text');
+    expect(textNodes).toHaveLength(0);
+  });
 });
 
 describe('installed pack members', () => {

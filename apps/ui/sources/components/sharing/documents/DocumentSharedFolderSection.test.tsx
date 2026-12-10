@@ -372,4 +372,29 @@ describe('DocumentSharedFolderSection', () => {
       await screen.unmount();
     }
   });
+
+  it('omits the empty section when an editable artifact has no current folder and no destinations', async () => {
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: (request) => {
+        if (request.path === '/v1/artifacts/art-empty/folder' && request.method === 'GET') {
+          return Response.json({ folder: null });
+        }
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
+          return Response.json({ folders: [] });
+        }
+        return undefined;
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const screen = await renderScreen(
+      <DocumentSharedFolderSection scope={scope} artifactId="art-empty" editable />,
+    );
+    try {
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+      expect(screen.findByTestId('document-shared-folder.section')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
 });

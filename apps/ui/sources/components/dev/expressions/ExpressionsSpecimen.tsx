@@ -207,7 +207,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.lg,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border.default,
-    backgroundColor: theme.colors.surface.elevated,
+    backgroundColor: theme.colors.surface.base,
     overflow: 'hidden',
   },
 }));

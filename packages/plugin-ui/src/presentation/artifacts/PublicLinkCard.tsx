@@ -111,7 +111,11 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
 }
 
 const styles = StyleSheet.create({
-  inline: { gap: HAPPIER_PAGE_METRICS.cardSectionGapPx },
+  inline: {
+    paddingTop: HAPPIER_PAGE_METRICS.groupHeadingGapPx,
+    paddingBottom: HAPPIER_PAGE_METRICS.rowCompactGapPx,
+    gap: HAPPIER_PAGE_METRICS.cardSectionGapPx,
+  },
   card: { marginHorizontal: 12, marginBottom: 12, padding: HAPPIER_PAGE_METRICS.cardPaddingPx, gap: HAPPIER_PAGE_METRICS.cardContentGapPx, borderRadius: HAPPIER_PAGE_METRICS.cardRadiusPx, borderWidth: StyleSheet.hairlineWidth },
   top: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.headerGapPx },
   status: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx },

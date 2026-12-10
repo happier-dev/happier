@@ -133,6 +133,9 @@ export function DocumentSharedFolderSection(
   }
 
   const destinations = folders.filter((folder) => folder.id !== currentFolder?.id);
+  if (!currentFolder && destinations.length === 0 && undoFolderId === undefined && !errorMessage) {
+    return null;
+  }
   return (
     <ItemGroup testID="document-shared-folder.section">
       {currentFolder ? (
@@ -168,7 +171,7 @@ export function DocumentSharedFolderSection(
           <RoundButton
             display="secondary"
             size="normal"
-            title={t('common.cancel')}
+            title={t('common.undo')}
             testID="document-shared-folder.undo"
             disabled={busy}
             onPress={() => void moveTo(undoFolderId, { skipPreview: true })}

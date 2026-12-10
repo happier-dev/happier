@@ -49,18 +49,19 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
   const host = useHappierShareHost(props.host);
   const Button = props.Button ?? DefaultButton;
   const { Text } = host;
+  const stackPhoneFooter = Boolean(props.phone && (props.primary || props.note || (props.handoffs?.length ?? 0) > 1));
   return <View testID={props.testID} style={props.presentation === 'full' ? styles.full : styles.compact}>
     {props.children}
     {props.presentation === 'full' && (props.handoffs?.length || props.done || props.primary || props.note) ? <View style={[
-      styles.footer, { borderTopColor: host.borderColor }, props.phone ? styles.phoneFooter : null,
+      styles.footer, { borderTopColor: host.borderColor }, stackPhoneFooter ? styles.phoneFooter : null,
     ]}>
-      <View style={[styles.handoffs, props.phone ? styles.phoneHandoffs : null]}>
+      <View style={[styles.handoffs, stackPhoneFooter ? styles.phoneHandoffs : null]}>
         {props.note ? <View style={styles.footerNote}><Text tone="secondary">{props.note}</Text></View> : null}
         {props.handoffs?.map((action, index) => <Button key={action.testID ?? index} {...action} emphasis="secondary"
-          style={props.phone ? styles.phoneAction : styles.action} />)}
+          style={stackPhoneFooter ? styles.phoneAction : styles.action} />)}
       </View>
-      {props.primary ? <Button {...props.primary} emphasis="primary" style={props.phone ? styles.phoneDone : styles.action} />
-        : props.done ? <Button {...props.done} emphasis="secondary" style={props.phone ? styles.phoneDone : styles.action} /> : null}
+      {props.primary ? <Button {...props.primary} emphasis="primary" style={stackPhoneFooter ? styles.phoneDone : styles.action} />
+        : props.done ? <Button {...props.done} emphasis="secondary" style={stackPhoneFooter ? styles.phoneDone : styles.action} /> : null}
     </View> : null}
   </View>;
 }

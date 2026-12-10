@@ -101,10 +101,15 @@ export function HappierRegistryShelf<Item>(props: RegistryShelfProps<Item> & Rea
     openKey: null,
     onOpenChange,
   });
-  const minCardWidth = paged ? SHELF_CARD_MIN_WIDTH_PX : Math.max(
-    SHELF_CARD_MIN_WIDTH_PX,
-    Math.floor((room - (perRow - 1) * gutter) / perRow) - 1,
-  );
+  const minCardWidth = paged
+    ? SHELF_CARD_MIN_WIDTH_PX
+    : perRow === 1
+      // A single-card full-width shelf (e.g. Featured) must stay 1 column from frame 0, before onLayout measures width.
+      ? Math.max(SHELF_CARD_MIN_WIDTH_PX, room > 0 ? room : 10_000)
+      : Math.max(
+          SHELF_CARD_MIN_WIDTH_PX,
+          Math.floor((room - (perRow - 1) * gutter) / perRow) - 1,
+        );
   const { where, glyph, action, columnTitle, testID, headerRight } = props;
   const anatomy = React.useMemo(
     (): CollectionAnatomy<Item> => ({

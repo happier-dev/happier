@@ -11,6 +11,7 @@ import { useInstalledAssetPacks } from '@/components/store/catalog/storeAssetsIn
 import type { PluginMediaSource } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
@@ -97,6 +98,17 @@ const CATEGORY_TITLE_KEYS = {
   symbols: 'agentInput.expressions.categorySymbols',
   flags: 'agentInput.expressions.categoryFlags',
 } as const satisfies Record<UnicodeEmojiCategoryId, string>;
+
+const CATEGORY_ICON_NAMES = {
+  people: 'smiley',
+  nature: 'leaf',
+  food: 'flame',
+  activity: 'game-controller',
+  travel: 'globe',
+  objects: 'lightbulb',
+  symbols: 'heart',
+  flags: 'flag',
+} as const satisfies Record<UnicodeEmojiCategoryId, IconName>;
 
 type EmojiCell =
   | Readonly<{ kind: 'unicode'; emoji: string; name: string }>
@@ -518,7 +530,7 @@ export function ExpressionPickerView(
           );
         case 'gifs':
           return (
-            <View style={styles.cellRow}>
+            <View style={styles.gifRow}>
               {item.cells.map((cell) => (
                 <HappierPressable
                   key={cell.itemRef}
@@ -663,7 +675,7 @@ export function ExpressionPickerView(
         renderItem={renderItem}
         keyExtractor={expressionRowKeyExtractor}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={tab === 'gifs' ? styles.gifListContent : styles.listContent}
       />
     );
   })();
@@ -687,9 +699,11 @@ export function ExpressionPickerView(
                 state.hovered || state.pressed ? styles.cellActive : null,
               ]}
             >
-              <Text variant="body" style={styles.categoryGlyph}>
-                {category.glyph}
-              </Text>
+              <Icon
+                name={CATEGORY_ICON_NAMES[category.id]}
+                size={ICON_SIZE.sm}
+                color={theme.colors.text.secondary}
+              />
             </HappierPressable>
           ))}
         </View>
@@ -703,6 +717,7 @@ export function ExpressionPickerView(
           </Text>
           <TextLinkButton
             size="meta"
+            verticalReach={4}
             label={t('agentInput.expressions.manageInStore')}
             onPress={props.onManagePacks}
           />
@@ -767,7 +782,7 @@ export function ExpressionPickerView(
 
 
 const styles = StyleSheet.create((theme) => ({
-  root: { flex: 1, minHeight: 0 },
+  root: { flex: 1, minHeight: 0, backgroundColor: theme.colors.surface.base },
   head: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -781,6 +796,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s8,
     paddingBottom: theme.space.s8,
   },
+  gifListContent: {
+    paddingTop: theme.space.s8,
+    paddingHorizontal: theme.space.s8,
+    paddingBottom: theme.space.s8,
+  },
   sectionTitle: {
     paddingHorizontal: theme.space.s4,
     paddingTop: theme.space.s12,
@@ -788,6 +808,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   sectionTitleText: { color: theme.colors.text.secondary },
   cellRow: { flexDirection: 'row', gap: theme.space.s4 },
+  gifRow: { flexDirection: 'row', gap: theme.space.s8 },
   // Columns share the row: a phone panel narrower than eight 40 px cells keeps all eight on screen (W5 QA).
   emojiCell: {
     flex: 1,
@@ -815,7 +836,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface.inset,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: theme.space.s4,
+    marginBottom: theme.space.s8,
   },
   gifCellActive: { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle },
   gifPicture: { width: '100%', height: '100%' },
@@ -836,6 +857,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   footerSpread: {
     paddingHorizontal: theme.space.s12,
+    paddingVertical: theme.space.s6,
     minHeight: theme.space.s32,
   },
   footerText: { color: theme.colors.text.tertiary },
@@ -846,5 +868,4 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  categoryGlyph: { textAlign: 'center' },
 }));
