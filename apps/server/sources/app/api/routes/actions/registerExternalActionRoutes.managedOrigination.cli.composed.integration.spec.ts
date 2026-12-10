@@ -63,6 +63,7 @@ import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
 import { auth } from '@/app/auth/auth';
+import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { projectExternalActionBoundPrincipal, verifyCurrentExternalActionPrincipal, verifyExternalActionDomainExecutionRequest,
     verifyExternalActionMachineRpcExecution, resolveExternalActionExecutionMachineAdmissionInTx,
     verifyWorkflowExternalActionRequesterAuthorization, readCurrentManagedGuestActivityInTx } from '@/app/auth/externalActionExecutionAuthorization';
@@ -3441,7 +3442,14 @@ describe('ordinary Account managed Action origination', () => {
                 requestId: selected.requestId, controller: selected.controller };
             await submitManagedAcquire(correlation);
             await reportManagedAcquire({ ...correlation, result: { kind: 'bound' }, presetContent: reported.content });
-            const registered = await instance.inject({ method: 'POST', url: '/v1/machines', headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${requester.token}` },
+            const enrollment = await inTx(async tx => {
+                const signInId = await createAccountSignInInTx(tx, { accountId: requester.account.id, kind: 'terminal' });
+                const token = await auth.createTokenInTx(tx, requester.account.id, undefined, {
+                    signIn: { existing: signInId }, kind: 'terminal', authority: 'account_automation',
+                });
+                return { signInId, token };
+            });
+            const registered = await instance.inject({ method: 'POST', url: '/v1/machines', headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${enrollment.token}` },
                 payload: { id: guestId, metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }) : 'guest-ciphertext',
                     ...(mode === 'plain' ? { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } : {}),
@@ -3455,7 +3463,9 @@ describe('ordinary Account managed Action origination', () => {
             expect(row).toMatchObject({ resource: null, allocation: 'bound', enrolledMachineId: guestId,
                 custodianAccountId: selected.account.id });
             expect(row.admittedInput).toMatchObject({ enrollmentAccountId: requester.account.id });
-            expect(await db.machine.findUniqueOrThrow({ where: { id: guestId } })).toMatchObject({ accountId: requester.account.id });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: guestId } })).toMatchObject({
+                accountId: requester.account.id, signInId: enrollment.signInId,
+            });
             if (phase === 'child' || phase === 'declined') {
                 const actionId = 'machines.setup.adminAccess.set';
                 const path = `/v1/actions/${actionId}`;
