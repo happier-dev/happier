@@ -48,7 +48,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResultV1ProtocolSchema, type TelemetryKeyFlowMeasureV1 } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { compareProductRegression, projectCapturedLogBody, regressionCompareResultSchema, resolveDeploymentRegression } from '@happier-dev/plugins-telemetry/capture-views';
+import { compareProductRegression, productAnalyticsBreakdownLimit, projectCapturedLogBody, regressionCompareResultSchema, resolveDeploymentRegression } from '@happier-dev/plugins-telemetry/capture-views';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsQueryResultV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { HostedAnalyticsOverviewInputV1Schema, HostedAnalyticsOverviewResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
@@ -742,6 +742,9 @@ export function createHostedAnalyticsReads(
       return compareProductRegression({
         resolved, kind: 'product', invokedAtMs, funnelRequested: funnelId !== null,
         readTrend: async window => TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse(await executeQuery('trend', window, signal)),
+        readProductWindow: async window => HostedAnalyticsOverviewResultV1Schema.parse(await executeQuery(
+          'overview', { ...window, limit: productAnalyticsBreakdownLimit }, signal,
+        )),
         readFunnel: active && (window => readFunnel(active, window, signal)),
       });
     },

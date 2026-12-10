@@ -10,7 +10,7 @@ import { localCaptureBackground } from './background.js';
 import { evaluateKeyFlowWindow, keyFlowCapabilityDisabledReason, readKeyFlowWindows } from './health.js';
 import { regressionCompareInputSchema, regressionCompareResultSchema, regressionScheduleInputSchema,
     regressionScheduleResultSchema } from './regressionSchemas.js';
-import { compareProductRegression, compareWindows, inconclusiveRegression, resolveDeploymentRegression } from './regressionComparison.js';
+import { compareProductRegression, compareWindows, inconclusiveRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } from './regressionComparison.js';
 
 type EnvironmentAddress = { serverId: string; environmentId: string };
 
@@ -85,6 +85,16 @@ export const telemetryRegressionActions = {
                     resolved, kind: input.measure.kind, invokedAtMs: context.invokedAtMs, serviceName,
                     funnelRequested: funnelId !== undefined,
                     readTrend: window => store.queryTrend({ ...window, partition, serviceName }),
+                    readProductWindow: async window => {
+                        const selection = { ...window, partition, serviceName, signal: context.signal };
+                        const breakdown = (kind: 'path' | 'referrer' | 'event' | 'browser' | 'device') =>
+                            store.queryBreakdown({ ...selection, limit: productAnalyticsBreakdownLimit, dimension: { kind } });
+                        const [trend, path, referrer, event, browser, device] = await Promise.all([
+                            store.queryTrend(selection), breakdown('path'), breakdown('referrer'), breakdown('event'),
+                            breakdown('browser'), breakdown('device'),
+                        ]);
+                        return { trend, breakdowns: { path, referrer, event, browser, device } };
+                    },
                     readFunnel: funnel && (window => store.queryFunnel({ ...window, partition, serviceName, steps: funnel.steps })),
                 });
             } else {

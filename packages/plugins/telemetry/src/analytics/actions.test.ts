@@ -165,7 +165,12 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         privateReads.length = 0;
         database.mockClear();
         expect(await compare('product')).toMatchObject({ status: 'comparable', change: 1,
-            liveDeploymentId: 'repeat', previousDeploymentId: 'previous', funnelConversion: { status: 'comparable', change: 1 } });
+            liveDeploymentId: 'repeat', previousDeploymentId: 'previous', funnelConversion: { status: 'comparable', change: 1 },
+            productDetails: {
+                events: [{ key: 'buy', before: 0, after: 1, change: null }, { key: 'view', before: 1, after: 1, change: 0 }],
+                funnel: [{ before: 1, after: 1 }, { before: 0, after: 1 }],
+            },
+        });
         expect(database).toHaveBeenCalledTimes(1);
         expect(seen).toEqual(['shop']);
         expect(historyReads).toEqual([undefined, 'page-2']);

@@ -103,6 +103,12 @@ enable **Product events** in the Environment's Telemetry setup. Open **Telemetry
 to read event trends, breakdowns, retention, live activity, and saved funnels.
 You can read Hosted Analytics without assigning a collector Machine.
 
+In 0.3 development builds, open **Product** and choose a range up to 30 days.
+Product filters are part of the Environment link. Select the live deployment
+marker to compare with the previous distinct release over equal windows.
+The comparison shows measured event shifts and before-and-after breakdowns.
+If a breakdown is incomplete, a missing row may be omitted from the comparison.
+
 The CLI command `happier deployments environments analytics query` and the
 `deployments.environments.analytics.query` Action read the same Environment data.
 Select the Home with `--server-id` in the CLI and supply the Home identity and

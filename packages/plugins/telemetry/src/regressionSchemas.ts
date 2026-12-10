@@ -26,9 +26,27 @@ const funnelConversion = defineProtocolUnion([
     defineProtocolObject({ ...evidence, ...comparable }, { policy: 'closed' }),
     defineProtocolObject({ ...evidence, ...inconclusive }, { policy: 'closed' }),
 ]).optional();
+const impactRow = defineProtocolObject({
+    key: defineProtocolString(), before: defineProtocolNumber(), after: defineProtocolNumber(),
+    change: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
+}, { policy: 'closed' });
+const beforeAfter = defineProtocolObject({ before: defineProtocolNumber(), after: defineProtocolNumber() }, { policy: 'closed' });
+const productDetails = defineProtocolObject({
+    pages: defineProtocolArray(impactRow).optional(),
+    sources: defineProtocolArray(impactRow).optional(),
+    events: defineProtocolArray(impactRow).optional(),
+    devices: defineProtocolArray(impactRow).optional(),
+    deviceShares: defineProtocolArray(defineProtocolObject({
+        id: defineProtocolUnion([defineProtocolLiteral('desktop'), defineProtocolLiteral('mobile'), defineProtocolLiteral('tablet')]),
+        before: defineProtocolNumber(),
+        after: defineProtocolNumber(),
+    }, { policy: 'closed' })),
+    funnel: defineProtocolArray(beforeAfter).optional(),
+    visitors: beforeAfter.optional(),
+}, { policy: 'closed' }).optional();
 export const regressionCompareResultSchema = defineProtocolUnion([
-    defineProtocolObject({ ...evidence, ...comparable, funnelConversion }, { policy: 'closed' }),
-    defineProtocolObject({ ...evidence, ...inconclusive, funnelConversion }, { policy: 'closed' }),
+    defineProtocolObject({ ...evidence, ...comparable, funnelConversion, productDetails }, { policy: 'closed' }),
+    defineProtocolObject({ ...evidence, ...inconclusive, funnelConversion, productDetails }, { policy: 'closed' }),
 ]);
 export const regressionScheduleInputSchema = defineProtocolObject({ serverId: text, environmentId: text,
     deploymentId: text, observationDelayMs: duration,

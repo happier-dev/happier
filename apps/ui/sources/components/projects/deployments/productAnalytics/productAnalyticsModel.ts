@@ -141,7 +141,7 @@ export type ProductImpactRow = Readonly<{
   key: string;
   before: number;
   after: number;
-  change: number;
+  change: number | null;
 }>;
 
 export type ProductImpactDimension = 'pages' | 'sources' | 'events' | 'devices';

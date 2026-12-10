@@ -2199,20 +2199,27 @@ describe('Environment Telemetry capability views', () => {
       const request = HostedAnalyticsQueryInputV1Schema.parse(rawInput);
       hostedCalls.push(request);
       const trend = { totalEvents: 12, uniqueActors: 5, buckets: [{ at: now - 60_000, events: 12, uniqueActors: 5 }] };
-      const comparisonTrend = request.operation === 'trend'
-        ? { ...trend, totalEvents: request.input.until === releaseStart ? 12 : 24 }
-        : trend;
       const breakdown = (key: string) => ({ rows: [{ key, events: 12, uniqueActors: 5 }], hasMore: false });
       const initial = {
         device: breakdown('desktop'), service: breakdown('website'), path: breakdown('/pricing'),
         referrer: breakdown('example.com'), event: breakdown('signup'), browser: breakdown('Firefox'),
       };
+      const before = request.operation === 'overview' && request.input.until === releaseStart;
+      const compared = request.operation === 'overview' && (before || request.input.since === releaseStart);
+      const comparisonBreakdowns = compared && !before ? {
+        ...initial,
+        path: breakdown('/checkout'),
+        event: { rows: [{ key: 'subscribe', events: 21, uniqueActors: 9 },
+          { key: 'signup', events: 3, uniqueActors: 2 }], hasMore: false },
+        browser: { ...initial.browser, hasMore: true },
+      } : compared ? { ...initial, browser: breakdown('Chrome') } : initial;
       const answers = {
-        trend: comparisonTrend,
+        trend,
         breakdown: 'dimension' in request.input
           ? initial[request.input.dimension.kind as keyof typeof initial] ?? breakdown('other')
           : undefined,
-        overview: { trend, previous: trend, pageviews: trend, breakdowns: initial },
+        overview: { trend: compared && !before ? { ...trend, totalEvents: 24 } : trend,
+          previous: trend, pageviews: trend, breakdowns: comparisonBreakdowns },
         funnel: { definition: null, steps: [] },
         retention: { cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null } },
         names: { events: [], hasMore: false },
@@ -2294,8 +2301,15 @@ describe('Environment Telemetry capability views', () => {
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId(`${testId}.impact-line`)).not.toBeNull();
         expect(screen.getTextContent()).toContain(`${previous.id} → ${receipt.id}`);
+        expect(screen.findByTestId(`${testId}.events.row.subscribe`)).not.toBeNull();
+        expect(screen.findByTestId(`${testId}.pages.row./checkout`)).not.toBeNull();
+        expect(screen.findByTestId(`${testId}.devices.row.Chrome`)).toBeNull();
+        expect(screen.getTextContent()).toMatch(/0\s*→\s*21/);
+        expect(screen.getTextContent()).toContain('−75%');
       });
-      const windows = hostedCalls.flatMap(call => call.operation === 'trend' ? [call.input] : []);
+      const comparisonCalls = hostedCalls.filter(call => call.operation !== 'retention').slice(1);
+      expect(comparisonCalls.map(call => call.operation)).toEqual(['overview', 'overview']);
+      const windows = comparisonCalls.flatMap(call => call.operation === 'overview' ? [call.input] : []);
       expect(windows).toHaveLength(2);
       const [before, after] = windows;
       expect(before!.until).toBe(releaseStart);
@@ -2304,7 +2318,7 @@ describe('Environment Telemetry capability views', () => {
       await screen.pressByTestIdAsync(`${testId}.clear-all`);
       await waitForHomeGovernance(() => {
         expect(router.spies.setParams).toHaveBeenLastCalledWith({ productFilters: undefined });
-        expect(hostedCalls.filter(c => c.operation === 'overview')).toHaveLength(2);
+        expect(hostedCalls.filter(c => c.operation === 'overview')).toHaveLength(4);
       });
       await screen.pressByTestIdAsync('project-deployments.telemetry.hosted.window:month');
       await waitForHomeGovernance(() => {

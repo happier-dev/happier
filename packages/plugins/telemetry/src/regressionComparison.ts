@@ -2,6 +2,7 @@ import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
 import { areDeploymentSourceLabelsEqualV1 } from '@happier-dev/plugin-sdk/protocol';
 import { compareDatabaseEvidenceWindowsV1 } from '@happier-dev/databases/stats-comparisons';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { pageview } from './analytics/attribution.js';
 import type { AnalyticsStore, AnalyticsWindow } from './analytics/types.js';
 
 type Receipt = Extract<PluginActionResultById['deployments.receipts.list'], { ok: true }>['items'][number];
@@ -91,33 +92,94 @@ export function compareWindows(
         : { ...evidence, ...comparison };
 }
 
+type Trend = Awaited<ReturnType<AnalyticsStore['queryTrend']>>;
+type Breakdown = Awaited<ReturnType<AnalyticsStore['queryBreakdown']>>;
+type Funnel = Awaited<ReturnType<AnalyticsStore['queryFunnel']>>;
+type ProductWindow = {
+    trend: Pick<Trend, 'totalEvents' | 'uniqueActors'>;
+    breakdowns: Record<'path' | 'referrer' | 'event' | 'browser' | 'device', Breakdown | null>;
+};
+export const productAnalyticsBreakdownLimit = 9;
+
+function compareCounts(
+    before: Breakdown | null,
+    after: Breakdown | null,
+    valueOf: (row: Breakdown['rows'][number]) => number,
+) {
+    if (!before || !after) return undefined;
+    const previous = new Map(before.rows.map(row => [row.key, valueOf(row)]));
+    const current = new Map(after.rows.map(row => [row.key, valueOf(row)]));
+    const keys = new Set([...previous.keys(), ...current.keys()]);
+    return [...keys].flatMap(key => {
+        const beforeValue = previous.get(key) ?? (before.hasMore ? undefined : 0);
+        const afterValue = current.get(key) ?? (after.hasMore ? undefined : 0);
+        if (beforeValue === undefined || afterValue === undefined) return [];
+        return [{ key, before: beforeValue, after: afterValue,
+            change: beforeValue === 0 ? null : (afterValue - beforeValue) / beforeValue }];
+    }).sort((a, b) => {
+        const changeA = a.after - a.before;
+        const changeB = b.after - b.before;
+        return Number(changeB < 0) - Number(changeA < 0) || Math.abs(changeB) - Math.abs(changeA) || a.key.localeCompare(b.key);
+    });
+}
+
+function projectProductDetails(
+    [before, after]: readonly [ProductWindow, ProductWindow],
+    [beforeFunnel, afterFunnel]: readonly [Funnel | undefined, Funnel | undefined],
+) {
+    const actorsOf = (row: Breakdown['rows'][number]) => row.uniqueActors ?? row.events;
+    const dimension = (key: 'path' | 'referrer' | 'event' | 'browser') =>
+        compareCounts(before.breakdowns[key], after.breakdowns[key], key === 'event' ? row => row.events : actorsOf);
+    const beforeDevice = before.breakdowns.device;
+    const afterDevice = after.breakdowns.device;
+    const share = (rows: Breakdown['rows'], key: string) => {
+        const total = rows.reduce((sum, row) => sum + actorsOf(row), 0);
+        const row = rows.find(row => row.key === key);
+        return total && row ? actorsOf(row) / total : 0;
+    };
+    return {
+        pages: dimension('path'),
+        sources: dimension('referrer'),
+        events: dimension('event')?.filter(row => row.key !== pageview),
+        devices: dimension('browser'),
+        deviceShares: beforeDevice && afterDevice && !beforeDevice.hasMore && !afterDevice.hasMore
+            ? (['desktop', 'mobile', 'tablet'] as const).map(id => ({
+                id, before: share(beforeDevice.rows, id), after: share(afterDevice.rows, id),
+            }))
+            : [],
+        funnel: beforeFunnel?.steps[0]?.actors && afterFunnel?.steps[0]?.actors && beforeFunnel.steps.length === afterFunnel.steps.length
+            ? beforeFunnel.steps.map((step, index) => ({
+                before: step.conversionFromStart,
+                after: afterFunnel.steps[index]!.conversionFromStart,
+            }))
+            : undefined,
+        visitors: before.trend.uniqueActors !== null && after.trend.uniqueActors !== null
+            ? { before: before.trend.uniqueActors, after: after.trend.uniqueActors }
+            : undefined,
+    };
+}
+
 export async function compareProductRegression(input: {
     resolved: ResolvedDeploymentRegression;
     kind: ProductMeasure;
     invokedAtMs: number;
     serviceName?: string;
     funnelRequested?: boolean;
-    readTrend: (window: Window & { bucketMs: number }) => ReturnType<AnalyticsStore['queryTrend']>;
-    readFunnel?: (window: Window) => ReturnType<AnalyticsStore['queryFunnel']>;
+    readTrend: (window: Window & { bucketMs: number }) => Promise<Trend>;
+    readProductWindow: (window: Window & { bucketMs: number }) => Promise<ProductWindow>;
+    readFunnel?: (window: Window) => Promise<Funnel>;
 }) {
-    const { resolved: { basis, windows }, invokedAtMs, serviceName, readFunnel, readTrend } = input;
-    async function readProduct(kind: Exclude<ProductMeasure, 'product'>) {
-        if (kind === 'funnelConversion' && input.funnelRequested && !readFunnel) {
+    const { resolved: { basis, windows }, invokedAtMs, serviceName, readFunnel } = input;
+    const [before, after] = windows;
+    const trendWindow = (window: Window) => ({ ...window, bucketMs: window.until - window.since });
+    function readProduct(kind: Exclude<ProductMeasure, 'product'>, values: readonly (number | undefined)[]) {
+        if (kind === 'funnelConversion' && !readFunnel && input.funnelRequested) {
             return { ...basis, ...inconclusiveRegression('funnel_not_found') };
         }
-        async function read(window: Window) {
-            let value: number | undefined;
-            let reason: string | undefined;
-            if (kind === 'events') {
-                value = (await readTrend({ ...window, bucketMs: window.until - window.since })).totalEvents;
-                if (value === 0) reason = 'observation_window_empty';
-            } else if (readFunnel) {
-                const { steps } = await readFunnel(window);
-                if (steps[0]?.actors) value = steps.at(-1)?.conversionFromStart;
-                else reason = 'observation_window_empty';
-            } else {
-                reason = 'funnel_definition_required';
-            }
+        return compareWindows(basis, windows.map((window, index) => {
+            const value = values[index];
+            const reason = kind === 'funnelConversion' && !readFunnel ? 'funnel_definition_required'
+                : value === undefined || (kind === 'events' && value === 0) ? 'observation_window_empty' : undefined;
             const measurements = {
                 measure: kind, unit: kind === 'events' ? '{event}' : '1', basis: 'product_events' as const,
                 ...(value === undefined ? {} : { value }), producers: serviceName ? [{ serviceName }] : [], window,
@@ -128,10 +190,26 @@ export async function compareProductRegression(input: {
                     author: { kind: 'process' }, text: reason ?? String(value) }] },
             } satisfies HealthCheckResultV1;
             return { measurements, evidence };
-        }
-        return compareWindows(basis, await Promise.all(windows.map(read)));
+        }));
     }
-    if (input.kind !== 'product') return readProduct(input.kind);
-    const [events, funnelConversion] = await Promise.all([readProduct('events'), readProduct('funnelConversion')]);
-    return { ...events, funnelConversion };
+
+    const total = (trend: ProductWindow['trend']) => trend.totalEvents;
+    const conversion = (funnel: Funnel | undefined) => funnel?.steps[0]?.actors
+        ? funnel.steps.at(-1)?.conversionFromStart : undefined;
+    if (input.kind === 'events') {
+        return readProduct('events', await Promise.all(windows.map(async window => total(await input.readTrend(trendWindow(window))))));
+    }
+    const beforeFunnel = readFunnel?.(before);
+    const afterFunnel = readFunnel?.(after);
+    if (input.kind === 'funnelConversion') {
+        const funnels = await Promise.all([beforeFunnel, afterFunnel]);
+        return readProduct('funnelConversion', funnels.map(conversion));
+    }
+    const [beforeProduct, afterProduct, beforeSteps, afterSteps] = await Promise.all([
+        input.readProductWindow(trendWindow(before)), input.readProductWindow(trendWindow(after)),
+        beforeFunnel, afterFunnel,
+    ]);
+    const events = readProduct('events', [total(beforeProduct.trend), total(afterProduct.trend)]);
+    const funnelConversion = readProduct('funnelConversion', [conversion(beforeSteps), conversion(afterSteps)]);
+    return { ...events, funnelConversion, productDetails: projectProductDetails([beforeProduct, afterProduct], [beforeSteps, afterSteps]) };
 }

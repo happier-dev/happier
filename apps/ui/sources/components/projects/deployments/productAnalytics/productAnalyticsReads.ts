@@ -22,12 +22,14 @@ import type {
   ProductTrendBucket,
 } from './productAnalyticsModel';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
+import { productAnalyticsBreakdownLimit } from '@happier-dev/plugins-telemetry/capture-views';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { HappyError } from '@/utils/errors/errors';
 
 const PAGEVIEW = '$pageview';
-const ROWS = 8;
+const ROWS = productAnalyticsBreakdownLimit - 1;
+type ProductImpactMetric = Extract<ProductDeployImpact, { kind: 'compared' }>['metrics'][number];
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -486,7 +488,7 @@ export async function readProductImpact(
   signal?: AbortSignal,
 ): Promise<ProductDeployImpact> {
   const events = await reads.compareProduct(windowMs, funnelId, signal);
-  const funnel = events.funnelConversion;
+  const { funnelConversion: funnel, productDetails } = events;
   const previous = markers.find((item) => item.id === events.previousDeploymentId);
   const sinceMs = Date.now() - marker.at;
   const comparison = events.status === 'comparable' ? events : funnel?.status === 'comparable' ? funnel : null;
@@ -513,18 +515,24 @@ export async function readProductImpact(
     before: { version: previous?.version ?? comparison.previousDeploymentId ?? '—', commit: previous?.commit ?? null },
     after: marker,
     windowMs: window ? window.until - window.since : windowMs,
-    metrics: metrics.flatMap(({ id, result }) => {
+    metrics: metrics.flatMap<ProductImpactMetric>(({ id, result }) => {
       if (result?.status !== 'comparable') return [];
       const before = result.before?.measurements?.value;
       const after = result.after?.measurements?.value;
       return before !== undefined && after !== undefined ? [{ id, before, after }] : [];
-    }),
-    shifts: [],
+    }).concat(productDetails?.visitors ? [{ id: 'visitors', ...productDetails.visitors }] : []),
+    shifts: productDetails?.events?.flatMap(({ key, change }) =>
+      change === null || change === 0 ? [] : [{ key, change }]) ?? [],
     commits: null,
     trend: [],
-    rows: {},
-    devices: [],
-    funnel: null,
+    rows: productDetails ? {
+      pages: productDetails.pages,
+      sources: productDetails.sources,
+      events: productDetails.events,
+      devices: productDetails.devices,
+    } : {},
+    devices: productDetails?.deviceShares ?? [],
+    funnel: productDetails?.funnel ?? null,
     medianSecondsToConvert: null,
   };
 }
