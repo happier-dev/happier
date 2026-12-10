@@ -1,0 +1,48 @@
+{
+  "name": "@happier-dev/seo-protocol",
+  "version": "0.0.0",
+  "private": false,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "happier-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./v1": {
+      "happier-source": "./src/v1/index.ts",
+      "types": "./dist/v1/index.d.ts",
+      "default": "./dist/v1/index.js"
+    },
+    "./testing/v1": {
+      "happier-source": "./src/testing/v1/index.ts",
+      "types": "./dist/testing/v1/index.d.ts",
+      "default": "./dist/testing/v1/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "package.json"
+  ],
+  "happier": {
+    "publicSdkRelease": {
+      "posture": "developer_preview",
+      "supportPolicy": "README.md#release-posture",
+      "externalPublicationRequiresApproval": true
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "prepack": "pnpm --silent run build"
+  },
+  "peerDependencies": {
+    "@happier-dev/plugin-sdk": ">=0.0.0 <1.0.0"
+  },
+  "devDependencies": {
+    "@happier-dev/plugin-sdk": ">=0.0.0 <1.0.0",
+    "typescript": "^5.9.2"
+  }
+}

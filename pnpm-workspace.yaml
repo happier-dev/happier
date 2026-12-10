@@ -24,6 +24,7 @@ packages:
   - packages/email-transports-protocol
   - packages/brand
   - packages/triage-protocol
+  - packages/seo-protocol
   - packages/deployment-protocol
   - packages/deployments
   - packages/railway-api

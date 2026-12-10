@@ -1,4 +1,4 @@
-import { dataForSeoKeywordIdeasRef } from '@happier-dev/plugins-seo/checks';
+import { dataForSeoKeywordIdeasRef } from '@happier-dev/seo-protocol/v1';
 
 export const DATAFORSEO_PLUGIN_ID = dataForSeoKeywordIdeasRef.pluginId;
 

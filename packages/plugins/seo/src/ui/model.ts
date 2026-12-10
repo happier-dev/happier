@@ -5,7 +5,8 @@
  */
 import { seoCheck, seoPageChangeTitle } from '../checkRegistry.js';
 import type { Site } from '../sites.js';
-import type { Finding, KeywordMetric } from '../checks.js';
+import type { KeywordMetric } from '@happier-dev/seo-protocol/v1';
+import type { Finding } from '../checks.js';
 import type { CrawlerPurpose } from '../robots.js';
 import type { Page } from '../crawler.js';
 import type { diffCrawl } from '../history.js';

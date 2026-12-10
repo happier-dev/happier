@@ -44,7 +44,7 @@ export default defineConfig({
   resolve: { alias: reactNativeWebAliases, dedupe: ['react', 'react-dom'] },
   plugins: [
     createWorkspacePackageSourcesPlugin(
-      ['cli-common', 'plugin-sdk', 'plugin-ui', 'protocol'].map((name) => ({
+      ['cli-common', 'plugin-sdk', 'plugin-ui', 'protocol', 'seo-protocol'].map((name) => ({
         packageName: `@happier-dev/${name}`,
         packageSourceRoot: resolve(import.meta.dirname, '../..', name, 'src'),
       })),

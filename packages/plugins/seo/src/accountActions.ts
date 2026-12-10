@@ -2,7 +2,8 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
-import { seoChecksProtocol, type Finding } from './checks.js';
+import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
+import type { Finding } from './checks.js';
 import { readCloudAuditSnapshot } from './crawlRepository.js';
 import { gscAuditInput, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';

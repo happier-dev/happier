@@ -1,5 +1,5 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { seoChecksProtocol } from '@happier-dev/plugins-seo/checks';
+import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { DATAFORSEO_ACTION_IDS as ids, DATAFORSEO_PLUGIN_ID } from './dataForSeoActionIds.js';
 import { DATAFORSEO_ACCOUNT, DATAFORSEO_NETWORK, DATAFORSEO_PURPOSE } from './provider.js';

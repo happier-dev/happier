@@ -4805,6 +4805,9 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../plugin-ui
+      '@happier-dev/seo-protocol':
+        specifier: 0.0.0
+        version: link:../../seo-protocol
       cheerio:
         specifier: ^1.1.2
         version: 1.2.0
@@ -4833,9 +4836,9 @@ importers:
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
-      '@happier-dev/plugins-seo':
+      '@happier-dev/seo-protocol':
         specifier: 0.0.0
-        version: link:../seo
+        version: link:../../seo-protocol
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -5213,6 +5216,15 @@ importers:
       vitest:
         specifier: 3.2.4
         version: 3.2.4(patch_hash=1445b1fbc0b609bd64853b082185b076a773bfdafe83a75f30c99d60a252fcd5)(@types/debug@4.1.12)(@types/node@22.20.5)(jiti@2.7.0(patch_hash=f482083d3e7992457b4e4ccbc3299aacad91124063456e4403af46c5ba8f3214))(jsdom@26.1.0(supports-color@8.1.1))(lightningcss@1.33.0)(supports-color@8.1.1)(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)
+
+  packages/seo-protocol:
+    devDependencies:
+      '@happier-dev/plugin-sdk':
+        specifier: '>=0.0.0 <1.0.0'
+        version: link:../plugin-sdk
+      typescript:
+        specifier: ^5.9.2
+        version: 5.9.3
 
   packages/session-core:
     dependencies:

@@ -11,7 +11,8 @@ import {
 } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
-import { dataForSeoKeywordIdeasRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { dataForSeoKeywordIdeasRef } from '@happier-dev/seo-protocol/v1';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
 import {
   libraryRows,

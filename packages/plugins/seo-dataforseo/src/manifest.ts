@@ -1,5 +1,5 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { seoChecksProtocol } from '@happier-dev/plugins-seo/checks';
+import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import { dataForSeoAccountExecution, dataForSeoActions } from './actions.js';
 import { DATAFORSEO_ACTION_IDS, DATAFORSEO_PLUGIN_ID } from './dataForSeoActionIds.js';
 import { DATAFORSEO_CREDENTIAL_FIELDS, DATAFORSEO_MANUAL_MODE, dataForSeoAccountRuntime } from './account.js';

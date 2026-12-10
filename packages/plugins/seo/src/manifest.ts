@@ -7,7 +7,7 @@ import { saveSite } from './saveSite.js';
 import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, readAuditExtensions, safe, type AuditResult } from './accountActions.js';
 import { listCloudCrawls, readAuditSnapshot } from './crawlRepository.js';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
-import { redirectSuggestionResult, type KeywordMetric } from './checks.js';
+import { redirectSuggestionResult, type KeywordMetric } from '@happier-dev/seo-protocol/v1';
 import { crawlInput, crawlSelection, diffCloudCrawl, diffCrawl, listCloudPages, listCrawls, listPages, pagesInput, redirectSuggestionInput, runCrawl, suggestRedirects, CRITICAL_NOTIFICATION } from './history.js';
 import { auditSearch, gscAuditInput, gscInspectInput, gscReportInput, gscSyncInput, inspectUrl, reportSearch, retainedCannibalization, syncSearch } from './gsc.js';
 import { GSC_PURPOSE, GSC_SERVICE } from './gscContract.js';

@@ -9,7 +9,6 @@
     ".": { "happier-source": "./src/index.ts", "types": "./dist/index.d.ts", "default": "./dist/index.js" },
     "./happier-plugin-ui/account-runtime": { "happier-source": "./src/accountRuntime.ts", "default": "./dist/accountRuntime.js" },
     "./manifest": { "happier-source": "./src/manifest.ts", "types": "./dist/manifest.d.ts", "default": "./dist/manifest.js" },
-    "./checks": { "happier-source": "./src/checks.ts", "types": "./dist/checks.d.ts", "default": "./dist/checks.js" },
     "./hosted": { "happier-source": "./src/hosted.ts", "types": "./dist/hosted.d.ts", "default": "./dist/hosted.js" },
     "./identity": { "happier-source": "./src/seoActionIds.ts", "types": "./dist/seoActionIds.d.ts", "default": "./dist/seoActionIds.js" },
     "./happier-plugin-ui/seo-site-page-native": "./src/ui/SeoSurface.tsx",
@@ -32,6 +31,7 @@
   "dependencies": {
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0",
+    "@happier-dev/seo-protocol": "0.0.0",
     "cheerio": "^1.1.2"
   },
   "devDependencies": {

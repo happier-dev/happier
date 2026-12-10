@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { seoChecksProtocol, seoRedirectSuggestionsRef } from '@happier-dev/plugins-seo/checks';
+import { seoChecksProtocol, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
+import { createSeoAuditInputFixture } from '@happier-dev/seo-protocol/testing/v1';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { activate, activateAccount, PLUGIN_MANIFEST as manifest } from './manifest.js';
 
@@ -133,7 +134,7 @@ it.each([[], ['dataforseo-read'], ['dataforseo-audit']].map(selected => ({ selec
                     point: target.contributionPoints.checks, contributor: { testkit: contributor, contributionId: 'keyword-enrichment' }, role: 'audit',
                 });
                 return context.services.actions.executeAdmittedTargetedOperation(operation,
-                    { siteId: 'site', crawlId: 'crawl', baseUrl: 'https://example.test/' }, { signal: context.signal });
+                    createSeoAuditInputFixture(), { signal: context.signal });
             },
         } },
     });

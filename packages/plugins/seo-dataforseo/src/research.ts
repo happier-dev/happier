@@ -1,4 +1,4 @@
-import { redirectSuggestionResult, seoRedirectSuggestionsRef } from '@happier-dev/plugins-seo/checks';
+import { redirectSuggestionResult, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { z } from 'zod/v4-mini';
