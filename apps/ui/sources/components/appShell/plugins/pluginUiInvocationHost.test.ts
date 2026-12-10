@@ -2,19 +2,18 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     DaemonPluginActionSchemasReadRequestSchema,
     DaemonPluginActionSchemasReadResponseSchema,
-    DaemonPluginStructuredMessageActionExecuteResponseSchema,
     PluginProjectedActionV2Schema,
     type PluginProjectedActionV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import {
-    DaemonPluginStructuredMessageActionExecuteRequestSchema} from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import {
     PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
 import {
     type PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import {
     type PluginMachineExecutionOriginV1} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     computePluginUiArtifactFileSetSha256DigestV1,
     computePluginUiArtifactSha256DigestV1,
@@ -29,12 +28,13 @@ import {
 import { createPluginUiCommonJsLoaderBackend } from '@/components/plugins/reactNative/commonJsLoaderBackend';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
-import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
+import { machinePluginStructuredMessageActionExecute, resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { PluginSurfaceOpenRequest } from '@/components/plugins/surfaces/openPluginSurface';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 
 import {
     createAppShellPluginUiInvocationHost,
@@ -52,22 +52,6 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
-
-function answerDaemonAction(response: unknown, onDispatch?: () => void) {
-    machineRpc.mockImplementation(async (params) => {
-        if (params.method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
-            throw new Error(`Unexpected invocation fixture RPC: ${params.method}`);
-        }
-        DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(params.payload);
-        params.onIssued?.();
-        onDispatch?.();
-        return response;
-    });
-}
-
-function daemonSuccess(result: Record<string, string>) {
-    return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({ ok: true, result });
-}
 
 beforeEach(() => {
     resetMachineProjectionReadsForTests();
@@ -142,6 +126,36 @@ async function serveClientActionHome() {
         },
     });
     onTestFinished(() => home.dispose());
+}
+
+async function serveDaemonActionHome(result: { token: string } | { errorCode: string; error: string }) {
+    const serverUrl = 'https://voice-daemon-action.test';
+    const serverIdentityId = 'srv_voice_daemon_action';
+    const accountId = 'voice-daemon-action-owner';
+    const invocation = vi.fn<(input: unknown, context: unknown) => void>();
+    const boundary = await createExternalActionAccountHttpBoundary({
+        serverUrl, serverIdentityId, accountId, tokenEpoch: 0,
+        machineId: 'machine-1', installationId: 'voice-daemon-action-installation',
+        actionId: ACTION_INVOKE_ACTION_ID_V1,
+        requesterInvocation: 'optional',
+        execute(input, context) {
+            invocation(ActionInvokeInputSchema.parse(input), context);
+            return result;
+        },
+        failure: () => 'errorCode' in result ? result : null,
+    });
+    const features = createRootLayoutFeaturesResponse();
+    const home = await serveActionHomes({
+        homes: [{ key: 'voice', serverUrl, serverIdentityId, accountId, currentAccount: true }],
+        async route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
+            return await boundary.handle(request.url, { method: request.method, headers: request.headers, signal: request.signal,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+            }) ?? createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method }) ?? undefined;
+        },
+    });
+    onTestFinished(() => home.dispose());
+    return { serverId: serverIdentityId, invocation };
 }
 
 function createClientActionFixture() {
@@ -362,13 +376,13 @@ describe('AppShell plugin UI invocation host', () => {
 
     it('qualifies a local Voice action with truthful non-mounted provenance', async () => {
         const signal = new AbortController().signal;
-        answerDaemonAction(daemonSuccess({ token: 'bounded-artifact' }));
+        const { serverId, invocation } = await serveDaemonActionHome({ token: 'bounded-artifact' });
         const ui = createAppShellPluginUiInvocationHost({
             pluginId: 'acme.voice',
             contributionId: 'conversation',
             occurrenceId: 'acme-voice-occurrence-12',
             machineId: 'machine-1',
-            serverId: 'server-1',
+            serverId,
             signal,
             timeoutMs: 5_000,
             isCurrent: () => true,
@@ -377,21 +391,16 @@ describe('AppShell plugin UI invocation host', () => {
 
         await expect(ui.executeAction('mint-session', { voice: 'alloy' }))
             .resolves.toEqual({ token: 'bounded-artifact' });
-        expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1',
-            serverId: 'server-1',
-            method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-            payload: {
-                machineId: 'machine-1',
-                expectedContributorOccurrenceId: 'acme-voice-occurrence-12',
-                qualifiedActionId: 'acme.voice/mint-session',
-                input: { voice: 'alloy' },
-                executionSurface: 'voice',
-            },
-            timeoutMs: 5_000,
-            signal,
+        expect(invocation).toHaveBeenCalledExactlyOnceWith({
+            action: { pluginId: 'acme.voice', localId: 'mint-session' },
+            expectedContributorOccurrenceId: 'acme-voice-occurrence-12',
+            input: { voice: 'alloy' },
+        }, expect.objectContaining({
+            target: { kind: 'machine', machineId: 'machine-1' },
+            invocation: expect.objectContaining({ surface: 'voice', authority: 'present_user', caller: { kind: 'host' } }),
         }));
-        expect(machineRpc.mock.calls[0]?.[0].payload).not.toHaveProperty('invocation');
+        expect(invocation.mock.calls[0]?.[1]).not.toHaveProperty('envelope.pluginInvocation');
+        expect(machineRpc).not.toHaveBeenCalled();
     });
 
     it('fails before dispatch when the generation is stale or the caller is aborted', async () => {
@@ -419,12 +428,17 @@ describe('AppShell plugin UI invocation host', () => {
 
     it('preserves a settled daemon success when caller cancellation races result delivery', async () => {
         const caller = new AbortController();
-        answerDaemonAction(daemonSuccess({ token: 'known-success' }), () => caller.abort(new Error('caller stopped')));
+        const { serverId } = await serveDaemonActionHome({ token: 'known-success' });
         const cancelledAfterSettlement = createAppShellPluginUiInvocationHost({
             pluginId: 'acme.voice', contributionId: 'conversation',
-            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', signal: new AbortController().signal,
+            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', serverId, signal: new AbortController().signal,
             isCurrent: () => true,
             resolveContributedAction: resolveDaemonAction,
+            execute: async (machineId, options) => {
+                const settled = await machinePluginStructuredMessageActionExecute(machineId, options);
+                caller.abort(new Error('caller stopped'));
+                return settled;
+            },
         });
         await expect(cancelledAfterSettlement.executeAction('mint-session', null, { signal: caller.signal }))
             .resolves.toEqual({ token: 'known-success' });
@@ -432,19 +446,23 @@ describe('AppShell plugin UI invocation host', () => {
 
     it('preserves a settled daemon success when generation retirement races result delivery', async () => {
         let current = true;
-        answerDaemonAction(daemonSuccess({ token: 'known-success' }), () => { current = false; });
+        const { serverId } = await serveDaemonActionHome({ token: 'known-success' });
         const retiredInFlight = createAppShellPluginUiInvocationHost({
             pluginId: 'acme.voice', contributionId: 'conversation',
-            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', signal: new AbortController().signal,
+            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', serverId, signal: new AbortController().signal,
             isCurrent: () => current,
             resolveContributedAction: resolveDaemonAction,
+            execute: async (machineId, options) => {
+                const settled = await machinePluginStructuredMessageActionExecute(machineId, options);
+                current = false;
+                return settled;
+            },
         });
         await expect(retiredInFlight.executeAction('mint-session', null))
             .resolves.toEqual({ token: 'known-success' });
     });
 
     it('normalizes daemon unavailability and action errors', async () => {
-        answerDaemonAction({ error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
         const unavailable = createAppShellPluginUiInvocationHost({
             pluginId: 'acme.voice', contributionId: 'conversation',
             occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', signal: new AbortController().signal,
@@ -455,60 +473,56 @@ describe('AppShell plugin UI invocation host', () => {
             code: 'plugin_ui_action_host_unavailable',
         });
 
-        answerDaemonAction(DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
-            ok: false, code: 'plugin_action_grant_missing',
-        }));
+        const { serverId, invocation } = await serveDaemonActionHome({
+            errorCode: 'plugin_action_grant_missing', error: 'plugin_action_grant_missing',
+        });
         const denied = createAppShellPluginUiInvocationHost({
             pluginId: 'acme.voice', contributionId: 'conversation',
-            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', signal: new AbortController().signal,
+            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', serverId, signal: new AbortController().signal,
             isCurrent: () => true,
             resolveContributedAction: resolveDaemonAction,
         });
         await expect(denied.executeAction('mint-session', null)).rejects.toMatchObject({
             code: 'plugin_action_grant_missing',
         });
+        expect(invocation).toHaveBeenCalledTimes(1);
     });
 
     it('does not require a mounted UI materialization for a global Voice action', async () => {
-        answerDaemonAction(daemonSuccess({ token: 'global-voice-success' }));
+        const { serverId, invocation } = await serveDaemonActionHome({ token: 'global-voice-success' });
+        const execute = vi.fn(machinePluginStructuredMessageActionExecute);
         const ui = createAppShellPluginUiInvocationHost({
             pluginId: 'acme.voice', contributionId: 'conversation',
-            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', signal: new AbortController().signal,
+            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', serverId, signal: new AbortController().signal,
             isCurrent: () => true,
             resolveContributedAction: resolveDaemonAction,
+            execute,
         });
 
         await expect(ui.executeAction('mint-session', null)).resolves.toEqual({
             token: 'global-voice-success',
         });
-        expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1',
-            method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-            payload: {
-                machineId: 'machine-1',
-                expectedContributorOccurrenceId: 'acme-voice-occurrence-12',
-                qualifiedActionId: 'acme.voice/mint-session',
-                input: null,
-                executionSurface: 'voice',
-            },
-            operationTimeoutMs: null,
-            signal: expect.any(AbortSignal),
+        expect(execute).toHaveBeenCalledWith('machine-1', expect.objectContaining({
+            serverId, qualifiedActionId: 'acme.voice/mint-session', executionSurface: 'voice', signal: expect.any(AbortSignal),
         }));
-        expect(machineRpc.mock.calls[0]?.[0].payload).not.toHaveProperty('invocation');
+        expect(execute.mock.calls[0]?.[1].timeoutMs).toBeUndefined();
+        expect(invocation.mock.calls[0]?.[1]).not.toHaveProperty('envelope.pluginInvocation');
     });
 
     it('preserves a caller-authored Voice Action budget', async () => {
-        answerDaemonAction(daemonSuccess({ token: 'budgeted-voice-success' }));
+        const { serverId } = await serveDaemonActionHome({ token: 'budgeted-voice-success' });
+        const execute = vi.fn(machinePluginStructuredMessageActionExecute);
         const ui = createAppShellPluginUiInvocationHost({
             pluginId: 'acme.voice', contributionId: 'conversation',
-            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', signal: new AbortController().signal,
+            occurrenceId: 'acme-voice-occurrence-12', machineId: 'machine-1', serverId, signal: new AbortController().signal,
             isCurrent: () => true,
             timeoutMs: 90_000,
             resolveContributedAction: resolveDaemonAction,
+            execute,
         });
 
         await expect(ui.executeAction('mint-session', null)).resolves.toEqual({ token: 'budgeted-voice-success' });
-        expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 90_000 }));
+        expect(execute).toHaveBeenCalledWith('machine-1', expect.objectContaining({ timeoutMs: 90_000 }));
     });
 
     it('keeps the complete UI host API present while unsupported mounted-only methods fail closed', async () => {
