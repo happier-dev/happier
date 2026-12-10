@@ -334,14 +334,24 @@ export function deriveResourceProposalTrashReceipt(result: PileApplyResultV1, en
   let restoredCount = 0;
   let freedBytes = result.freedBytes;
   // trashStore owns these durable ids; Activity projects restored move receipts with undoneAt.
-  for (const entryId of ids ?? []) {
-    if (present.has(entryId)) continue;
-    const emptied = activity.find(row => row.id === `${entryId}-trash_emptied` && row.kind === 'trash_emptied'
-      && row.outcome === 'done' && row.freedBytes !== undefined);
-    const moved = activity.find(row => row.id === `${entryId}-trash_moved` && row.kind === 'trash_moved'
-      && row.outcome === 'done' && row.undoneAt !== undefined);
-    if (emptied && !moved) { deletedCount += 1; freedBytes += emptied.freedBytes!; }
-    else if (moved && !emptied) restoredCount += 1;
+  if (ids !== null && ids.size > 0) {
+    const emptiedById = new Map<string, MachineGuardActivityRowV1>();
+    const movedById = new Map<string, MachineGuardActivityRowV1>();
+    for (const row of activity) {
+      if (row.outcome !== 'done') continue;
+      if (row.kind === 'trash_emptied' && row.freedBytes !== undefined && !emptiedById.has(row.id)) {
+        emptiedById.set(row.id, row);
+      } else if (row.kind === 'trash_moved' && row.undoneAt !== undefined && !movedById.has(row.id)) {
+        movedById.set(row.id, row);
+      }
+    }
+    for (const entryId of ids) {
+      if (present.has(entryId)) continue;
+      const emptied = emptiedById.get(`${entryId}-trash_emptied`);
+      const moved = movedById.get(`${entryId}-trash_moved`);
+      if (emptied && !moved) { deletedCount += 1; freedBytes += emptied.freedBytes!; }
+      else if (moved && !emptied) restoredCount += 1;
+    }
   }
   return { kind: 'ready', remaining, deletedCount, restoredCount,
     unknownCount: Math.max(0, movedCount - remaining.length - deletedCount - restoredCount), freedBytes };

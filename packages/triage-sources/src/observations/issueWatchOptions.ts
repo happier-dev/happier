@@ -1,4 +1,5 @@
-import { PluginError, type DefinePluginInput } from '@happier-dev/plugin-sdk';
+import type { DefinePluginInput } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 import {
   readTriageConfiguredSourceDisplayLabelV1,

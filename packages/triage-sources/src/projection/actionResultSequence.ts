@@ -1,4 +1,4 @@
-import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/plugin-sdk/actions';
+import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/plugin-sdk/actions/external-action-limits';
 
 export type FittedActionResultSequenceV1<TResult> = Readonly<{ result: TResult; includedCount: number }>;
 

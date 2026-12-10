@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { Form, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { useScmIncludeCoAuthoredBy } from '@happier-dev/plugin-ui/hostApi';

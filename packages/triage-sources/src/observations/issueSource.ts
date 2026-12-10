@@ -1,4 +1,5 @@
-import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';

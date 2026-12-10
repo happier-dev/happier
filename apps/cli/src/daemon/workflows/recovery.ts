@@ -836,17 +836,20 @@ async function settleRecoveredRun(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<void> {
   const readTransitions = async (forceRead = false) => {
-    const transitions: (ReconciledInvocationTransition & Readonly<{ expectedContentRevision: string }>)[] = [];
-    for (const transition of params.invocationTransitions) {
+    const resolved = await Promise.all(params.invocationTransitions.map(async (transition) => {
       if (!forceRead && transition.expectedContentRevision !== undefined) {
-        transitions.push({ ...transition, expectedContentRevision: transition.expectedContentRevision });
-        continue;
+        return { ...transition, expectedContentRevision: transition.expectedContentRevision };
       }
       const body = record(await params.storage.execute({ operation: 'invocations.get', runId: params.runId,
         invocationId: transition.id }, params.signal ? { signal: params.signal } : {}));
       const index = WorkflowRunInvocationIndexV1Schema.safeParse(record(body?.invocation)?.index);
       if (!index.success || index.data.lifecycle !== transition.expectedLifecycle) return null;
-      transitions.push({ ...transition, expectedContentRevision: index.data.contentRevision });
+      return { ...transition, expectedContentRevision: index.data.contentRevision };
+    }));
+    const transitions: (ReconciledInvocationTransition & Readonly<{ expectedContentRevision: string }>)[] = [];
+    for (const entry of resolved) {
+      if (entry === null) return null;
+      transitions.push(entry);
     }
     return transitions;
   };

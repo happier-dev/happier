@@ -430,15 +430,32 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
     const openHref = useEventCallback((href: string) => { router.push(href as never); });
     // Shared and plugin workflows are rows of the same projection the page reads, so every row draws the same facts.
     const { rows } = props.libraryView;
-    const split = React.useMemo(() => ({
-        sharedWithYou: rows.filter((row): row is DefinitionLibraryRow => row.group === 'sharedWithYou' && isVisible(row.key) && sectionOf(row) === null),
-        fromPlugins: rows.filter((row): row is PluginLibraryRow => row.group === 'fromPlugins' && isVisible(row.key)),
-    }), [isVisible, rows, sectionOf]);
+    const { split, rowsBySectionId } = React.useMemo(() => {
+        const sharedWithYou: DefinitionLibraryRow[] = [];
+        const fromPlugins: PluginLibraryRow[] = [];
+        const bySection = new Map<string, DefinitionLibraryRow[]>();
+        for (const row of rows) {
+            if (!isVisible(row.key)) continue;
+            if (row.group === 'fromPlugins') {
+                fromPlugins.push(row);
+                continue;
+            }
+            if (!('definition' in row)) continue;
+            const assignedSectionId = sectionOf(row);
+            if (assignedSectionId !== null) {
+                const list = bySection.get(assignedSectionId);
+                if (list === undefined) bySection.set(assignedSectionId, [row]);
+                else list.push(row);
+            } else if (row.group === 'sharedWithYou') {
+                sharedWithYou.push(row);
+            }
+        }
+        return { split: { sharedWithYou, fromPlugins }, rowsBySectionId: bySection };
+    }, [isVisible, rows, sectionOf]);
     const sectioned = React.useMemo(() => workflowSections.sections.flatMap(section => {
-        const members = rows.filter((row): row is DefinitionLibraryRow => 'definition' in row && isVisible(row.key)
-            && sectionOf(row) === section.address.sectionId);
-        return members.length ? [{ key: section.address.sectionId, title: resolveSessionSectionDisplayTitle(section.display), rows: members }] : [];
-    }), [isVisible, rows, sectionOf, workflowSections.sections]);
+        const members = rowsBySectionId.get(section.address.sectionId);
+        return members && members.length > 0 ? [{ key: section.address.sectionId, title: resolveSessionSectionDisplayTitle(section.display), rows: members }] : [];
+    }), [rowsBySectionId, workflowSections.sections]);
     const empty = visibleLibraryRows.length === 0 && sectioned.length === 0;
     // Group by Project reads the page's one project axis over the rows the shipped groups would list (scene 8 D3).
     const projectGroups = React.useMemo(() => props.groupBy !== 'project' ? null

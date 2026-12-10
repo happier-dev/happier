@@ -6,6 +6,11 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { WorkflowCoordinatorInvocation } from './coordinator';
 
+let cachedPreparedRoundSchema: ReturnType<typeof createStoredReadSchema<typeof ReviewPreparedRoundV1Schema>> | undefined;
+function getPreparedRoundSchema() {
+  return (cachedPreparedRoundSchema ??= createStoredReadSchema(ReviewPreparedRoundV1Schema));
+}
+
 /** Recover the same round receipts the authored settle Action consumes, plus
  * typed leaf failures that prevented that Action from being reached. */
 export function collectWorkflowReviewRoundOutcomes(
@@ -14,21 +19,38 @@ export function collectWorkflowReviewRoundOutcomes(
 ): ReviewReviewerOutcomeV1[] {
   const outcomes = collectReviewRoundOutcomes({ reviewRound, reviewerResults: invocations.map(invocation =>
     invocation.result ?? (invocation.execution?.kind === 'action' ? invocation.execution.output : undefined)) });
-  const preparedSchema = createStoredReadSchema(ReviewPreparedRoundV1Schema);
+  const seenOutcomeKeys = new Set(outcomes.map(outcome => outcome.key));
   for (const invocation of invocations) {
+    if (invocation.lifecycle !== 'failed' && invocation.lifecycle !== 'cancelled'
+      && invocation.lifecycle !== 'needs_attention' && invocation.lifecycle !== 'outcome_uncertain') continue;
     const action = invocation.execution?.kind === 'action' && invocation.execution.actionId === 'review.start'
       ? readRecord(invocation.execution.input) : undefined;
     const values = invocation.input?.input ?? [];
-    const prepared = values.map(value => preparedSchema.safeParse(value)).find(result => result.success);
-    const selection = values.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(result => result.success);
+    let key: string | undefined = action && typeof action.reviewReviewerId === 'string' ? action.reviewReviewerId : undefined;
+    if (key === undefined) {
+      for (const value of values) {
+        const parsed = ReviewSessionInputV1Schema.safeParse(value);
+        if (parsed.success) {
+          key = parsed.data.reviewerId;
+          break;
+        }
+      }
+    }
+    if (!key || seenOutcomeKeys.has(key)) continue;
     const binding = action ? ReviewRoundBindingV1Schema.safeParse(action.reviewRound) : undefined;
-    const ownRound = binding?.success ? binding.data : prepared?.success ? prepared.data.reviewRound : undefined;
-    const key = action && typeof action.reviewReviewerId === 'string' ? action.reviewReviewerId
-      : selection?.success ? selection.data.reviewerId : undefined;
-    if (!key || ownRound?.reviewId !== reviewRound.reviewId || ownRound.roundOrdinal !== reviewRound.roundOrdinal
-      || outcomes.some(outcome => outcome.key === key)) continue;
-    if (invocation.lifecycle !== 'failed' && invocation.lifecycle !== 'cancelled'
-      && invocation.lifecycle !== 'needs_attention' && invocation.lifecycle !== 'outcome_uncertain') continue;
+    let ownRound: ReviewRoundBindingV1 | undefined = binding?.success ? binding.data : undefined;
+    if (ownRound === undefined) {
+      const preparedSchema = getPreparedRoundSchema();
+      for (const value of values) {
+        const parsed = preparedSchema.safeParse(value);
+        if (parsed.success) {
+          ownRound = parsed.data.reviewRound;
+          break;
+        }
+      }
+    }
+    if (ownRound?.reviewId !== reviewRound.reviewId || ownRound.roundOrdinal !== reviewRound.roundOrdinal) continue;
+    seenOutcomeKeys.add(key);
     outcomes.push({ key, outcome: invocation.lifecycle === 'cancelled' ? 'cancelled' : 'failed',
       ...(invocation.execution?.kind === 'detached_run' ? { runId: invocation.execution.runId } : {}),
       ...(invocation.reason ? { errorCode: invocation.reason } : {}),

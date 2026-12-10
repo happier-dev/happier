@@ -1,4 +1,4 @@
-import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/plugin-sdk/actions';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/plugin-sdk/actions/external-action-limits';
 import { defineProtocolJsonValue, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { createTriageListSourceSchemasV1 } from './listSourceSchemas.js';
 import { createTriageListResultSchemasV1 } from './listResultSchemas.js';

@@ -2,7 +2,7 @@ import {
   EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
   isExternalActionResultWithinResponseEnvelopeLimitV1,
   measureExternalActionResultResponseEnvelopeUtf8BytesV1,
-} from '@happier-dev/plugin-sdk/actions';
+} from '@happier-dev/plugin-sdk/actions/external-action-limits';
 
 function jsonStringCodePointBytes(codePoint: number, codeUnit: number): number {
   if (codeUnit === 0x22 || codeUnit === 0x5c) return 2;

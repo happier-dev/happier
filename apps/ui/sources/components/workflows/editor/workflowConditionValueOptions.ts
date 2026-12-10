@@ -45,19 +45,55 @@ const NUMBER: WorkflowConditionValueFacts = { type: 'number' };
 
 export type WorkflowValueContext = Readonly<{ triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[] }>;
 
+type EventFieldEntry = Readonly<{ path: string[]; schema: PluginJsonSchemaV2 }>;
+type IndexedEventFields = Readonly<{ list: readonly EventFieldEntry[]; byPathKey: ReadonlyMap<string, EventFieldEntry> }>;
+const EMPTY_INDEXED_EVENT_FIELDS: IndexedEventFields = { list: [], byPathKey: new Map() };
+const eventFieldsByPayloadSchema = new WeakMap<PluginJsonSchemaV2, IndexedEventFields>();
+
+function encodePathKey(path: readonly (string | number)[]): string {
+  let key = "";
+  for (let i = 0; i < path.length; i += 1) {
+    const raw = path[i]!;
+    const segment = typeof raw === "number" ? String(raw) : raw;
+    key += `${typeof raw === "number" ? "n" : "s"}${segment.length}:${segment}|`;
+  }
+  return key;
+}
+
 /** Enumerate authored property names; the Event schema owner decides which are scalar operands. */
-function eventFields(declaration: WorkflowTriggerEventDeclarationV1) {
-  const fields = new Map<string, { path: string[]; schema: PluginJsonSchemaV2 }>();
-  const visit = (schema: PluginJsonSchemaV2, path: string[]): void => {
-    if (path.length > 0) fields.set(JSON.stringify(path), { path, schema });
-    for (const [key, child] of Object.entries(schema.properties ?? {})) visit(child, [...path, key]);
-    for (const branch of [...(schema.allOf ?? []), ...(schema.anyOf ?? []), ...(schema.oneOf ?? [])]) visit(branch, path);
-  };
+function indexEventFields(declaration: WorkflowTriggerEventDeclarationV1): IndexedEventFields {
   const payloadSchema = declaration.payloadSchema;
-  if (payloadSchema === null) return [];
+  if (payloadSchema === null) return EMPTY_INDEXED_EVENT_FIELDS;
+  const cached = eventFieldsByPayloadSchema.get(payloadSchema);
+  if (cached !== undefined) return cached;
+  const fields = new Map<string, EventFieldEntry>();
+  const visit = (schema: PluginJsonSchemaV2, path: string[]): void => {
+    if (path.length > 0) fields.set(encodePathKey(path), { path, schema });
+    const props = schema.properties;
+    if (props !== undefined) {
+      for (const [key, child] of Object.entries(props)) visit(child, [...path, key]);
+    }
+    if (schema.allOf !== undefined) for (const branch of schema.allOf) visit(branch, path);
+    if (schema.anyOf !== undefined) for (const branch of schema.anyOf) visit(branch, path);
+    if (schema.oneOf !== undefined) for (const branch of schema.oneOf) visit(branch, path);
+  };
   visit(payloadSchema, []);
-  return [...fields.values()].filter(field => resolveAutomationEventFilterScalarLeafV1(payloadSchema,
-    '/' + field.path.map(segment => segment.replace(/~/g, '~0').replace(/\//g, '~1')).join('/')).kind === 'declared');
+  const list: EventFieldEntry[] = [];
+  const byPathKey = new Map<string, EventFieldEntry>();
+  for (const [key, field] of fields) {
+    if (resolveAutomationEventFilterScalarLeafV1(payloadSchema,
+      '/' + field.path.map(segment => segment.replace(/~/g, '~0').replace(/\//g, '~1')).join('/')).kind === 'declared') {
+      list.push(field);
+      byPathKey.set(key, field);
+    }
+  }
+  const indexed: IndexedEventFields = { list, byPathKey };
+  eventFieldsByPayloadSchema.set(payloadSchema, indexed);
+  return indexed;
+}
+
+function eventFields(declaration: WorkflowTriggerEventDeclarationV1): readonly EventFieldEntry[] {
+  return indexEventFields(declaration).list;
 }
 
 function eventFieldFacts(schema: PluginJsonSchemaV2): WorkflowConditionValueFacts {
@@ -65,6 +101,25 @@ function eventFieldFacts(schema: PluginJsonSchemaV2): WorkflowConditionValueFact
   if (choices?.every((value): value is string => typeof value === 'string')) return { type: 'choice', choices };
   return schema.type === 'string' ? TEXT : schema.type === 'number' || schema.type === 'integer' ? NUMBER
     : schema.type === 'boolean' ? { type: 'boolean' } : UNKNOWN;
+}
+
+function factsForInput(
+  input: WorkflowEditorDraft['inputs'][number],
+): WorkflowConditionValueFacts {
+  if (input.enum !== undefined)
+    return {
+      type: 'choice',
+      choices: input.enum.filter(
+        (value): value is string => typeof value === 'string',
+      ),
+    };
+  return input.valueType === 'boolean'
+    ? { type: 'boolean' }
+    : input.valueType === 'number'
+      ? NUMBER
+      : input.valueType === 'string'
+        ? TEXT
+        : UNKNOWN;
 }
 
 function factsForField(
@@ -121,21 +176,7 @@ export function resolveWorkflowConditionValueFacts(
       const input = draft.inputs.find(
         (candidate) => candidate.name === reference.name,
       );
-      if (input === undefined) return UNKNOWN;
-      if (input.enum !== undefined)
-        return {
-          type: 'choice',
-          choices: input.enum.filter(
-            (value): value is string => typeof value === 'string',
-          ),
-        };
-      return input.valueType === 'boolean'
-        ? { type: 'boolean' }
-        : input.valueType === 'number'
-          ? NUMBER
-          : input.valueType === 'string'
-            ? TEXT
-            : UNKNOWN;
+      return input === undefined ? UNKNOWN : factsForInput(input);
     }
     case 'result': {
       const contract = resultContractOf(draft, reference.producer.blockId);
@@ -153,9 +194,15 @@ export function resolveWorkflowConditionValueFacts(
     case 'workspace':
       return TEXT;
     case 'trigger_event': {
-      const field = context?.triggerEvents?.filter(candidate => sameStrictJsonValue(candidate.event, reference.event)).flatMap(eventFields).find(candidate =>
-          JSON.stringify(candidate.path) === JSON.stringify(reference.path));
-      return field === undefined ? UNKNOWN : eventFieldFacts(field.schema);
+      const triggerEvents = context?.triggerEvents;
+      if (triggerEvents === undefined) return UNKNOWN;
+      const targetKey = encodePathKey(reference.path);
+      for (const candidate of triggerEvents) {
+        if (!sameStrictJsonValue(candidate.event, reference.event)) continue;
+        const field = indexEventFields(candidate).byPathKey.get(targetKey);
+        if (field !== undefined) return eventFieldFacts(field.schema);
+      }
+      return UNKNOWN;
     }
     case 'iteration':
       return reference.field === 'stopReason' ? TEXT : NUMBER;
@@ -326,13 +373,16 @@ export function listWorkflowConditionValueOptions(
       results.push({ id: `${JSON.stringify(whole)}#path`, title: workflowResultFieldText('otherPath'), category, group: stepResults, reference: whole, facts: wholeFacts, typeLabel: null, opensPath: true });
     }
   }
+  const inputsGroup = t('workflows.inputs.title');
+  const fromRunCategory = t('workflows.condition.fromRun');
   for (const input of draft.inputs) {
-    push(
+    pushWithFacts(
       inputs,
-      t('workflows.inputs.title'),
-      t('workflows.condition.fromRun'),
+      inputsGroup,
+      fromRunCategory,
       formatWorkflowFieldLabel(input.name),
       { kind: 'input', name: input.name },
+      factsForInput(input),
     );
   }
   const scope = resolveWorkflowReferenceScopeFacts(

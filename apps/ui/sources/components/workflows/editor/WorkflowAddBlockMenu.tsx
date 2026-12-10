@@ -299,6 +299,21 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             </Text> } : {}),
             onSelect: spec.projectionError ? undefined : add({ kind: 'action', actionId: spec.id }),
         });
+        const hostActionOptions: SelectionListOption[] = [];
+        const pluginActionOptions: SelectionListOption[] = [];
+        const allActionOptions: SelectionListOption[] = [];
+        const specsById = new Map<string, (typeof catalog.specs)[number]>();
+        const resolverKeyParts: string[] = [];
+        for (const spec of catalog.specs) {
+            if (!specsById.has(spec.id)) specsById.set(spec.id, spec);
+            const option = actionOption(spec);
+            allActionOptions.push(option);
+            if (spec.plugin) pluginActionOptions.push(option);
+            else hostActionOptions.push(option);
+            resolverKeyParts.push(
+                `${spec.id}\u0000${spec.title}\u0000${spec.description ?? ""}\u0000${spec.projectionError ?? ""}\u0000${spec.icon ?? ""}\u0000${spec.sourceLabel ?? ""}\u0000${spec.plugin?.title ?? ""}\u0000${spec.plugin?.icon ?? ""}`,
+            );
+        }
         const actionDiscoveryLabel = catalog.phase === 'loading' ? t('common.loading') : undefined;
         const actionsStep: SelectionListStep = {
             id: 'add-action',
@@ -315,10 +330,10 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     options: [],
                 }] : []),
                 { kind: 'static', id: 'host-actions', title: t('workflows.actionTitles.host'),
-                    options: catalog.specs.filter((spec) => !spec.plugin).map(actionOption) },
-                ...(catalog.specs.some((spec) => spec.plugin) ? [{
+                    options: hostActionOptions },
+                ...(pluginActionOptions.length > 0 ? [{
                     kind: 'static' as const, id: 'plugin-actions', title: t('workflows.plugins.fromPlugins'),
-                    options: catalog.specs.filter((spec) => spec.plugin).map(actionOption),
+                    options: pluginActionOptions,
                 }] : []),
             ],
         };
@@ -326,22 +341,22 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             { actionId: 'webhooks.call', suffix: 'webhook' },
             { actionId: 'machines.command.run', suffix: 'command' },
         ].flatMap(({ actionId, suffix }) => {
-            const spec = catalog.specs.find((candidate) => candidate.id === actionId);
+            const spec = specsById.get(actionId);
             return spec === undefined ? [] : [{ ...actionOption(spec), id: optionId(suffix) }];
         });
         const actionSearch = {
             kind: 'dynamic' as const, id: 'action-search', title: t('workflows.page.blocks.menuAction'),
-            resolverKey: JSON.stringify(catalog.specs),
+            resolverKey: resolverKeyParts.join("\u0001"),
             visibleWhen: (input: string) => input.trim().length > 0,
             debounceMs: 0, loadingSkeletonRows: 0,
-            resolve: async () => ({ options: catalog.specs.map(actionOption) }),
+            resolve: async () => ({ options: allActionOptions }),
         };
         if (props.purpose === 'verb') {
             const verbIcon = (name: React.ComponentProps<typeof Icon>['name']) => () => <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
             // A verb is the Action's own preset. While the catalog doesn't list that Action here (still reading, or this
             // Machine's Actions unreadable) the verb stays in the menu, unavailable, saying why: verbs never vanish.
             const verbPreset = (actionId: string, verb: 'command' | 'message', icon: React.ComponentProps<typeof Icon>['name']): SelectionListOption => {
-                const spec = catalog.specs.find((candidate) => candidate.id === actionId);
+                const spec = specsById.get(actionId);
                 const label = t(`workflows.sentence.verbs.${verb}Menu`);
                 if (spec === undefined || spec.projectionError !== undefined) return { id: optionId(`verb-${verb}`), label, icon: verbIcon(icon),
                     disabled: true, subtitle: catalog.phase === 'loading' ? t('common.loading')

@@ -34,16 +34,32 @@ import type { WorkflowDocumentPresentation } from './workflowDocumentPresentatio
 // One projection per changed fact map, shared by all step subscriptions. A leaf
 // subscribes to its own retained fact reference, not to the whole run or editor.
 type StepOccurrence = Readonly<{ fact: WorkflowRunInvocationFact; path: WorkflowInvocationPathV1; label: string | undefined }>;
+type BlockOccurrenceProjection = Readonly<{ occurrences: readonly StepOccurrence[]; byPathKey: ReadonlyMap<string, StepOccurrence> }>;
 const EMPTY_OCCURRENCES: readonly StepOccurrence[] = [];
-const projections = new WeakMap<WorkflowRunInvocations['factsById'], WeakMap<WorkflowDefinitionV1, ReadonlyMap<string, readonly StepOccurrence[]>>>();
+const projections = new WeakMap<WorkflowRunInvocations['factsById'], WeakMap<WorkflowDefinitionV1, ReadonlyMap<string, BlockOccurrenceProjection>>>();
 
-function selectWorkflowTestStepOccurrences(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): readonly StepOccurrence[] {
-    if (!invocations) return EMPTY_OCCURRENCES;
+function compareDecimalDescending(left: string, right: string): number {
+    let li = 0;
+    while (li < left.length - 1 && left.charCodeAt(li) === 48) li += 1;
+    let ri = 0;
+    while (ri < right.length - 1 && right.charCodeAt(ri) === 48) ri += 1;
+    const lLen = left.length - li;
+    const rLen = right.length - ri;
+    if (lLen !== rLen) return rLen - lLen;
+    for (let i = 0; i < lLen; i += 1) {
+        const diff = right.charCodeAt(ri + i) - left.charCodeAt(li + i);
+        if (diff !== 0) return diff;
+    }
+    return 0;
+}
+
+function selectWorkflowTestStepProjection(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): BlockOccurrenceProjection | undefined {
+    if (!invocations) return undefined;
     let definitions = projections.get(invocations.factsById);
     if (!definitions) { definitions = new WeakMap(); projections.set(invocations.factsById, definitions); }
     let projection = definitions.get(definition);
     if (!projection) {
-        const byBlock = new Map<string, StepOccurrence[]>();
+        const rawByBlock = new Map<string, StepOccurrence[]>();
         const facts = Object.values(invocations.factsById);
         const progressByInvocationId = new Map<string, NonNullable<WorkflowRunInvocationFact['opened']>['progress']>();
         for (const fact of facts) {
@@ -58,25 +74,34 @@ function selectWorkflowTestStepOccurrences(invocations: WorkflowRunInvocations |
             // The incumbent structure owner separates child workflow namespaces
             // and never guesses an ambiguous unopened conditional row.
             if (!id || id === '$root' || entry.isFrame || !entry.invocationPath || entry.nodeId !== resolveWorkflowFlowScopedNodeId(id, [])) continue;
-            const occurrences = byBlock.get(id) ?? [];
+            const occurrences = rawByBlock.get(id) ?? [];
             occurrences.push({ fact, path: entry.invocationPath, label: formatWorkflowOccurrenceLabel(entry.occurrence, null, 'repetition') });
-            byBlock.set(id, occurrences);
+            rawByBlock.set(id, occurrences);
         }
-        for (const [blockId, occurrences] of byBlock) {
-            occurrences.sort((left, right) => left.fact.sequence === right.fact.sequence
-                ? right.fact.id.localeCompare(left.fact.id) : BigInt(left.fact.sequence) > BigInt(right.fact.sequence) ? -1 : 1);
-            const seen = new Set<string>();
-            byBlock.set(blockId, occurrences.filter(occurrence => {
+        const byBlock = new Map<string, BlockOccurrenceProjection>();
+        for (const [entryBlockId, occurrences] of rawByBlock) {
+            occurrences.sort((left, right) => {
+                const seqCmp = left.fact.sequence === right.fact.sequence ? 0 : compareDecimalDescending(left.fact.sequence, right.fact.sequence);
+                return seqCmp !== 0 ? seqCmp : right.fact.id.localeCompare(left.fact.id);
+            });
+            const byPathKey = new Map<string, StepOccurrence>();
+            const deduped: StepOccurrence[] = [];
+            for (const occurrence of occurrences) {
                 const key = JSON.stringify(occurrence.path);
-                if (seen.has(key)) return false;
-                seen.add(key);
-                return true;
-            }));
+                if (byPathKey.has(key)) continue;
+                byPathKey.set(key, occurrence);
+                deduped.push(occurrence);
+            }
+            byBlock.set(entryBlockId, { occurrences: deduped, byPathKey });
         }
         projection = byBlock;
         definitions.set(definition, projection);
     }
-    return projection.get(blockId) ?? EMPTY_OCCURRENCES;
+    return projection.get(blockId);
+}
+
+function selectWorkflowTestStepOccurrences(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): readonly StepOccurrence[] {
+    return selectWorkflowTestStepProjection(invocations, definition, blockId)?.occurrences ?? EMPTY_OCCURRENCES;
 }
 
 export function selectWorkflowTestStep(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): WorkflowRunInvocationFact | null {
@@ -321,8 +346,8 @@ export function useWorkflowInputProducerOutputs(input: Readonly<{
         const toOpen: Array<Readonly<{ id: string; contentRevision: string }>> = [];
         const seenOpen = new Set<string>();
         for (const entry of pathKeys) {
-            const occurrences = selectWorkflowTestStepOccurrences(invocations, definition, entry.path.blockId);
-            const found = occurrences.find((occ) => JSON.stringify(occ.path) === entry.key) ?? occurrences[0];
+            const blockProjection = selectWorkflowTestStepProjection(invocations, definition, entry.path.blockId);
+            const found = blockProjection?.byPathKey.get(entry.key) ?? blockProjection?.occurrences[0];
             if (!found) continue;
             const fact = found.fact;
             if (fact.opened && fact.opened.index.contentRevision === fact.contentRevision) {

@@ -7,7 +7,7 @@ import { SessionTurnInitiatorV1Schema } from '@happier-dev/protocol/sessions/tur
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
-import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { WorkflowSessionContextGoalV1Schema, WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import type { WorkflowSessionContextV1 } from '@happier-dev/protocol/workflows';
 import type { StoredCredentials } from '@/persistence';
@@ -118,6 +118,29 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
             if (!exactSeqToTurn.has(seq)) exactSeqToTurn.set(seq, candidate);
           }
         }
+        const sortedIntervals = [...selected].sort((left, right) => left.startSeq - right.startSeq);
+        let intervalsDisjoint = true;
+        for (let i = 1; i < sortedIntervals.length; i += 1) {
+          if (sortedIntervals[i - 1]!.endSeq >= sortedIntervals[i]!.startSeq) {
+            intervalsDisjoint = false;
+            break;
+          }
+        }
+        const findTurnByInterval = (seq: number): (typeof selected)[number] | undefined => {
+          if (!intervalsDisjoint) {
+            return selected.find((candidate) => seq >= candidate.startSeq && seq <= candidate.endSeq);
+          }
+          let low = 0;
+          let high = sortedIntervals.length - 1;
+          while (low <= high) {
+            const mid = (low + high) >>> 1;
+            const candidate = sortedIntervals[mid]!;
+            if (seq < candidate.startSeq) high = mid - 1;
+            else if (seq > candidate.endSeq) low = mid + 1;
+            else return candidate;
+          }
+          return undefined;
+        };
         let cursor: string | null = newestEndSeq === null ? null : String(newestEndSeq + 1);
         let scannedBefore: number | null = null;
         let covered = selected.length === 0;
@@ -133,7 +156,7 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
             if (item.role !== 'user' && item.role !== 'assistant') continue;
             const seq = item.seq;
             const turn = seq === undefined ? undefined
-              : exactSeqToTurn.get(seq) ?? selected.find((candidate) => seq >= candidate.startSeq && seq <= candidate.endSeq);
+              : exactSeqToTurn.get(seq) ?? findTurnByInterval(seq);
             if (!turn) continue;
             if (seq === undefined || item.text === undefined) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
             turn.parts.push({ seq, text: item.text });

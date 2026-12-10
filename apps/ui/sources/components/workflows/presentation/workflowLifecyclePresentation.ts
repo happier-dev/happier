@@ -371,6 +371,21 @@ export type WorkflowRunCoverage = Readonly<{
     knownFailure: boolean;
 }>;
 
+function compareDecimalAttempts(left: string, right: string): number {
+    let li = 0;
+    while (li < left.length - 1 && left.charCodeAt(li) === 48) li += 1;
+    let ri = 0;
+    while (ri < right.length - 1 && right.charCodeAt(ri) === 48) ri += 1;
+    const lLen = left.length - li;
+    const rLen = right.length - ri;
+    if (lLen !== rLen) return lLen - rLen;
+    for (let i = 0; i < lLen; i += 1) {
+        const diff = left.charCodeAt(li + i) - right.charCodeAt(ri + i);
+        if (diff !== 0) return diff;
+    }
+    return 0;
+}
+
 export function summarizeWorkflowInvocationCoverage(
     invocations: readonly Pick<WorkflowRunInvocationIndexV1, 'id' | 'parentRecordId' | 'memberOrdinal' | 'attempt' | 'lifecycle'>[],
     evidence: Readonly<{
@@ -383,9 +398,11 @@ export function summarizeWorkflowInvocationCoverage(
 ): WorkflowRunCoverage {
     const currentBySlot = new Map<string, (typeof invocations)[number]>();
     for (const invocation of invocations) {
-        const slot = JSON.stringify([invocation.parentRecordId, invocation.memberOrdinal]);
+        const slot = invocation.parentRecordId === null
+            ? `\u0000${invocation.memberOrdinal}`
+            : `${invocation.parentRecordId}\u0001${invocation.memberOrdinal}`;
         const current = currentBySlot.get(slot);
-        if (current === undefined || BigInt(invocation.attempt) > BigInt(current.attempt)) {
+        if (current === undefined || compareDecimalAttempts(invocation.attempt, current.attempt) > 0) {
             currentBySlot.set(slot, invocation);
         }
     }
