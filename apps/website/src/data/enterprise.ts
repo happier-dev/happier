@@ -124,5 +124,5 @@ export const ENTERPRISE_ZDR: ReadonlyArray<string> = [
 ];
 
 /** Where the operator goes next. Not a step list — this page does not own procedure. */
-export const ENTERPRISE_DOCS_URL = 'https://docs.happier.dev/server/auth';
-export const ENTERPRISE_DEPLOY_URL = 'https://docs.happier.dev/deployment/docker';
+export const ENTERPRISE_DOCS_URL = 'https://docs.happier.dev/self-hosting/auth';
+export const ENTERPRISE_DEPLOY_URL = 'https://docs.happier.dev/self-hosting/docker';

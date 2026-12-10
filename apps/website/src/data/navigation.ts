@@ -81,7 +81,7 @@ export const FOOTER_COLUMNS = [
             {
                 id: 'self-host-docs',
                 label: 'Self-host',
-                href: 'https://docs.happier.dev/deployment/self-host-runtime',
+                href: 'https://docs.happier.dev/self-hosting/self-host-runtime',
                 external: true,
             },
             { id: 'licence', label: 'MIT license', href: LICENSE_URL, external: true },

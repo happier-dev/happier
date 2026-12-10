@@ -1292,7 +1292,7 @@ export default {
       id: 'rotation',
       eyebrow: 'UNINTERRUPTED RUNS',
       title: 'Switch accounts before hitting a usage&nbsp;limit.',
-      lede: 'New Claude Code and Codex pools switch accounts automatically, early at 15% remaining by default, to the next account in the pool that still has quota. The request in flight finishes, then the turn continues on that account without a restart. Live quota gauges stay in the composer.',
+      lede: 'Claude Code and Codex pools switch accounts automatically, early at 15% remaining by default, to the next account in the pool that still has quota. The request in flight finishes, then the turn continues on that account without a restart. Live quota gauges stay in the composer.',
       status: 'Your Codex session is on maya@mayapark.dev.',
       switchAt: 85, // the pool's default: move at 15% remaining, before the limit
       items: [
