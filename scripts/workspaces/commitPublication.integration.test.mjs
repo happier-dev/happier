@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 
 const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
 const privateIndex = fileURLToPath(new URL('../git/commitFromPrivateIndex.mjs', import.meta.url));
@@ -16,7 +17,7 @@ function runPublisher(repo, candidate, ref = 'refs/heads/main', env = process.en
   return spawnSync(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref], { cwd: repo, env, encoding: 'utf8' });
 }
 
-function fixture(t) {
+function fixture(t, files = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'happier-publication-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
@@ -30,6 +31,7 @@ function fixture(t) {
   const migration = 'apps/server/prisma/migrations/20261208110000_first/migration.sql';
   write(migration, 'SELECT 1;\n');
   write('shared.txt', 'original\n');
+  for (const [name, bytes] of Object.entries(files)) write(name, bytes);
   git('add', '--all');
   git('commit', '-qm', 'base');
   const base = git('rev-parse', 'HEAD');
@@ -42,6 +44,37 @@ function fixture(t) {
   const publish = (candidate, ref) => runPublisher(repo, candidate, ref);
   return { repo, git, base, migration, commit, publish };
 }
+
+test('commit publication refuses a bundled manifest with stale section lengths in the candidate tree', t => {
+  const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+  const manifest = 'apps/cli/assets/bundled-plugin-manifests/scm-github.json';
+  const valid = renderIndexedBundledDeclaration({
+    summary: {
+      v: 1, manifest: {}, inputHintsByActionId: {},
+      declarationDigest: 'declaration', canonicalDeclarationDigest: 'canonical',
+    },
+    inputSchema: { valuesByActionId: {} },
+    resultSchema: { valuesByActionId: {} },
+  });
+  const malformed = valid.replace('"sectionBytes":{"inputSchema":2', '"sectionBytes":{"inputSchema":3');
+  const { repo, base, git, commit, publish } = fixture(t, {
+    [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
+    'apps/cli/assets/bundled-plugin-manifests/untouched.json': malformed,
+  });
+  const candidate = commit(manifest, malformed);
+  const control = commit(manifest, valid);
+  assert.equal(readFileSync(join(repo, manifest), 'utf8'), valid);
+
+  const refusal = publish(candidate);
+  assert.equal(refusal.status, 10, refusal.stdout + refusal.stderr);
+  assert.match(refusal.stderr, /scm-github\.json: Invalid bundled plugin declaration section lengths/u);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+
+  writeFileSync(join(repo, manifest), malformed);
+  const accepted = publish(control);
+  assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+  assert.equal(git('rev-parse', 'HEAD'), control);
+});
 
 test('existing migrations are immutable, including adding a sibling file in an existing directory', t => {
   const { base, git, migration, commit, publish } = fixture(t);

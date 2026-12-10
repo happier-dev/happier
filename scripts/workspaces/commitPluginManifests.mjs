@@ -3,11 +3,10 @@
 // schema edit cannot refuse a correct packet. Base manifests are judged with the base tree's parsers. Each tree's parsers
 // are bundled once from Git objects (revisionSourceBundle.mjs), cached per `packages` tree. Publication stays the
 // generator's job; this check never writes projections.
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { emitRevisionModules } from './revisionSourceBundle.mjs';
+import { gitIn } from './commitProducerClosure.mjs';
 
 const MANIFESTS = 'apps/cli/assets/bundled-plugin-manifests/';
 const INDEXED_DECLARATION_READER = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
@@ -17,6 +16,31 @@ const ALL_MANIFEST_INPUT = /^(apps\/cli\/src\/plugins\/projection\/registry\/bui
 /** Paths that can change some manifest verdict; a recheck whose landed commits touch none keeps the prior verdict. */
 export const PLUGIN_MANIFEST_INPUT = /^(apps\/cli\/src\/plugins\/projection\/registry\/builtIn\/declarationAssetFormat\.mjs$|packages\/(protocol|plugin-sdk)\/src\/|apps\/cli\/scripts\/build-owned\/|apps\/cli\/assets\/bundled-plugin-manifests\/|packages\/plugins\/)/;
 
+async function indexedDecoder(git, tree) {
+  if (!git(['ls-tree', '--name-only', tree, '--', INDEXED_DECLARATION_READER]).trim()) return null;
+  const source = git(['show', `${tree}:${INDEXED_DECLARATION_READER}`], { encoding: 'buffer' });
+  const codec = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+  return codec.decodeIndexedBundledDeclarationManifest;
+}
+
+export async function changedBundledManifestFindings({ repo, tree, paths }) {
+  const manifests = paths.filter(({ status, path }) => status !== 'D' && path.startsWith(MANIFESTS)
+    && /^[^/]+\.json$/u.test(path.slice(MANIFESTS.length)));
+  if (!manifests.length) return [];
+  const git = gitIn(repo);
+  const decode = await indexedDecoder(git, tree);
+  if (!decode) return [`${INDEXED_DECLARATION_READER}: indexed bundled manifest decoder is missing from the candidate tree`];
+  const findings = [];
+  for (const { path } of manifests) {
+    try {
+      decode(git(['show', `${tree}:${path}`], { encoding: 'buffer' }));
+    } catch (error) {
+      findings.push(`${path}: ${error.message}`);
+    }
+  }
+  return findings;
+}
+
 /**
  * Returns `{ findings, checked, baselineInvalid }`. Refuses only invalidity the packet adds: a manifest valid at the base
  * that the candidate breaks, or an invalid manifest the packet edits. Baseline-invalid manifests the packet leaves
@@ -24,8 +48,8 @@ export const PLUGIN_MANIFEST_INPUT = /^(apps\/cli\/src\/plugins\/projection\/reg
  * tree's parsers do not bundle or throw at import).
  */
 export async function commitPluginManifests({ repo, base, tree, cacheDir }) {
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: Infinity });
-  const changed = git('diff', '--no-renames', '--name-only', '-z', base, tree).split('\0').filter(Boolean);
+  const git = gitIn(repo);
+  const changed = git(['diff', '--no-renames', '--name-only', '-z', base, tree]).split('\0').filter(Boolean);
   const all = changed.some(path => ALL_MANIFEST_INPUT.test(path));
   const affected = new Set();
   for (const path of changed) {
@@ -35,7 +59,7 @@ export async function commitPluginManifests({ repo, base, tree, cacheDir }) {
       affected.add(path.slice(MANIFESTS.length).replace(/^declarations\//, '').replace(/\.(summary|input-schemas|result-schemas)\.json$/, '').replace(/\.json$/, ''));
     }
   }
-  const paths = git('ls-tree', '-r', '--name-only', '-z', tree, '--', MANIFESTS).split('\0')
+  const paths = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', MANIFESTS]).split('\0')
     .filter(path => path.startsWith(MANIFESTS) && /^[-a-z0-9]+\.json$/.test(path.slice(MANIFESTS.length)))
     .filter(path => all || affected.has(path.slice(MANIFESTS.length, -5)));
   const result = { findings: [], checked: paths.length, baselineInvalid: 0 };
@@ -43,10 +67,11 @@ export async function commitPluginManifests({ repo, base, tree, cacheDir }) {
 
   const parsersByTree = new Map();
   const parsersOf = async rev => {
-    const packages = git('rev-parse', `${rev}:packages`).trim();
+    const packages = git(['rev-parse', `${rev}:packages`]).trim();
     if (!parsersByTree.has(packages)) {
       const file = join(cacheDir, `manifest-parsers-${packages}.mjs`);
       if (!existsSync(file)) {
+        const { emitRevisionModules } = await import('./revisionSourceBundle.mjs');
         mkdirSync(cacheDir, { recursive: true });
         const part = `${file}.${process.pid}.part.mjs`;
         await emitRevisionModules({ repo, rev, entries: PARSER_ENTRIES, outfile: part });
@@ -60,22 +85,16 @@ export async function commitPluginManifests({ repo, base, tree, cacheDir }) {
   const decodersByTree = new Map();
   const decoderOf = async rev => {
     if (!decodersByTree.has(rev)) {
-      const reader = git('ls-tree', '--name-only', rev, '--', INDEXED_DECLARATION_READER).trim();
       // Historical trees keep their own raw declaration format. The runtime
       // consumes only the indexed form as soon as this reader enters its tree.
-      if (!reader) decodersByTree.set(rev, JSON.parse);
-      else {
-        const source = git('show', `${rev}:${reader}`);
-        const codec = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
-        decodersByTree.set(rev, text => codec.decodeIndexedBundledDeclarationManifest(Buffer.from(text)));
-      }
+      decodersByTree.set(rev, await indexedDecoder(git, rev) ?? (bytes => JSON.parse(bytes.toString('utf8'))));
     }
     return decodersByTree.get(rev);
   };
   const diagnose = async (rev, path) => {
     const decode = await decoderOf(rev);
     let input;
-    try { input = decode(git('show', `${rev}:${path}`)); }
+    try { input = decode(git(['show', `${rev}:${path}`], { encoding: 'buffer' })); }
     catch { return rev === tree ? [`${path}: invalid declaration asset or unreadable Git object`] : null; }
     const issues = [];
     for (const [name, parse] of await parsersOf(rev)) {

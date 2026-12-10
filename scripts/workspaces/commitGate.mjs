@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
+import { changedBundledManifestFindings, commitPluginManifests } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
   commitProducerClosure, createRevisionViewReader, gitIn } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
@@ -57,7 +58,6 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
   const { commitPrismaRuntimeImports } = await import('./commitPrismaRuntimeImports.mjs');
   const { commitImportCycles } = await import('./commitImportCycles.mjs');
   const { commitExtensionBoundaries } = await import('./commitExtensionBoundaries.mjs');
-  const { commitPluginManifests } = await import('./commitPluginManifests.mjs');
   const { checkCommitGeneratedOutputFreshness, checkCommitBundledPluginManifestFreshness,
     touchesBundledPluginCompilerInputs } = await import('./commitTreeEntryLoads.mjs');
   const freshness = { repo, base, tree, env, paths: paths.map(row => row.path) };
@@ -107,6 +107,8 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
   const git = gitIn(repo);
   const paths = commitChangedPaths({ repo, base, tree });
   if (phase === 'post-commit') return await postCommitChecks({ repo, base, tree, paths, env, cacheDir, onCheck });
+  const manifests = await changedBundledManifestFindings({ repo, tree, paths });
+  if (manifests.length) return refusal('bundled plugin declaration assets', manifests);
   const migrations = migrationFindings(git, base, paths);
   if (migrations.length) return refusal('migrations', migrations);
   if (paths.some(row => COMMIT_SOURCE_PATH.test(row.path))) {
