@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { McpServersSettingsV1Schema, mcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
@@ -87,6 +87,7 @@ const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true,
 const catalog = { v: 1 as const, servers: settings.servers, bindings: settings.bindings };
 
 function register(input: Readonly<{ unavailable?: boolean; retire?: boolean; retireDuringMaterialization?: boolean; project?: boolean;
+  useReceivingAdmission?: boolean;
   requester?: 'member';
   requesterRole?: 'use' | 'manage';
   resolveHostHomeServerIdentityId?: (signal?: AbortSignal) => Promise<string | null>;
@@ -100,7 +101,14 @@ function register(input: Readonly<{ unavailable?: boolean; retire?: boolean; ret
   detectionReady?: () => Promise<void>;
   probeResult?: () => Promise<McpServerProbeResult> }> = {}) {
   const diagnostics: unknown[] = [];
-  const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'm1', encryptionMode: 'plain', logger: (message, data) => {
+  const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'm1', encryptionMode: 'plain',
+    ...(input.useReceivingAdmission ? {
+      localMachineId: 'm1',
+      authorizeRequest: async request => (await import('./machineRpcAuthorization')).authorizeMachineRpcRequest(request, {
+        machineId: 'm1', resolveCustodianAccountId: async () => 'owner', resolveInstallationId: () => 'install',
+        resolveHomeServerIdentityId: async () => MCP_TEST_HOME_ID, verifyMachineAdmission: async () => true,
+      }),
+    } : {}), logger: (message, data) => {
     if (message === '[RPC] Request completed') diagnostics.push(data);
   } });
   const handlers = new Map<string, (raw: unknown) => Promise<unknown>>([
@@ -176,6 +184,7 @@ function register(input: Readonly<{ unavailable?: boolean; retire?: boolean; ret
   registerMachineMcpServersRpcHandlers({
     rpcHandlerManager: { registerHandler(method, handler) {
       rpcHandlerManager.registerHandler(method, (raw, context) => {
+        if (input.useReceivingAdmission) return handler(raw, context);
         const admitted = createMcpOwnerRpcContext(context);
         return handler(raw, input.requester === 'member' ? { ...admitted,
           machineAdmission: { ...admitted.machineAdmission!, actorAccountId: 'member', role: input.requesterRole ?? 'use' } } : admitted);
@@ -291,6 +300,57 @@ describe('Machine MCP catalog admission', () => {
       featureHttp.mockRestore();
       resetServerFeaturesClientForTests();
     }
+  });
+
+  it('previews MCP servers for a signed CLI root on its installed Machine', async () => {
+    const [{ createActionExecutor }, machineRpc, { createCliMachineActionTransport }, { createCliActionInventoryDeps }] =
+      await Promise.all([
+        import('@happier-dev/protocol/actions/actionExecutor'),
+        import('@/session/transport/rpc/machineRpc'),
+        import('@/session/actions/cliActionDeps/machineTransport'),
+        import('@/session/actions/cliActionDeps/createCliActionInventoryDeps'),
+      ]);
+    const { rpcHandlerManager } = register({ useReceivingAdmission: true });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const params = {
+      credentials: { token, encryption: null, credentialProvenance: 'stored_session' as const },
+      serverId: 'home-profile', serverIdentityId: MCP_TEST_HOME_ID, serverHttpBaseUrl: 'https://home.example.test',
+      externalActionMachineInstallationId: 'install',
+      machineActionDirectTargetTransport: {
+        machineId: 'm1',
+        invoke: rpcHandlerManager.invokeLocal.bind(rpcHandlerManager),
+      },
+    };
+    // The Home socket boundary admits the signed Account on this installation.
+    const homeSocket = vi.spyOn(machineRpc, 'callMachineRpc');
+    onTestFinished(() => { homeSocket.mockRestore(); });
+    homeSocket.mockImplementation(async ({ credentials, machineId, method, request }) => {
+      expect(credentials.token).toBe(token);
+      expect(machineId).toBe('m1');
+      return await rpcHandlerManager.invokeLocal(method, request, { rpcContext: createMcpOwnerRpcContext() });
+    });
+    const { callMachineAction } = createCliMachineActionTransport(params);
+    const executor = createActionExecutor(createCliActionInventoryDeps({
+      ...params, token, callMachineAction, sessionId: '', mode: 'plain', ctx: null,
+    }));
+    const input = { machineId: 'm1', agentId: 'codex', directory: 'C:\\workspace' };
+    const context = { surface: 'cli', authority: 'present_user', serverId: params.serverId,
+      serverIdentityId: MCP_TEST_HOME_ID } as const;
+    const preview = { ok: true, result: { ok: true, preview: { ok: true, managed: [{ serverId: 'srv-row', selected: true }] } } };
+    const activeOrigin = createCliMachineActionTransport({ ...params, machineActionDirectTargetTransport: undefined });
+    const control = createActionExecutor(createCliActionInventoryDeps({
+      ...params, token, callMachineAction: activeOrigin.callMachineAction, sessionId: '', mode: 'plain', ctx: null,
+    }));
+    const activeOriginResult = await control.execute('sessions.spawn.mcp_servers.preview', input, context);
+    expect(activeOriginResult, JSON.stringify(activeOriginResult)).toMatchObject(preview);
+    const signedRootResult = await executor.execute('sessions.spawn.mcp_servers.preview', input, { ...context,
+      authenticatedLocalRootCustody: { accountId: 'owner', serverIdentityId: MCP_TEST_HOME_ID, machineId: 'm1', installationId: 'install' },
+    });
+    expect(signedRootResult, JSON.stringify(signedRootResult)).toMatchObject(preview);
+    await expect(executor.execute('sessions.spawn.mcp_servers.preview', input, { ...context,
+      authenticatedLocalRootCustody: { accountId: 'other-account', serverIdentityId: MCP_TEST_HOME_ID, machineId: 'm1', installationId: 'install' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable',
+      details: { details: { reason: 'requester_authority_unavailable' } } });
   });
 
   it('settles the retained preview through its real RPC entry and strict response consumer', async () => {

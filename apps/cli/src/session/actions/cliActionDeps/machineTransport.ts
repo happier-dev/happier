@@ -427,20 +427,28 @@ export function createCliMachineActionTransport(
     // the ordinary Home Stop admission with the starter's credentials.
     const requiresWorkflowStopIngress = input.method === RPC_METHODS.STOP_SESSION
       && input.context?.actionCaller?.kind === 'workflowRun';
-    // An original host or plugin caller's automation (a background plugin wake)
-    // carries no admitted requester to forward, and this daemon's receiver refuses
-    // such an in-process hop for a requester-isolation method. It is the runtime
-    // Account's own work, so it enters authenticated Machine ingress with this host's
-    // sign-in, exactly as it does for any other Machine.
-    const ownAccountAutomationCaller = input.context?.actionCaller?.kind ?? 'host';
-    const requiresOwnAccountIngress = direct?.machineId === input.machineId && !externalRequest && params.credentials !== undefined
+    // Both host automation and a signed local MCP preview can arrive without a
+    // receiving Machine admission. The preview needs the custodian admitted by
+    // Home before reading the private catalog, even on its own installation.
+    const caller = input.context?.actionCaller?.kind ?? 'host';
+    const authority = input.authority ?? input.context?.authority;
+    const localRootCustody = input.context?.authenticatedLocalRootCustody;
+    const ownAccountAutomation = authority === 'account_automation' && (caller === 'host' || caller === 'plugin');
+    const signedCustodianPreview = input.method === RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW
+      && authority === 'present_user' && caller === 'host'
+      && localRootCustody?.machineId === input.machineId
+      && localRootCustody.serverIdentityId === params.serverIdentityId
+      && localRootCustody.installationId === params.externalActionMachineInstallationId;
+    const needsOwnAccountAdmission = direct?.machineId === input.machineId && !externalRequest
+      && (ownAccountAutomation || signedCustodianPreview)
       && resolveMachineRpcRoutePolicy(input.method).requesterExecutionIsolationRequired === true
-      && (input.authority ?? input.context?.authority) === 'account_automation'
-      && (ownAccountAutomationCaller === 'host' || ownAccountAutomationCaller === 'plugin')
       && !input.context?.machineAdmission && !retainedLocalRequester && !admittedLocalAction
-      && !(input.context?.authenticatedLocalRootCustody?.machineId === input.machineId && canUseAuthenticatedLocalRequesterForScmRpc(input.method))
+      && !(localRootCustody?.machineId === input.machineId && canUseAuthenticatedLocalRequesterForScmRpc(input.method));
+    const runtimeAccountId = needsOwnAccountAdmission && params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
+    const requiresOwnAccountIngress = runtimeAccountId !== null
+      && (ownAccountAutomation || localRootCustody?.accountId === runtimeAccountId)
       && await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseLocalRuntimeAccount(input.context,
-        readAccountIdFromToken(params.credentials.token), input.serverId ?? input.context?.serverId ?? undefined);
+        runtimeAccountId, input.serverId ?? input.context?.serverId ?? undefined);
     if (!requiresScmSessionIngress && !requiresWorkflowStopIngress && !requiresOwnAccountIngress
       && direct?.machineId === input.machineId && (!externalRequest || retainedLocalRequester || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction)
       && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead || admittedLocalCommand
