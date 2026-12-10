@@ -12,7 +12,10 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { SESSION_RESUME_SETTINGS } from '@/components/settings/session/sessionResumeSettings';
 import {
     installSessionSettingsEntryModuleMocks,
     resetSessionSettingsEntryState,
@@ -30,23 +33,51 @@ installSessionSettingsEntryModuleMocks({
         });
     },
 });
-installDisconnectedServerSocketBoundary();
+installDisconnectedServerSocketBoundary(socket => configureConnectedServerSocketBoundary(socket));
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
-const { Item } = await import('@/components/ui/lists/Item');
+const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
+    await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
 const { LlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
 await import('@/app/(app)/settings/session/resume');
+await import('@/sync/ops/actions/defaultActionExecutor');
 let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
 
 async function renderScreen(element: React.ReactElement) {
-    account = await createSecretSettingsTestHarness({ settings: settingsParse({
+    account = await createSecretSettingsTestHarness({ token: createAccountTokenForTests('account-a', { currentAccount: true }), settings: settingsParse({
         ...sessionSettingsEntryState.settingsState,
         experiments: true,
         featureToggles: { 'execution.runs': executionRunsEnabledState.enabled },
     }), sharedEnabled: false });
     const credentials = account.credentials;
-    const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
-    return renderBaseScreen(element, { wrapper });
+    const serverId = account.scope.serverId;
+    let binding: ReturnType<typeof useServerCredentialAccountScopeBinding>['binding'] = null;
+    let canWriteSeedBudget: () => boolean;
+    function SeedBudgetReadiness() {
+        const writer = useSettingActionWriter();
+        canWriteSeedBudget = () => writer.isCurrent(SESSION_RESUME_SETTINGS.settings.maxSeedChars);
+        return null;
+    }
+    function wrapper({ children }: React.PropsWithChildren) {
+        const state = useServerCredentialAccountScopeBinding(serverId);
+        binding = state.binding;
+        return (
+            <InjectedAuthProvider credentials={credentials}>
+                <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={state}>
+                    <SeedBudgetReadiness />
+                    {children}
+                </ServerCredentialAccountScopeBindingProvider>
+            </InjectedAuthProvider>
+        );
+    }
+    const screen = await renderBaseScreen(element, { wrapper });
+    await vi.waitFor(() => {
+        expect(binding?.isCurrent()).toBe(true);
+        expect(storage.getState().profileScope).toMatchObject({ serverId, accountId: account?.scope.accountId });
+        expect(canWriteSeedBudget?.()).toBe(true);
+    });
+    return screen;
 }
 
 const executionRunsEnabledState = { enabled: true };
@@ -82,17 +113,12 @@ afterEach(async () => {
 
 const MAX_SEED_CHARS_FIELD_TEST_ID = 'settings-session-replay-maxSeedChars-input';
 
-type ScreenLike = Pick<Awaited<ReturnType<typeof renderBaseScreen>>, 'findAllByType'>;
-
-/** Read the real budget row's public field after its owner resolves the draft. */
-function maxSeedCharsRows(screen: ScreenLike) {
-    return screen.findAllByType(Item).filter(node => node.props?.rightElement?.props?.testID === MAX_SEED_CHARS_FIELD_TEST_ID);
-}
+type ScreenLike = Pick<Awaited<ReturnType<typeof renderBaseScreen>>, 'findByTestId'>;
 
 function maxSeedCharsField(screen: ScreenLike) {
-    const [row] = maxSeedCharsRows(screen);
-    if (!row) throw new Error('Missing the max seed chars field');
-    return row.props.rightElement.props;
+    const field = screen.findByTestId(MAX_SEED_CHARS_FIELD_TEST_ID);
+    if (!field) throw new Error('Missing the max seed chars field');
+    return field.props;
 }
 
 describe('Session resume settings (Replay summary runner controls)', () => {
@@ -136,16 +162,21 @@ describe('Session resume settings (Replay summary runner controls)', () => {
 
         const mod = await import('@/app/(app)/settings/session/resume');
         const screen = await renderScreen(React.createElement(mod.default));
+        const fixture = account!;
 
         await act(async () => {
             maxSeedCharsField(screen).onChangeText(typed);
         });
+        expect(maxSeedCharsField(screen).value).toBe(typed);
         await act(async () => {
             maxSeedCharsField(screen).onBlur();
         });
 
-        await vi.waitFor(() => expect(storage.getState().settings.sessionReplayMaxSeedChars).toBe(stored));
-        await vi.waitFor(() => expect(account?.persistedSettings.sessionReplayMaxSeedChars).toBe(stored));
+        await waitForHomeGovernance(() => {
+            expect(fixture.settingsWrites.length).toBe(1);
+            expect(fixture.persistedSettings.sessionReplayMaxSeedChars).toBe(stored);
+            expect(storage.getState().settings.sessionReplayMaxSeedChars).toBe(stored);
+        });
     });
 
     // Integer draft filtering and the mobile numeric keyboard remain the
@@ -168,7 +199,7 @@ describe('Session resume settings (Replay summary runner controls)', () => {
         const mod = await import('@/app/(app)/settings/session/resume');
         const screen = await renderScreen(React.createElement(mod.default));
 
-        const [row] = maxSeedCharsRows(screen);
+        const row = screen.findAllByType(FieldValueItem).find(field => field.props.fieldTestID === MAX_SEED_CHARS_FIELD_TEST_ID);
         expect(row?.props.title).toBe('settingsSessionPages.resume.maxSeedCharsTitle');
         expect(maxSeedCharsField(screen).accessibilityLabel).toBe('settingsSessionPages.resume.maxSeedCharsTitle');
         expect(maxSeedCharsField(screen).accessibilityHint).toBe(row?.props.subtitle);
