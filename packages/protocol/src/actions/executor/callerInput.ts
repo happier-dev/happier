@@ -74,6 +74,7 @@ export async function bindCallerInput(
       caller,
       ...(ctx.defaultSessionId !== undefined ? { defaultSessionId: ctx.defaultSessionId } : {}),
       ...(ctx.serverId !== undefined ? { serverId: ctx.serverId } : {}),
+      ...(ctx.serverIdentityId !== undefined ? { serverIdentityId: ctx.serverIdentityId } : {}),
       ...(ctx.externalActionTarget !== undefined
         ? { externalActionTarget: ctx.externalActionTarget }
         : {}),

@@ -990,6 +990,41 @@ describe('session.spawn_new canonical execution', () => {
     }));
   });
 
+  it.each(['admitted', 'foreign'] as const)('handles the %s Home on an explicit Cloud API placement', async home => {
+    const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
+      type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+    }));
+    const executor = createActionExecutor({ sessionSpawnNew });
+    const context = createExternalSpawnApprovalContext('cloud-spawn');
+    const serverIdentityId = context.externalActionExecutionAuthorization.binding.serverIdentityId;
+    const executionTarget = { serverId: home === 'admitted' ? serverIdentityId : 'foreign-home',
+      machineId: context.externalActionTarget.machineId };
+
+    const result = await executor.execute('session.spawn_new', {
+      ...apiSpawnInput,
+      executionTarget,
+      directory: { kind: 'managed' },
+      sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
+      initialInput: { text: 'Start in the saved environment' },
+      configuration: {
+        mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+        providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'saved-env' },
+      },
+    }, { ...context, serverIdentityId });
+
+    if (home === 'admitted') {
+      expect(result).toMatchObject({ ok: true });
+      expect(sessionSpawnNew).toHaveBeenCalledWith(expect.objectContaining({
+        executionTarget,
+        sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
+      }));
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(sessionSpawnNew).not.toHaveBeenCalled();
+    }
+  });
+
   it('rejects deterministic user Session identity without host-stamped present-user authority', async () => {
     const sessionSpawnNew = vi.fn();
     const executor = createActionExecutor({

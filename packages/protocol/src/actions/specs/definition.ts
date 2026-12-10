@@ -107,6 +107,8 @@ export type ActionSurfaceBindingContext = Readonly<{
   caller: ActionSurfaceBindingCaller;
   defaultSessionId?: string | null;
   serverId?: string | null;
+  /** The verified Home identity when the receiving daemon uses a local profile alias. */
+  serverIdentityId?: string | null;
   externalActionTarget?: ExternalActionTargetV1;
   signal?: AbortSignal;
   input?: unknown;

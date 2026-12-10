@@ -243,7 +243,10 @@ export function bindApiSessionSpawnNewInput(
   context: ActionSurfaceBindingContext,
 ): unknown {
   const input = SessionSpawnNewApiInputSchema.parse(value);
-  const serverId = context.serverId;
+  const placement = input.sessionPlacement;
+  // Keep the explicit Machine operand on the Home the ingress already verified.
+  const serverId = placement?.kind === 'machine' && placement.target.serverId === context.serverIdentityId
+    ? context.serverIdentityId : context.serverId;
   const target = context.externalActionTarget;
   if (
     context.caller.kind !== 'host'
