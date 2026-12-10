@@ -1250,6 +1250,19 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
 ): Promise<boolean> {
     const action = SignedRootActionIdSchema.safeParse(binding.actionId);
     const spec = action.success ? getActionSpec(action.data) : null;
+    if (spec?.originalExecution?.sessionReceiver === 'linked_source_machine'
+        && !binding.handoffAdmission && !binding.sessionActionOrigin
+        && target.kind === 'session' && binding.target.kind === 'session') {
+        if (target.sessionId !== binding.target.sessionId || binding.custodianAccountId !== binding.accountId) return false;
+        // Home proves Account and installation custody. The receiving daemon
+        // opens the opaque link and checks its exact Machine and native record.
+        return (await reader.session.findFirst({
+            where: { id: target.sessionId, accountId: binding.accountId, currentStorageState: 'machine_only',
+                account: { Machine: { some: { id: binding.machineId, installationId: binding.installationId,
+                    revokedAt: null, replacedByMachineId: null } } } },
+            select: { id: true },
+        })) !== null;
+    }
     if (!('authentication' in binding) || binding.handoffAdmission || spec?.executionPlacement !== 'session') return true;
     // The installed transition coordinator reads ancestry before routing the
     // incumbent. Its exact HTTP/RPC purpose owners retain ordinary Session
@@ -1271,18 +1284,6 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
                 authenticationEvidence: binding.authentication.evidence, tokenEpoch: binding.authentication.tokenEpoch },
         });
         return access.status === 'allowed';
-    }
-    if (spec.originalExecution?.sessionReceiver === 'linked_source_machine'
-        && !binding.sessionActionOrigin && binding.target.kind === 'session') {
-        if (target.sessionId !== binding.target.sessionId || binding.custodianAccountId !== binding.accountId) return false;
-        // Home proves Account and installation custody. The receiving daemon
-        // opens the opaque link and checks its exact Machine and native record.
-        return (await reader.session.findFirst({
-            where: { id: target.sessionId, accountId: binding.accountId, currentStorageState: 'machine_only',
-                account: { Machine: { some: { id: binding.machineId, installationId: binding.installationId,
-                    revokedAt: null, replacedByMachineId: null } } } },
-            select: { id: true },
-        })) !== null;
     }
     // An Agent root acts for its requester. The source binding proves this
     // Machine hosts the caller Session, and the source daemon decided Machine
@@ -1476,6 +1477,7 @@ async function readCurrentExternalActionPrincipal(
         ...(binding.environmentId ? { environmentId: binding.environmentId,
             ...(API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some(id => id === binding.actionId) ? { environmentAdmission: 'pre_open' as const } : {}) } : {}),
     }).ok) return null;
+    if (binding.target.kind === 'session' && !await hasCurrentOriginalSessionActionTargetInTx(reader, binding)) return null;
     if (binding.actionId === 'action.operations.get' && binding.environmentId) {
         const environment = await loadDeploymentEnvironmentInTx(reader, binding.accountId, binding.serverIdentityId,
             binding.environmentId, { authenticationAuthority: 'account_automation', authenticationEvidence: principal.authenticationEvidence });

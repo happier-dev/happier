@@ -5536,6 +5536,13 @@ and takeover results expose the shared operation reference and presentation.
 Dangerous takeover follows the ordinary surface approval policy. Ephemeral
 viewer leases and the predecessor takeover adapter remain internal.
 
+For protected SDK and HTTP callers, transcript deltas keep the linked Session as
+the Action target and use the exact Machine that served the initial native page.
+The SDK carries that receiver automatically. Raw HTTP supplies the existing
+`{ v: 1, machineId, envelope }` routing wrapper around the sealed Action envelope.
+Home checks the credential's grant for the requested Action and target, and the
+receiving daemon verifies the linked Session's native source before reading.
+
 Client-placed Actions retain the exact Home's signed-root admission and connected-client
 reverse dispatcher. Session-only commands outside the signed-root vocabulary require a
 bound Session host: standalone MCP excludes them from tools and resources, while the

@@ -918,6 +918,49 @@ describe('Happier SDK client', () => {
     } finally { await client.close(); }
   });
 
+  it('carries the native source Machine beside a protected linked transcript continuation', async () => {
+    const material = { type: 'dataKey' as const, machineKey: Uint8Array.from({ length: 32 }, (_, i) => i + 1) };
+    const context = { serverIdentityId: 'srv_sdk', accountId: 'account-1',
+      tokenId: '123e4567-e89b-42d3-a456-426614174000',
+      contentPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=' };
+    const wrappingSecret = new Uint8Array(32).fill(7);
+    const bearer = `hap_v1_${context.tokenId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
+    const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret,
+      contentPrivateKey: material.machineKey, randomBytes: (length) => new Uint8Array(length).fill(3) });
+    const token = formatAccountApiTokenCredentialV1({ bearer,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), serverIdentityId: context.serverIdentityId,
+      accountId: context.accountId, contentPublicKey: context.contentPublicKey });
+    const target = { kind: 'session' as const, sessionId: 'linked-session' };
+    const input = { machineId: 'native-machine', agentId: 'codex' as const, remoteSessionId: 'private-native-record',
+      source: { kind: 'codexHome' as const, home: 'user' as const }, cursor: 'private-cursor' };
+    const appended = { ok: true, items: [{ id: 'appended', raw: { text: 'continued' } }], nextCursor: 'advanced', truncated: false };
+    const actionId = 'sessions.external.transcript.readAfter';
+    vi.stubGlobal('fetch', vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/encryption-access')) return response({ v: 1, accountId: context.accountId,
+        tokenId: context.tokenId, encryptionAccess });
+      if (path === '/v1/machines') return response([]);
+      expect(path).toBe(`/v1/actions/${actionId}`);
+      const body = String(init?.body);
+      expect(body).not.toContain('private-');
+      const wrapper = JSON.parse(body);
+      expect(wrapper).toMatchObject({ v: 1, machineId: input.machineId, envelope: { v: 2, target } });
+      const request = ExternalActionRequestEnvelopeV2Schema.parse(wrapper.envelope);
+      const binding = { serverIdentityId: context.serverIdentityId, accountId: context.accountId,
+        credentialId: context.tokenId, actionId, requestId: request.requestId, target };
+      expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        envelope: request, binding, material })?.input).toEqual(input);
+      return response(prepareExternalActionResponseV2({ binding, request, material, executedMachineId: input.machineId,
+        randomBytes: (length) => new Uint8Array(length).fill(4), execution: { ok: true, result: appended } }).response);
+    }));
+    const client = connect({ endpoint: 'http://daemon', token });
+    try {
+      await expect(client.actions.execute(actionId, input, { target })).resolves.toEqual(appended);
+    } finally {
+      await client.close();
+    }
+  });
+
   it('reports the protected response ceiling without exposing an unauthenticated response body', async () => {
     const material = { type: 'dataKey' as const, machineKey: Uint8Array.from({ length: 32 }, (_, i) => i + 1) };
     const context = { serverIdentityId: 'srv_sdk', accountId: 'account-1',

@@ -1350,8 +1350,7 @@ export function registerExternalActionRoutes(
             if (wrapped.success && Object.keys(wrapped.data).length === 3
                 && wrapped.data.envelope.target?.kind === 'session'
                 && !wrapped.data.envelope.pluginInvocation && !wrapped.data.envelope.handoffAdmission
-                && 'authentication' in principal
-                && (principal.authority === 'present_user' || principal.authentication.kind === 'terminal')) {
+                && ('grant' in principal || principal.authority === 'present_user' || principal.authentication.kind === 'terminal')) {
                 const signedRootAction = SignedRootActionIdSchema.safeParse(actionId.data);
                 if (signedRootAction.success
                     && getActionSpec(signedRootAction.data).originalExecution?.sessionReceiver === 'linked_source_machine') {

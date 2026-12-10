@@ -1350,7 +1350,7 @@ class AuthModule {
                 throw refuse('deploy_environment');
             }
         }
-        const { readExternalActionCredentialActionId } = await import('./externalActionExecutionAuthorization');
+        const { readExternalActionCredentialActionId, hasCurrentOriginalSessionActionTargetInTx } = await import('./externalActionExecutionAuthorization');
         const usageParent = context.usageCollectorParent;
         if (supplied.usageCollectorParent && (!usageParent || 'authentication' in usageParent
             || supplied.usageCollectorParent.requestId !== usageParent.requestId
@@ -1371,6 +1371,9 @@ class AuthModule {
             ...(supplied.actionId === "session.spawn_new" && !supplied.handoffContinuation && context.input !== undefined ? { spawnInput: context.input } : {}),
         });
         if (!admission.ok) throw refuse('grant', undefined, { grantReason: admission.reason });
+        if (supplied.target.kind === 'session' && !await hasCurrentOriginalSessionActionTargetInTx(db, supplied)) {
+            throw refuse('original_session_target', 'target_unavailable');
+        }
         await bindWorkspaceSyncSource(principal.authority);
         if (!await admitExternalActionBrowserSessionInTx(db, { binding: supplied, actionInput: context.input,
             browserSessionId: context.browserSessionId, authentication: { env: process.env, authority: principal.authority,

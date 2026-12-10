@@ -2,6 +2,8 @@ import type { z } from 'zod/mini';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
 import type { AccountApiTokenChildCreateRequestV1, AccountApiTokenSelfV1, AccountApiTokensCreateActionOutputV1, AccountApiTokensRevokeActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
@@ -1082,12 +1084,19 @@ function createClient(
         void loadExternalActionApi().catch(() => undefined);
         void ensureActionSpec().catch(() => undefined);
       }
+      const envelope = protectedInvocation?.request ?? requestBody;
+      // The Home sees the linked Session, but the native source is private Action input.
+      // Carry its selected receiver in the existing linked-Session request wrapper.
+      const linkedTranscript = actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
+        && envelope.target?.kind === 'session' ? ExternalSessionTranscriptReadAfterRequestSchema.safeParse(requestInput) : undefined;
+      const transportBody = linkedTranscript?.success
+        ? { v: 1, machineId: linkedTranscript.data.machineId, envelope } : envelope;
       let body: unknown;
       try {
         body = await requestJson({
           path: `v1/actions/${encodeURIComponent(actionId)}`,
           method: 'POST',
-          body: JSON.stringify(protectedInvocation?.request ?? requestBody),
+          body: JSON.stringify(transportBody),
           requestId,
           signal: options.signal,
           allowAfterClose,
