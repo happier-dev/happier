@@ -11,9 +11,32 @@ import { prepareSourceCliPluginUiArtifacts } from '../prepareSourcePluginUiArtif
 import { bundledPluginManifestAssetRelativePath } from '../build-owned/bundledPlugins/manifestAssetPath.mjs';
 import { writeBundledPluginSourceInputs, FIXTURE_PNPM_WORKSPACE_YAML } from './testkit/packageLayoutSandbox';
 import { manifest as socialManifest } from '@happier-dev/plugins-social/manifest';
+import { PLUGIN_MANIFEST as claudeManifest } from '@happier-dev/plugins-claude/manifest';
+import { PLUGIN_MANIFEST as codexManifest } from '@happier-dev/plugins-codex/manifest';
 import { buildUniversalPluginUiArtifacts } from '../../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts';
+import { sourcePluginUiBuildOptions } from '../../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
 
 describe('source CLI Plugin UI preparation with the real compiler', () => {
+  it.each([
+    ['claude', claudeManifest],
+    ['codex', codexManifest],
+  ] as const)('publishes the %s Connected Account authentication artifact', async (directory, manifest) => {
+    const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+    const outputDir = createTempDirSync('happier connected account UI-');
+    try {
+      const manifestPath = join(outputDir, 'plugin.json');
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+      const result = await buildUniversalPluginUiArtifacts(
+        join(repoRoot, 'packages/plugins', directory), manifestPath,
+        { ...await sourcePluginUiBuildOptions({ repoRoot }), outputDir: join(outputDir, 'out') },
+      );
+      expect(result.manifest.entries).toContainEqual(expect.objectContaining({
+        artifactId: 'connected-account-authentication', tier: 'reactNative',
+        executable: expect.objectContaining({ exports: expect.arrayContaining(['activate']) }),
+      }));
+    } finally { removeTempDirSync(outputDir); }
+  });
+
   it('prepares the bundled social Account Collection migration Artifact', async () => {
     const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
     const tempDir = createTempDirSync('happier social migration UI-');

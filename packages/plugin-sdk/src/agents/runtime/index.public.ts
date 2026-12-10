@@ -490,7 +490,7 @@ export {
 } from '../../agentRuntime/openCodeStylePermissions.js';
 export { resolveRecoverableTurnFailureRetryDecision } from '../../agentRuntime/projections.js';
 export { resolveRecoverableTurnFailureSecondFailure } from '../../agentRuntime/projections.js';
-export { resolveTerminalPromptWriteTimeoutMs } from '../../runtime/promptWriteTimeout.js';
+export { resolveTerminalPromptWriteTimeoutMs } from '@happier-dev/agents/runtime/terminal/promptWriteTimeout';
 export { isSessionPermissionShellToolName, matchSessionPermissionToolIdentifier, parseSessionPermissionToolIdentifier } from '../../agentRuntime/projections.js';
 
 export { TERMINAL_BRACKETED_PASTE_START, TERMINAL_BRACKETED_PASTE_END } from '../../agentRuntime/projections.js';
