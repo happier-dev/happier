@@ -1740,20 +1740,22 @@ describe('signed Account Action transport purpose', () => {
     enableAuthentication(app);
     registerQualifiedConnectedAccountCredentialRoutesV4(app);
     try {
-      // The requester's own accepted record, written through the real credential and usage routes.
-      const requesterBearer = { authorization: `Bearer ${await auth.createToken(requester.id, undefined,
-        { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` };
       const snapshot = createUsageSnapshot({ fetchedAt: 86_400_000 + 1000 });
       const usageRef = { service: { pluginId: 'example.connected-accounts', localId: 'usage-days' }, accountId: 'usage-days' };
-      const credential = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers: requesterBearer, payload: {
-        ref: usageRef, authenticationModeId: 'api-key', expectedCredentialRevision: null, content: { t: 'plain', v: { token: 'fixture' } },
-        metadata: { scopes: [], providerIdentity: { accountId: snapshot.recordKey.accountSubjectId } } } });
-      expect(credential.statusCode, credential.body).toBe(200);
-      const written = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage', headers: requesterBearer, payload: {
-        source: { ref: usageRef, bindingKind: 'account' }, expectedCredentialRevision: credential.json().credentialRevision,
-        expectedConfigurationRevision: null, recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1',
-        status: 'ok', snapshot, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs } });
-      expect(written.statusCode, written.body).toBe(200);
+      async function writeUsageRecord(accountId: string) {
+        const headers = { authorization: `Bearer ${await auth.createToken(accountId, undefined,
+          { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` };
+        const credential = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+          ref: usageRef, authenticationModeId: 'api-key', expectedCredentialRevision: null, content: { t: 'plain', v: { token: 'fixture' } },
+          metadata: { scopes: [], providerIdentity: { accountId: snapshot.recordKey.accountSubjectId } } } });
+        expect(credential.statusCode, credential.body).toBe(200);
+        const written = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage', headers, payload: {
+          source: { ref: usageRef, bindingKind: 'account' }, expectedCredentialRevision: credential.json().credentialRevision,
+          expectedConfigurationRevision: null, recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1',
+          status: 'ok', snapshot, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs } });
+        expect(written.statusCode, written.body).toBe(200);
+      }
+      await writeUsageRecord(requester.id);
       coverageBatch.queries[0] = { recordId: snapshot.recordId, range, includeCoverage: true };
       const coverage = await app.inject({ method: 'POST', url: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, payload: coverageBatch,
         headers: { ...currentAccountStoredContentCompatibilityHeaders, ...signedHeaders(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, coverageBatch) } });
@@ -1764,6 +1766,39 @@ describe('signed Account Action transport purpose', () => {
       // The custodian's record stays refused beside its resolved sibling.
       expect(summary(1)).toEqual({ status: 'not_found' });
       expect(coverage.body).not.toContain(custodian.id);
+
+      const refreshActionId = 'connectedServices.quota.refresh';
+      const refreshPath = '/v4/connect/qualified/quotas/refresh';
+      const refreshBody = { ref: usageRef };
+      // The Machine custodian has the same connected reference and record identity.
+      await writeUsageRecord(custodian.id);
+      const refreshRequestId = crypto.randomUUID();
+      const { token: refreshToken, binding: refreshBinding } = await auth.mintExternalActionExecutionAuthorization({
+        accountId: requester.id, serverIdentityId: root.binding.serverIdentityId,
+        authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId: refreshActionId,
+        machineId: machine.id, target, requestId: refreshRequestId, requestEnvelopeDigest: 'a'.repeat(43),
+        sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: agentSession.id, starterDepth: 0, turnDepth: 0 },
+          sourceTurnId: 'turn', callerPermissionMode: null, requestId: refreshRequestId },
+        sessionActionSource: { machineId: machine.id, installationId: machine.installationId! },
+      }, { input: { account: usageRef, machineId: machine.id }, resolveCurrentSessionMachine });
+      const signedRefresh = (path: string, payload: typeof refreshBody | (typeof refreshBody & { accountId: string })) =>
+        app.inject({ method: 'POST', url: path, payload, headers: {
+          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: refreshToken,
+          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: refreshActionId,
+          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: refreshToken,
+            effectActionId: refreshActionId, target, installationId: machine.installationId!, requestId: refreshBinding.requestId,
+            method: 'POST', path, body: projectNativeJsonValueForTransport(payload), privateKey: keys.secretKey }),
+        } });
+      const refreshed = await signedRefresh(refreshPath, refreshBody);
+      expect(refreshed.statusCode, refreshed.body).toBe(200);
+      expect(refreshed.json()).toEqual({ success: true });
+      const requesterUsage = await db.providerAccountUsageRecord.findFirstOrThrow({ where: { accountId: requester.id, recordId: snapshot.recordId } });
+      const custodianUsage = await db.providerAccountUsageRecord.findFirstOrThrow({ where: { accountId: custodian.id, recordId: snapshot.recordId } });
+      expect(requesterUsage.refreshRequestedAt).not.toBeNull();
+      expect(custodianUsage.refreshRequestedAt).toBeNull();
+      expect((await signedRefresh(refreshPath, { ...refreshBody, accountId: custodian.id })).statusCode).toBeGreaterThanOrEqual(400);
+      expect((await signedRefresh('/v4/connect/qualified/credential', refreshBody)).statusCode).toBeGreaterThanOrEqual(400);
     } finally {
       await app.close();
     }

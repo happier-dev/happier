@@ -253,7 +253,8 @@ import { isAutomationOriginRunPublisherTx } from '@/app/automations/automationTr
 import { hasCurrentDeploymentWorkflowOriginInTx, readCurrentMachineWorkflowOriginInTx, type DeploymentWorkflowOriginInput, type MachineWorkflowOriginPhase } from './deploymentWorkflowOrigin';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
-import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountQuotaQueryV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readExternalActionPendingResetStartPurpose, isExternalActionPendingResetStartReadPurpose } from './externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from './externalActionApprovalReplyPurpose';
@@ -4782,6 +4783,14 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     const root = verified.binding.actionId;
     if (verified.binding.discussionTask !== undefined) return isTaskDiscussionActionHttpPurpose(verified, proof);
     if (root === USAGE_HISTORY_ACTION_IDS.read) return isUsageHistoryHttpPurpose(verified, proof);
+    if (root === CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1) {
+        // The installed executor already qualified the selected Machine.
+        // The refresh route still owns the requester's connected record.
+        if (verified.effectActionId !== root || proof.method.toUpperCase() !== 'POST'
+            || proof.path !== '/v4/connect/qualified/quotas/refresh') return false;
+        const request = QualifiedConnectedAccountQuotaQueryV4Schema.safeParse(proof.body);
+        return request.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, request.data));
+    }
     if (root === REPORTS_BOARD_DIGEST_ACTION_ID_V1) {
         // The keyholding host follows the admitted Board operand and captures its Widgets.
         // Home restricts the signed purpose to these Artifact kinds. The existing routes
