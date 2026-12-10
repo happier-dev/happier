@@ -110,7 +110,7 @@ it('uses descriptor.access at rest without demanding host viewer access until Ac
     };
     const instance = createWorkbenchInstance({
         client,
-        scope: { kind: 'environment', serverId: 'srv-1', projectSourceId: 'src-1', environmentId: 'env-1' },
+        scope: { kind: 'environment', environment: { serverId: 'srv-1', projectSourceId: 'src-1', environmentId: 'env-1' } },
         location: { ...location, targetKey: envTargetKey },
         selectedTarget: envDescriptor,
         cataloguePageRows: 40,
