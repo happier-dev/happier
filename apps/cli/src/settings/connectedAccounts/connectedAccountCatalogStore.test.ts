@@ -9,6 +9,8 @@ import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/proto
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import * as persistence from '@/persistence';
@@ -174,7 +176,10 @@ describe('Connected catalog source admission', () => {
       setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
         settings: accountSettingsParse(raw), rawSettings: raw, settingsVersion, loadedAtMs: 1, settingsSecretsReadKeys: [] });
       vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
-      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: { teams: { enabled: true } }, capabilities: {} })));
+      const homeId = 'srv_configuration_import';
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+        features: { teams: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeId } },
+      })));
       // Only HTTP and persisted credentials are substituted. S2 selection,
       // promotion preparation, response admission and materialization are real.
       vi.spyOn(axios, 'get').mockImplementation(async input => {
@@ -205,6 +210,14 @@ describe('Connected catalog source admission', () => {
       });
       vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
         const path = new URL(String(input)).pathname;
+        if (path === machinePresetActionEndpointPathV1('machines.presets.list')) {
+          expect(body).toEqual({ homeId, includeArchived: true });
+          return { status: 200, data: { kind: 'listed', presets: [] } };
+        }
+        if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
+          expect(body).toEqual({ homeId, archived: expect.any(Boolean) });
+          return { status: 200, data: { machines: [] } };
+        }
         if (path === '/v1/account/saved-secrets/resources/promote') {
           const mutation = SharedSavedSecretPromoteInputV1Schema.parse(body);
           expect(mutation.expectedSettingsVersion).toBe(7);
