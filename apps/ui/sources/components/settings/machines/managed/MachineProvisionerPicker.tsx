@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { createManagedCredentialSelectionV1, type ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { readMachineProvisionerCredentialPurposeSelectorPathsV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { isMachineProvisionerCredentialPurposeRequiredV1, readMachineProvisionerCredentialPurposeSelectorPathsV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -46,6 +46,18 @@ import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/u
 /** The cloud group's one hand-off names no single provider (R8-8). */
 const showCloudHandoff = () => showManagedGetTheAppModal();
 
+/**
+ * The one account each required purpose can use. The card is then checked with it, as step two checks the kind, so a
+ * connected account that still lacks something the kind needs (Vercel's project) reads as that, not as Ready.
+ * Undefined while a purpose has no account or several: the choice belongs to the configuration.
+ */
+function soleAccountCredentials(provisioner: MachineProvisionersListResultV1['provisioners'][number]) {
+    const purposes = (provisioner.credentialPurposes ?? []).filter(({ purpose }) =>
+        isMachineProvisionerCredentialPurposeRequiredV1(provisioner.descriptor, purpose.purpose, undefined));
+    if (purposes.length === 0 || purposes.some(({ options }) => options.length !== 1)) return undefined;
+    return purposes.map(({ purpose, options }) => createManagedCredentialSelectionV1(purpose, options[0]!.value));
+}
+
 /** Host discovery is needed before placing Account roles or any recipe without a controller. */
 /** The availability checks this device can ask for: one per current offer its placement lets it read here. */
 function provisionerCheckRequests(input: Readonly<{
@@ -59,8 +71,10 @@ function provisionerCheckRequests(input: Readonly<{
             provisioner: provisioner.descriptor, acquireExecutionTarget: provisioner.acquireExecutionTarget, controller: input.controller });
         if (!placement.available || placement.requiresController) return [];
         const checkController = placement.controller;
+        const credentials = soleAccountCredentials(provisioner);
         return [{ id, occurrenceId: provisioner.occurrenceId,
-            nativeInput: { homeId: input.homeId, ...(checkController ? { controller: checkController } : {}), contribution: provisioner.contribution } }];
+            nativeInput: { homeId: input.homeId, ...(checkController ? { controller: checkController } : {}), contribution: provisioner.contribution,
+                ...(credentials ? { credentials } : {}) } }];
     });
 }
 

@@ -1077,6 +1077,7 @@ export const managedMachinesEn = {
         addAccount: ({ service }: { service: string }) => `Add ${indefiniteArticle(service)} ${service} account…`,
         connectFirst: ({ provider }: { provider: string }) => `Connect ${provider} to see what you can create`,
         connectFirstHint: ({ provider }: { provider: string }) => `Sign in once; your ${provider} machines and presets use it.`,
+        connectFirstAccountHint: "Sign in once; every machine and preset that needs it uses it.",
         connectToStart: ({ provider }: { provider: string }) => `Connect ${provider} to start`,
         connectProvider: ({ provider }: { provider: string }) => `Connect ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} bills ${account} directly`,

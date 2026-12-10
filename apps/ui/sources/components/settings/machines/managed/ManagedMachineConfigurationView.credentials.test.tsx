@@ -697,6 +697,21 @@ describe('managed provisioner credential purposes', () => {
         await screen.unmount();
     });
 
+    it('gives a kind that draws on two accounts one connect card for each, never two the same (REREVIEW-H P2-1)', async () => {
+        const serverId = await setupHome();
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [{ ...provisioner,
+            credentialPurposes: provisioner.credentialPurposes!.map(entry => ({ ...entry, options: [] })) }] }));
+        const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+        const screen = await renderAccountScreen(<ManagedMachineConfigurationView serverId={serverId}
+            provisioner={buildQualifiedPluginContributionKey(contribution)} initialController={controller}
+            initialOptionsSelectors={{ cpu: 2 }} flowHeading={() => undefined} onCancel={() => {}} onUse={() => {}} sheetFooter={() => {}} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.connect:computer-access')).not.toBeNull());
+        const { t } = await import('@/text');
+        // Each card names the account it connects; none repeats the kind's name for both.
+        for (const provider of ['Cloud', 'Cua']) expect(screen.getTextContent()).toContain(t('managedOneOff.connectFirst', { provider }));
+        await screen.unmount();
+    });
+
     it.each([false, true])('connects a declared provisioner purpose to the same draft (credential refresh: %s)', async refreshCredential => {
         const serverId = await setupHome();
         let catalogReads = 0;

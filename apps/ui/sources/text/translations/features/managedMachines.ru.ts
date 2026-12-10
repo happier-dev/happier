@@ -1068,6 +1068,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         addAccount: ({ service }: { service: string }) => `Добавить аккаунт ${service}…`,
         connectFirst: ({ provider }: { provider: string }) => `Подключите ${provider}, чтобы увидеть, что можно создать`,
         connectFirstHint: ({ provider }: { provider: string }) => `Войдите один раз — ваши машины и пресеты ${provider} будут его использовать.`,
+        connectFirstAccountHint: 'Войдите один раз — все машины и пресеты, которым это нужно, будут его использовать.',
         connectToStart: ({ provider }: { provider: string }) => `Подключите ${provider}, чтобы запустить`,
         connectProvider: ({ provider }: { provider: string }) => `Подключить ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} выставляет счёт ${account} напрямую`,

@@ -1067,6 +1067,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         addAccount: ({ service }: { service: string }) => `${service} アカウントを追加…`,
         connectFirst: ({ provider }: { provider: string }) => `${provider} を接続すると作成できるものが表示されます`,
         connectFirstHint: ({ provider }: { provider: string }) => `一度サインインすれば、${provider} のマシンとプリセットで使えます。`,
+        connectFirstAccountHint: '一度サインインすれば、必要とするすべてのマシンとプリセットで使えます。',
         connectToStart: ({ provider }: { provider: string }) => `開始するには ${provider} を接続`,
         connectProvider: ({ provider }: { provider: string }) => `${provider} を接続`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} が ${account} に直接請求します`,

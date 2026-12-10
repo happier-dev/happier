@@ -592,9 +592,14 @@ describe('mounted managed configurator', () => {
       onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
     try {
       if (accountEncryptionMode === 'e2ee') {
-        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.hosted_launch_requires_plain_preset')).not.toBeNull());
-        expect(screen.tree.findByType(LookedAfterByField).props.offer.kind).toBe('unavailable');
+        // REREVIEW-H P2-2: the Home is choosable at rest and the refusal is named only once it is chosen.
+        await waitForHomeGovernance(() => expect(screen.tree.findByType(LookedAfterByField)).toBeDefined());
+        await flushHookEffects();
+        expect(screen.findByTestId('managed-config.flow.hosted_launch_requires_plain_preset')).toBeNull();
         expect(screen.tree.findByType(LookedAfterByField).props.value).toEqual({ kind: 'machine', machineId: defaultController.machineId });
+        await act(async () => { screen.tree.findByType(LookedAfterByField).props.onChange({ kind: 'home' }); });
+        await flushHookEffects();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.hosted_launch_requires_plain_preset')).not.toBeNull());
         return;
       }
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.unavailable')).not.toBeNull());
@@ -1564,7 +1569,8 @@ describe('mounted managed configurator', () => {
       try {
         expect(footerScreen.findByTestId('managed-config.flow.try-again')?.props.accessibilityLabel ?? footerScreen.getTextContent())
           .toContain(t('managedMachines.actions.tryAgain'));
-        expect(footerScreen.getTextContent()).toContain(t('managedOneOff.messageNotSent'));
+        // REREVIEW-H P2-4: a refused read sent nothing, so the footer doesn't say a message wasn't sent.
+        expect(footerScreen.getTextContent()).not.toContain(t('managedOneOff.messageNotSent'));
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });

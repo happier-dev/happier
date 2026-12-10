@@ -608,6 +608,50 @@ describe('provisioner picker demand', () => {
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
     } finally { await screen.unmount(); }
   });
+  it('checks a card with its one connected account, so a kind that still lacks setup reads as needing it (REREVIEW-H P2-4)', async () => {
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const serverId = await harness.addHome({ name: 'Sole account', serverUrl: 'https://sole-account-picker.example.test',
+      serverIdentityId: 'srv_sole_account_picker', accountId: 'owner', currentAccount: true });
+    await publishNoAccountProvisioners(serverId);
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+      createControllerMachineFixture({ id: controller.machineId, installationId: controller.installationId, activeAt: Date.now(), kind: 'persistent' }),
+    ]);
+    const contribution = { pluginId: 'third.party.compute', localId: 'needs-project' };
+    const account = { service: { pluginId: 'third.party.compute', localId: 'account' }, accountId: 'only-account' };
+    const descriptor = { id: 'needs-project', title: 'Needs a project', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
+      launchSchema: { type: 'object', properties: {}, additionalProperties: false },
+      resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
+      billing: { location: 'cloud', stoppedBilling: 'billed' }, retention: { supportedIntents: ['delete'] },
+      sessionPlacement: { kind: 'remote' },
+      actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } };
+    const list = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{ contribution, descriptor, occurrenceId: 'occurrence-needs-project',
+      acquireExecutionTarget: 'daemon',
+      credentialPurposes: [{ purpose: { consumer: contribution, purpose: 'cloud-account' }, options: [{ label: 'Only account', value: account }] }] }] });
+    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+      return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true, result: list } } };
+    } });
+    const checkedWith: unknown[] = [];
+    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', { select: value => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+      return checkExecution(request.input, () => {
+        // The check sees the account the card would be configured with; without it, the kind reads Ready.
+        const credentials = (request.input as { credentials?: unknown }).credentials;
+        checkedWith.push(credentials);
+        return { ok: true, result: credentials ? { available: false, code: 'vercel_project_required' } : { available: true } };
+      }).then(execution => ({ body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution } }));
+    } });
+    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} onSelectProvisioner={() => {}} />);
+    try {
+      const { t } = await import('@/text');
+      await waitForHomeGovernance(() => {
+        const cards = screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards as { status: { label: string } }[]);
+        expect(cards[0]?.status.label).toBe(t('managedMachines.add.status.needsSetup'));
+      });
+      expect(checkedWith).toEqual([[expect.objectContaining({ purpose: { consumer: contribution, purpose: 'cloud-account' } })]]);
+    } finally { await screen.unmount(); }
+  });
   it('lets a preset choose local descriptors without a controller or acquisition prerequisites', async () => {
     // The native SDK is the platform boundary. Keep the real runner/bridge construction path beneath this observer.
     const nativeSsh = await import('@happier-dev/ssh-native');

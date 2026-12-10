@@ -1067,6 +1067,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         addAccount: ({ service }: { service: string }) => `Aggiungi un account ${service}…`,
         connectFirst: ({ provider }: { provider: string }) => `Collega ${provider} per vedere cosa puoi creare`,
         connectFirstHint: ({ provider }: { provider: string }) => `Accedi una volta; le tue macchine e i preset di ${provider} lo usano.`,
+        connectFirstAccountHint: 'Accedi una volta; ogni macchina e preset che ne ha bisogno lo usa.',
         connectToStart: ({ provider }: { provider: string }) => `Collega ${provider} per avviare`,
         connectProvider: ({ provider }: { provider: string }) => `Collega ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} addebita direttamente ${account}`,
