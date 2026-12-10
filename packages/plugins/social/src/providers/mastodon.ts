@@ -1,7 +1,7 @@
 import { mastodonConstraints } from '../providerRegistry.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
-import { asObject, field, json, jsonBody, list, publication, request, type Adapter, type Grant, type Part, type Transport } from './contract.js';
+import { asObject, field, json, jsonBody, list, publication, request, type Adapter, type Grant, type Media, type Part, type Transport } from './contract.js';
 
 
 export async function mastodonIdentity(io: Transport, origin: string, token: string) {

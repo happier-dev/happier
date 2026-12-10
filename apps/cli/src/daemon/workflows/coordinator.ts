@@ -2,7 +2,7 @@ import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowL
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
 import { validateWorkflowDecisionModeResultV1 } from './decisionMode';
-import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { freezeWorkflowLoopLimitsV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
