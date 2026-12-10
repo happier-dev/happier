@@ -1,5 +1,3 @@
-import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/connected-accounts';
-
 export type AgyNativeCredential = Readonly<{
   accessToken: string | null;
   refreshToken: string;
@@ -12,27 +10,22 @@ const record = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
 /**
- * The one codec for native Antigravity credential files. `cli` is the native
- * agy consumer token envelope (`antigravity-cli/antigravity-oauth-token`);
- * `acp` is the retired 1.3.0 server file, read only to import an existing login.
+ * The one codec for the native agy consumer token envelope
+ * (`antigravity-cli/antigravity-oauth-token`).
  * File scopes are requested scopes, never grant evidence.
  */
-export function parseAgyNativeCredential(value: unknown, source: 'acp' | 'cli'): AgyNativeCredential | null {
+function parseAgyNativeCredential(value: unknown): AgyNativeCredential | null {
   const data = record(value);
-  if (!data) return null;
-  if (source === 'acp' && (text(data.client_id) !== ANTIGRAVITY_OAUTH_PROFILE.clientId
-    || (text(data.token_uri) && text(data.token_uri) !== ANTIGRAVITY_OAUTH_PROFILE.tokenUrl))) return null;
-  if (source === 'cli' && data.auth_method !== 'consumer') return null;
-  const tokens = source === 'cli' ? record(data.token) : data;
+  if (!data || data.auth_method !== 'consumer') return null;
+  const tokens = record(data.token);
   const refreshToken = text(tokens?.refresh_token);
   if (!tokens || !refreshToken) return null;
   const expiry = text(tokens.expiry);
   const expiresAt = expiry ? Date.parse(expiry) : typeof tokens.expiry_date === 'number' ? tokens.expiry_date : null;
-  const accessToken = source === 'acp' ? text(tokens.token) ?? text(tokens.access_token) : text(tokens.access_token);
-  return { accessToken, refreshToken, expiresAt: expiresAt !== null && Number.isFinite(expiresAt) ? expiresAt : null, projectId: text(data.project_id) };
+  return { accessToken: text(tokens.access_token), refreshToken, expiresAt: expiresAt !== null && Number.isFinite(expiresAt) ? expiresAt : null, projectId: text(data.project_id) };
 }
 
-/** Encodes the native agy consumer token envelope read by `parseAgyNativeCredential(…, 'cli')`. */
+/** Encodes the native agy consumer token envelope. */
 export function encodeAgyNativeCliCredential(input: Readonly<{
   accessToken: string;
   refreshToken: string;
@@ -59,6 +52,6 @@ export function encodeAgyNativeCliCredential(input: Readonly<{
 /** Reads a native agy token file's bytes through the shared codec. */
 export function decodeAgyNativeCliCredential(bytes: Uint8Array | undefined): AgyNativeCredential | null {
   if (!bytes || bytes.byteLength === 0) return null;
-  try { return parseAgyNativeCredential(JSON.parse(new TextDecoder().decode(bytes)), 'cli'); }
+  try { return parseAgyNativeCredential(JSON.parse(new TextDecoder().decode(bytes))); }
   catch { return null; }
 }

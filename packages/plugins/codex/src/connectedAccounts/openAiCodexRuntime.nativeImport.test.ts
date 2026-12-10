@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +31,49 @@ describe('Codex Connected Account native import', () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+  it('imports only the selected Happier profile instead of the ambient Codex login', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-connected-profile-'));
+    dirs.push(home);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('HAPPIER_HOME_DIR', join(home, '.happier'));
+    vi.stubEnv('CODEX_HOME', home);
+    const writeLogin = async (directory: string, name: string) => {
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: {
+        access_token: jwt({ exp: 4_102_444_800 }),
+        id_token: jwt({ email: name + '@example.test', chatgpt_account_id: name }),
+        refresh_token: name + '-refresh',
+      } }));
+    };
+    const service = join(home, '.happier', 'servers', 'owner', 'daemon', 'connected-services', 'homes', 'openai-codex');
+    await writeLogin(join(service, 'codex5', 'codex', 'codex-home'), 'codex5');
+    await writeLogin(join(service, '__groups', 'pooled', 'codex', 'codex-home'), 'pooled');
+    await writeLogin(home, 'ambient');
+    const values = new Map<string, string>();
+    const attempt = {
+      ...context(values),
+      attempt: { kind: 'connect' },
+      configuration: { values: {} },
+    } as ConnectedAccountAuthenticationContext;
+    const selectedMode = mode();
+    const offered = await selectedMode.complete({ fields: { source: 'happier-profile' } }, attempt);
+    expect(offered.status).toBe('configurationRequired');
+    if (offered.status !== 'configurationRequired' || !selectedMode.reconcile) throw new Error('Profile selection did not open');
+    expect(values.size).toBe(0);
+    const field = offered.fields[0]!;
+    const [option] = field.presentation?.options ?? [];
+    expect(field.presentation?.options?.map(({ title }) => title)).toEqual(['codex5']);
+    const resume = (selection: string) => selectedMode.reconcile!({
+      ...attempt, configuration: { ...attempt.configuration, values: { [field.id]: selection } },
+    });
+    await expect(resume('__groups/pooled')).resolves.toMatchObject({ status: 'rejected' });
+    expect(values.size).toBe(0);
+    await expect(resume(option!.value)).resolves.toMatchObject({
+      status: 'connected', providerIdentity: { email: 'codex5@example.test' },
+    });
+    expect(values.get('refreshToken')).toBe('codex5-refresh');
   });
   it('stores the selected native OAuth account through the existing attempt store without refresh or native writes', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codex-native-import-'));

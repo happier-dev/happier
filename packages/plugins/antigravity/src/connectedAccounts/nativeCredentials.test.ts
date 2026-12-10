@@ -5,10 +5,8 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/connected-accounts';
-import { parseAgyNativeCredential, readAgyNativeCredential as readNativeCredential } from './nativeCredentials.js';
-const AGY_OAUTH_CLIENT_ID = ANTIGRAVITY_OAUTH_PROFILE.clientId;
-const readAgyNativeCredential = (source: 'acp' | 'cli' | 'cli-file', signal?: AbortSignal) => readNativeCredential(source, () => {}, signal);
+import { readAgyNativeCredential as readNativeCredential } from './nativeCredentials.js';
+const readAgyNativeCredential = (source: 'cli' | 'cli-file', signal?: AbortSignal) => readNativeCredential(source, () => {}, signal);
 
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), spawn: vi.fn() }));
 vi.mock('node:fs/promises', async (original) => {
@@ -27,7 +25,7 @@ let docker = false;
 beforeEach(async () => {
   home = await fs.mkdtemp(join(tmpdir(), 'agy-native-selection-'));
   vi.stubEnv('HOME', home); vi.stubEnv('USERPROFILE', home); vi.stubEnv('GEMINI_HOME', join(home, 'other-gemini'));
-  for (const key of ['SSH_TTY', 'SSH_CLIENT', 'SSH_CONNECTION', 'WSL_DISTRO_NAME', 'WSL_INTEROP', 'AGY_ACP_FORCE_FILE_STORAGE']) vi.stubEnv(key, '');
+  for (const key of ['SSH_TTY', 'SSH_CLIENT', 'SSH_CONNECTION', 'WSL_DISTRO_NAME', 'WSL_INTEROP']) vi.stubEnv(key, '');
   vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/synthetic/bus');
   Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'linux' });
   cgroup = ''; osrelease = 'Linux'; docker = false;
@@ -176,17 +174,6 @@ describe('platform authority', () => {
     await expect(readAgyNativeCredential('cli-file')).resolves.toMatchObject({ refreshToken: 'file-account' });
     expect(childProcess.spawn).not.toHaveBeenCalled();
   });
-  it('uses the ACP file when macOS has no default Keychain', async () => {
-    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'darwin' });
-    await fs.mkdir(join(home, 'other-gemini/antigravity-acp'), { recursive: true });
-    await fs.writeFile(join(home, 'other-gemini/antigravity-acp/acp_token.json'), JSON.stringify({ client_id: AGY_OAUTH_CLIENT_ID, refresh_token: 'acp-file-account' }));
-    vi.mocked(childProcess.spawn).mockImplementation(() => {
-      const child = new ChildProcess(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-      queueMicrotask(() => child.emit('close', 1));
-      return child;
-    });
-    await expect(readAgyNativeCredential('acp')).resolves.toMatchObject({ refreshToken: 'acp-file-account' });
-  });
   it('does not apply the Linux D-Bus bypass to macOS', async () => {
     Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'darwin' });
     vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', '');
@@ -197,32 +184,5 @@ describe('platform authority', () => {
     Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
     await expect(readAgyNativeCredential('cli')).rejects.toMatchObject({ code: 'credentials_unavailable' });
     expect(childProcess.spawn).not.toHaveBeenCalled();
-  });
-  it('does not turn an empty healthy ACP Keychain into file selection', async () => {
-    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'darwin' });
-    await fs.mkdir(join(home, 'other-gemini/antigravity-acp'), { recursive: true });
-    await fs.writeFile(join(home, 'other-gemini/antigravity-acp/acp_token.json'), JSON.stringify({ client_id: 'synthetic', refresh_token: 'stale-file' }));
-    vi.mocked(childProcess.spawn).mockImplementation((_command, args) => {
-      const child = new ChildProcess(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-      queueMicrotask(() => {
-        if (args?.[0] === 'default-keychain') { child.stdout?.emit('data', '"/synthetic/login.keychain-db"'); child.emit('close', 0); }
-        else child.emit('close', 44);
-      });
-      return child;
-    });
-    await expect(readAgyNativeCredential('acp')).rejects.toMatchObject({ code: 'credentials_unavailable' });
-  });
-});
-
-
-describe('ACP authorized-user token field', () => {
-  it.each([
-    [{ token: 'projected-access' }, 'projected-access'],
-    [{ token: 'projected-access', access_token: 'historical-access' }, 'projected-access'],
-    [{ access_token: 'historical-access' }, 'historical-access'],
-    [{ token: { access_token: 'not-an-acp-token' } }, null],
-    [{}, null],
-  ] as const)('reads only supported ACP access fields from %j', (fields, accessToken) => {
-    expect(parseAgyNativeCredential({ client_id: AGY_OAUTH_CLIENT_ID, refresh_token: 'refresh', ...fields }, 'acp')).toMatchObject({ accessToken, refreshToken: 'refresh' });
   });
 });

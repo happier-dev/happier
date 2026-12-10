@@ -311,6 +311,10 @@ when you start the Session. With a service account, Happier materializes the
 Google Cloud credentials in the selected machine's private account profile and
 uses the native Google Agent Platform sign-in in `agy` 1.5.27.
 
+To import an account from an earlier Happier installation in a 0.3 development
+build, select the Machine that holds the profile. Choose **Earlier Happier
+Antigravity sign-in**, then select the **Happier profile** you want to import.
+
 Selected-account launches run the same `agy acp` as machine sign-in, in a private
 profile that holds only that account's token, while inheriting the machine profile's
 global Antigravity setup: rules (`AGENTS.md` and `GEMINI.md`, at the top of `~/.gemini` or
@@ -624,6 +628,10 @@ Supported methods:
 - device code
 - paste redirect URL
 - in-app browser on native only
+
+In 0.3 development builds, you can import a **Happier Codex profile** from the
+Machine that holds it. Choose **Import native login**, select that source, and
+choose the **Happier profile** to use for this Connected Account.
 
 OpenAI Codex can also be connected with an API key, but that is modeled as the separate `openai` service.
 

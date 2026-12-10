@@ -135,6 +135,17 @@ export async function readCodexNativeAuthCredentials(options: Readonly<{
         raw = await readNativeFile(join(home, 'auth.json'), options.signal);
     }
     assertImportNotCancelled(options.signal);
+    return decodeNativeAuth(raw);
+}
+
+/** Happier's materializer writes its selected OAuth account to a file, regardless of the native Codex store. */
+export async function readCodexMaterializedAuthCredentials(file: string, signal: AbortSignal): Promise<CodexNativeAuthCredentials> {
+    const raw = await readNativeFile(file, signal);
+    assertImportNotCancelled(signal);
+    return decodeNativeAuth(raw);
+}
+
+function decodeNativeAuth(raw: string | null): CodexNativeAuthCredentials {
     if (raw === null) throw nativeCredentialsUnavailable();
     let parsed: unknown;
     try {

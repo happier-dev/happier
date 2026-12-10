@@ -240,6 +240,12 @@ proxy vendor tokens. Paste, callback and recovery remain addressed to the origin
 attempt's Machine, retaining that owner's state and PKCE; transport failures
 surface through the existing typed results without automatic retries.
 
+The Antigravity and Codex native-import modes use the selected Machine's
+Connected Service home resolver to offer installed Happier profiles. The initial
+form returns profile titles and opaque selection values. The same authentication
+attempt reads the selected profile's credential when it continues. The profile
+source excludes groups and requires its own materialized credential file.
+
 Claude, Boat and Railway OAuth declare `unreachable`. For Claude, credential-free preflights
 on 2026-11-05 returned HTTP 403 and HTTP 400 without Access-Control-Allow-Origin
 for the required JSON POST. Boat's token response allowed a localhost origin

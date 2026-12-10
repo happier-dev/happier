@@ -74,6 +74,7 @@ export async function listConnectedServiceNativeHomes(params: Readonly<{
   serviceId: string;
   agentId: string;
   homeDirectoryName: string;
+  profilesOnly?: boolean;
   throwIfStopped?: () => void;
 }>): Promise<ConnectedServiceNativeHome[]> {
   const check = params.throwIfStopped ?? (() => {});
@@ -95,11 +96,11 @@ export async function listConnectedServiceNativeHomes(params: Readonly<{
     const profileId = profile.name.trim();
     if (profile.name === '__groups' || !profile.isDirectory() || profile.isSymbolicLink()
       || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(profileId)) continue;
-    const homePath = await resolveVerifiedNativeHomePath({
-      homesRoot, expectedPath: join(serviceRoot, profileId, params.agentId, params.homeDirectoryName), throwIfStopped: check,
-    });
-    if (homePath) entries.push({ homePath, profileId });
+    const expectedPath = join(serviceRoot, profileId, params.agentId, params.homeDirectoryName);
+    const homePath = await resolveVerifiedNativeHomePath({ homesRoot, expectedPath, throwIfStopped: check });
+    if (homePath && (!params.profilesOnly || homePath === expectedPath)) entries.push({ homePath, profileId });
   }
+  if (params.profilesOnly) return entries;
   const groupsRoot = join(serviceRoot, '__groups');
   const groups = await readdir(groupsRoot, { withFileTypes: true }).catch(() => []);
   check();

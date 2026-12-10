@@ -1,11 +1,16 @@
 import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { parseConnectedAccountTokenEndpointFailure, type ConnectedAccountAuthenticationContext, type ConnectedAccountAuthenticationModeRuntime, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { readAgyNativeCredential } from './nativeCredentials.js';
+import type { earlierHappierProfileImport } from './earlierHappierProfiles.js';
 import { decodeAgyNativeCliCredential, encodeAgyNativeCliCredential } from './nativeTokenFile.js';
 import { ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, ANTIGRAVITY_NATIVE_TOKEN_FILE } from '../agent/install/cliRuntime.js';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 export const ANTIGRAVITY_CREDENTIAL_ENV_KEY = 'GOOGLE_ANTIGRAVITY_CREDENTIAL';
+type NativeImport = Readonly<{
+  read: typeof readAgyNativeCredential;
+  profiles: typeof earlierHappierProfileImport;
+}>;
 
 type CredentialReader = Parameters<ConnectedAccountRuntime['status']>[0]['credentials'];
 type CredentialStore = ConnectedAccountAuthenticationContext['attemptCredentials'];
@@ -108,10 +113,9 @@ async function identity(accessToken: string, context: Pick<ConnectedAccountAuthe
   return { status: 'success' as const, ...missing };
 }
 
-async function importNativeCredentials(readNativeCredential: typeof readAgyNativeCredential, source: unknown, context: ConnectedAccountAuthenticationContext, options?: Readonly<{ signal?: AbortSignal }>) {
+async function importNativeCredentials(readNativeCredential: typeof readAgyNativeCredential, source: Parameters<typeof readAgyNativeCredential>[0], context: ConnectedAccountAuthenticationContext, options?: Readonly<{ signal?: AbortSignal }>) {
   const signal = options?.signal ?? context.signal;
   signal.throwIfAborted();
-  if (source !== 'acp' && source !== 'cli' && source !== 'cli-file') return { status: 'rejected' as const, diagnostic: diagnostic('antigravity_native_source_unsupported', 'Choose a supported Antigravity native login source.') };
   let native: Awaited<ReturnType<typeof readAgyNativeCredential>>;
   try {
     native = await readNativeCredential(source, message => context.services.logger?.warn(message, { code: 'antigravity_native_storage_fallback' }), signal);
@@ -153,10 +157,26 @@ async function importNativeCredentials(readNativeCredential: typeof readAgyNativ
   return outcome;
 }
 
-export function createAntigravityConnectedAccountRuntime(readNativeCredential?: typeof readAgyNativeCredential): ConnectedAccountRuntime {
-  const nativeImportMode: Extract<ConnectedAccountAuthenticationModeRuntime, { kind: 'manual' }> | undefined = readNativeCredential ? {
+async function importEarlierProfile(native: NativeImport, context: ConnectedAccountAuthenticationContext, options?: Readonly<{ signal?: AbortSignal }>) {
+  const signal = options?.signal ?? context.signal;
+  const file = await native.profiles.selectedCredentialFile(context.configuration.values, signal);
+  if (!file) return { status: 'rejected' as const, diagnostic: diagnostic('antigravity_legacy_profile_unavailable', 'The selected earlier Happier profile is unavailable on this computer.') };
+  return await importNativeCredentials(native.read, { file }, context, options);
+}
+
+export function createAntigravityConnectedAccountRuntime(native?: NativeImport): ConnectedAccountRuntime {
+  const nativeImportMode: Extract<ConnectedAccountAuthenticationModeRuntime, { kind: 'manual' }> | undefined = native ? {
     kind: 'manual',
-    async complete(input, context, options) { return await importNativeCredentials(readNativeCredential, input.fields.source, context, options); },
+    async complete(input, context, options) {
+      const source = input.fields.source;
+      if (source === 'cli' || source === 'cli-file') return await importNativeCredentials(native.read, source, context, options);
+      if (source !== 'acp') return { status: 'rejected', diagnostic: diagnostic('antigravity_native_source_unsupported', 'Choose a supported Antigravity native login source.') };
+      if (context.attempt.kind === 'reconnect') return await importEarlierProfile(native, context, options);
+      const field = await native.profiles.selectionField(options?.signal ?? context.signal);
+      if (!field) return { status: 'unavailable', diagnostic: diagnostic('antigravity_legacy_profiles_unavailable', 'No earlier Happier Antigravity profiles were found on this computer.') };
+      return { status: 'configurationRequired', fields: [field] };
+    },
+    async reconcile(context, options) { return await importEarlierProfile(native, context, options); },
   } : undefined;
   return {
   authentication: { modes: { 'oauth-personal': {

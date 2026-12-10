@@ -1,8 +1,9 @@
 import { readFile, stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { parseAgyNativeCredential, type AgyNativeCredential } from './nativeTokenFile.js';
-import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { decodeAgyNativeCliCredential, type AgyNativeCredential } from './nativeTokenFile.js';
+import { resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_NATIVE_TOKEN_FILE } from '../agent/install/cliRuntime.js';
 
 type NativeReadWarning = (message: string) => void;
 
@@ -12,7 +13,6 @@ type NativeReadWarning = (message: string) => void;
 // Windows exposes the fixed CLI file only because its automatic keyring is uncharacterized.
 
 export type { AgyNativeCredential };
-export { parseAgyNativeCredential };
 const record = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const unavailable = () => Object.assign(new Error('Antigravity native credentials are unavailable'), { code: 'credentials_unavailable' });
 
@@ -52,10 +52,10 @@ async function readCredentialCommand(command: string, args: string[], signal?: A
   });
 }
 
-async function readKeyring(account: string, signal?: AbortSignal): Promise<string | null> {
+async function readKeyring(signal?: AbortSignal): Promise<string | null> {
   const darwin = process.platform === 'darwin';
-  const args = darwin ? ['find-generic-password', '-s', 'gemini', '-a', account, '-w'] : ['lookup', 'service', 'gemini', 'username', account];
-  const result = await readCredentialCommand(darwin ? '/usr/bin/security' : 'secret-tool', args, signal, account === 'antigravity' ? CLI_KEYRING_BUDGET_MS : undefined);
+  const args = darwin ? ['find-generic-password', '-s', 'gemini', '-a', 'antigravity', '-w'] : ['lookup', 'service', 'gemini', 'username', 'antigravity'];
+  const result = await readCredentialCommand(darwin ? '/usr/bin/security' : 'secret-tool', args, signal, CLI_KEYRING_BUDGET_MS);
   if (result.status === 0) return result.contents || null;
   if (darwin && result.status === 44) return null;
   throw unavailable();
@@ -111,32 +111,21 @@ async function nativeCliUsesFile(directory: string, warn: NativeReadWarning, sig
   }
 }
 
-export async function readAgyNativeCredential(source: 'acp' | 'cli' | 'cli-file', warn: NativeReadWarning, signal?: AbortSignal): Promise<AgyNativeCredential> {
+export async function readAgyNativeCredential(source: 'cli' | 'cli-file' | Readonly<{ file: string }>, warn: NativeReadWarning, signal?: AbortSignal): Promise<AgyNativeCredential> {
   signal?.throwIfAborted();
   // Windows credential-manager selection/reading has not been characterized.
   // Do not silently import a stale file instead of the native selected login.
   if (source === 'cli' && process.platform !== 'linux' && process.platform !== 'darwin') throw unavailable();
   const home = resolveHomeDirFromEnvironment(process.env);
-  const geminiHome = process.env.GEMINI_HOME ? expandHomePath(process.env.GEMINI_HOME, home) : join(home, '.gemini');
-  const cliDirectory = join(home, '.gemini', 'antigravity-cli');
-  const file = source === 'acp' ? join(geminiHome, 'antigravity-acp', 'acp_token.json') : join(cliDirectory, 'antigravity-oauth-token');
+  const geminiHome = join(home, '.gemini');
+  const file = typeof source === 'string' ? join(geminiHome, ANTIGRAVITY_NATIVE_TOKEN_FILE) : source.file;
   let contents: string | null = null;
-  const forceAcpFile = ['1', 'true', 'yes'].includes((process.env.AGY_ACP_FORCE_FILE_STORAGE ?? '').toLowerCase());
-  if (source === 'acp' && process.platform === 'darwin' && !forceAcpFile) {
-    // ACP 1.3.0 checks the default Keychain with this read-only command and 2 s budget.
-    const keychain = await readCredentialCommand('/usr/bin/security', ['default-keychain'], signal, 2_000);
-    if (keychain.status === 0 && keychain.contents.replace(/^"|"$/g, '')) {
-      // Replaying ACP's writable functional probe would change native storage.
-      // A missing/failed Keychain read cannot establish that native ACP selected file.
-      contents = await readKeyring('antigravity-acp', signal);
-      if (!contents) throw unavailable();
-    }
-  } else if (source === 'cli' && !await nativeCliUsesFile(cliDirectory, warn, signal)) {
+  if (source === 'cli' && !await nativeCliUsesFile(join(geminiHome, ANTIGRAVITY_APP_DATA_DIR), warn, signal)) {
     try {
-      contents = await readKeyring('antigravity', signal);
+      contents = await readKeyring(signal);
       if (contents) {
         const value: unknown = JSON.parse(contents);
-        // Both native token-object decoders reject non-null primitives/arrays.
+        // The native token-object decoder rejects non-null primitives/arrays.
         if (value !== null && !record(value)) throw unavailable();
       }
     } catch {
@@ -145,11 +134,12 @@ export async function readAgyNativeCredential(source: 'acp' | 'cli' | 'cli-file'
       contents = null;
     }
   }
-  if (!contents) {
-    try { contents = await readFile(file, { encoding: 'utf8', signal }); }
-    catch { signal?.throwIfAborted(); throw unavailable(); }
+  try {
+    const bytes = contents ? new TextEncoder().encode(contents) : await readFile(file, { signal });
+    const credential = decodeAgyNativeCliCredential(bytes);
+    if (credential) return credential;
+  } catch {
+    signal?.throwIfAborted();
   }
-  try { const credential = parseAgyNativeCredential(JSON.parse(contents), source === 'acp' ? 'acp' : 'cli'); if (credential) return credential; }
-  catch { /* Safe typed boundary failure below. */ }
   throw unavailable();
 }

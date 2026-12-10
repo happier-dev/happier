@@ -191,10 +191,10 @@ describe('Antigravity qualified Connected Account', () => {
     ['native-import', 'missing', 'connect'],
   ] as const)('finalizes %s with %s identity for %s before staging a replacement grant', async (modeId, identityKind, attemptKind) => {
     const home = await mkdtemp(join(tmpdir(), 'agy-reconnect-identity-'));
-    vi.stubEnv('GEMINI_HOME', home); vi.stubEnv('AGY_ACP_FORCE_FILE_STORAGE', '1');
+    vi.stubEnv('HOME', home); vi.stubEnv('USERPROFILE', home);
     try {
-      await mkdir(join(home, 'antigravity-acp'));
-      await writeFile(join(home, 'antigravity-acp/acp_token.json'), JSON.stringify({ client_id: '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com', refresh_token: 'native-replacement', project_id: 'replacement-project' }));
+      await mkdir(join(home, '.gemini/antigravity-cli'), { recursive: true });
+      await writeFile(join(home, '.gemini/antigravity-cli/antigravity-oauth-token'), JSON.stringify({ auth_method: 'consumer', token: { refresh_token: 'native-replacement' }, project_id: 'replacement-project' }));
       const accountRuntime = await runtime();
       const mode = accountRuntime.authentication.modes[modeId];
       if (!mode || (mode.kind !== 'manual' && mode.kind !== 'oauthAuthorizationCode')) throw new Error('Expected account acquisition mode');
@@ -210,7 +210,7 @@ describe('Antigravity qualified Connected Account', () => {
         } } },
       } as Parameters<typeof mode.complete>[1];
       const outcome = mode.kind === 'manual'
-        ? await mode.complete({ fields: { source: 'acp' } }, context)
+        ? await mode.complete({ fields: { source: 'cli-file' } }, context)
         : await mode.complete({ callbackUrl, code: 'replacement-code', state: 'state', pkceVerifier: 'verifier' }, context);
       const accepted = attemptKind === 'connect' || identityKind === 'verified';
       expect(outcome.status).toBe(accepted ? 'connected' : 'rejected');
@@ -357,12 +357,78 @@ describe('Antigravity qualified Connected Account', () => {
 
 
 describe('Antigravity explicit native import', () => {
+  it('offers only installed 0.2 profile homes and imports only the selected grant on continuation', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'agy-earlier-happier-'));
+    vi.stubEnv('HOME', home); vi.stubEnv('USERPROFILE', home); vi.stubEnv('HAPPIER_HOME_DIR', '');
+    vi.stubEnv('GEMINI_HOME', join(home, '.gemini')); vi.stubEnv('AGY_ACP_FORCE_FILE_STORAGE', '1');
+    try {
+      const earlier = join(home, '.happier/stacks/earlier/cli/servers/previous/daemon/connected-services/homes/antigravity');
+      for (const [relativeHome, token] of [
+        ['lbservers/agy', 'selected'], ['different/agy', 'different'], ['__groups/protected-group/agy', 'group'],
+      ] as const) {
+        const directory = join(earlier, relativeHome, 'antigravity-cli');
+        await mkdir(directory, { recursive: true });
+        await writeFile(join(directory, 'antigravity-oauth-token'), encodeAgyNativeCliCredential({
+          accessToken: token, refreshToken: token + '-refresh', email: null, expiresAt: null, nowMs: Date.now(),
+        }));
+      }
+      await mkdir(join(earlier, 'unused'));
+      const personal = join(home, '.gemini/antigravity-acp');
+      await mkdir(personal, { recursive: true });
+      const clientId = '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com';
+      await writeFile(join(personal, 'acp_token.json'), JSON.stringify({ client_id: clientId, token: 'personal', refresh_token: 'personal' }));
+      const accountRuntime = await runtime();
+      const mode = accountRuntime.authentication.modes['native-import'];
+      if (mode?.kind !== 'manual') throw new Error('Expected native authentication');
+      const attempted = store();
+      const request = vi.fn(async ({ url }: { url: string }) => {
+        expect(new URL(url).searchParams.get('access_token')).toBe('selected');
+        return response(200, { azp: clientId, sub: 'upstream-profile', scope: scopes.join(' '), expires_in: '3600' }, url);
+      });
+      const account = { service, accountId: 'target' };
+      const context = {
+        attempt: { kind: 'connect', attemptId: 'earlier-import' }, service, attemptCredentials: attempted,
+        signal: new AbortController().signal, services: { http: { request } },
+        configuration: { target: { kind: 'account', account, modeId: 'native-import' }, revision: 'cfg',
+          values: {}, async getSecret() { return null; } },
+      } as Parameters<typeof mode.complete>[1];
+
+      const offered = await mode.complete({ fields: { source: 'acp' } }, context);
+      expect(offered).toMatchObject({ status: 'configurationRequired' });
+      expect(request).not.toHaveBeenCalled();
+      expect(attempted.values.size).toBe(0);
+      if (offered.status !== 'configurationRequired' || !mode.reconcile) throw new Error('Expected profile continuation');
+      const field = offered.fields[0]!;
+      const options = field.presentation?.options ?? [];
+      expect(field).toMatchObject({ id: 'legacyProfile', required: true });
+      expect(options.map(option => option.title)).toEqual(['different', 'lbservers']);
+      const selected = options.find(option => option.title === 'lbservers')!;
+      expect(selected.value).not.toContain(home);
+      const resume = (value: string) => mode.reconcile!({
+        ...context, configuration: { ...context.configuration, values: { [field.id]: value } },
+      });
+      await expect(resume('__groups/protected-group')).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { code: 'antigravity_legacy_profile_unavailable' },
+      });
+      expect(request).not.toHaveBeenCalled();
+      await expect(resume(selected.value)).resolves.toMatchObject({
+        status: 'connected', providerIdentity: { accountId: 'upstream-profile' },
+      });
+      expect(attempted.values.get('refreshToken')).toBe('selected-refresh');
+      await rm(join(earlier, 'lbservers'), { recursive: true });
+      await expect(resume(selected.value)).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { code: 'antigravity_legacy_profile_unavailable' },
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); }
+  });
+
   it.each([[200, 'rejected'], [401, 'rejected'], [403, 'unavailable'], [429, 'unavailable'], [503, 'unavailable'], ['network', 'unavailable']] as const)('does not refresh valid native access or stage unverified grants after tokeninfo HTTP %s', async (status, expected) => {
     const home = await mkdtemp(join(tmpdir(), 'agy-native-import-grants-'));
-    vi.stubEnv('GEMINI_HOME', home); vi.stubEnv('AGY_ACP_FORCE_FILE_STORAGE', '1');
+    vi.stubEnv('HOME', home); vi.stubEnv('USERPROFILE', home);
     try {
-      await mkdir(join(home, 'antigravity-acp'));
-      await writeFile(join(home, 'antigravity-acp/acp_token.json'), JSON.stringify({ client_id: '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com', token: 'valid-native-access', refresh_token: 'native-refresh', expiry: new Date(Date.now() + 3_600_000).toISOString(), scopes }));
+      await mkdir(join(home, '.gemini/antigravity-cli'), { recursive: true });
+      await writeFile(join(home, '.gemini/antigravity-cli/antigravity-oauth-token'), JSON.stringify({ auth_method: 'consumer', token: { access_token: 'valid-native-access', refresh_token: 'native-refresh', expiry: new Date(Date.now() + 3_600_000).toISOString() } }));
       const accountRuntime = await runtime();
       const mode = accountRuntime.authentication.modes['native-import'];
       if (!mode || mode.kind !== 'manual') throw new Error('Native import unavailable');
@@ -371,18 +437,18 @@ describe('Antigravity explicit native import', () => {
       const context = { attempt: { kind: 'connect', attemptId: 'native-unverified' }, service, attemptCredentials: attempted, signal: new AbortController().signal,
         services: { http: { async request(request: { url: string }) { requests.push(request.url); if (status === 'network') throw new Error('Network unavailable'); return response(status, { azp: '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com', expires_in: '3600' }, request.url); } } },
       } as Parameters<typeof mode.complete>[1];
-      await expect(mode.complete({ fields: { source: 'acp' } }, context)).resolves.toMatchObject({ status: expected });
+      await expect(mode.complete({ fields: { source: 'cli-file' } }, context)).resolves.toMatchObject({ status: expected });
       expect(requests).toHaveLength(1);
       expect(new URL(requests[0]!).pathname).toBe('/tokeninfo');
       expect(attempted.values.size).toBe(0);
     } finally { vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); }
   });
-  it('imports the selected native ACP grant into ordinary OAuth attempt storage and materialization', async () => {
+  it('imports the explicitly selected native CLI file grant into ordinary OAuth attempt storage and materialization', async () => {
     const home = await mkdtemp(join(tmpdir(), 'agy-native-import-'));
-    vi.stubEnv('GEMINI_HOME', home); vi.stubEnv('AGY_ACP_FORCE_FILE_STORAGE', '1');
+    vi.stubEnv('HOME', home); vi.stubEnv('USERPROFILE', home);
     try {
-      await mkdir(join(home, 'antigravity-acp'));
-      await writeFile(join(home, 'antigravity-acp/acp_token.json'), JSON.stringify({ client_id: '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com', refresh_token: 'native-refresh', scopes, project_id: 'native-project' }));
+      await mkdir(join(home, '.gemini/antigravity-cli'), { recursive: true });
+      await writeFile(join(home, '.gemini/antigravity-cli/antigravity-oauth-token'), JSON.stringify({ auth_method: 'consumer', token: { refresh_token: 'native-refresh' }, project_id: 'native-project' }));
       const accountRuntime = await runtime();
       const mode = accountRuntime.authentication.modes['native-import'];
       expect(mode?.kind).toBe('manual');
@@ -394,7 +460,7 @@ describe('Antigravity explicit native import', () => {
           ? response(200, { azp: '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com', sub: 'native-account', email: 'native@example.test', scope: scopes.join(' '), expires_in: '3600' }, request.url)
           : response(200, { access_token: 'native-access', expires_in: 3600 }, request.url); } } },
       } as Parameters<typeof mode.complete>[1];
-      const connected = await mode.complete({ fields: { source: 'acp' } }, context);
+      const connected = await mode.complete({ fields: { source: 'cli-file' } }, context);
       expect(connected).toMatchObject({ status: 'connected', credentialKind: 'oauth', providerIdentity: { accountId: 'native-account', email: 'native@example.test' }, scopes });
       expect(requests).toContain('https://oauth2.googleapis.com/token');
       expect(attempted.values.get('refreshToken')).toBe('native-refresh');

@@ -1,4 +1,5 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
+import { HAPPIER_PROFILE_IMPORT_FIELD } from '@happier-dev/plugin-sdk/connected-accounts';
 import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
 import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { OPENAI_CODEX_OAUTH_PROFILE } from './connectedAccounts/openAiCodexProfile.js';
@@ -168,14 +169,18 @@ export const CODEX_PLUGIN = definePlugin({
             credentialOrigin: 'native_import',
             title: 'Import native login',
             outcomeReconciliation: 'none',
+            configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [HAPPIER_PROFILE_IMPORT_FIELD] },
             fields: [{
               id: 'source',
               title: 'Source',
               description: 'Importing shares this native login with Happier. The native app may ask you to sign in again when Happier renews it.',
-              schema: { type: 'string', enum: ['native'] },
+              schema: { type: 'string', enum: ['native', 'happier-profile'] },
               secret: false,
               default: 'native',
-              presentation: { control: 'select', options: [{ value: 'native', title: 'Codex login' }] },
+              presentation: { control: 'select', options: [
+                { value: 'native', title: 'Codex login' },
+                { value: 'happier-profile', title: 'Happier Codex profile' },
+              ] },
             }],
           }],
         },

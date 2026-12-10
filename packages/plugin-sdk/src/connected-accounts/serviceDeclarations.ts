@@ -44,3 +44,8 @@ export const OPENAI_SELECTED_API_KEY_ENV = 'HAPPIER_CONNECTED_OPENAI_API_KEY';
 
 export const GITHUB_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 'happier.scm.forge.github', localId: 'github-account' } as const);
 export const GITLAB_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 'happier.scm.forge.gitlab', localId: 'gitlab-account' } as const);
+/** A selected Machine may offer its existing Happier profiles during native import. */
+export const HAPPIER_PROFILE_IMPORT_FIELD = {
+  id: 'legacyProfile', title: 'Happier profile', schema: { type: 'string' },
+  required: false, secret: false, presentation: { hidden: true },
+} as const;

@@ -1,7 +1,7 @@
 import { createAntigravityAgentRuntime } from './agent/runtime/factory.js';
 import { ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS } from './agent/runtime/preflight.js';
 import { ANTIGRAVITY_PERMISSION_MODE_MAPPING } from './agent/runtime/permissionModes.js';
-import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ANTIGRAVITY_OAUTH_PROFILE, HAPPIER_PROFILE_IMPORT_FIELD } from '@happier-dev/plugin-sdk/connected-accounts';
 import { antigravityConnectedAccountRuntime } from './connectedAccounts/antigravityNativeRuntime.js';
 import { ANTIGRAVITY_USAGE_MODEL_FAMILY_METADATA } from './connectedAccounts/usageModelFamilies.js';
 import { antigravityAccountAuthentication } from './connectedAccounts/account.js';
@@ -87,13 +87,13 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
               createKeyTitle: 'Read Antigravity sign-in instructions',
             },
             credentialOrigin: 'native_import',
+            configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [HAPPIER_PROFILE_IMPORT_FIELD] },
             fields: [{ id: 'source', title: 'Native login source', secret: false,
-              description: 'Importing shares this native login with Happier. The native app may ask you to sign in again when Happier renews it. On macOS, importing an earlier Happier sign-in reads the Keychain without testing write availability.',
+              description: 'Importing shares this login with Happier. The native app may ask you to sign in again when Happier renews it. For an earlier Happier sign-in, choose a profile from the selected computer.',
               schema: { type: 'string', enum: ['acp', 'cli', 'cli-file'] }, default: 'cli',
               presentation: { control: 'select', options: [
                 { value: 'cli', title: 'Antigravity CLI (macOS and Linux)' },
                 { value: 'cli-file', title: 'Antigravity CLI credential file' },
-                // Store of the retired Antigravity ACP server that earlier Happier releases ran.
                 { value: 'acp', title: 'Earlier Happier Antigravity sign-in' },
               ] },
             }],
