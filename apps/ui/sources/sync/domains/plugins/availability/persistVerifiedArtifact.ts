@@ -9,10 +9,13 @@ export async function persistVerifiedPluginArtifactLease(input: Readonly<{
 }>): Promise<void> {
     const current = () => input.persistent.isCurrent() && input.lease.isCurrent();
     if (!current()) return;
+    const results = await Promise.all(
+        input.lease.files.map((declared) => input.lease.readFile(declared.relativePath)),
+    );
+    if (!current()) return;
     const files: PluginUiPersistentArtifactFile[] = [];
-    for (const declared of input.lease.files) {
-        const result = await input.lease.readFile(declared.relativePath);
-        if (result.kind !== 'available' || !current()) return;
+    for (const result of results) {
+        if (result.kind !== 'available') return;
         files.push(Object.freeze({
             relativePath: result.file.relativePath,
             digest: result.file.digest,

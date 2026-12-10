@@ -61,20 +61,15 @@ export const readCanonicalSessionMessagesPage: HomeSearchCanonicalPageReader = a
             orderBy: { id: 'asc' },
             take: pageTake,
         })
-        : (await (async () => {
-            const collected = [];
-            for (const sessionIdChunk of chunks) {
-                const chunkRows = await db.sessionMessage.findMany({
-                    where: { sessionId: { in: [...sessionIdChunk] }, ...(afterId ? { id: { gt: afterId } } : {}) },
-                    select,
-                    orderBy: { id: 'asc' },
-                    take: pageTake,
-                });
-                collected.push(...chunkRows);
-            }
-            collected.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
-            return collected.slice(0, pageTake);
-        })());
+        : (await Promise.all(chunks.map((sessionIdChunk) => db.sessionMessage.findMany({
+            where: { sessionId: { in: [...sessionIdChunk] }, ...(afterId ? { id: { gt: afterId } } : {}) },
+            select,
+            orderBy: { id: 'asc' },
+            take: pageTake,
+        }))))
+            .flat()
+            .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+            .slice(0, pageTake);
     const rows = decodeStoredSessionMessages(rawRows);
     const messages: HomeSearchCanonicalMessage[] = [];
     for (let i = 0; i < rows.length; i += 1) {

@@ -40,24 +40,24 @@ async function ownerHasDeparted(directory, pid, currentHost, allowLegacyPidOnly)
 /** Reclaim only this writer's staging siblings, once at the next build. */
 export async function reclaimAbandonedBuildStaging(parent, currentHost, { prefix = '.tmp', reclaimRetiredEntry } = {}) {
   const names = new Set((await readdir(parent)).map(name => name.endsWith(OWNER_SUFFIX) ? name.slice(0, -OWNER_SUFFIX.length) : name));
-  for (const name of names) {
+  await Promise.all([...names].map(async (name) => {
     const match = STAGING_NAME.exec(name);
     if (!match || match[1] !== prefix) {
       await reclaimRetiredEntry?.(name);
-      continue;
+      return;
     }
     const pid = Number(match[2]);
-    if (!Number.isSafeInteger(pid) || pid <= 1) continue;
+    if (!Number.isSafeInteger(pid) || pid <= 1) return;
     const directory = join(parent, name);
     try {
       let info;
       try { info = await lstat(directory); }
       catch (error) { if (error?.code !== 'ENOENT') throw error; }
-      if (info && (!info.isDirectory() || info.isSymbolicLink())) continue;
-      if (!await ownerHasDeparted(directory, pid, currentHost, name.startsWith('.tmp.'))) continue;
+      if (info && (!info.isDirectory() || info.isSymbolicLink())) return;
+      if (!await ownerHasDeparted(directory, pid, currentHost, name.startsWith('.tmp.'))) return;
       if (info) {
         const current = await lstat(directory);
-        if (current.dev !== info.dev || current.ino !== info.ino) continue;
+        if (current.dev !== info.dev || current.ino !== info.ino) return;
         await rm(directory, { recursive: true });
       }
       await rm(`${directory}${OWNER_SUFFIX}`, { force: true });
@@ -65,7 +65,7 @@ export async function reclaimAbandonedBuildStaging(parent, currentHost, { prefix
       // Two builders can discover the same abandoned sibling concurrently.
       if (error?.code !== 'ENOENT') throw error;
     }
-  }
+  }));
 }
 
 /** Publish ownership before a build's temporary directory becomes visible. */
@@ -90,8 +90,10 @@ export async function createOwnedBuildStaging(parent, { prefix = '.tmp', reclaim
   return {
     directory,
     cleanup: async () => {
-      await rm(directory, { recursive: true, force: true });
-      await rm(ownerFile, { force: true });
+      await Promise.all([
+        rm(directory, { recursive: true, force: true }),
+        rm(ownerFile, { force: true }),
+      ]);
     },
   };
 }

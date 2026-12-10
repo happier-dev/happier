@@ -25,8 +25,8 @@ async function hasLiveRecordedDaemon(home) {
     paths.add(resolveStackDaemonStatePaths({ cliHomeDir: home,
       env: { HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: server.name } }).serverScopedStatePath);
   }
-  for (const path of paths) {
-    const raw = await readOptional(path);
+  const raws = await Promise.all([...paths].map(readOptional));
+  for (const raw of raws) {
     if (raw !== null) {
       const daemon = JSON.parse(raw);
       if (Number(daemon.pid) > 1 && isPidAlive(Number(daemon.pid))) return true;
@@ -55,25 +55,32 @@ export async function reclaimQaIdentityPayloads({ stackDir, apply = false, now =
     if (error.code !== 'ENOENT') throw error;
     return [];
   });
+  const eligible = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || kept.has(entry.name)) continue;
     parseCliIdentityOrThrow(entry.name);
-    const home = join(identities, entry.name);
-    if (!await isDirectoryTreeOlderThan(home, now - RETENTION_MS)) continue;
-    if (await hasLiveRecordedDaemon(home)) continue;
-    // Managed tool downloads are reconstructible. Other home contents, even a
-    // directory named cache, have no blanket disposal contract.
+    eligible.push(join(identities, entry.name));
+  }
+  const outcomes = await Promise.all(eligible.map(async (home) => {
     const path = join(home, 'tools');
-    const info = await lstat(path).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
-    if (!info?.isDirectory()) continue;
-    result.candidates.push(path);
+    const [older, liveDaemon, info] = await Promise.all([
+      isDirectoryTreeOlderThan(home, now - RETENTION_MS),
+      hasLiveRecordedDaemon(home),
+      lstat(path).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      }),
+    ]);
+    if (!older || liveDaemon || !info?.isDirectory()) return null;
     if (apply) {
       await rm(path, { recursive: true, force: true });
-      result.removed.push(path);
     }
+    return path;
+  }));
+  for (const path of outcomes) {
+    if (path === null) continue;
+    result.candidates.push(path);
+    if (apply) result.removed.push(path);
   }
   return result;
 }

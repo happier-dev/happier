@@ -66,22 +66,26 @@ export async function prepareDiscussionAttachmentAccountEncryptionConversions(in
 
     const uniqueBlobIds = [...new Set(entries.map(entry => entry.attachment.blobId))];
     const sourceByTriple = new Map<string, DiscussionAttachmentRow>();
-    for (const blobIds of portableQueryChunks({ values: uniqueBlobIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await db.discussionAttachment.findMany({
-            where: {
-                blobId: { in: [...blobIds] },
-                removedByAccountId: null,
-                message: { discussion: { ownerAccountId: input.accountId } },
-            },
-            select: {
-                blobId: true,
-                messageId: true,
-                storageKey: true,
-                encryptionMode: true,
-                storedSizeBytes: true,
-                message: { select: { discussionId: true } },
-            },
-        });
+    const attachmentRowChunks = await Promise.all(
+        portableQueryChunks({ values: uniqueBlobIds, bindingsPerValue: 1, fixedBindings: 1 }).map((blobIds) =>
+            db.discussionAttachment.findMany({
+                where: {
+                    blobId: { in: [...blobIds] },
+                    removedByAccountId: null,
+                    message: { discussion: { ownerAccountId: input.accountId } },
+                },
+                select: {
+                    blobId: true,
+                    messageId: true,
+                    storageKey: true,
+                    encryptionMode: true,
+                    storedSizeBytes: true,
+                    message: { select: { discussionId: true } },
+                },
+            }),
+        ),
+    );
+    for (const rows of attachmentRowChunks) {
         for (const row of rows) {
             sourceByTriple.set(
                 `${row.message.discussionId}\u0000${row.messageId}\u0000${row.blobId}`,
@@ -106,21 +110,32 @@ export async function prepareDiscussionAttachmentAccountEncryptionConversions(in
 
     const custodyReuseKeyByPath = new Map<string, string>();
     if (candidateStorageKeys.size > 0) {
-        for (const paths of portableQueryChunks({ values: [...candidateStorageKeys], bindingsPerValue: 1, fixedBindings: 2 })) {
-            const custodyRows = await db.uploadedFile.findMany({
-                where: {
-                    accountId: input.accountId,
-                    path: { in: [...paths] },
-                    reuseKey: { startsWith: discussionAttachmentConversionUploadPrefix },
-                },
-                select: { path: true, reuseKey: true },
-            });
+        const custodyRowChunks = await Promise.all(
+            portableQueryChunks({ values: [...candidateStorageKeys], bindingsPerValue: 1, fixedBindings: 2 }).map((paths) =>
+                db.uploadedFile.findMany({
+                    where: {
+                        accountId: input.accountId,
+                        path: { in: [...paths] },
+                        reuseKey: { startsWith: discussionAttachmentConversionUploadPrefix },
+                    },
+                    select: { path: true, reuseKey: true },
+                }),
+            ),
+        );
+        for (const custodyRows of custodyRowChunks) {
             for (const row of custodyRows) {
                 if (row.reuseKey !== null) custodyReuseKeyByPath.set(row.path, row.reuseKey);
             }
         }
     }
 
+    const conversionCandidates: Array<Readonly<{
+        key: string;
+        source: DiscussionAttachmentRow;
+        target: DiscussionAttachmentRow;
+        stage: BinaryBlobAccountEncryptionStageV1;
+        expectedContentSha256: string;
+    }>> = [];
     for (const { discussionId, messageId, attachment } of entries) {
         const source = sourceByTriple.get(`${discussionId}\u0000${messageId}\u0000${attachment.blobId}`);
         if (!source) continue;
@@ -134,9 +149,30 @@ export async function prepareDiscussionAttachmentAccountEncryptionConversions(in
             if ((mode !== 'plain' && mode !== 'e2ee') || !/^\d+$/.test(size ?? '')) continue;
             target = { ...source, storageKey, encryptionMode: mode, storedSizeBytes: BigInt(size!) };
         }
-        const prepared = await preparePrivateBinaryConversion({ accountId: input.accountId, source, target,
-            stage: attachment.content, expectedContentSha256: attachment.expectedContentSha256, open: openDiscussionAttachmentBytes });
-        if (prepared) result.set(discussionConversionAttachmentKey(messageId, attachment.blobId), prepared);
+        conversionCandidates.push({
+            key: discussionConversionAttachmentKey(messageId, attachment.blobId),
+            source,
+            target,
+            stage: attachment.content,
+            expectedContentSha256: attachment.expectedContentSha256,
+        });
+    }
+
+    const preparedEntries = await Promise.all(
+        conversionCandidates.map(async (candidate) => ({
+            key: candidate.key,
+            prepared: await preparePrivateBinaryConversion({
+                accountId: input.accountId,
+                source: candidate.source,
+                target: candidate.target,
+                stage: candidate.stage,
+                expectedContentSha256: candidate.expectedContentSha256,
+                open: openDiscussionAttachmentBytes,
+            }),
+        })),
+    );
+    for (const { key, prepared } of preparedEntries) {
+        if (prepared) result.set(key, prepared);
     }
     return result;
 }

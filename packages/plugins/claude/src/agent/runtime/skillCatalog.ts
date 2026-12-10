@@ -32,30 +32,41 @@ async function attachSourcePaths(items: readonly SkillCatalogItemV1[], request: 
     if (root.status !== 'ok') throw new Error('Claude plugin skill sources are unavailable');
     roots.push({ path: root.path, prefix: `${root.pluginName}:`, source: 'plugin', single: root.layout === 'skill', confinementRoot: root.confinementRoot });
   }
-  const paths = new Map<string, Set<string>>();
-  for (const root of roots) {
+  const matchesByRoot = await Promise.all(roots.map(async (root) => {
     let directories: readonly string[];
     try { directories = root.single ? [root.path] : (await readdir(root.path)).map(name => join(root.path, name)); }
-    catch (error) { if (missing(error)) continue; throw error; }
-    for (const directory of directories) {
+    catch (error) { if (missing(error)) return []; throw error; }
+    const confinementRealPath = root.confinementRoot ? await realpath(root.confinementRoot).catch((error) => {
+      if (missing(error) || (error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOTDIR')) return null;
+      throw error;
+    }) : undefined;
+    if (root.confinementRoot && confinementRealPath === null) return [];
+    const matches = await Promise.all(directories.map(async (directory) => {
       const file = join(directory, 'SKILL.md');
       try {
-        if (!(await stat(file)).isFile()) continue;
+        if (!(await stat(file)).isFile()) return null;
         const path = await realpath(file);
-        if (root.confinementRoot && !isCanonicalAbsolutePathInsideRoot(await realpath(root.confinementRoot), path)) continue;
+        if (confinementRealPath && !isCanonicalAbsolutePathInsideRoot(confinementRealPath, path)) return null;
         const name = `${root.prefix}${readSkillFrontmatterV1(await readFile(file, 'utf8')).name ?? basename(directory)}`;
         const item = items.find(item => item.name === name && (!/\((?:user|project)\)$/.test(item.description ?? '')
           || item.description!.endsWith(`(${root.source})`)));
-        if (!item || item.path) continue;
-        const candidates = paths.get(item.id) ?? new Set<string>();
-        // Preserve the native reference path for host-owned linked delivery trees.
-        // Installed plugin confinement above still checks the physical destination.
-        candidates.add(file);
-        paths.set(item.id, candidates);
+        if (!item || item.path) return null;
+        return { itemId: item.id, file };
       } catch (error) {
-        if (missing(error) || (error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOTDIR')) continue;
+        if (missing(error) || (error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOTDIR')) return null;
         throw error;
       }
+    }));
+    return matches.filter((match): match is Readonly<{ itemId: string; file: string }> => match !== null);
+  }));
+  const paths = new Map<string, Set<string>>();
+  for (const matches of matchesByRoot) {
+    for (const { itemId, file } of matches) {
+      const candidates = paths.get(itemId) ?? new Set<string>();
+      // Preserve the native reference path for host-owned linked delivery trees.
+      // Installed plugin confinement above still checks the physical destination.
+      candidates.add(file);
+      paths.set(itemId, candidates);
     }
   }
   return items.map(item => {

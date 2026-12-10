@@ -51,9 +51,12 @@ export async function assertSharedDatabaseMigrationsApplied({ serverDir, databas
     sourceStack = configuredSource;
     ({ provider } = resolveSharedDatabaseSource({ env }));
     const catalogDir = join(serverDir, 'prisma', ...(provider === 'sqlite' ? ['sqlite'] : []), 'migrations');
-    expectedMigrations = (await readdir(catalogDir, { withFileTypes: true }))
+    const [catalogEntries, selection] = await Promise.all([
+      readdir(catalogDir, { withFileTypes: true }),
+      resolveCommittedMigrationSelection({ repoDir: resolve(serverDir, '../..'), env }),
+    ]);
+    expectedMigrations = catalogEntries
       .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-    const selection = await resolveCommittedMigrationSelection({ repoDir: resolve(serverDir, '../..'), env });
     if (selection) {
       const catalog = `apps/server/prisma/${provider === 'sqlite' ? 'sqlite/' : ''}migrations/`;
       const allowed = new Set(selection.allowedFolders.map(folder => folder.startsWith(catalog) ? folder.slice(catalog.length) : null));
@@ -62,9 +65,10 @@ export async function assertSharedDatabaseMigrationsApplied({ serverDir, databas
     if (expectedMigrations.length === 0 || expectedMigrations.some(name => !/^\d{14}_[a-z0-9_]+$/.test(name))) {
       throw new Error('Invalid migration catalog');
     }
-    for (const name of expectedMigrations) {
-      if (!(await stat(join(catalogDir, name, 'migration.sql'))).isFile()) throw new Error('Missing migration SQL');
-    }
+    const migrationStats = await Promise.all(
+      expectedMigrations.map(name => stat(join(catalogDir, name, 'migration.sql'))),
+    );
+    if (migrationStats.some(info => !info.isFile())) throw new Error('Missing migration SQL');
     rows = await readSourceLedger({ databaseOwnerDir, env, provider });
   } catch {
     // Driver/configuration errors can contain connection values. Never retain or print them.

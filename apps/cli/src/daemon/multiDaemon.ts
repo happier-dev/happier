@@ -1,6 +1,5 @@
-import { existsSync } from 'node:fs';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import { readFile, readdir } from 'node:fs/promises';
+import { access, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
@@ -64,15 +63,37 @@ function parseDaemonStateFromJson(value: unknown): NormalizedDaemonState | null 
   };
 }
 
-async function readDaemonStateFromPath(path: string): Promise<NormalizedDaemonState | null> {
-  if (!existsSync(path)) return null;
+type DaemonStatePathReadResult =
+  | Readonly<{ status: 'missing' }>
+  | Readonly<{ status: 'invalid' }>
+  | Readonly<{ status: 'valid'; state: NormalizedDaemonState }>;
+
+async function pathExistsAsync(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readDaemonStateEntryFromPath(path: string): Promise<DaemonStatePathReadResult> {
   try {
     const raw = JSON.parse(await readFile(path, 'utf-8'));
-    return parseDaemonStateFromJson(raw);
+    const state = parseDaemonStateFromJson(raw);
+    return state ? { status: 'valid', state } : { status: 'invalid' };
   } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      return { status: 'missing' };
+    }
     logger.debug(`[multi-daemon] failed to read daemon state: ${path}`, error);
-    return null;
+    return { status: 'invalid' };
   }
+}
+
+async function readDaemonStateFromPath(path: string): Promise<NormalizedDaemonState | null> {
+  const entry = await readDaemonStateEntryFromPath(path);
+  return entry.status === 'valid' ? entry.state : null;
 }
 
 async function resolveDaemonStateForServer(serverId: string): Promise<Readonly<{
@@ -84,16 +105,19 @@ async function resolveDaemonStateForServer(serverId: string): Promise<Readonly<{
     serverDir: join(configuration.serversDir, serverId),
     preferredRing: configuration.publicReleaseRing,
   });
+  const candidateEntries = await Promise.all(
+    candidatePaths.map(async (candidatePath) => ({
+      candidatePath,
+      entry: await readDaemonStateEntryFromPath(candidatePath),
+    })),
+  );
   let firstReadableState: Readonly<{ daemonStatePath: string; state: NormalizedDaemonState; presence: Awaited<ReturnType<typeof inspectPublishedDaemonPresence>> }> | null = null;
 
-  for (const candidatePath of candidatePaths) {
-    if (!existsSync(candidatePath)) {
+  for (const { candidatePath, entry } of candidateEntries) {
+    if (entry.status !== 'valid') {
       continue;
     }
-    const state = await readDaemonStateFromPath(candidatePath);
-    if (!state) {
-      continue;
-    }
+    const { state } = entry;
     const presence = await inspectPublishedDaemonPresence(state);
     if (presence.status === 'running') {
       return {
@@ -162,15 +186,22 @@ export async function resolveLiveDaemonControlTargetForServer(serverId: string):
 async function listPublishedDaemonStatePaths({ includeStartupLocks = false }: Readonly<{ includeStartupLocks?: boolean }> = {}): Promise<readonly string[]> {
   try {
     const entries = await readdir(configuration.serversDir, { withFileTypes: true });
-    return entries
+    const candidatePaths = entries
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
       .sort()
       .flatMap((serverId) => resolveDaemonStateCandidatePaths({
         serverDir: join(configuration.serversDir, serverId),
         preferredRing: configuration.publicReleaseRing,
-      }))
-      .filter((path) => existsSync(path) || (includeStartupLocks && existsSync(`${path}.lock`)));
+      }));
+    const present = await Promise.all(
+      candidatePaths.map(async (path) => {
+        if (await pathExistsAsync(path)) return path;
+        if (includeStartupLocks && await pathExistsAsync(`${path}.lock`)) return path;
+        return null;
+      }),
+    );
+    return present.filter((path): path is string => path !== null);
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return [];
     throw error;
@@ -272,20 +303,35 @@ function resolveCredentialPathCandidates(serverId: string): Readonly<{ primaryPa
   return { primaryPath, legacyPath };
 }
 
+async function readAuthTokenFile(path: string): Promise<Readonly<{ present: boolean; token: string | null }>> {
+  let content: string;
+  try {
+    content = await readFile(path, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      return { present: false, token: null };
+    }
+    return { present: true, token: null };
+  }
+  try {
+    const raw = JSON.parse(content);
+    const token = typeof raw?.token === 'string' ? raw.token.trim() : '';
+    return { present: true, token: token || null };
+  } catch {
+    return { present: true, token: null };
+  }
+}
+
 async function readAuthTokenForServerId(serverId: string): Promise<string | null> {
   const { primaryPath, legacyPath } = resolveCredentialPathCandidates(serverId);
-  const canUseLegacy = serverId === 'cloud' && existsSync(legacyPath) && !existsSync(primaryPath);
-
-  const path = existsSync(primaryPath) ? primaryPath : canUseLegacy ? legacyPath : null;
-  if (!path) return null;
-
-  try {
-    const raw = JSON.parse(await readFile(path, 'utf-8'));
-    const token = typeof raw?.token === 'string' ? raw.token.trim() : '';
-    return token ? token : null;
-  } catch {
-    return null;
+  if (serverId !== 'cloud') {
+    return (await readAuthTokenFile(primaryPath)).token;
   }
+  const [primary, legacy] = await Promise.all([
+    readAuthTokenFile(primaryPath),
+    readAuthTokenFile(legacyPath),
+  ]);
+  return primary.present ? primary.token : legacy.token;
 }
 
 type ServerServiceInstallation = Readonly<{ installed: boolean; platform?: string; installedPath?: string }>;
@@ -462,15 +508,16 @@ async function assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths: Re
   }
 
   const failures = await Promise.all(statePaths.map(async (statePath) => {
-    const state = await readDaemonStateFromPath(statePath);
-    if (!state) {
-      if (existsSync(statePath)) return new DaemonStopIncompleteError({ reason: 'control_client_failure' });
+    const entry = await readDaemonStateEntryFromPath(statePath);
+    if (entry.status !== 'valid') {
+      if (entry.status === 'invalid') return new DaemonStopIncompleteError({ reason: 'control_client_failure' });
       const owner = await inspectDaemonLockOwner(`${statePath}.lock`, { unobservablePidIsUnverified: hiddenPublicationPaths.has(statePath) });
       if (owner.status === 'starting') {
         return new DaemonStopIncompleteError({ reason: 'startup_in_progress', pid: owner.pid });
       }
       return null;
     }
+    const { state } = entry;
     if (await observePublishedDaemonOwner(state, `${statePath}.lock`, { unobservablePidIsUnverified: hiddenPublicationPaths.has(statePath) }).isPresent()) {
       return new DaemonStopIncompleteError({
         reason: 'graceful_stop_unconfirmed',
@@ -504,9 +551,9 @@ export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Pr
     throw new DaemonStopIncompleteError({ reason: 'control_client_failure' });
   }
   const outcomes = await Promise.all(statePaths.map(async (statePath) => {
-    const state = await readDaemonStateFromPath(statePath);
-    if (!state) {
-      if (existsSync(statePath)) {
+    const entry = await readDaemonStateEntryFromPath(statePath);
+    if (entry.status !== 'valid') {
+      if (entry.status === 'invalid') {
         return { incomplete: new DaemonStopIncompleteError({ reason: 'control_client_failure' }), stopped: false, hidden: false };
       }
       const owner = await inspectDaemonLockOwner(`${statePath}.lock`);
@@ -516,6 +563,7 @@ export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Pr
       await reclaimDeadDaemonPublication({ stateFile: statePath });
       return { incomplete: null, stopped: false, hidden: false };
     }
+    const { state } = entry;
 
     const observation = observePublishedDaemonOwner(state, `${statePath}.lock`);
     if (!await observation.isPresent()) {

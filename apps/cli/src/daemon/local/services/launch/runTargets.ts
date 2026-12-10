@@ -119,23 +119,23 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
     roots: readonly string[];
     acceptedWorkspaceRefs?: readonly WorkspaceRefV1[];
 }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery> {
-    const targets: LocalServiceRunTarget[] = [];
     // Accepted parents qualify scoped declarations, not traversal demand. A
     // selected child must not reopen its parent's sibling package trees.
     const directories = input.includePackageScripts === false ? [] : await collectNativePackageDirectories(input.roots.length > 0
         ? input.roots : (input.acceptedWorkspaceRefs ?? []).map(workspace => workspace.rootPath));
-    for (const cwd of directories) {
+    const targetsByDirectory = await Promise.all(directories.map(async (cwd): Promise<LocalServiceRunTarget[]> => {
         const packageJson = await readNativePackage(cwd);
         if (!packageJson) {
-            continue;
+            return [];
         }
         const { manager: packageManager } = await resolveNativePackageManager(cwd);
+        const dirTargets: LocalServiceRunTarget[] = [];
         for (const scriptName of SERVER_SCRIPT_PRIORITY) {
             const command = packageJson.scripts[scriptName];
             if (!command) {
                 continue;
             }
-            targets.push({
+            dirTargets.push({
                 id: `${packageJson.name}:${scriptName}`,
                 cwd,
                 packageName: packageJson.name,
@@ -150,7 +150,9 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
                 },
             });
         }
-    }
+        return dirTargets;
+    }));
+    const targets: LocalServiceRunTarget[] = targetsByDirectory.flat();
 
     const workspaces = (input.acceptedWorkspaceRefs ?? []).map(workspace => ({ id: workspace.id, path: workspace.rootPath }));
     // An implicit package script belongs to its nearest accepted Workspace. An
@@ -160,34 +162,36 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
 
     // Physical files are observed once per discovery, then projected for each
     // Workspace identity. Nothing from this operation survives the next read.
-    const definitionsByRoot = new Map<string, Readonly<{
-        manifest: Awaited<ReturnType<typeof readProjectManifest>>;
-        detected: Awaited<ReturnType<typeof inspectProjectDefinitions>>;
-        packageManagers: ReadonlyMap<string, LocalServicePackageManager>;
-    }>>();
-    for (const root of new Set((input.acceptedWorkspaceRefs ?? []).map(workspace => workspace.rootPath))) {
-        const manifest = await readProjectManifest({ root });
-        const detected = input.includePackageScripts === false
-            ? await inspectProjectDefinitionFiles(root, NATIVE_PROJECT_DEFINITION_FILES
-                .filter(file => file !== 'package.json').map(file => ({ file })))
-            : await inspectProjectDefinitions(root, {
-            packageDirectories: directories.filter(cwd => isWorkspacePathWithin(root, cwd)),
-        });
-        const packageManagers = new Map<string, LocalServicePackageManager>();
-        for (const target of targets) {
-            if (!isWorkspacePathWithin(root, target.cwd) || packageManagers.has(target.cwd)) continue;
-            packageManagers.set(target.cwd, (await resolveNativePackageManager(target.cwd, root)).manager);
-        }
-        definitionsByRoot.set(root, { manifest, detected, packageManagers });
-    }
-    const declarations: LocalServiceDeclarationRunTarget[] = [];
-    const worktreePortDefinitions = new Map<string, number>();
-    for (const workspace of input.acceptedWorkspaceRefs ?? []) {
-        const { manifest, detected, packageManagers } = definitionsByRoot.get(workspace.rootPath)!;
-        const effective = input.effectiveDefinitions?.get(workspace) ?? (input.projectDefinitionAccount && workspace.projectKey
+    const uniqueRoots = [...new Set((input.acceptedWorkspaceRefs ?? []).map(workspace => workspace.rootPath))];
+    const rootDefinitionEntries = await Promise.all(uniqueRoots.map(async (root) => {
+        const uniqueTargetCwds = [...new Set(targets.filter(target => isWorkspacePathWithin(root, target.cwd)).map(target => target.cwd))];
+        const [manifest, detected, packageManagerEntries] = await Promise.all([
+            readProjectManifest({ root }),
+            input.includePackageScripts === false
+                ? inspectProjectDefinitionFiles(root, NATIVE_PROJECT_DEFINITION_FILES
+                    .filter(file => file !== 'package.json').map(file => ({ file })))
+                : inspectProjectDefinitions(root, {
+                    packageDirectories: directories.filter(cwd => isWorkspacePathWithin(root, cwd)),
+                }),
+            Promise.all(uniqueTargetCwds.map(async (cwd) => [cwd, (await resolveNativePackageManager(cwd, root)).manager] as const)),
+        ]);
+        return [root, { manifest, detected, packageManagers: new Map<string, LocalServicePackageManager>(packageManagerEntries) }] as const;
+    }));
+    const definitionsByRoot = new Map(rootDefinitionEntries);
+    const acceptedWorkspaceRefs = input.acceptedWorkspaceRefs ?? [];
+    const effectiveByWorkspace = await Promise.all(acceptedWorkspaceRefs.map(async (workspace) => {
+        const { manifest } = definitionsByRoot.get(workspace.rootPath)!;
+        return input.effectiveDefinitions?.get(workspace) ?? (input.projectDefinitionAccount && workspace.projectKey
             ? (await readProjectEffectiveDefinition({ root: workspace.rootPath, ...input.projectDefinitionAccount,
                 project: { serverId: workspace.serverId, projectId: workspace.projectKey }, repositorySnapshot: manifest })).effectiveDefinition
             : undefined);
+    }));
+    const declarations: LocalServiceDeclarationRunTarget[] = [];
+    const worktreePortDefinitions = new Map<string, number>();
+    for (let workspaceIndex = 0; workspaceIndex < acceptedWorkspaceRefs.length; workspaceIndex += 1) {
+        const workspace = acceptedWorkspaceRefs[workspaceIndex]!;
+        const { manifest, detected, packageManagers } = definitionsByRoot.get(workspace.rootPath)!;
+        const effective = effectiveByWorkspace[workspaceIndex];
         const effectiveManifest = effective ? effective.effectiveManifest : manifest.document?.status === 'valid' ? manifest.document.manifest : null;
         const manifestServices = effectiveManifest?.services ?? {};
         const slots = readProjectWorktreePortSlotsV1(effectiveManifest);

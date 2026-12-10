@@ -119,10 +119,11 @@ async function assertNoProjectConfigShadowsSessionServer(params: Readonly<{
   let current = resolve(params.cwd);
   while (true) {
     directories.push(current);
-    if (
-      await pathExists(join(current, '.git'))
-      || await pathExists(join(current, '.jj'))
-    ) break;
+    const [hasGit, hasJj] = await Promise.all([
+      pathExists(join(current, '.git')),
+      pathExists(join(current, '.jj')),
+    ]);
+    if (hasGit || hasJj) break;
     const parent = dirname(current);
     if (parent === current) {
       directories.length = 1;
@@ -130,18 +131,23 @@ async function assertNoProjectConfigShadowsSessionServer(params: Readonly<{
     }
     current = parent;
   }
+  const candidatePaths: string[] = [];
   for (const directory of directories) {
     for (const relativePath of params.relativePaths) {
-      const path = join(directory, ...relativePath.split('/'));
-      const config = await readExistingConfig(path);
-      const configuredServers = config[params.serversKey];
-      const servers = isRecord(configuredServers) ? configuredServers : {};
-      for (const name of Object.keys(servers)) {
-        if (!sessionServerNames.has(name)) continue;
-        throw new Error(
-          `Project MCP config at ${path} shadows the Session MCP server '${name}'. Rename or disable the project server before starting this Happier session.`,
-        );
-      }
+      candidatePaths.push(join(directory, ...relativePath.split('/')));
+    }
+  }
+  const configs = await Promise.all(
+    candidatePaths.map(async (path) => ({ path, config: await readExistingConfig(path) })),
+  );
+  for (const { path, config } of configs) {
+    const configuredServers = config[params.serversKey];
+    const servers = isRecord(configuredServers) ? configuredServers : {};
+    for (const name of Object.keys(servers)) {
+      if (!sessionServerNames.has(name)) continue;
+      throw new Error(
+        `Project MCP config at ${path} shadows the Session MCP server '${name}'. Rename or disable the project server before starting this Happier session.`,
+      );
     }
   }
 }
@@ -202,21 +208,22 @@ export async function prepareNativeSessionConfig(params: Readonly<{
 
   const platform = params.platform ?? process.platform;
   const declaration = params.declaration;
-  if (sessionServerNames.length > 0 && declaration.projectShadowPaths) {
-    await assertNoProjectConfigShadowsSessionServer({
-      cwd: params.cwd,
-      relativePaths: declaration.projectShadowPaths,
-      serversKey: declaration.serversKey,
-      sessionServerNames,
-    });
-  }
-
   const source = resolveNativeSessionConfigPaths({
     declaration,
     env: params.env,
     platform,
   });
-  const userConfig = await readExistingConfig(source.configPath);
+  const [, userConfig] = await Promise.all([
+    sessionServerNames.length > 0 && declaration.projectShadowPaths
+      ? assertNoProjectConfigShadowsSessionServer({
+        cwd: params.cwd,
+        relativePaths: declaration.projectShadowPaths,
+        serversKey: declaration.serversKey,
+        sessionServerNames,
+      })
+      : Promise.resolve(),
+    readExistingConfig(source.configPath),
+  ]);
   const configuredUserServers = userConfig[declaration.serversKey];
   const userServers = isRecord(configuredUserServers)
     ? configuredUserServers

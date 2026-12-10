@@ -155,11 +155,16 @@ async function names(path: string): Promise<readonly Buffer[] | null> {
   try { return await readdir(storagePathToFs(path), { encoding: 'buffer' }); } catch (error) { if (absent(error) || (error as NodeJS.ErrnoException).code === 'EACCES' || (error as NodeJS.ErrnoException).code === 'EPERM') return null; throw error; }
 }
 async function hasManifest(parent: string, manifests: readonly string[]): Promise<string | null> {
-  for (const name of manifests) {
-    try { const entry = await lstat(storagePathToFs(join(parent, name))); if (entry.isFile() && !entry.isSymbolicLink()) return name; }
-    catch (error) { if (!absent(error)) throw error; }
-  }
-  return null;
+  const results = await Promise.all(manifests.map(async (name) => {
+    try {
+      const entry = await lstat(storagePathToFs(join(parent, name)));
+      return entry.isFile() && !entry.isSymbolicLink() ? name : null;
+    } catch (error) {
+      if (absent(error)) return null;
+      throw error;
+    }
+  }));
+  return results.find((name): name is string => name !== null) ?? null;
 }
 function contained(root: string, path: string): boolean {
   return storagePathContains(root, path);
@@ -188,13 +193,13 @@ function readRulePathsForFacts(rule: RecognitionRule, facts: StorageRecognitionF
 export async function isEmptyStorageFolder(path: string, verifiedEmptyFolders: ReadonlySet<string> = new Set()): Promise<boolean> {
   const children = await names(path);
   if (!children) return false;
-  for (const name of children) {
+  const checks = await Promise.all(children.map(async (name) => {
     const child = await lstat(storagePathToFs(join(path, name)));
     if (child.isSymbolicLink()) return false;
-    if (child.isDirectory() && verifiedEmptyFolders.has(join(path, name))) continue;
-    if (!child.isFile() || !METADATA_FILE_NAME_BUFFERS.some(metadata => name.equals(metadata))) return false;
-  }
-  return true;
+    if (child.isDirectory() && verifiedEmptyFolders.has(join(path, name))) return true;
+    return child.isFile() && METADATA_FILE_NAME_BUFFERS.some(metadata => name.equals(metadata));
+  }));
+  return checks.every(Boolean);
 }
 function canRecognizeStorageCandidate(candidate: StorageRecognitionCandidate, facts: StorageRecognitionFacts): boolean {
   if (candidate.size.atLeast || candidate.repositoryInUse === true) return false;

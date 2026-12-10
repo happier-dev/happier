@@ -25,6 +25,21 @@ function findExactArtifact(
     return inventory.find((candidate) => candidate.digest === artifact.digest) ?? null;
 }
 
+async function readExactArtifactFiles(
+    candidate: BundledPluginUiAppArtifact,
+    readAssetBytes: ReadBundledAssetBytes,
+): Promise<Map<string, Uint8Array> | null> {
+    const entries = await Promise.all(
+        candidate.files.map(async (file) => [file.relativePath, await readAssetBytes(file.asset)] as const),
+    );
+    const files = new Map<string, Uint8Array>();
+    for (const [relativePath, bytes] of entries) {
+        if (!bytes) return null;
+        files.set(relativePath, bytes);
+    }
+    return files;
+}
+
 /**
  * The app-package byte source: the preseeded file set for the selected digest.
  * Build-owned digest addressing supplies already-admitted internal bytes;
@@ -39,13 +54,7 @@ export function createBundledPluginUiAppExactArtifactSourceFromInventory(input: 
         fetch: async ({ artifact }) => {
             const candidate = findExactArtifact(input.inventory, artifact);
             if (!candidate) return null;
-            const files = new Map<string, Uint8Array>();
-            for (const file of candidate.files) {
-                const bytes = await input.readBundledAssetBytes(file.asset);
-                if (!bytes) return null;
-                files.set(file.relativePath, bytes);
-            }
-            return files;
+            return await readExactArtifactFiles(candidate, input.readBundledAssetBytes);
         },
     });
 }
@@ -58,13 +67,7 @@ export function createBundledPluginUiAppExactArtifactSource(): BundledPluginUiAp
             const { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } = await loadBundledPluginUiArtifacts();
             const candidate = findExactArtifact(BUNDLED_PLUGIN_UI_APP_ARTIFACTS ?? [], artifact);
             if (!candidate) return null;
-            const files = new Map<string, Uint8Array>();
-            for (const file of candidate.files) {
-                const bytes = await readBundledPluginUiAppArtifactAssetBytes(file.asset);
-                if (!bytes) return null;
-                files.set(file.relativePath, bytes);
-            }
-            return files;
+            return await readExactArtifactFiles(candidate, readBundledPluginUiAppArtifactAssetBytes);
         },
     });
 }

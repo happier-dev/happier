@@ -44,24 +44,30 @@ export const resolveClaudeNativePluginSkillRoots = async (input: Parameters<Reso
   if (!installed) return [];
   if (installed.version !== 2) throw new TypeError('Unsupported Claude installed plugin registry');
   const plugins = object(installed.plugins);
-  const userSettings = await readObject(join(config, 'settings.json'));
-  const managedSettings = await readObject(join(resolveClaudeManagedConfigDir(process.platform, environment), 'managed-settings.json'));
   const directory = input.directory ? resolveConfiguredPath(input.directory, { homeDir: input.homeDirectory }) : null;
-  const directories = directory ? await projectDirectories(directory) : [];
+  const [userSettings, managedSettings, directories] = await Promise.all([
+    readObject(join(config, 'settings.json')),
+    readObject(join(resolveClaudeManagedConfigDir(process.platform, environment), 'managed-settings.json')),
+    directory ? projectDirectories(directory) : Promise.resolve<readonly string[]>([]),
+  ]);
   async function enablement(projects: readonly string[]): Promise<Record<string, unknown>> {
-    const settings = [userSettings];
+    const projectSettingPaths: string[] = [];
     for (const name of ['settings.json', 'settings.local.json']) {
-      for (const project of projects) settings.push(await readObject(join(project, '.claude', name)));
+      for (const project of projects) projectSettingPaths.push(join(project, '.claude', name));
     }
-    settings.push(managedSettings);
+    const projectSettings = await Promise.all(projectSettingPaths.map(readObject));
+    const settings = [userSettings, ...projectSettings, managedSettings];
     return Object.assign({}, ...settings.map(settings => settings?.enabledPlugins === undefined ? {} : object(settings.enabledPlugins)));
   }
   const enabled = await enablement(directories);
-  const roots: PluginRoot[] = [];
-  for (const [id, value] of Object.entries(plugins)) {
-    input.signal?.throwIfAborted();
+  const pluginEntries = Object.entries(plugins);
+  for (const [, value] of pluginEntries) {
     if (!Array.isArray(value)) throw new TypeError('Invalid Claude installed plugin records');
-    for (const raw of value) {
+  }
+  const rootsByPlugin = await Promise.all(pluginEntries.map(async ([id, value]): Promise<PluginRoot[]> => {
+    input.signal?.throwIfAborted();
+    const pluginRoots: PluginRoot[] = [];
+    for (const raw of value as unknown[]) {
       const entry = object(raw);
       let effective = enabled;
       if (entry.scope === 'project' || entry.scope === 'local') {
@@ -71,8 +77,10 @@ export const resolveClaudeNativePluginSkillRoots = async (input: Parameters<Reso
           // A Found download carries only its known path. Revalidate that exact
           // recorded install in its own project rather than granting a cache-wide read.
           if (directory || !input.skillPath) continue;
-          const install = await canonicalizePath(resolveConfiguredPath(entry.installPath, { homeDir: input.homeDirectory }));
-          const skill = await canonicalizePath(input.skillPath);
+          const [install, skill] = await Promise.all([
+            canonicalizePath(resolveConfiguredPath(entry.installPath, { homeDir: input.homeDirectory })),
+            canonicalizePath(input.skillPath),
+          ]);
           if (!isCanonicalAbsolutePathInsideRoot(install, skill)) continue;
           effective = await enablement(await projectDirectories(project));
         }
@@ -84,49 +92,64 @@ export const resolveClaudeNativePluginSkillRoots = async (input: Parameters<Reso
       let confinementRoot: string;
       try { confinementRoot = await realpath(installPath); }
       catch {
-        roots.push({ path: installPath, pluginName, confinementRoot: installPath, layout: 'collection', status: 'failed' }); break;
+        pluginRoots.push({ path: installPath, pluginName, confinementRoot: installPath, layout: 'collection', status: 'failed' }); break;
       }
       try {
         const manifestPath = join(confinementRoot, '.claude-plugin', 'plugin.json');
-        let manifest: Record<string, unknown> | null = null;
-        try {
-          if (!isCanonicalAbsolutePathInsideRoot(confinementRoot, await realpath(manifestPath))) throw new TypeError('Claude plugin manifest leaves its install');
-          manifest = await readObject(manifestPath);
-        } catch (error) { if (!missing(error)) throw error; }
+        const [manifest, hasDefault] = await Promise.all([
+          (async (): Promise<Record<string, unknown> | null> => {
+            try {
+              if (!isCanonicalAbsolutePathInsideRoot(confinementRoot, await realpath(manifestPath))) throw new TypeError('Claude plugin manifest leaves its install');
+              return await readObject(manifestPath);
+            } catch (error) {
+              if (missing(error)) return null;
+              throw error;
+            }
+          })(),
+          stat(join(confinementRoot, 'skills')).then(info => info.isDirectory(), (error) => {
+            if (missing(error)) return false;
+            throw error;
+          }),
+        ]);
         const declared = manifest?.skills;
         if (declared !== undefined && typeof declared !== 'string' && !Array.isArray(declared)) throw new TypeError('Invalid Claude plugin skill roots');
         const paths: unknown[] = ['skills', ...(typeof declared === 'string' ? [declared] : declared ?? [])];
         // The native single-skill layout applies only without a skills declaration/directory.
-        let hasDefault = false;
-        try { hasDefault = (await stat(join(confinementRoot, 'skills'))).isDirectory(); }
-        catch (error) { if (!missing(error)) throw error; }
         if (declared === undefined && !hasDefault) paths.push('.');
-        for (const relative of new Set(paths)) {
+        const uniquePaths = [...new Set(paths)];
+        for (const relative of uniquePaths) {
           if (typeof relative !== 'string') throw new TypeError('Invalid Claude plugin skill path');
+        }
+        const resolvedPaths = await Promise.all((uniquePaths as string[]).map(async (relative): Promise<PluginRoot | null> => {
           const path = resolve(confinementRoot, relative);
           if (!isCanonicalAbsolutePathInsideRoot(confinementRoot, path)) {
-            roots.push({ path, pluginName, confinementRoot, layout: 'collection', status: 'failed' }); continue;
+            return { path, pluginName, confinementRoot, layout: 'collection', status: 'failed' };
           }
           let content: string;
           try { content = await realpath(path); }
-          catch (error) { if (missing(error)) continue; throw error; }
+          catch (error) { if (missing(error)) return null; throw error; }
           if (!isCanonicalAbsolutePathInsideRoot(confinementRoot, content)) {
-            roots.push({ path, pluginName, confinementRoot, layout: 'collection', status: 'failed' }); continue;
+            return { path, pluginName, confinementRoot, layout: 'collection', status: 'failed' };
           }
           let single = false;
           try { single = (await stat(join(content, 'SKILL.md'))).isFile(); }
           catch (error) { if (!missing(error)) throw error; }
           // Without a root SKILL.md the fallback '.' must not scan arbitrary plugin folders.
-          if (relative === '.' && declared === undefined && !single) continue;
-          roots.push({ path, pluginName, confinementRoot, layout: single ? 'skill' : 'collection', status: 'ok' });
+          if (relative === '.' && declared === undefined && !single) return null;
+          return { path, pluginName, confinementRoot, layout: single ? 'skill' : 'collection', status: 'ok' };
+        }));
+        for (const rootEntry of resolvedPaths) {
+          if (rootEntry) pluginRoots.push(rootEntry);
         }
       } catch {
-        roots.push({ path: confinementRoot, pluginName, confinementRoot, layout: 'collection', status: 'failed' });
+        pluginRoots.push({ path: confinementRoot, pluginName, confinementRoot, layout: 'collection', status: 'failed' });
       }
       // Native registry order chooses the applicable install, never cache age.
       break;
     }
-  }
+    return pluginRoots;
+  }));
+  const roots: PluginRoot[] = rootsByPlugin.flat();
   input.signal?.throwIfAborted();
   return roots;
 };
