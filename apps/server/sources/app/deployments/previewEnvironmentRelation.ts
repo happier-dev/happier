@@ -10,7 +10,21 @@ export async function readPreviewCompanionMainInTx(tx: Tx, input: Readonly<{
     previewCompanionOfEnvironmentId: string;
     placement?: Readonly<{ controllerMachineId?: string; buildMachineId?: string }>;
 }>) {
-    const main = await tx.deploymentEnvironment.findUnique({ where: { id: input.previewCompanionOfEnvironmentId } });
+    const main = await tx.deploymentEnvironment.findUnique({
+        where: { id: input.previewCompanionOfEnvironmentId },
+        select: {
+            id: true,
+            deletedAt: true,
+            purpose: true,
+            projectSourceId: true,
+            previewTemplateEnvironmentId: true,
+            previewRepositoryId: true,
+            previewPullRequestId: true,
+            previewTargetLinkId: true,
+            controllerMachineId: true,
+            buildMachineId: true,
+        },
+    });
     return main && !main.deletedAt && main.purpose === 'preview' && main.projectSourceId === input.projectSourceId
         && main.previewTemplateEnvironmentId === input.preview.templateEnvironmentId
         && main.previewRepositoryId === input.projectSourceId && main.previewPullRequestId === input.preview.pullRequestId

@@ -1,6 +1,6 @@
 import type { ReviewMetadataWriteV1, ReviewRoundStartMetadataV1, ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { Tx } from '@/storage/inTx';
-import { inReadSnapshot } from '@/storage/inTx';
+import { db } from '@/storage/db';
 import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
 import { admitReviewRequestedReviewersInTx } from './reviewReviewerAdmission';
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
@@ -23,7 +23,7 @@ export async function assertReviewRoundBindingInTx(tx: Tx, binding: ReviewRoundB
     if (current?.currentRoundOrdinal !== binding.roundOrdinal) notAdmitted();
 }
 export async function assertReviewRoundBinding(binding: ReviewRoundBindingV1): Promise<void> {
-    await inReadSnapshot(tx => assertReviewRoundBindingInTx(tx, binding));
+    await assertReviewRoundBindingInTx(db, binding);
 }
 
 /** A round covers its source Session up to that Session's seq at round start. The writer must be able to read it. */

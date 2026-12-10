@@ -8,6 +8,7 @@ import { type TeamCredentialPreparationOutputV1 } from '@happier-dev/protocol/te
 
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
 import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
 import { admitTeamCredentialWithdrawalInTx } from "./resourceWithdrawalAdmission";
@@ -836,6 +837,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         : new Map<string, Awaited<ReturnType<typeof resolveTeamCredentialSourceMemberCurrentnessInTx>>>();
 
     type ExistingMaterialRow = {
+        id?: string;
         sourceVersion: string;
         recipientMode: string;
         recipientContentPublicKeyFingerprint: string | null;
@@ -851,6 +853,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
                     sourceMemberKey: { in: distinctSourceMemberKeys },
                 },
                 select: {
+                    id: true,
                     recipientAccountId: true,
                     sourceMemberKey: true,
                     sourceVersion: true,
@@ -860,6 +863,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             });
             for (const row of existingRows) {
                 existingByTupleKey.set(`${row.recipientAccountId}\u0000${row.sourceMemberKey}`, {
+                    id: row.id,
                     sourceVersion: row.sourceVersion,
                     recipientMode: row.recipientMode,
                     recipientContentPublicKeyFingerprint: row.recipientContentPublicKeyFingerprint,
@@ -877,8 +881,23 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         recipientContentPublicKeyFingerprint: string | null;
         storedMaterial: Uint8Array<ArrayBuffer>;
     };
+    type PendingUpdate = Readonly<{
+        resultIndex: number;
+        id: string;
+        tupleKey: string;
+        previous: ExistingMaterialRow;
+        recipientAccountId: string;
+        sourceMemberKey: string;
+        expectedStoredSourceVersion: string;
+        sourceVersion: string;
+        recipientMode: RecipientMode;
+        recipientContentPublicKeyFingerprint: string | null;
+        storedMaterial: Uint8Array<ArrayBuffer>;
+    }>;
     const pendingCreates: PendingCreate[] = [];
     const pendingCreateKeys = new Set<string>();
+    const pendingUpdates: PendingUpdate[] = [];
+    const pendingUpdateKeys = new Set<string>();
     const flushPendingCreates = async () => {
         if (pendingCreates.length === 0) return;
         const batch = pendingCreates.splice(0, pendingCreates.length);
@@ -890,6 +909,114 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
 
     const results: TeamCredentialRecipientMaterialUpsertResult[] = [];
     let changedAnyTuple = false;
+
+    const flushPendingUpdates = async () => {
+        if (pendingUpdates.length === 0) return;
+        const batch = pendingUpdates.splice(0, pendingUpdates.length);
+        pendingUpdateKeys.clear();
+        const rawTx = tx as Partial<Pick<Tx, "$executeRaw">>;
+        if (batch.length === 1 || typeof rawTx.$executeRaw !== "function") {
+            for (const entry of batch) {
+                const updated = await tx.teamCredentialRecipientMaterial.updateMany({
+                    where: {
+                        resourceId: input.resourceId,
+                        recipientAccountId: entry.recipientAccountId,
+                        sourceMemberKey: entry.sourceMemberKey,
+                        sourceVersion: entry.expectedStoredSourceVersion,
+                    },
+                    data: {
+                        sourceVersion: entry.sourceVersion,
+                        recipientMode: entry.recipientMode,
+                        recipientContentPublicKeyFingerprint: entry.recipientContentPublicKeyFingerprint,
+                        storedMaterial: entry.storedMaterial,
+                    },
+                });
+                if (updated.count !== 1) {
+                    results[entry.resultIndex] = { ok: false, reason: "source_changed" };
+                    existingByTupleKey.set(entry.tupleKey, entry.previous);
+                } else {
+                    changedAnyTuple = true;
+                }
+            }
+            return;
+        }
+        const { sql, identifier } = storageSql();
+        const table = identifier("TeamCredentialRecipientMaterial");
+        const idCol = identifier("id");
+        const resourceIdCol = identifier("resourceId");
+        const sourceVersionCol = identifier("sourceVersion");
+        const recipientModeCol = identifier("recipientMode");
+        const fingerprintCol = identifier("recipientContentPublicKeyFingerprint");
+        const storedMaterialCol = identifier("storedMaterial");
+        const updatedAtCol = identifier("updatedAt");
+        const now = new Date();
+        // Up to 4 CASE columns (2 binds/row each) + 2 WHERE CAS binds/row = 10 binds/row; 2 fixed binds (resourceId, updatedAt).
+        for (const chunk of portableQueryChunks({ values: batch, bindingsPerValue: 10, fixedBindings: 2 })) {
+            const sourceVersionCases = sql.join(
+                chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.sourceVersion}`),
+                " ",
+            );
+            const recipientModeCases = sql.join(
+                chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.recipientMode}`),
+                " ",
+            );
+            const hasNonNullFingerprint = chunk.some(entry => entry.recipientContentPublicKeyFingerprint !== null);
+            const fingerprintExpr = hasNonNullFingerprint
+                ? sql.sql`CASE ${idCol} ${sql.join(
+                    chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.recipientContentPublicKeyFingerprint}`),
+                    " ",
+                )} ELSE ${fingerprintCol} END`
+                : sql.sql`NULL`;
+            const storedMaterialCases = sql.join(
+                chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.storedMaterial}`),
+                " ",
+            );
+            const predicates = sql.join(
+                chunk.map(entry => sql.sql`(${idCol} = ${entry.id} AND ${sourceVersionCol} = ${entry.expectedStoredSourceVersion})`),
+                " OR ",
+            );
+            const affected = Number(await rawTx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${sourceVersionCol} = CASE ${idCol} ${sourceVersionCases} ELSE ${sourceVersionCol} END,
+                    ${recipientModeCol} = CASE ${idCol} ${recipientModeCases} ELSE ${recipientModeCol} END,
+                    ${fingerprintCol} = ${fingerprintExpr},
+                    ${storedMaterialCol} = CASE ${idCol} ${storedMaterialCases} ELSE ${storedMaterialCol} END,
+                    ${updatedAtCol} = ${now}
+                WHERE ${resourceIdCol} = ${input.resourceId} AND (${predicates})
+            `));
+            if (affected === chunk.length) {
+                changedAnyTuple = true;
+                continue;
+            }
+            if (affected > 0) changedAnyTuple = true;
+            const currentRows = await tx.teamCredentialRecipientMaterial.findMany({
+                where: { id: { in: chunk.map(entry => entry.id) } },
+                select: { id: true, sourceVersion: true, recipientMode: true, recipientContentPublicKeyFingerprint: true },
+            });
+            const byId = new Map(currentRows.map(row => [row.id, row]));
+            for (const entry of chunk) {
+                const current = byId.get(entry.id);
+                if (
+                    !current
+                    || current.sourceVersion !== entry.sourceVersion
+                    || current.recipientMode !== entry.recipientMode
+                    || current.recipientContentPublicKeyFingerprint !== entry.recipientContentPublicKeyFingerprint
+                ) {
+                    results[entry.resultIndex] = { ok: false, reason: "source_changed" };
+                    if (current) {
+                        existingByTupleKey.set(entry.tupleKey, {
+                            id: current.id,
+                            sourceVersion: current.sourceVersion,
+                            recipientMode: current.recipientMode,
+                            recipientContentPublicKeyFingerprint: current.recipientContentPublicKeyFingerprint,
+                        });
+                    } else {
+                        existingByTupleKey.delete(entry.tupleKey);
+                    }
+                }
+            }
+        }
+    };
 
     for (const item of input.items) {
         if (resource.revision !== item.expectedResourceRevision) {
@@ -1022,6 +1149,41 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             if (pendingCreateKeys.has(tupleKey)) {
                 await flushPendingCreates();
             }
+            if (existing.id) {
+                if (pendingUpdateKeys.has(tupleKey)) {
+                    await flushPendingUpdates();
+                }
+                const resultIndex = results.length;
+                pendingUpdates.push({
+                    resultIndex,
+                    id: existing.id,
+                    tupleKey,
+                    previous: existing,
+                    recipientAccountId: item.recipientAccountId,
+                    sourceMemberKey: item.sourceMemberKey,
+                    expectedStoredSourceVersion: item.expectedStoredSourceVersion!,
+                    sourceVersion: item.sourceVersion,
+                    recipientMode: item.recipientMode,
+                    recipientContentPublicKeyFingerprint: item.recipientContentPublicKeyFingerprint,
+                    storedMaterial,
+                });
+                pendingUpdateKeys.add(tupleKey);
+                existingByTupleKey.set(tupleKey, {
+                    id: existing.id,
+                    sourceVersion: item.sourceVersion,
+                    recipientMode: item.recipientMode,
+                    recipientContentPublicKeyFingerprint: item.recipientContentPublicKeyFingerprint,
+                });
+                results.push({
+                    ok: true,
+                    resourceId: input.resourceId,
+                    recipientAccountId: item.recipientAccountId,
+                    sourceMemberKey: item.sourceMemberKey,
+                    sourceVersion: item.sourceVersion,
+                    changed: true,
+                });
+                continue;
+            }
             const updated = await tx.teamCredentialRecipientMaterial.updateMany({
                 where: {
                     resourceId: input.resourceId,
@@ -1068,6 +1230,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         });
     }
     await flushPendingCreates();
+    await flushPendingUpdates();
     return { ok: true, results, changedAnyTuple };
 }
 

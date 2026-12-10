@@ -101,15 +101,12 @@ export async function deliverDueBackupVaultLapseNotices(input: NoticeDelivery & 
     const keys = candidates.flatMap(candidate => candidate.phases.flatMap(({ artifactKey, pushKey, emailKey }) =>
         [artifactKey, pushKey, emailKey]));
     if (keys.length === 0) return;
-    const receipts = await inReadSnapshot(async tx => {
-        const rows: Array<{ key: string; value: string; createdAt: Date }> = [];
-        for (const keyChunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
-            rows.push(...await tx.simpleCache.findMany({
-                where: { key: { in: [...keyChunk] } }, select: { key: true, value: true, createdAt: true },
-            }));
-        }
-        return rows;
-    });
+    const receipts: Array<{ key: string; value: string; createdAt: Date }> = [];
+    for (const keyChunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
+        receipts.push(...await db.simpleCache.findMany({
+            where: { key: { in: [...keyChunk] } }, select: { key: true, value: true, createdAt: true },
+        }));
+    }
     const sent = new Map(receipts.map(row => [row.key, row]));
     for (const candidate of candidates) {
         const phases = candidate.phases.filter(({ artifactKey, pushKey, emailKey }) =>

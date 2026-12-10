@@ -649,19 +649,66 @@ export async function settleSessionFollowInputReasonsInTx(tx: Tx, input: Readonl
         // provider ACK. They must never advance the Run's terminal cursor.
         if ('permissionRequests' in original) return { relationProgressAdvanced: false };
         let relationProgressAdvanced = false;
+        const pendingUpdates: Array<Readonly<{
+            destinationSessionId: string;
+            sourceKey: string;
+            relation: string;
+            attachedAt: Date;
+            deliveredWorkflowRunRevision: number | null | undefined;
+            deliveredExecutionRunTerminalEventId: string | null | undefined;
+        }>> = [];
+        const seenKeys = new Set<string>();
+        let hasDuplicateEdge = false;
         for (const edge of input.relations) {
             if (!edge.sourceKey) return false;
             if ('revision' in original && (edge.deliveredWorkflowRunRevision ?? 0) >= original.revision) continue;
             if ('terminalEventId' in original && edge.deliveredExecutionRunTerminalEventId === original.terminalEventId) continue;
-            const updated = await tx.sessionFollowEdge.updateMany({ where: {
-                destinationSessionId: edge.destinationSessionId, sourceKey: edge.sourceKey,
-                relation: edge.relation, attachedAt: edge.attachedAt,
-                ...('revision' in original ? { deliveredWorkflowRunRevision: edge.deliveredWorkflowRunRevision }
-                    : { deliveredExecutionRunTerminalEventId: edge.deliveredExecutionRunTerminalEventId }),
-            }, data: 'revision' in original ? { deliveredWorkflowRunRevision: original.revision }
-                : { deliveredExecutionRunTerminalEventId: original.terminalEventId } });
-            if (updated.count !== 1) throw new TransactionReplayRequiredError('follow-relation-progress-conflict');
-            relationProgressAdvanced = true;
+            const pk = `${edge.destinationSessionId}\u0000${edge.sourceKey}\u0000${edge.relation}`;
+            if (seenKeys.has(pk)) hasDuplicateEdge = true;
+            seenKeys.add(pk);
+            pendingUpdates.push({
+                destinationSessionId: edge.destinationSessionId,
+                sourceKey: edge.sourceKey,
+                relation: edge.relation,
+                attachedAt: edge.attachedAt,
+                deliveredWorkflowRunRevision: edge.deliveredWorkflowRunRevision,
+                deliveredExecutionRunTerminalEventId: edge.deliveredExecutionRunTerminalEventId,
+            });
+        }
+        if (pendingUpdates.length === 1 || hasDuplicateEdge) {
+            for (const edge of pendingUpdates) {
+                const updated = await tx.sessionFollowEdge.updateMany({ where: {
+                    destinationSessionId: edge.destinationSessionId, sourceKey: edge.sourceKey,
+                    relation: edge.relation, attachedAt: edge.attachedAt,
+                    ...('revision' in original ? { deliveredWorkflowRunRevision: edge.deliveredWorkflowRunRevision }
+                        : { deliveredExecutionRunTerminalEventId: edge.deliveredExecutionRunTerminalEventId }),
+                }, data: 'revision' in original ? { deliveredWorkflowRunRevision: original.revision }
+                    : { deliveredExecutionRunTerminalEventId: original.terminalEventId } });
+                if (updated.count !== 1) throw new TransactionReplayRequiredError('follow-relation-progress-conflict');
+                relationProgressAdvanced = true;
+            }
+        } else if (pendingUpdates.length > 1) {
+            const data = 'revision' in original
+                ? { deliveredWorkflowRunRevision: original.revision }
+                : { deliveredExecutionRunTerminalEventId: original.terminalEventId };
+            for (const chunk of portableQueryChunks({ values: pendingUpdates, bindingsPerValue: 5, fixedBindings: 1 })) {
+                const updated = await tx.sessionFollowEdge.updateMany({
+                    where: {
+                        OR: chunk.map(edge => ({
+                            destinationSessionId: edge.destinationSessionId,
+                            sourceKey: edge.sourceKey,
+                            relation: edge.relation,
+                            attachedAt: edge.attachedAt,
+                            ...('revision' in original
+                                ? { deliveredWorkflowRunRevision: edge.deliveredWorkflowRunRevision }
+                                : { deliveredExecutionRunTerminalEventId: edge.deliveredExecutionRunTerminalEventId }),
+                        })),
+                    },
+                    data,
+                });
+                if (updated.count !== chunk.length) throw new TransactionReplayRequiredError('follow-relation-progress-conflict');
+                relationProgressAdvanced = true;
+            }
         }
         return { relationProgressAdvanced };
     }

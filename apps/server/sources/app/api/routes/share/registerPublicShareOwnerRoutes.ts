@@ -122,7 +122,18 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
         }
 
         const publicShare = await db.publicSessionShare.findUnique({
-            where: { sessionId }
+            where: { sessionId },
+            select: {
+                id: true,
+                keyDerivation: true,
+                expiresAt: true,
+                maxUses: true,
+                useCount: true,
+                isConsentRequired: true,
+                networkOff: true,
+                createdAt: true,
+                updatedAt: true,
+            },
         });
 
         if (!publicShare) {

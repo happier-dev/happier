@@ -1,4 +1,6 @@
 import { db } from "@/storage/db";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { warn } from "@/utils/logging/log";
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 
@@ -90,20 +92,60 @@ export async function backfillSessionMessageAuthorProjection(options?: Readonly<
 
         // `onDelete: SetNull` means a deleted actor cannot hold the FK, so the
         // backfill resolves survivors before writing rather than failing the batch.
-        const survivingAccountIds = new Set((await client.account.findMany({
-            where: { id: { in: [...new Set(candidates.map((candidate) => candidate.actorAccountId))] } },
-            select: { id: true },
-        })).map((account) => account.id));
+        const distinctAuthorIds = [...new Set(candidates.map((candidate) => candidate.actorAccountId))];
+        const survivingAccountIds = new Set<string>();
+        for (const chunk of portableQueryChunks({ values: distinctAuthorIds, bindingsPerValue: 1 })) {
+            const found = await client.account.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true },
+            });
+            for (const account of found) survivingAccountIds.add(account.id);
+        }
 
-        for (const candidate of candidates) {
-            if (!survivingAccountIds.has(candidate.actorAccountId)) continue;
+        const survivingCandidates = candidates.filter((candidate) => survivingAccountIds.has(candidate.actorAccountId));
+        if (survivingCandidates.length === 0) continue;
+
+        const rawClient = client as Partial<Pick<typeof db, "$executeRaw">>;
+        if (survivingCandidates.length > 1 && typeof rawClient.$executeRaw === "function") {
+            const { sql, identifier } = storageSql();
+            const table = identifier("SessionMessage");
+            const idCol = identifier("id");
+            const authorAccountIdCol = identifier("authorAccountId");
+            const updatedAtCol = identifier("updatedAt");
+            const now = new Date();
             // Conditional on the projection still being null so a concurrent
             // current writer always wins and a rerun stays idempotent.
-            const updated = await client.sessionMessage.updateMany({
-                where: { id: candidate.id, authorAccountId: null },
-                data: { authorAccountId: candidate.actorAccountId },
-            });
-            filled += updated.count;
+            // 2 CASE binds + 1 IN bind per candidate; 1 fixed updatedAt bind.
+            for (const chunk of portableQueryChunks({ values: survivingCandidates, bindingsPerValue: 3, fixedBindings: 1 })) {
+                const cases = sql.join(
+                    chunk.map((candidate) => sql.sql`WHEN ${candidate.id} THEN ${candidate.actorAccountId}`),
+                    " ",
+                );
+                const ids = sql.join(chunk.map((candidate) => sql.sql`${candidate.id}`), ", ");
+                const affected = await rawClient.$executeRaw(sql.sql`
+                    UPDATE ${table}
+                    SET ${authorAccountIdCol} = CASE ${idCol} ${cases} ELSE ${authorAccountIdCol} END,
+                        ${updatedAtCol} = ${now}
+                    WHERE ${idCol} IN (${ids}) AND ${authorAccountIdCol} IS NULL
+                `);
+                filled += Number(affected);
+            }
+        } else {
+            const idsByAuthor = new Map<string, string[]>();
+            for (const candidate of survivingCandidates) {
+                const list = idsByAuthor.get(candidate.actorAccountId);
+                if (list) list.push(candidate.id);
+                else idsByAuthor.set(candidate.actorAccountId, [candidate.id]);
+            }
+            for (const [actorAccountId, messageIds] of idsByAuthor) {
+                for (const chunk of portableQueryChunks({ values: messageIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                    const updated = await client.sessionMessage.updateMany({
+                        where: { id: { in: [...chunk] }, authorAccountId: null },
+                        data: { authorAccountId: actorAccountId },
+                    });
+                    filled += updated.count;
+                }
+            }
         }
     }
 

@@ -806,10 +806,14 @@ export async function finalizePluginCollectionDerivedStateForPromotionInTx(input
         throw new PluginCollectionMutationOperationError("collection_index_not_ready");
     }
 
-    const entries = await input.tx.pluginCollectionIndexEntry.findMany({
-        where: { indexStateId: { in: states.map((state) => state.id) } },
-        select: { indexStateId: true, rowId: true, rowRevision: true },
-    });
+    const stateIds: string[] = states.map((state: { id: string }) => state.id);
+    const entries: Array<{ indexStateId: string; rowId: string; rowRevision: number }> = [];
+    for (const chunk of portableQueryChunks({ values: stateIds, bindingsPerValue: 1 })) {
+        entries.push(...await input.tx.pluginCollectionIndexEntry.findMany({
+            where: { indexStateId: { in: [...chunk] } },
+            select: { indexStateId: true, rowId: true, rowRevision: true },
+        }));
+    }
     const entriesByState = new Map<string, Map<string, number>>();
     for (const entry of entries) {
         const entriesByRowId = entriesByState.get(entry.indexStateId) ?? new Map<string, number>();
@@ -831,15 +835,19 @@ export async function finalizePluginCollectionDerivedStateForPromotionInTx(input
     }
 
     const indexedThroughRevision = Math.max(0, ...liveRows.map((row) => row.revision));
-    const finalized = await input.tx.pluginCollectionIndexState.updateMany({
-        where: {
-            id: { in: states.map((state) => state.id) },
-            buildState: "building",
-            indexedThroughRevision: null,
-        },
-        data: { buildState: "ready", indexedThroughRevision },
-    });
-    if (finalized.count !== states.length) {
+    let finalizedCount = 0;
+    for (const chunk of portableQueryChunks({ values: stateIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const finalized = await input.tx.pluginCollectionIndexState.updateMany({
+            where: {
+                id: { in: [...chunk] },
+                buildState: "building",
+                indexedThroughRevision: null,
+            },
+            data: { buildState: "ready", indexedThroughRevision },
+        });
+        finalizedCount += finalized.count;
+    }
+    if (finalizedCount !== states.length) {
         throw new PluginCollectionMutationOperationError("collection_index_not_ready");
     }
 }
@@ -1754,10 +1762,12 @@ export async function updateIndexReadinessInTx(input: Readonly<{
         orderBy: [{ deletedAt: 'desc' }, { revision: 'desc' }],
         select: { revision: true },
     });
-    await input.tx.pluginCollectionIndexState.updateMany({
-        where: { id: { in: input.resolved.indexStates.map((state) => state.id) } },
-        data: { indexedThroughRevision: latest?.revision ?? 0 },
-    });
+    for (const chunk of portableQueryChunks({ values: input.resolved.indexStates.map((state) => state.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+        await input.tx.pluginCollectionIndexState.updateMany({
+            where: { id: { in: [...chunk] } },
+            data: { indexedThroughRevision: latest?.revision ?? 0 },
+        });
+    }
 }
 
 type UpdatedPluginCollectionMutationResult = Extract<PluginCollectionMutationResultV1, { status: "updated" }>;

@@ -23,6 +23,7 @@ import type { Tx } from "@/storage/inTx";
 import type { Prisma } from "@prisma/client";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { assertSessionTeamReadableGrantInTx, SESSION_ACCESS_SESSION_BATCH_SIZE } from "@/app/session/access/sessionAccess";
 import { putSessionAccessGrantInTx, sessionAccessGrantMutationCursorLockOptions } from "@/app/session/access/sessionAccessGrantService";
@@ -152,6 +153,10 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
     if (input.teamVisibilityGrantConsent && input.intents[0]?.resourceId == null) {
         return { ok: false, reason: "invalid_input" };
     }
+    const validatedResourceRouteByKey = new Map<
+        string,
+        Awaited<ReturnType<typeof validateAdmittedSessionTeamCredentialResourceInTx>>
+    >();
     for (const [index, intent] of input.intents.entries()) {
         if (intent.resourceId === null) continue;
         if (!input.authentication) return { ok: false, reason: "authentication_required" };
@@ -167,10 +172,20 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
         if (consent && intent.teamId !== undefined && intent.teamId !== consent.teamId) {
             return { ok: false, reason: "invalid_input" };
         }
-        const resolved = consent
-            ? await resolveRequiredTeamVisibilityInTx(tx, { ...bindingInput,
-                consentTeamId: consent.teamId, requiredTeamCredential: intent }, session.primaryTeamId)
-            : await validateAdmittedSessionTeamCredentialResourceInTx(tx, { ...bindingInput, policy });
+        let resolved: Awaited<ReturnType<typeof validateAdmittedSessionTeamCredentialResourceInTx>>;
+        if (consent) {
+            resolved = await resolveRequiredTeamVisibilityInTx(tx, { ...bindingInput,
+                consentTeamId: consent.teamId, requiredTeamCredential: intent }, session.primaryTeamId);
+        } else {
+            const validationKey = `${intent.resourceId}\u0000${intent.expectedResourceRevision}\u0000${intent.deliveryMode}`;
+            const cached = validatedResourceRouteByKey.get(validationKey);
+            if (cached !== undefined) {
+                resolved = cached;
+            } else {
+                resolved = await validateAdmittedSessionTeamCredentialResourceInTx(tx, { ...bindingInput, policy });
+                validatedResourceRouteByKey.set(validationKey, resolved);
+            }
+        }
         const admitted = validateResolvedSessionTeamCredentialBindingIntent(resolved, intent);
         if (!admitted.ok) return admitted;
         if (intent.deliveryMode === 'vendor-native') {
@@ -368,22 +383,75 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 7 })) {
                 await tx.sessionTeamCredentialBinding.createMany({ data: [...chunk] });
             }
-            for (const effect of toUpdate) {
-                await tx.sessionTeamCredentialBinding.update({
-                    where: {
-                        sessionId_slotKind_slotKey: {
-                            sessionId: input.sessionId,
-                            slotKind: effect.slotKind,
-                            slotKey: effect.slotKey,
+            const rawTx = tx as Partial<Pick<Tx, "$executeRaw">>;
+            if (toUpdate.length > 1 && typeof rawTx.$executeRaw === "function") {
+                const { sql, identifier } = storageSql();
+                const table = identifier("SessionTeamCredentialBinding");
+                const sessionIdCol = identifier("sessionId");
+                const slotKindCol = identifier("slotKind");
+                const slotKeyCol = identifier("slotKey");
+                const resourceIdCol = identifier("resourceId");
+                const resourceRevisionCol = identifier("resourceRevision");
+                const nativeManagedIdCol = identifier("nativeManagedId");
+                const nativeDeliveryJsonCol = identifier("nativeDeliveryJson");
+                const updatedAtCol = identifier("updatedAt");
+                const now = new Date();
+                // Up to 4 CASE columns (3 binds/row each) + 2 WHERE binds/row = 14 binds/row; 2 fixed binds.
+                for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue: 14, fixedBindings: 2 })) {
+                    const resourceIdCases = sql.join(
+                        chunk.map(effect => sql.sql`WHEN (${slotKindCol} = ${effect.slotKind} AND ${slotKeyCol} = ${effect.slotKey}) THEN ${effect.resourceId}`),
+                        " ",
+                    );
+                    const resourceRevisionCases = sql.join(
+                        chunk.map(effect => sql.sql`WHEN (${slotKindCol} = ${effect.slotKind} AND ${slotKeyCol} = ${effect.slotKey}) THEN ${effect.resourceRevision}`),
+                        " ",
+                    );
+                    const hasNativeManagedId = chunk.some(effect => effect.nativeManagedId !== null);
+                    const nativeManagedIdExpr = hasNativeManagedId
+                        ? sql.sql`CASE ${sql.join(
+                            chunk.map(effect => sql.sql`WHEN (${slotKindCol} = ${effect.slotKind} AND ${slotKeyCol} = ${effect.slotKey}) THEN ${effect.nativeManagedId}`),
+                            " ",
+                        )} ELSE ${nativeManagedIdCol} END`
+                        : sql.sql`NULL`;
+                    const hasNativeDeliveryJson = chunk.some(effect => effect.nativeDeliveryJson !== null);
+                    const nativeDeliveryJsonExpr = hasNativeDeliveryJson
+                        ? sql.sql`CASE ${sql.join(
+                            chunk.map(effect => sql.sql`WHEN (${slotKindCol} = ${effect.slotKind} AND ${slotKeyCol} = ${effect.slotKey}) THEN ${effect.nativeDeliveryJson}`),
+                            " ",
+                        )} ELSE ${nativeDeliveryJsonCol} END`
+                        : sql.sql`NULL`;
+                    const predicates = sql.join(
+                        chunk.map(effect => sql.sql`(${slotKindCol} = ${effect.slotKind} AND ${slotKeyCol} = ${effect.slotKey})`),
+                        " OR ",
+                    );
+                    await rawTx.$executeRaw(sql.sql`
+                        UPDATE ${table}
+                        SET ${resourceIdCol} = CASE ${resourceIdCases} ELSE ${resourceIdCol} END,
+                            ${resourceRevisionCol} = CASE ${resourceRevisionCases} ELSE ${resourceRevisionCol} END,
+                            ${nativeManagedIdCol} = ${nativeManagedIdExpr},
+                            ${nativeDeliveryJsonCol} = ${nativeDeliveryJsonExpr},
+                            ${updatedAtCol} = ${now}
+                        WHERE ${sessionIdCol} = ${input.sessionId} AND (${predicates})
+                    `);
+                }
+            } else {
+                for (const effect of toUpdate) {
+                    await tx.sessionTeamCredentialBinding.update({
+                        where: {
+                            sessionId_slotKind_slotKey: {
+                                sessionId: input.sessionId,
+                                slotKind: effect.slotKind,
+                                slotKey: effect.slotKey,
+                            },
                         },
-                    },
-                    data: {
-                        resourceId: effect.resourceId,
-                        resourceRevision: effect.resourceRevision,
-                        nativeManagedId: effect.nativeManagedId,
-                        nativeDeliveryJson: effect.nativeDeliveryJson,
-                    },
-                });
+                        data: {
+                            resourceId: effect.resourceId,
+                            resourceRevision: effect.resourceRevision,
+                            nativeManagedId: effect.nativeManagedId,
+                            nativeDeliveryJson: effect.nativeDeliveryJson,
+                        },
+                    });
+                }
             }
         }
     }
@@ -629,15 +697,59 @@ export async function completeSessionTeamCredentialNativeDeliveryInTx(tx: Tx, in
     if (input.operation === 'install' && input.outcome === 'confirmed') {
         if (!accepted.delivery) return { ok: false, code: 'resource_unavailable' };
     }
-    for (const peer of appliedPeers) {
-        const { installation: _installation, submission: _submission, ...prepared } = peer.stored;
-        const changed = await tx.sessionTeamCredentialBinding.updateMany({ where: {
-            sessionId: peer.binding.sessionId, slotKind: 'provider_model:vendor-native',
-            resourceId: peer.binding.resourceId, resourceRevision: peer.binding.resourceRevision,
-            nativeManagedId: peer.binding.managedId, nativeDeliveryJson: peer.storedJson,
-        }, data: { nativeDeliveryJson: JSON.stringify(desired.has(peer.binding.safeFacet.bindingKey)
-            ? { ...prepared, installation: 'confirmed' } : prepared) } });
-        if (changed.count !== 1) return retainUnknown();
+    const rawTx = tx as Partial<Pick<Tx, "$executeRaw">>;
+    if (appliedPeers.length > 1 && typeof rawTx.$executeRaw === "function") {
+        const peerUpdates = appliedPeers.map((peer) => {
+            const { installation: _installation, submission: _submission, ...prepared } = peer.stored;
+            return {
+                sessionId: peer.binding.sessionId,
+                resourceId: peer.binding.resourceId,
+                resourceRevision: peer.binding.resourceRevision,
+                nativeManagedId: peer.binding.managedId,
+                expectedDeliveryJson: peer.storedJson,
+                nextDeliveryJson: JSON.stringify(desired.has(peer.binding.safeFacet.bindingKey)
+                    ? { ...prepared, installation: 'confirmed' } : prepared),
+            };
+        });
+        const { sql, identifier } = storageSql();
+        const table = identifier("SessionTeamCredentialBinding");
+        const sessionIdCol = identifier("sessionId");
+        const slotKindCol = identifier("slotKind");
+        const resourceIdCol = identifier("resourceId");
+        const resourceRevisionCol = identifier("resourceRevision");
+        const nativeManagedIdCol = identifier("nativeManagedId");
+        const nativeDeliveryJsonCol = identifier("nativeDeliveryJson");
+        const updatedAtCol = identifier("updatedAt");
+        const now = new Date();
+        // 5 CASE WHEN+THEN binds + 5 WHERE CAS binds = 10 binds/row; 2 fixed binds (slotKind, updatedAt).
+        for (const chunk of portableQueryChunks({ values: peerUpdates, bindingsPerValue: 10, fixedBindings: 2 })) {
+            const cases = sql.join(
+                chunk.map(peer => sql.sql`WHEN (${sessionIdCol} = ${peer.sessionId} AND ${resourceIdCol} = ${peer.resourceId} AND ${resourceRevisionCol} = ${peer.resourceRevision} AND ${nativeManagedIdCol} = ${peer.nativeManagedId}) THEN ${peer.nextDeliveryJson}`),
+                " ",
+            );
+            const predicates = sql.join(
+                chunk.map(peer => sql.sql`(${sessionIdCol} = ${peer.sessionId} AND ${resourceIdCol} = ${peer.resourceId} AND ${resourceRevisionCol} = ${peer.resourceRevision} AND ${nativeManagedIdCol} = ${peer.nativeManagedId} AND ${nativeDeliveryJsonCol} = ${peer.expectedDeliveryJson})`),
+                " OR ",
+            );
+            const affected = Number(await rawTx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${nativeDeliveryJsonCol} = CASE ${cases} ELSE ${nativeDeliveryJsonCol} END,
+                    ${updatedAtCol} = ${now}
+                WHERE ${slotKindCol} = ${'provider_model:vendor-native'} AND (${predicates})
+            `));
+            if (affected !== chunk.length) return retainUnknown();
+        }
+    } else {
+        for (const peer of appliedPeers) {
+            const { installation: _installation, submission: _submission, ...prepared } = peer.stored;
+            const changed = await tx.sessionTeamCredentialBinding.updateMany({ where: {
+                sessionId: peer.binding.sessionId, slotKind: 'provider_model:vendor-native',
+                resourceId: peer.binding.resourceId, resourceRevision: peer.binding.resourceRevision,
+                nativeManagedId: peer.binding.managedId, nativeDeliveryJson: peer.storedJson,
+            }, data: { nativeDeliveryJson: JSON.stringify(desired.has(peer.binding.safeFacet.bindingKey)
+                ? { ...prepared, installation: 'confirmed' } : prepared) } });
+            if (changed.count !== 1) return retainUnknown();
+        }
     }
     const result = input.operation === 'release' && input.outcome === 'confirmed'
         ? await tx.sessionTeamCredentialBinding.deleteMany({ where })

@@ -371,10 +371,13 @@ async function reapHostedPresetOrphans(input: Readonly<{
             orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         });
         if (rows.length === 0) return retry;
-        const runs = await db.automationRun.findMany({
-            where: { id: { in: rows.map(row => row.admittedActionRequestId) } },
-            select: { id: true, accountId: true, state: true },
-        });
+        const runs: Array<{ id: string; accountId: string; state: string }> = [];
+        for (const chunk of portableQueryChunks({ values: rows.map(row => row.admittedActionRequestId), bindingsPerValue: 1 })) {
+            runs.push(...await db.automationRun.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, accountId: true, state: true },
+            }));
+        }
         const ended = new Map(runs.filter(run => isTerminalAutomationRunState(run.state)).map(run => [run.id, run.accountId]));
         await Promise.all(rows.map(async row => {
             if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
@@ -458,10 +461,23 @@ async function runHostedLifecycleSweep(input: Readonly<{
         }
         const [leaseByManagedId, lapseByAccountId] = await Promise.all([
             leaseLookupIds.length > 0
-                ? db.hostedSandboxLease.findMany({
-                    where: { managedMachineId: { in: leaseLookupIds } },
-                    select: { managedMachineId: true, status: true, expiresAt: true, hibernatedAt: true, endedAt: true },
-                }).then(rows => new Map(rows.map(lease => [lease.managedMachineId, lease] as const)))
+                ? (async () => {
+                    const leases = new Map<string, {
+                        managedMachineId: string;
+                        status: string;
+                        expiresAt: Date;
+                        hibernatedAt: Date | null;
+                        endedAt: Date | null;
+                    }>();
+                    for (const chunk of portableQueryChunks({ values: leaseLookupIds, bindingsPerValue: 1 })) {
+                        const rows = await db.hostedSandboxLease.findMany({
+                            where: { managedMachineId: { in: [...chunk] } },
+                            select: { managedMachineId: true, status: true, expiresAt: true, hibernatedAt: true, endedAt: true },
+                        });
+                        for (const lease of rows) leases.set(lease.managedMachineId, lease);
+                    }
+                    return leases;
+                })()
                 : Promise.resolve(null),
             fundedAccountIds.length > 0
                 ? inReadSnapshot(tx => readAccountsPlanLapseStateInTx(tx, fundedAccountIds, process.env, new Date(leaseNow)))
@@ -656,28 +672,43 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 consider(Date.now() + input.retryDelayMs);
             }
         }
-        const deleteRowsById = deleteIds.length > 0
-            ? new Map((await db.managedMachine.findMany({
-                where: { id: { in: deleteIds }, allocation: 'bound', archivedAt: null },
-            })).map(current => [current.id, current] as const))
-            : null;
-        const queuedUnassignedRunIds = readyCandidateRunIds.length > 0
-            ? new Set((await db.automationRun.findMany({
-                where: {
-                    id: { in: readyCandidateRunIds },
-                    state: 'queued',
-                    claimedByMachineId: null,
-                    assignments: { none: {} },
-                },
-                select: { id: true },
-            })).map(run => run.id))
-            : null;
-        const interruptedRunStateById = interruptedRestoreRunIds.length > 0
-            ? new Map((await db.automationRun.findMany({
-                where: { id: { in: interruptedRestoreRunIds } },
-                select: { id: true, state: true },
-            })).map(run => [run.id, run.state] as const))
-            : null;
+        let deleteRowsById: Map<string, StoredManagedMachine> | null = null;
+        if (deleteIds.length > 0) {
+            deleteRowsById = new Map();
+            for (const chunk of portableQueryChunks({ values: deleteIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const rows = await db.managedMachine.findMany({
+                    where: { id: { in: [...chunk] }, allocation: 'bound', archivedAt: null },
+                });
+                for (const current of rows) deleteRowsById.set(current.id, current);
+            }
+        }
+        let queuedUnassignedRunIds: Set<string> | null = null;
+        if (readyCandidateRunIds.length > 0) {
+            queuedUnassignedRunIds = new Set();
+            for (const chunk of portableQueryChunks({ values: readyCandidateRunIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                const rows = await db.automationRun.findMany({
+                    where: {
+                        id: { in: [...chunk] },
+                        state: 'queued',
+                        claimedByMachineId: null,
+                        assignments: { none: {} },
+                    },
+                    select: { id: true },
+                });
+                for (const run of rows) queuedUnassignedRunIds.add(run.id);
+            }
+        }
+        let interruptedRunStateById: Map<string, string> | null = null;
+        if (interruptedRestoreRunIds.length > 0) {
+            interruptedRunStateById = new Map();
+            for (const chunk of portableQueryChunks({ values: interruptedRestoreRunIds, bindingsPerValue: 1 })) {
+                const rows = await db.automationRun.findMany({
+                    where: { id: { in: [...chunk] } },
+                    select: { id: true, state: true },
+                });
+                for (const run of rows) interruptedRunStateById.set(run.id, run.state);
+            }
+        }
         await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt }) => {
             if (input.signal.aborted) return;
             try {

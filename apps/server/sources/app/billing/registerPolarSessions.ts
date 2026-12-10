@@ -18,6 +18,7 @@ import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { readAccountVerifiedMailboxInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { log } from "@/utils/logging/log";
+import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
@@ -126,7 +127,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         reply.header("cache-control", "no-store");
         const unavailable = () => reply.code(404).send({ error: "checkout_unavailable" });
         if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
-        if (await inReadSnapshot(tx => readAccountVerifiedMailboxInTx(tx, request.userId))) return unavailable();
+        if (await readAccountVerifiedMailboxInTx(db, request.userId)) return unavailable();
         const vault = readBackupVaultConfig(env ?? await readRequestHomeEnv(request));
         if (!vault.ok) return reply.code(503).send({ error: "provider_unavailable" });
         if (!vault.config) return unavailable();

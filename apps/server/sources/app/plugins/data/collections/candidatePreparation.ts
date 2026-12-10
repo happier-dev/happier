@@ -1071,23 +1071,37 @@ async function adoptCompatibleSchemaContractIdentityInTx(input: Readonly<{
         rows: adoptedRows.count,
     });
 
-    const targetStates = sourceDerived.indexStates.length === 0 ? [] : await input.tx.pluginCollectionIndexState.findMany({
-        where: {
-            accountId: input.accountId,
-            pluginId: input.target.ref.pluginId,
-            collectionId: input.target.ref.collectionId,
-            contractDigest: input.target.ref.contractDigest,
-            indexId: { in: sourceDerived.indexStates.map(state => state.indexId) },
-        },
-        select: {
-            id: true,
-            indexId: true,
-            contractId: true,
-            contractDigest: true,
-            buildState: true,
-            indexedThroughRevision: true,
-        },
-    });
+    const targetStates: Array<{
+        id: string;
+        indexId: string;
+        contractId: string;
+        contractDigest: string;
+        buildState: string;
+        indexedThroughRevision: number | null;
+    }> = [];
+    for (const indexIdChunk of portableQueryChunks({
+        values: sourceDerived.indexStates.map(state => state.indexId),
+        bindingsPerValue: 1,
+        fixedBindings: 4,
+    })) {
+        targetStates.push(...await input.tx.pluginCollectionIndexState.findMany({
+            where: {
+                accountId: input.accountId,
+                pluginId: input.target.ref.pluginId,
+                collectionId: input.target.ref.collectionId,
+                contractDigest: input.target.ref.contractDigest,
+                indexId: { in: [...indexIdChunk] },
+            },
+            select: {
+                id: true,
+                indexId: true,
+                contractId: true,
+                contractDigest: true,
+                buildState: true,
+                indexedThroughRevision: true,
+            },
+        }));
+    }
     for (const state of targetStates) {
         if (
             state.contractId !== input.target.id
@@ -1098,9 +1112,9 @@ async function adoptCompatibleSchemaContractIdentityInTx(input: Readonly<{
             promotionNotReady();
         }
     }
-    if (targetStates.length > 0) {
+    for (const stateIdChunk of portableQueryChunks({ values: targetStates.map(state => state.id), bindingsPerValue: 1 })) {
         const nonemptyTargets = await input.tx.pluginCollectionIndexEntry.findFirst({
-            where: { indexStateId: { in: targetStates.map(state => state.id) } },
+            where: { indexStateId: { in: [...stateIdChunk] } },
             select: { id: true },
         });
         if (nonemptyTargets) promotionNotReady();
@@ -1326,29 +1340,33 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             if (liveRows.some((row) => !isExactPersistedRef({ row, materialized: source }))) {
                 promotionNotReady();
             }
-            const stages: CandidatePreparationPromotionStageRow[] = await input.tx.pluginCollectionCandidatePreparationStage.findMany({
-                where: {
-                    ...candidateStageBindingFacts({
-                        accountId: input.accountId,
-                        source: source.ref,
-                        target: target.ref,
-                        sourceContractId: source.id,
-                        targetContractId: target.id,
-                        candidateReleaseVersion: targetReleaseVersion,
-                        candidateIdentity: selectedCandidateIdentity,
-                    }),
-                    sourceRowDbId: { in: liveRows.map((row) => row.id) },
-                },
-                select: {
-                    rowId: true,
-                    candidateIdentity: true,
-                    candidateArtifactDigest: true,
-                    sourceRowDbId: true,
-                    sourceRevision: true,
-                    targetContentEnvelope: true,
-                    targetProjection: true,
-                },
+            const stageBindingWhere = candidateStageBindingFacts({
+                accountId: input.accountId,
+                source: source.ref,
+                target: target.ref,
+                sourceContractId: source.id,
+                targetContractId: target.id,
+                candidateReleaseVersion: targetReleaseVersion,
+                candidateIdentity: selectedCandidateIdentity,
             });
+            const stages: CandidatePreparationPromotionStageRow[] = [];
+            for (const rowIdChunk of portableQueryChunks({ values: liveRows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 10 })) {
+                stages.push(...await input.tx.pluginCollectionCandidatePreparationStage.findMany({
+                    where: {
+                        ...stageBindingWhere,
+                        sourceRowDbId: { in: [...rowIdChunk] },
+                    },
+                    select: {
+                        rowId: true,
+                        candidateIdentity: true,
+                        candidateArtifactDigest: true,
+                        sourceRowDbId: true,
+                        sourceRevision: true,
+                        targetContentEnvelope: true,
+                        targetProjection: true,
+                    },
+                }));
+            }
             const promotionRows = buildCandidatePromotionRows({
                 accountId: input.accountId,
                 source,
@@ -1439,29 +1457,33 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 },
             });
             if (liveRows.length === 0) break;
-            const stages: CandidatePreparationPromotionStageRow[] = await input.tx.pluginCollectionCandidatePreparationStage.findMany({
-                where: {
-                    ...candidateStageBindingFacts({
-                        accountId: input.accountId,
-                        source: source.ref,
-                        target: target.ref,
-                        sourceContractId: source.id,
-                        targetContractId: target.id,
-                        candidateReleaseVersion: targetReleaseVersion,
-                        candidateIdentity: selectedCandidateIdentity,
-                    }),
-                    sourceRowDbId: { in: liveRows.map((row) => row.id) },
-                },
-                select: {
-                    rowId: true,
-                    candidateIdentity: true,
-                    candidateArtifactDigest: true,
-                    sourceRowDbId: true,
-                    sourceRevision: true,
-                    targetContentEnvelope: true,
-                    targetProjection: true,
-                },
+            const stageBindingWhere = candidateStageBindingFacts({
+                accountId: input.accountId,
+                source: source.ref,
+                target: target.ref,
+                sourceContractId: source.id,
+                targetContractId: target.id,
+                candidateReleaseVersion: targetReleaseVersion,
+                candidateIdentity: selectedCandidateIdentity,
             });
+            const stages: CandidatePreparationPromotionStageRow[] = [];
+            for (const rowIdChunk of portableQueryChunks({ values: liveRows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 10 })) {
+                stages.push(...await input.tx.pluginCollectionCandidatePreparationStage.findMany({
+                    where: {
+                        ...stageBindingWhere,
+                        sourceRowDbId: { in: [...rowIdChunk] },
+                    },
+                    select: {
+                        rowId: true,
+                        candidateIdentity: true,
+                        candidateArtifactDigest: true,
+                        sourceRowDbId: true,
+                        sourceRevision: true,
+                        targetContentEnvelope: true,
+                        targetProjection: true,
+                    },
+                }));
+            }
             const promotionRows = buildCandidatePromotionRows({
                 accountId: input.accountId,
                 source,
@@ -1655,24 +1677,28 @@ export async function pagePluginCollectionCandidatePreparationSource(input: Read
             });
         }
         const pageRows = rows.slice(0, request.limit);
-        const stages: CandidatePreparationStageRevisionRow[] = pageRows.length === 0
-            ? []
-            : await tx.pluginCollectionCandidatePreparationStage.findMany({
-                where: {
-                    ...candidateStageBindingFacts({
-                        accountId: input.accountId,
-                        source: resolved.source.ref,
-                        target: resolved.target.ref,
-                        sourceContractId: resolved.source.id,
-                        targetContractId: resolved.target.id,
-                        candidateIdentity: resolved.candidateIdentity,
-                        candidateReleaseVersion: request.binding.candidate.releaseVersion,
-                        candidateArtifactDigest: request.binding.candidate.artifactDigest,
-                    }),
-                    sourceRowDbId: { in: pageRows.map((row) => row.id) },
-                },
-                select: { sourceRowDbId: true, sourceRevision: true },
+        const stages: CandidatePreparationStageRevisionRow[] = [];
+        if (pageRows.length > 0) {
+            const pageStageBinding = candidateStageBindingFacts({
+                accountId: input.accountId,
+                source: resolved.source.ref,
+                target: resolved.target.ref,
+                sourceContractId: resolved.source.id,
+                targetContractId: resolved.target.id,
+                candidateIdentity: resolved.candidateIdentity,
+                candidateReleaseVersion: request.binding.candidate.releaseVersion,
+                candidateArtifactDigest: request.binding.candidate.artifactDigest,
             });
+            for (const rowIdChunk of portableQueryChunks({ values: pageRows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 11 })) {
+                stages.push(...await tx.pluginCollectionCandidatePreparationStage.findMany({
+                    where: {
+                        ...pageStageBinding,
+                        sourceRowDbId: { in: [...rowIdChunk] },
+                    },
+                    select: { sourceRowDbId: true, sourceRevision: true },
+                }));
+            }
+        }
         const stagedRevisionBySourceRowId = new Map(
             stages.map((stage) => [stage.sourceRowDbId, stage.sourceRevision]),
         );

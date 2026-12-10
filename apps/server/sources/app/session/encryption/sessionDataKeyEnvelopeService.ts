@@ -353,10 +353,14 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             const error = await readSessionFanoutRecipientRejectionInTx(tx, validated);
             if (error) return { ok: false, error };
         } else {
-            const accounts = await tx.account.findMany({
-                where: { id: { in: recipientIds }, ...classicalRecipientEnvelopeWriteFilter() },
-                select: RECIPIENT_READINESS_SELECT,
-            });
+            const accounts: RecipientReadinessRow[] = [];
+            const classicalFilter = classicalRecipientEnvelopeWriteFilter();
+            for (const chunk of portableQueryChunks({ values: recipientIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+                accounts.push(...await tx.account.findMany({
+                    where: { id: { in: [...chunk] }, ...classicalFilter },
+                    select: RECIPIENT_READINESS_SELECT,
+                }));
+            }
             if (accounts.length !== recipientIds.length) return { ok: false, error: "recipient_changed" };
             for (const account of accounts) {
                 if (deriveAccountRecipientEnvelopeReadinessFromRow(account).status !== "available") {

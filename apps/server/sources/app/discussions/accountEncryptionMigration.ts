@@ -390,8 +390,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     for (const ids of portableQueryChunks({ values: nonTaskEnvelopeDiscussionIds, bindingsPerValue: 1 })) {
         await tx.discussionKeyEnvelope.deleteMany({ where: { discussionId: { in: [...ids] } } });
     }
-    if (replacementKeyEnvelopes.length > 0) {
-        await tx.discussionKeyEnvelope.createMany({ data: replacementKeyEnvelopes });
+    for (const chunk of portableQueryChunks({ values: replacementKeyEnvelopes, bindingsPerValue: 5 })) {
+        await tx.discussionKeyEnvelope.createMany({ data: [...chunk] });
     }
     await markDiscussionAudiencesChangedInTx(tx, audiences, true);
     if (targetCustodyToConsume.length > 0) {

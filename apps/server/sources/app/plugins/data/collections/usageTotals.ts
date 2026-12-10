@@ -1,5 +1,6 @@
 import { encodePluginCollectionIndexTuplePrefixV1, getPluginCollectionScalarKindV1, type NormalizedPluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readMaterializedPluginCollectionContract } from './contracts';
@@ -290,10 +291,45 @@ export async function readPluginCollectionIndexUsageTransitionInTx(input: Readon
     const stateIds = [...stateIdSet];
     const policies = (input.policies ?? []).filter(policy => (policy.quota?.maxRowsByIndexPrefix?.length ?? 0) > 0);
     if (stateIds.length === 0 && policies.length === 0) return [];
-    const states = await input.tx.pluginCollectionIndexState.findMany({ where: { accountId: input.accountId, OR: [
-        { id: { in: stateIds } }, ...policies.map(policy => ({ pluginId: policy.pluginId, collectionId: policy.collectionId,
-            contractDigest: policy.contractDigest, indexId: { in: policy.quota!.maxRowsByIndexPrefix!.map(prefix => prefix.indexId) } })),
-    ] }, include: { contract: true } });
+    const queryStates = (where: Prisma.PluginCollectionIndexStateWhereInput) =>
+        input.tx.pluginCollectionIndexState.findMany({ where, include: { contract: true } });
+    const stateById = new Map<string, Awaited<ReturnType<typeof queryStates>>[number]>();
+    const policyClauses: Prisma.PluginCollectionIndexStateWhereInput[] = policies.flatMap(policy => {
+        const indexIds: string[] = [...new Set<string>(policy.quota!.maxRowsByIndexPrefix!.map((prefix: { indexId: string }) => prefix.indexId))];
+        return [...portableQueryChunks({ values: indexIds, bindingsPerValue: 1, fixedBindings: 4 })].map(indexIdChunk => ({
+            pluginId: policy.pluginId,
+            collectionId: policy.collectionId,
+            contractDigest: policy.contractDigest,
+            indexId: { in: [...indexIdChunk] },
+        }));
+    });
+    const idChunks = [...portableQueryChunks({ values: stateIds, bindingsPerValue: 1, fixedBindings: 2 })];
+    if (idChunks.length === 1 && policyClauses.length === 0) {
+        for (const row of await queryStates({ accountId: input.accountId, id: { in: [...idChunks[0]!] } })) {
+            stateById.set(row.id, row);
+        }
+    } else if (idChunks.length <= 1 && policyClauses.length <= 16) {
+        const rows = await queryStates({
+            accountId: input.accountId,
+            OR: [
+                ...(idChunks.length === 1 ? [{ id: { in: [...idChunks[0]!] } }] : []),
+                ...policyClauses,
+            ],
+        });
+        for (const row of rows) stateById.set(row.id, row);
+    } else {
+        for (const chunk of idChunks) {
+            for (const row of await queryStates({ accountId: input.accountId, id: { in: [...chunk] } })) {
+                stateById.set(row.id, row);
+            }
+        }
+        for (const clause of policyClauses) {
+            for (const row of await queryStates({ accountId: input.accountId, ...clause })) {
+                stateById.set(row.id, row);
+            }
+        }
+    }
+    const states = [...stateById.values()];
     const prefixesByContractId = new Map<string, readonly PluginCollectionDeclaredQuotaPrefix[]>();
     return states.map(state => {
         let contractPrefixes = prefixesByContractId.get(state.contractId);

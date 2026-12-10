@@ -221,6 +221,14 @@ async function project(
     });
 }
 
+const MANAGED_TEAM_CREDENTIAL_RESOURCE_SELECT = {
+    id: true,
+    teamId: true,
+    custodianAccountId: true,
+    sessionUsePolicy: true,
+    sourceBindingJson: true,
+} as const;
+
 type ManagedTeamCredentialResource = Readonly<{
     id: string;
     teamId: string;
@@ -253,8 +261,14 @@ async function resolveManagedResourceInTx(tx: Tx, input: Readonly<{
     resourceId: string;
     actorAccountId: string;
     authentication: TeamOperationAuthenticationContext;
+    preloadedResource?: ManagedTeamCredentialResource | null;
 }>): Promise<ManagedExternalApiKeyResource> {
-    const resource = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId } });
+    const resource = input.preloadedResource !== undefined
+        ? input.preloadedResource
+        : await tx.teamCredentialResource.findUnique({
+            where: { id: input.resourceId },
+            select: MANAGED_TEAM_CREDENTIAL_RESOURCE_SELECT,
+        });
     if (!resource) return { status: "missing" };
     const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: input.actorAccountId });
     if (!actor || !resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials) {
@@ -373,7 +387,7 @@ export async function listTeamCredentialExternalApiKeysInTx(
     input: Readonly<{ actorAccountId: string; resourceId: string; authentication: TeamOperationAuthenticationContext }>,
 ): Promise<ListTeamCredentialExternalApiKeysResult> {
     if (!input.resourceId.trim()) return { ok: false, error: "invalid_resource_input" };
-    const resource = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId } });
+    const resource = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId }, select: { id: true, teamId: true, custodianAccountId: true } });
     if (!resource) return { ok: false, error: "resource_not_found" };
     const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: input.actorAccountId });
     const managerQualification = actor !== null && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials
@@ -469,8 +483,9 @@ export async function revokeTeamCredentialExternalApiKeyInTx(
     input: Readonly<{ actorAccountId: string; resourceId: string; keyId: string; authentication: TeamOperationAuthenticationContext }>,
 ): Promise<RevokeTeamCredentialExternalApiKeyResult> {
     if (!input.resourceId.trim() || !input.keyId.trim()) return { ok: false, error: "invalid_resource_input" };
-    if (!await admitTeamCredentialWithdrawalInTx(tx, input)) return { ok: false, error: "resource_not_found" };
-    const managed = await resolveManagedResourceInTx(tx, input);
+    const admittedResource = await admitTeamCredentialWithdrawalInTx(tx, input);
+    if (!admittedResource) return { ok: false, error: "resource_not_found" };
+    const managed = await resolveManagedResourceInTx(tx, { ...input, preloadedResource: admittedResource });
     if (managed.status === "missing") return { ok: false, error: "resource_not_found" };
     if (managed.status === "forbidden") return { ok: false, error: "resource_forbidden" };
     if (managed.status === "unqualified") return { ok: false, error: managed.error };
@@ -501,8 +516,9 @@ export async function revokeAllTeamCredentialExternalApiKeysInTx(
     input: Readonly<{ actorAccountId: string; resourceId: string; authentication: TeamOperationAuthenticationContext }>,
 ): Promise<RevokeAllTeamCredentialExternalApiKeysResult> {
     if (!input.resourceId.trim()) return { ok: false, error: "invalid_resource_input" };
-    if (!await admitTeamCredentialWithdrawalInTx(tx, input)) return { ok: false, error: "resource_not_found" };
-    const managed = await resolveManagedResourceInTx(tx, input);
+    const admittedResource = await admitTeamCredentialWithdrawalInTx(tx, input);
+    if (!admittedResource) return { ok: false, error: "resource_not_found" };
+    const managed = await resolveManagedResourceInTx(tx, { ...input, preloadedResource: admittedResource });
     if (managed.status === "missing") return { ok: false, error: "resource_not_found" };
     if (managed.status === "forbidden") return { ok: false, error: "resource_forbidden" };
     if (managed.status === "unqualified") return { ok: false, error: managed.error };

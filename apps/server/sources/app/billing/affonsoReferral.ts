@@ -2,7 +2,7 @@ import { z } from 'zod/mini';
 
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { accountOwnsVerifiedMailboxInTx } from '@/app/auth/verifiedMailboxEvidence';
-import { inReadSnapshot } from '@/storage/inTx';
+import { db } from '@/storage/db';
 
 const affiliatePage = z.object({
     success: z.literal(true),
@@ -46,9 +46,9 @@ export function createAffonsoReferralValidator(apiKey: string, fetchImpl: typeof
                 continue;
             }
             const mailbox = normalizeVerifiedEmail(affiliate.email);
-            if (!mailbox || await inReadSnapshot(tx => accountOwnsVerifiedMailboxInTx(tx, {
+            if (!mailbox || await accountOwnsVerifiedMailboxInTx(db, {
                 accountId, normalizedEmail: mailbox.normalizedEmail,
-            }))) return null;
+            })) return null;
             const click = clickResult.safeParse(await request(new URL('https://api.affonso.io/v1/clicks'), {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
