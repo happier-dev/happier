@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -11,8 +12,11 @@ import { buildDeploymentAccountChangeV1, DeploymentDomainListResultV1Schema } fr
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+// Load the Action executor graph during collection, not inside the test's wait budget.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { useMachineNetworkExposure } = await import('./useMachineNetworkExposure');
 
 describe('Network exposure through the shared admitted Deployment reads', () => {
@@ -20,9 +24,12 @@ describe('Network exposure through the shared admitted Deployment reads', () => 
   afterEach(() => standardCleanup());
 
   it('reads one visible Machine page and one Domain page; unrelated arrivals, hidden and Use demand perform no reads', async () => {
-    const serverId = await homes.addHome({ name: 'Network Domain', serverUrl: 'https://network-domain.test', accountId: 'owner', currentAccount: true });
+    // A Home that has not named its identity has no admitted Deployment scope to bind.
+    const serverIdentityId = `srv_${'d'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Network Domain', serverUrl: 'https://network-domain.test', serverIdentityId,
+      accountId: 'owner', currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
-    const environment = createDeploymentEnvironmentHeaderV1({ serverId, owner: { kind: 'account', accountId: 'owner' } });
+    const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId, owner: { kind: 'account', accountId: 'owner' } });
     const runtime = createDeploymentTargetLinkHeaderV1();
     await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
       header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop' }, body: '{}' });

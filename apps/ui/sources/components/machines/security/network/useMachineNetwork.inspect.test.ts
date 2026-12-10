@@ -7,13 +7,15 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createMachineFixture, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { act } from 'react-test-renderer';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
+// Load the Action executor graph during collection, not inside the first test's wait budget.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { useMachineNetwork } = await import('./useMachineNetwork');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const baseline = storage.getState();
@@ -59,12 +61,15 @@ afterEach(async () => { standardCleanup(); await homes.reset(); storage.setState
 
 describe('Network inspect result ownership', () => {
   it('keeps a typed transport cause when the inspect Action throws', async () => {
-    execution = Promise.reject(new PluginError({ code: 'network_probe_denied', message: 'probe denied',
-      failureCause: { phase: 'native.network.inspect', errorClass: 'Error', errorCode: 'network_probe_denied', httpStatus: 403 } }));
-    void (execution as Promise<unknown>).catch(() => undefined);
+    // The daemon's handler threw a typed PluginError: its public Action failure (typed code, retained cause)
+    // is the Home's answer. A rejected fetch would instead enter the transport's own retry and unknown-outcome path.
+    execution = { ok: false, errorCode: 'network_probe_denied', error: 'probe denied',
+      failureCause: { phase: 'native.network.inspect', errorClass: 'Error', errorCode: 'network_probe_denied', httpStatus: 403 } };
+    // The addressed Machine is in the scoped inventory before the Network surface demands its inspect.
+    await publishMachineInventoryForTest({ serverId, accountId: 'network-owner' }, [createMachineFixture({ id: 'network-machine' })]);
     const hook = await renderHook(() => useMachineNetwork({ serverId, machineId: 'network-machine', enabled: true, reachable: true, needsManage: false }));
     await vi.waitFor(() => expect(hook.getCurrent().read.kind).toBe('failed'));
-    expect(hook.getCurrent().failure).toMatchObject({ errorCode: 'outcome_unknown',
+    expect(hook.getCurrent().failure).toMatchObject({ errorCode: 'network_probe_denied',
       failureCause: { phase: 'native.network.inspect', errorCode: 'network_probe_denied', httpStatus: 403 } });
     await hook.unmount();
   });
@@ -87,6 +92,7 @@ describe('Network inspect result ownership', () => {
       } } };
     } });
     execution = { ok: true, result: inspected };
+    await publishMachineInventoryForTest({ serverId, accountId: 'network-owner' }, [createMachineFixture({ id: inspected.machineId })]);
     const input = { serverId, machineId: inspected.machineId, enabled: true, reachable: true, needsManage: false };
     const hook = await renderHook(() => useMachineNetwork(input));
     try {

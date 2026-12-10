@@ -18,7 +18,8 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ActionAutomationIndexV1Schema, createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
@@ -155,9 +156,9 @@ describe('Provider Account source visibility Action', () => {
         const catalog = catalogFixture();
         const { serverId } = await account.restore({ catalog,
             waivedActions: ['providers.connections.secrets.bind'] });
-        // HTTP supplies no material for the selected reference. The real
-        // Saved Secret capture, Provider writer and Action error path run.
-        account.home.answer(serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: [] } });
+        // HTTP lists no resource for the selected reference. The real Saved Secret
+        // capture reads catalog metadata only (dc841a16771); material is read at disclosure.
+        account.home.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: [] } });
         let rowWrites = 0;
         account.home.answer(serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { select: () => {
             rowWrites++;
@@ -173,7 +174,8 @@ describe('Provider Account source visibility Action', () => {
         expect(failure).toMatchObject({ code: 'provider_secret_unavailable', retryable: true, action: 'retry' });
         expect(presentProviderError(failure).titleKey).toBe('settingsProviders.errors.secretUnavailableTitle');
         expect(rowWrites).toBe(0);
-        expect(account.home.requestsFor('/v1/account/saved-secrets/resources/materials')).toHaveLength(1);
+        expect(account.home.requestsFor('/v1/account/saved-secrets/resources')).toHaveLength(1);
+        expect(account.home.requestsFor('/v1/account/saved-secrets/resources/materials')).toHaveLength(0);
     });
     it.each(['providers.connections.describe', 'providers.models.list', 'providers.connections.enabled.set', 'providers.probe',
         'providers.binding.status'] as const)('uses the requester Account Provider catalog on a shared worker (%s)', async actionId => {
@@ -288,6 +290,9 @@ describe('Provider Account source visibility Action', () => {
         // The pending receipt, approval decision and final projection are real.
         const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
             isApprovalExecutionOriginCurrent: async () => true,
+            // Automation-ceiling admission reads the Account's Action automation index; none is configured.
+            actionAutomations: createActionAutomationPortV1({ accountId, settle: async () => {},
+                seed: async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) }),
             approvalsCreate: async ({ request }) => {
                 approvals.set('remote-refresh-approval', ApprovalRequestV2Schema.parse(request));
                 return { artifactId: 'remote-refresh-approval' };
@@ -310,7 +315,26 @@ describe('Provider Account source visibility Action', () => {
         const refreshInput = { machineId: machine.id, agentTargetKey, forceRefresh: true as const };
         const receiverContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId, runtimeAccountId: accountId, machineId: machine.id, actionRequestId: 'remote-refresh-request' } as const;
-        const pending = await receiver.execute('providers.models.refresh', refreshInput, receiverContext);
+        // A present person's direct UI press is their own review and never creates an approval Artifact
+        // (a4a360ea3cc). The worker receives the forwarded refresh as the requester Account's signed UI request
+        // under its automation ceiling, which the Provider refresh spec asks approval for (providers.test.ts);
+        // the requester's mounted continuation follows that Artifact (signedAccountUiOrigin) and the person decides it.
+        const forwardedTarget = { kind: 'machine' as const, machineId: machine.id };
+        const forwardedEnvelope = { v: 1 as const, requestId: 'remote-refresh-request', target: forwardedTarget, input: refreshInput };
+        const automationRefreshContext = { ...receiverContext, authority: 'account_automation',
+            originalActionEnvelope: forwardedEnvelope, externalActionTarget: forwardedTarget,
+            externalActionExecutionAuthorization: { v: 1 as const, token: 'requester-root', binding: {
+                serverIdentityId, accountId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
+                accountEncryptionMode: 'plain' as const, machineId: machine.id, installationId: machine.installationId,
+                custodianAccountId: 'worker-custodian', actionId: 'providers.models.refresh' as const,
+                requestId: forwardedEnvelope.requestId, target: forwardedTarget,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(forwardedEnvelope) } },
+            signExternalActionApprovalInput: (args: Readonly<{ authorization: Readonly<{ token: string }>; actionId: string;
+                target: unknown; input: unknown }>) => signExternalActionApprovalInputV1({
+                authorizationToken: args.authorization.token, actionId: args.actionId, target: args.target as typeof forwardedTarget,
+                input: args.input, privateKey: installation.secretKey }),
+        } as const;
+        const pending = await receiver.execute('providers.models.refresh', refreshInput, automationRefreshContext);
         expect(pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         expect(effects).toBe(0);
         let forwardPending = false;
@@ -378,12 +402,15 @@ describe('Provider Account source visibility Action', () => {
             }, receiverContext)).toMatchObject({ ok: true });
             const executed = approvals.get('remote-refresh-approval');
             if (!executed) throw new Error('Missing executed approval');
-            expect(executed.status).toBe('executed');
-            expect(await registrations[0]!.onExecuted({
+            // A refused Provider result is a failed execution, settled as `failed` and observed as a terminal status.
+            expect(executed.status).toBe(outcome === 'success' ? 'executed' : 'failed');
+            const executedArtifact = {
                 id: 'remote-refresh-approval', title: null, isDecrypted: true,
                 header: buildApprovalRequestArtifactHeaderV1(executed), body: JSON.stringify(executed),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
-            })).toBe('consumed');
+            };
+            if (outcome === 'success') expect(await registrations[0]!.onExecuted(executedArtifact)).toBe('consumed');
+            else registrations[0]!.onTerminal?.('failed', executedArtifact);
             if (outcome === 'success') expect(await settling).toEqual(finalProjection);
             else await expect(settling).rejects.toMatchObject({ code: refusal.code });
             expect(effects).toBe(1);
@@ -402,7 +429,8 @@ describe('Provider Account source visibility Action', () => {
         } });
         expect(await executor.execute('providers.models.projection', { machineId: machine.id, agentTargetKey, currentSelection },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId }))
-            .toEqual({ ok: false, errorCode: error.code, error: error.code, details: error });
+            // The Home's refusal also names the request it settled.
+            .toMatchObject({ ok: false, errorCode: error.code, error: error.code, details: error, requestId: expect.any(String) });
         expect(providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toHaveLength(0);
     });
 
@@ -517,7 +545,7 @@ describe('Provider Account source visibility Action', () => {
             ]);
             expect(beforeDispatch).toBe(0);
             expect(first.status === 'rejected' || !first.value.ok).toBe(true);
-            expect(second).toMatchObject({ status: 'fulfilled', value: { ok: true } });
+            expect(second, JSON.stringify(second)).toMatchObject({ status: 'fulfilled', value: { ok: true } });
             expect(dispatched).toEqual(['second']);
             expect(providerHarness.state.requests.filter(request =>
                 request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toHaveLength(1);

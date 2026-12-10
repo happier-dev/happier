@@ -8,7 +8,8 @@ import { flushHookEffects, renderScreen as renderTestScreen, standardCleanup } f
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
@@ -127,8 +128,12 @@ beforeEach(async () => {
     connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-runs.test', accountId: 'account-a', credentials,
         additionalRequestOrigins: ['https://machine-runs-b.test'], request: homes.request });
     await sync.awaitBootstrapForegroundAcquisition();
-    const machine = createMachineFixture({ activeAt: Date.now() });
-    getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverA]: [machine], [serverB]: [machine] } });
+    // A store-published Machine carries its hydrated content mode and key like the inventory ingress; fresh
+    // presence enters through that ingress too, since a bare store write leaves reachability unanswered.
+    for (const [serverId, accountId] of [[serverA, 'account-a'], [serverB, 'account-b']] as const) {
+        await publishMachineInventoryForTest({ serverId, accountId },
+            [createHydratedPlainMachineFixture({ id: 'machine-1', accountId, machine: { activeAt: Date.now() } })]);
+    }
     route.params = { id: 'machine-1' };
 });
 afterEach(async () => {
@@ -289,8 +294,17 @@ describe('MachineDetailScreen (execution runs section)', () => {
     });
     it('uses the requested route server when loading execution runs', async () => {
         route.params = { id: 'machine-1', serverId: serverB };
-        await renderRuns();
+        const screen = await renderRunsPage();
+        await waitForHomeGovernance(() => expect(getActiveServerSnapshot().serverId).toBe(serverB));
+        // Switching Homes leaves reachability unanswered until the next ingress; the test stands in for Home B's
+        // pushed presence answer until its Machine refresh has settled and the run read is enabled.
+        await waitForHomeGovernance(async () => {
+            await publishMachineInventoryForTest({ serverId: serverB, accountId: 'account-b' },
+                [createHydratedPlainMachineFixture({ id: 'machine-1', accountId: 'account-b', machine: { activeAt: Date.now() } })]);
+            expect(listRequests().length).toBeGreaterThan(0);
+        });
         await flushHookEffects();
+        expect(screen).toBeTruthy();
         expect(getActiveServerSnapshot().serverId).toBe(serverB);
         const listedOn = rpcRequests.flatMap((request, index) => listRequests().includes(request) ? [rpcServerUrls[index]] : []);
         expect(listedOn.length).toBeGreaterThan(0);
@@ -298,19 +312,23 @@ describe('MachineDetailScreen (execution runs section)', () => {
         expect(machineRequests().some(request => request.serverId === serverB)).toBe(true);
     });
     it('opens the This machine sections inside the settings Machine door', async () => {
-        route.params = { id: 'machine-1' };
+        // The Settings tab owns these as setting cards since machine-surfaces-1204 b5 (166ab778ced).
+        route.params = { id: 'machine-1', tab: 'settings' };
         const screen = await renderScreen(<MachinePageScreen />);
         await flushHookEffects();
-        for (const page of ['agents', 'terminal', 'computer', 'doctor', 'connection', 'details']) {
-            expect(screen.findByTestId(`machine-page-row-${page}`)).toBeTruthy();
+        for (const page of ['connection', 'doctor', 'details']) {
+            expect(screen.findByTestId(`machine-settings-${page}`)).toBeTruthy();
+        }
+        for (const card of ['terminal', 'agents-run-as', 'computer']) {
+            expect(screen.findByTestId(`machine-settings-${card}`)).toBeTruthy();
         }
         expect(screen.findByTestId('machine-detail-stop-daemon')).toBeNull();
         expect(screen.findByTestId('machine-detail-remove')).toBeNull();
         expect(screen.findByTestId('machine-terminal-effective-host')).toBeNull();
         expect(screen.findByTestId('machine-page-row-sharing')).toBeNull();
         expect(screen.findByTestId('machine-page-row-installables')).toBeNull();
-        await screen.pressByTestIdAsync('machine-page-row-terminal');
-        expect(routerPush).toHaveBeenCalledWith(`/settings/machines/machine-1/terminal?serverId=${encodeURIComponent(serverA)}`);
+        await screen.pressByTestIdAsync('machine-settings-doctor');
+        expect(routerPush).toHaveBeenCalledWith(`/settings/machines/machine-1/doctor?serverId=${encodeURIComponent(serverA)}`);
     });
     it('shows only running runs by default and includes finished when toggled', async () => {
         runs = [createExecutionRun({ runId: 'run-running' }), createExecutionRun({ runId: 'run-finished', callId: 'call-2', sidechainId: 'side-2', status: 'succeeded', finishedAtMs: 1_700_000_000_000 })];

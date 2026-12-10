@@ -648,7 +648,8 @@ export async function createPlainArtifactHomeFixture(serverUrl: string, options?
         const url = new URL(String(input));
         const path = `${url.pathname}${url.search}`;
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json({});
-        if (url.pathname === '/v1/features') return json(options?.serverFeatures ?? {});
+        // A signed-in client reads the authenticated feature answer (c24ca30e951); both carry the one declared wire payload.
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return json(options?.serverFeatures ?? {});
         if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
         if (url.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture({
             version: 0, updatedAt: 0, settingsVersion: options?.accountSettingsVersion,

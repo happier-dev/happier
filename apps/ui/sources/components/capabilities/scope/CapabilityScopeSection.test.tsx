@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act, createDeferred, createMachineFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -24,6 +25,7 @@ vi.mock('react-native-unistyles', async () => {
 
 // Load the real UI graph during collection, not inside the behavior timeout budget.
 installDisconnectedServerSocketBoundary();
+await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { ScopeSheet } = await import('./CapabilityScopeSection');
 const { MachineCapabilitiesSection } = await import('@/components/machines/page/MachineCapabilitiesSection');
 const { ProjectCapabilitiesSection } = await import('@/components/projects/context/ProjectCapabilitiesSection');
@@ -53,16 +55,17 @@ describe('capability scope sheet when its list could not be read', () => {
     });
     const scope = home.storage.getState().settingsScope!;
     const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now() });
-    home.storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    // The Machine is in the scoped inventory with a fresh presence answer before the lists ask for it.
+    await publishMachineInventoryForTest(scope, [machine]);
     const prefix = kind === 'machine' ? 'machine-page-capabilities' : 'project-capabilities';
     const screen = await renderScreen(kind === 'machine'
       ? <MachineCapabilitiesSection machineId="studio" machineName="Studio" />
       : <ProjectCapabilitiesSection projectKey="invoice-client" projectName="Invoice client" teamName={null} testID={prefix} />);
     try {
       const switchId = `${prefix}.skills.row.review.switch`;
-      await vi.waitFor(() => expect(screen.findByTestId(switchId)?.props.value).toBe(false));
+      await vi.waitFor(() => expect(screen.findByTestId(switchId)?.props.value).toBe(false), { timeout: 20000 });
       await act(async () => { invokeTestInstanceHandler(screen.findByTestId(switchId), 'onValueChange', true); });
-      await vi.waitFor(() => expect(screen.findByTestId(switchId)?.props.value).toBe(true));
+      await vi.waitFor(() => expect(screen.findByTestId(switchId)?.props.value).toBe(true), { timeout: 20000 });
       const target = kind === 'machine' ? { t: 'machine', machineId: 'studio' } : { t: 'project', projectKey: 'invoice-client' };
       await vi.waitFor(() => {
         const record = home.catalog.read('skill-rules');

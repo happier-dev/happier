@@ -989,11 +989,12 @@ class ApiSocket {
                     scope: [controller, machineContext],
                     assertCurrent,
                 },
+                onIssued: options?.onIssued,
                 onPhysicalAcquire: () => {
                     physicalReadOwnsCustody = true;
                     return releaseRequestLease;
                 },
-                resolve: async sharedSignal => await callSocketRpc<R>({
+                resolve: async (sharedSignal, notifyIssued) => await callSocketRpc<R>({
                 socket,
                 origin,
                 randomBytes: getRandomBytes,
@@ -1007,7 +1008,7 @@ class ApiSocket {
                 signal: sharedSignal,
                 onIssued: () => {
                     if (!isMachineCurrent()) throw createRpcCallError({ error: `Machine encryption context changed for ${machineId}`, errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
-                    options?.onIssued?.();
+                    notifyIssued();
                 },
                 }),
             });

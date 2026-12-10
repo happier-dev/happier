@@ -1,3 +1,4 @@
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1517,10 +1518,11 @@ describe('default Action executor mode and catalog contracts', () => {
   ])('executes goal get, wake and clear through the selected Session daemon (%j, no native controls)', async ({ active, listOnly }) => {
     installSession('goal-session', { path: '/repo', machineId: 'machine-a', flavor: 'codex', codexSessionId: 'native-thread' });
     const session = storage.getState().sessions['goal-session'];
-    storage.setState({ sessions: { ...storage.getState().sessions, 'goal-session': { ...session, active } },
-      machines: { ...storage.getState().machines, 'machine-a': createMachineFixture({ id: 'machine-a',
-        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-        metadata: { ...createMachineFixture().metadata!, host: 'goal.test', daemonSessionGoalControlsSupported: true } }) } });
+    storage.setState({ sessions: { ...storage.getState().sessions, 'goal-session': { ...session, active } } });
+    // The Machine enters through the inventory ingress with its fresh presence answer.
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createMachineFixture({ id: 'machine-a',
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, activeAt: Date.now(),
+      metadata: { ...createMachineFixture().metadata!, host: 'goal.test', daemonSessionGoalControlsSupported: true } })]);
     if (listOnly) {
       const retained = { ...storage.getState().sessions['goal-session'], metadata: {
         ...session.metadata!, flavor: 'opencode',
@@ -1585,11 +1587,14 @@ describe('default Action executor mode and catalog contracts', () => {
   it.each(['ui', 'cli'] as const)('retains Follow approval before Session authoring on %s', async surface => {
     installSession('source', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
     installSession('destination', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
-    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
-    homes.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse({
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    // A signed-in Home answers the authenticated feature read (c24ca30e951); the public answer stays consistent.
+    const followingFeatures = createRootLayoutFeaturesResponse({
       features: { sessions: { enabled: true, following: { enabled: true } } },
-    }) });
-    await getServerFeaturesSnapshot({ serverId, force: true });
+    });
+    homes.answer(serverId, '/v1/features', { body: followingFeatures });
+    homes.answer(serverId, '/v1/features/authenticated', { body: followingFeatures });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: followingFeatures } });
     installActionSettings({ 'follow.set': { approvalRequiredSurfaces: [surface] } });
     homes.answer(serverId, '/v2/sessions/destination/follows/sessions/source', { body: { changed: true, source: {
       sourceSessionId: 'source', destinationSessionId: 'destination', policy: { preset: 'quiet' },
@@ -1615,9 +1620,9 @@ describe('default Action executor mode and catalog contracts', () => {
   });
   it('retains admitted Goal operations beyond the generic Machine RPC acknowledgement cutoff', async () => {
     installSession('goal-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
-    storage.setState({ machines: { ...storage.getState().machines, 'machine-a': createMachineFixture({ id: 'machine-a',
-      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-      metadata: { ...createMachineFixture().metadata!, daemonSessionGoalControlsSupported: true } }) } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createMachineFixture({ id: 'machine-a',
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, activeAt: Date.now(),
+      metadata: { ...createMachineFixture().metadata!, daemonSessionGoalControlsSupported: true } })]);
     const executor = createDefaultActionExecutor();
     vi.useFakeTimers();
     try {
@@ -2059,8 +2064,11 @@ describe('default Action executor mode and catalog contracts', () => {
       body.release();
       const result = await stopping;
       if (change !== 'unchanged') {
-        expect(result).toMatchObject({ success: false, code: 'session_metadata_update_failed',
-          details: { stopped: true, holdRecorded: false, holdFailure: 'session_metadata_update_failed' } });
+        // A refused currentness read keeps its typed cause (`forbidden`, in the payload-free vocabulary of
+        // SessionMetadataMutationFailureCodeV1); an unclassified failure is the generic update failure.
+        const holdFailure = change === 'denied' ? 'forbidden' : 'session_metadata_update_failed';
+        expect(result).toMatchObject({ success: false, code: holdFailure,
+          details: { stopped: true, holdRecorded: false, holdFailure } });
         expect(homes.requestsFor(`/v2/sessions/${sessionId}`).filter(request => request.input !== null)).toHaveLength(0);
         expect(outgoing.filter(request => request.method.endsWith(`:${RPC_METHODS.STOP_SESSION}`)))
           .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } }]);
@@ -3426,14 +3434,16 @@ describe('default Action executor mode and catalog contracts', () => {
     }) }));
   });
 
-  it.each(([false, true, undefined] as const).flatMap(isShared => (['create', 'preview'] as const).map(phase => ({ isShared, phase }))))(
-    'sends strict V2 spawn input with one custody read only when uncertain ($phase isShared=$isShared)', async ({ isShared, phase }) => {
+  // The inventory owner classifies a known own Machine from its published access (9a9cf421958 -> requesterSessionSpawnPreparation);
+  // only uncertain custody needs one Machine access read.
+  it.each((['own', 'unpublished'] as const).flatMap(custody => (['create', 'preview'] as const).map(phase => ({ custody, phase }))))(
+    'sends strict V2 spawn input with one custody read only when uncertain ($phase custody=$custody)', async ({ custody, phase }) => {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
     const { HomeSessionDefaultsProjectionV1Schema } = await import('@happier-dev/protocol/home/governance/projection');
     const { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, createActionAutomationPortV1 } =
       await import('@happier-dev/protocol/actions/executor/actionAutomationAdmission');
     const executionTarget = { serverId: 'srv_mode_home', machineId: 'machine-a' };
-    const input = SessionSpawnNewInputV2Schema.parse({ creationKey: `manual:voice-v2-contract:${phase}:${String(isShared)}`,
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey: `manual:voice-v2-contract:${phase}:${custody}`,
       executionTarget, sessionPlacement: { kind: 'machine', target: executionTarget },
       directory: { kind: 'path', path: '/tmp/project' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -3479,7 +3489,8 @@ describe('default Action executor mode and catalog contracts', () => {
     homes.answer(serverId, 'GET /v1/machines', { body: [machine] });
     const existing = storage.getState().machineListByServerId[serverId]?.find(entry => entry.id === machine.id);
     if (!existing) throw new Error('Expected the scoped Machine inventory');
-    storage.getState().applyMachines([{ ...existing, isShared }], true, { sourceServerId: connection!.serverId });
+    storage.getState().applyMachines([{ ...existing, access: custody === 'own' ? { custodian: { accountId: 'alice', displayName: 'Alice' },
+      role: 'manage', resourceMode: 'plain', accessState: 'ready' } : undefined }], true, { sourceServerId: connection!.serverId });
     const access = bindMachineAccessActionHttpRequestV1('machines.access.grants.list', { serverId, machineId: machine.id });
     const readsBefore = homes.requestsFor(access.path).length;
     const confirm = vi.fn(async ({ preview }: { preview?: unknown }) => {
@@ -3498,7 +3509,7 @@ describe('default Action executor mode and catalog contracts', () => {
       expect(confirm).toHaveBeenCalledOnce();
       expect(spawn).not.toHaveBeenCalled();
     }
-    expect(homes.requestsFor(access.path)).toHaveLength(readsBefore + (isShared === false ? 0 : 1));
+    expect(homes.requestsFor(access.path)).toHaveLength(readsBefore + (custody === 'own' ? 0 : 1));
   });
 
   it('clears the terminal composer with the expected state at the Session RPC boundary', async () => {

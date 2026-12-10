@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installTerminalRouteCommonModuleMocks } from '@/__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
 import { arrangeMachineDetailsHomeForTests, initializeMachineDetailsRuntimeForTests } from './machineDetailsRuntimeHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -13,7 +14,7 @@ installTerminalRouteCommonModuleMocks({
 const network = await initializeMachineDetailsRuntimeForTests();
 const MachineDetailScreen = (await import('@/components/machines/page/MachineSubPageScreen')).MachineSubPageScreen;
 const { MachinePageScreen } = await import('@/components/machines/page/MachinePageScreen');
-const { CAPABILITIES_REQUEST_MACHINE_DETAILS } = await import('@/capabilities/requests');
+const { buildMachineTerminalCapabilitiesRequest } = await import('@/capabilities/requests');
 
 let home: Awaited<ReturnType<typeof arrangeMachineDetailsHomeForTests>> | undefined;
 afterEach(async () => {
@@ -24,23 +25,34 @@ afterEach(async () => {
     network.resetRequests();
 });
 
+// The Terminal page asks only for its own tools (156a3e73a80), and only once presence answers reachable.
+// The legacy whole-Machine checklist must stay unasked everywhere.
 const detailsRequests = () => network.requests.filter(request =>
     request.method === RPC_METHODS.CAPABILITIES_DETECT
     && request.payload !== null && typeof request.payload === 'object'
-    && 'checklistId' in request.payload && request.payload.checklistId === CHECKLIST_IDS.MACHINE_DETAILS,
+    && (('checklistId' in request.payload && request.payload.checklistId === CHECKLIST_IDS.MACHINE_DETAILS)
+        || ('requests' in request.payload && JSON.stringify(request.payload.requests).includes('tool.tmux'))),
 );
 
 describe('MachineDetailScreen capabilities request', () => {
-    it('loads the canonical checklist without issuing another detection on unchanged renders', async () => {
+    it('asks for the Terminal tools without issuing another detection on unchanged renders', async () => {
+        const machine = createMachineFixture({ activeAt: Date.now() });
         home = await arrangeMachineDetailsHomeForTests(network, {
             serverUrl: 'https://machine-capabilities-stable.example.test',
-            machines: [createMachineFixture({ activeAt: Date.now() })],
+            machines: [machine],
         });
+        await publishMachineInventoryForTest({ serverId: home.home.id, accountId: home.home.accountId }, [machine]);
         network.respond(RPC_METHODS.CAPABILITIES_DETECT, { protocolVersion: 1, results: {} });
         const screen = await home.render(MachineDetailScreen);
+        // Mounting refreshes the Home's Machine list, which leaves presence unanswered until the next ingress;
+        // the test stands in for the pushed presence answer until the refresh has settled.
+        await vi.waitFor(async () => {
+            await publishMachineInventoryForTest({ serverId: home!.home.id, accountId: home!.home.accountId }, [machine]);
+            expect(detailsRequests()).toHaveLength(1);
+        }, { timeout: 5000 });
         await flushHookEffects({ cycles: 3, turns: 2 });
         expect(detailsRequests()).toHaveLength(1);
-        expect(detailsRequests()[0]).toMatchObject({ serverUrl: home.home.serverUrl, targetId: 'machine-1', payload: CAPABILITIES_REQUEST_MACHINE_DETAILS });
+        expect(detailsRequests()[0]).toMatchObject({ serverUrl: home.home.serverUrl, targetId: 'machine-1', payload: buildMachineTerminalCapabilitiesRequest(machine.metadata?.platform) });
         expect(screen.findAllByProps({ testID: 'machine-sub-page-header-terminal' }).length).toBeGreaterThan(0);
         await screen.update(home.element(MachineDetailScreen));
         await flushHookEffects({ cycles: 3, turns: 2 });
@@ -55,10 +67,9 @@ describe('MachineDetailScreen capabilities request', () => {
             machines: [createMachineFixture({ activeAt: Date.now() })],
         });
         const target = await network.addHome('https://machine-capabilities-requested.example.test', 'machine-viewer');
-        home.storage.getState().applyMachines(
+        await publishMachineInventoryForTest(
+            { serverId: target.id, accountId: target.accountId },
             [createMachineFixture({ activeAt: Date.now() })],
-            true,
-            { sourceServerId: target.id, sourceAccountId: target.accountId },
         );
         route.params = { id: 'machine-1', serverId: target.id, page: 'terminal' };
         network.respond(RPC_METHODS.CAPABILITIES_DETECT, { protocolVersion: 1, results: {} });
