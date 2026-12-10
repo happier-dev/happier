@@ -84,7 +84,7 @@ it.each([
   }
   const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   onTestFinished(() => postgres.stop());
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres',
     personActionSurface: 'coreAction', serverEnv: {
       DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
       HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
@@ -115,8 +115,8 @@ it.each([
       HAPPIER_CODEX_BACKEND_MODE: 'appServer' } };
   }
   const primary = await fixture.enrollDaemon(owner, native);
-  const sharedWorker = placement === 'pool' || placement === 'child';
-  const worker = await fixture.enrollDaemon(sharedWorker ? owner : member, native);
+  const worker = await fixture.enrollDaemon(placement === 'child' ? owner : member, native);
+  const preferredBroker = placement === 'pool' ? await fixture.enrollDaemon(owner, native) : primary;
   let brokerPlacement: { kind: 'machine'; machineId: string } | { kind: 'machine_pool'; poolId: string } =
     { kind: 'machine', machineId: primary.target.machineId };
   if (placement === 'pool') {
@@ -124,15 +124,15 @@ it.each([
     await action(owner, 'machines.pools.create', { poolId, name: 'Broker priority fixture',
       audience: { kind: 'team', teamId: team.id }, members: [
         { machineId: primary.target.machineId, priorityTier: 1, enabled: true },
-        { machineId: worker.target.machineId, priorityTier: 0, enabled: true },
+        { machineId: preferredBroker.target.machineId, priorityTier: 0, enabled: true },
       ],
     });
     brokerPlacement = { kind: 'machine_pool', poolId };
   }
-  if (sharedWorker) {
+  if (placement === 'child') {
     const principal = { kind: 'team', teamId: team.id };
-    expect(await action(owner, 'machines.access.grant.set', { ...worker.target, principal, level: 'admin' }))
-      .toMatchObject({ kind: 'saved' });
+    expect(await owner.executeAsPerson('machines.access.grant.set', { ...worker.target, principal, level: 'admin' }))
+      .toMatchObject({ ok: true, result: { kind: 'saved' } });
     const prepared = await owner.executeAsPerson('machines.access.prepareKeys', worker.target);
     expect(prepared).toMatchObject({ ok: true, result: { kind: 'prepared' } });
   }
@@ -156,7 +156,7 @@ it.each([
     enabled: true, connectionId, machineId: primary.target.machineId });
   if (placement === 'pool') {
     await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine',
-      enabled: true, connectionId, machineId: worker.target.machineId });
+      enabled: true, connectionId, machineId: preferredBroker.target.machineId });
   }
   const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(await action(owner, 'providers.connections.describe', {
     connectionId, machineId: primary.target.machineId,
@@ -211,8 +211,9 @@ it.each([
   const { token, accountMachineKey } = member.auth;
   const crypto = await readDecryptedSessionMetadataV2({ baseUrl, token, sessionId, machineKeys: [accountMachineKey] });
   if (!crypto.selectedSecret) throw new Error('Missing Team requester Session content key');
-  expect(await member.execute('session.message.send', { sessionId, message: controlPrompt, reply: 'none' }))
-    .toMatchObject({ ok: true, result: { status: 'accepted' } });
+  const executeSessionControl = await fixture.resolveSessionControlExecute(member, worker);
+  const send = await executeSessionControl('session.message.send', { sessionId, message: controlPrompt, reply: 'none' });
+  expect(send, JSON.stringify(send)).toMatchObject({ ok: true, result: { status: 'accepted' } });
   await waitForAssistantMessageContaining({ baseUrl, token, sessionId, secret: crypto.selectedSecret,
     encryptionVariant: crypto.selectedUsesDataKeyVariant ? 'dataKey' : 'legacy', requiredSubstring: expectedReply, timeoutMs: 45_000 });
   expect(upstreamRequests).toEqual([{ model: modelId, inputKind: 'parent' }]);
@@ -247,7 +248,7 @@ it.each([
     expect(await member.execute('execution.run.stop', { sessionId, runId })).toMatchObject({ ok: true });
     return;
   }
-  await expectUsage('broker_machine', (placement === 'pool' ? worker : primary).target.machineId);
+  await expectUsage('broker_machine', preferredBroker.target.machineId);
   if (placement === 'pool') {
     await expectUsage('member', memberId);
     const outsider = await fixture.createAccount('provider-outsider');
