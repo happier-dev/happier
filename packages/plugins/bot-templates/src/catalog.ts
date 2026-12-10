@@ -28,7 +28,13 @@ export const bundledBotTemplateContributions = Object.fromEntries(
     Object.keys(releases).map(id => [id, { path: `resources/bots/${id}.json` }]),
 );
 
-export function listBundledBotTemplates() {
+type TemplateContent = ResolvedBotTemplateReleaseV1['release']['content'];
+
+export function listBundledBotTemplates(): {
+    source: PluginTemplateSource;
+    identity: TemplateContent['identity'];
+    content: TemplateContent;
+}[] {
     return Object.entries(releases).map(([contributionId, release]) => {
         const content = readBotTemplateReleaseV1(release).content;
         return {
