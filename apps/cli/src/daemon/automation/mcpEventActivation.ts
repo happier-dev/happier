@@ -151,23 +151,42 @@ export function createDaemonMcpEventActivationOwner(
 
       // Connect and register transports only for newly demanded servers.
       if (options.connectServer) {
-        for (const serverId of demandedServerIds) {
-          if (managedConnections.has(serverId)) continue;
-          const connected = await options.connectServer(serverId, signal);
-          if (!connected) continue;
-          const transport = createMcpClientSep3415Transport(connected.client);
-          const unregister = lease.registry.registerMcpEventTransport?.(serverId, transport) ?? (() => {});
-          managedConnections.set(serverId, {
-            transport,
-            unregister,
-            close: async () => {
-              if (connected.close) {
-                await connected.close();
-              } else {
-                await connected.client.close();
+        const connectServer = options.connectServer;
+        const missingServerIds = [...demandedServerIds].filter((serverId) => !managedConnections.has(serverId));
+        if (missingServerIds.length > 0) {
+          const settled = await Promise.allSettled(
+            missingServerIds.map(async (serverId) => ({
+              serverId,
+              connected: await connectServer(serverId, signal),
+            })),
+          );
+          let firstError: unknown;
+          let hasError = false;
+          for (const outcome of settled) {
+            if (outcome.status === 'rejected') {
+              if (!hasError) {
+                hasError = true;
+                firstError = outcome.reason;
               }
-            },
-          });
+              continue;
+            }
+            const { serverId, connected } = outcome.value;
+            if (!connected || managedConnections.has(serverId)) continue;
+            const transport = createMcpClientSep3415Transport(connected.client);
+            const unregister = lease.registry.registerMcpEventTransport?.(serverId, transport) ?? (() => {});
+            managedConnections.set(serverId, {
+              transport,
+              unregister,
+              close: async () => {
+                if (connected.close) {
+                  await connected.close();
+                } else {
+                  await connected.client.close();
+                }
+              },
+            });
+          }
+          if (hasError) throw firstError;
         }
       }
 

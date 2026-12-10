@@ -1,10 +1,9 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { readFile, realpath } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { devNull } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { admitAgentIsolationLaunchForHost, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { createHappierTempDir, removeHappierTempDir } from '@happier-dev/cli-common/tempDirs';
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import type { ScmCommandInput, ScmCommandRunner, ScmExecResult } from './runtime';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -23,28 +22,36 @@ async function trustedHostEntries(output: string, cwd: string, context: HostAgen
     const fields = output.split('\0');
     if (fields.at(-1) === '') fields.pop();
     if (fields.length % 2 !== 0) throw new Error('Git configuration origins are unavailable');
-    const trustedOrigins = new Map<string, ReadonlySet<string> | null>();
-    const result: Array<readonly [string, string]> = [];
+    const uniqueOrigins: string[] = [];
+    const seenOrigins = new Set<string>();
     for (let index = 0; index < fields.length; index += 2) {
         const origin = fields[index];
         if (!origin.startsWith('file:') || !origin.slice(5)) throw new Error('Git configuration origin is unavailable');
-        let trustedValues = trustedOrigins.get(origin);
-        if (trustedValues === undefined) {
+        if (!seenOrigins.has(origin)) {
+            seenOrigins.add(origin);
+            uniqueOrigins.push(origin);
+        }
+    }
+    const trustedOrigins = new Map<string, ReadonlySet<string> | null>(
+        await Promise.all(uniqueOrigins.map(async (origin) => {
             const originPath = resolve(cwd, origin.slice(5));
+            let trustedValues: ReadonlySet<string> | null = null;
             try {
                 // The canonical policy realpaths the whole file, including a
                 // private-looking symlink into any enrolled writable root.
-                if (await admitAgentIsolationLaunchForHost({ context, cwd: originPath, requestedCwd: originPath })) {
-                    trustedValues = null;
-                } else {
+                if (!await admitAgentIsolationLaunchForHost({ context, cwd: originPath, requestedCwd: originPath })) {
                     const canonicalPath = await realpath(originPath);
-                    if (await admitAgentIsolationLaunchForHost({ context, cwd: canonicalPath, requestedCwd: canonicalPath })) {
-                        trustedValues = null;
-                    } else trustedValues = await readSource(canonicalPath);
+                    if (!await admitAgentIsolationLaunchForHost({ context, cwd: canonicalPath, requestedCwd: canonicalPath })) {
+                        trustedValues = await readSource(canonicalPath);
+                    }
                 }
             } catch { trustedValues = null; }
-            trustedOrigins.set(origin, trustedValues);
-        }
+            return [origin, trustedValues] as const;
+        })),
+    );
+    const result: Array<readonly [string, string]> = [];
+    for (let index = 0; index < fields.length; index += 2) {
+        const trustedValues = trustedOrigins.get(fields[index]);
         // Applicability/order from the original Git traversal cannot authorize
         // bytes read before the origin proof. A symlink swap must not launder
         // Agent-authored helpers as if they came from a private source.
@@ -124,10 +131,12 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
     }
     const directory = createHappierTempDir({ purpose: 'scm-transport' });
     try {
-        mkdirSync(join(directory, 'objects'));
-        mkdirSync(join(directory, 'refs'));
         const hooks = join(directory, 'hooks');
-        mkdirSync(hooks);
+        await Promise.all([
+            mkdir(join(directory, 'objects')),
+            mkdir(join(directory, 'refs')),
+            mkdir(hooks),
+        ]);
         const sources = new Map<string, Promise<ReadonlySet<string>>>();
         const readSource = (canonicalPath: string): Promise<ReadonlySet<string>> => {
             const previous = sources.get(canonicalPath);
@@ -157,17 +166,19 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
             ['protocol.allow', 'never'], ...['file', 'http', 'https', 'ssh', 'git'].map(protocol => [`protocol.${protocol}.allow`, 'always'] as const),
         ];
         const viewEntries = [...hostEntries, ...repositoryEntries, ...fixed];
-        const writeConfig = (config: readonly (readonly [string, string])[]) => writeFileSync(join(directory, 'config'), config
+        const writeConfig = (config: readonly (readonly [string, string])[]) => writeFile(join(directory, 'config'), config
             .map(([key, value]) => configLine(key, value)).join(''), { mode: 0o600 });
-        writeConfig(viewEntries);
         referenceLines.sort((left, right) => {
             const a = left.slice(left.indexOf(' ') + 1);
             const b = right.slice(right.indexOf(' ') + 1);
             return a < b ? -1 : a > b ? 1 : 0;
         });
-        writeFileSync(join(directory, 'packed-refs'), `# pack-refs with: sorted\n${referenceLines.join('\n')}\n`, { mode: 0o600 });
-        writeFileSync(join(directory, 'HEAD'), symbolicHead.success
-            ? `ref: ${symbolicHead.stdout.trim()}\n` : `${head.stdout.trim()}\n`, { mode: 0o600 });
+        await Promise.all([
+            writeConfig(viewEntries),
+            writeFile(join(directory, 'packed-refs'), `# pack-refs with: sorted\n${referenceLines.join('\n')}\n`, { mode: 0o600 }),
+            writeFile(join(directory, 'HEAD'), symbolicHead.success
+                ? `ref: ${symbolicHead.stdout.trim()}\n` : `${head.stdout.trim()}\n`, { mode: 0o600 }),
+        ]);
         let commandIndex = 0;
         const safeOverrides: string[] = [];
         while (input.args[commandIndex] === '-c') {
@@ -193,7 +204,10 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
         if (commandArguments.some(argument => argument.startsWith('--repo=')
             || ['--repo', '--receive-pack', '--exec', '-o', '--push-option'].includes(argument))) return undefined;
         const currentBranch = symbolicHead.success ? symbolicHead.stdout.trim().replace(/^refs\/heads\//, '') : '';
-        const readConfig = (key: string) => [...hostEntries, ...repositoryEntries].filter(([name]) => name === key).at(-1)?.[1];
+        const configByKey = new Map<string, string>();
+        for (const [name, value] of hostEntries) configByKey.set(name, value);
+        for (const [name, value] of repositoryEntries) configByKey.set(name, value);
+        const readConfig = (key: string) => configByKey.get(key);
         const remote = commandArguments.find(argument => !argument.startsWith('-'))
             ?? readConfig(`branch.${currentBranch}.pushremote`) ?? readConfig('remote.pushdefault')
             ?? readConfig(`branch.${currentBranch}.remote`) ?? 'origin';
@@ -213,21 +227,17 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
             && (!/^[^/\\]+:/.test(url) || /^[a-z]:[/\\]/i.test(url))));
         if (localTransports.some(Boolean) && !localTransports.every(Boolean)) return undefined;
         if (localTransports.every(Boolean)) {
-            const destinations: string[] = [];
-            for (const url of urls) {
-                const destination = /^file:/i.test(url) ? fileURLToPath(url) : resolve(input.cwd, url);
-                destinations.push(destination);
-                const bare = await runHost({ ...input, cwd: destination, env: inspectionEnvironment,
-                    args: ['rev-parse', '--is-bare-repository'], stdin: undefined, stdinInteraction: undefined,
-                    stdoutConsumer: undefined, stdoutFilePath: undefined });
-                // updateInstead may run checkout filters. Preserve that mode
-                // only through the admitted Agent Exec identity, never host Git.
-                if (!bare.success || bare.stdout.trim() !== 'true') return undefined;
-            }
+            const destinations = urls.map(url => /^file:/i.test(url) ? fileURLToPath(url) : resolve(input.cwd, url));
+            const bareChecks = await Promise.all(destinations.map(destination => runHost({ ...input, cwd: destination, env: inspectionEnvironment,
+                args: ['rev-parse', '--is-bare-repository'], stdin: undefined, stdinInteraction: undefined,
+                stdoutConsumer: undefined, stdoutFilePath: undefined })));
+            // updateInstead may run checkout filters. Preserve that mode
+            // only through the admitted Agent Exec identity, never host Git.
+            if (bareChecks.some(bare => !bare.success || bare.stdout.trim() !== 'true')) return undefined;
             if (remoteUrls.success) {
                 // Expanded URLs are now absolute to the original checkout, not
                 // the private view. Do not apply insteadOf a second time.
-                writeConfig([...viewEntries.filter(([key]) => key !== `remote.${remote}.pushurl`
+                await writeConfig([...viewEntries.filter(([key]) => key !== `remote.${remote}.pushurl`
                     && !/^url\..+\.(?:insteadof|pushinsteadof)$/i.test(key)),
                     ...destinations.map(destination => [`remote.${remote}.pushurl`, destination] as const)]);
             } else {
@@ -289,6 +299,6 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
         }
         return result;
     } finally {
-        removeHappierTempDir(directory);
+        await removeHappierTempDirAsync(directory);
     }
 }

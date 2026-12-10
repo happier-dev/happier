@@ -240,17 +240,22 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     targets: readonly BrowserProfileV1[],
     reason: BrowserProfilePurgeAuditRecord['reason'],
   ): Promise<BrowserProfilePurgeOutcome> {
-    const purgedProfileIds: string[] = [];
-    const failedProfileIds: string[] = [];
+    const admittedPurges: Array<Readonly<{ profileId: string; promise: Promise<boolean> }>> = [];
     for (const profile of targets) {
       // An admitted purge owns process settlement and deletion. Concurrent purges
       // must not re-enter it or wait back on the lifecycle cancelling it.
+      // purgeProfile transitions lifecycleState to 'purging' synchronously before its first await.
       if (profilesById.get(profile.profileId)?.lifecycleState !== 'active') continue;
-      const purged = await purgeProfile(profile, reason);
-      if (purged) {
-        purgedProfileIds.push(profile.profileId);
+      admittedPurges.push({ profileId: profile.profileId, promise: purgeProfile(profile, reason) });
+    }
+    const outcomes = await Promise.all(admittedPurges.map(({ promise }) => promise));
+    const purgedProfileIds: string[] = [];
+    const failedProfileIds: string[] = [];
+    for (let index = 0; index < admittedPurges.length; index += 1) {
+      if (outcomes[index]) {
+        purgedProfileIds.push(admittedPurges[index]!.profileId);
       } else {
-        failedProfileIds.push(profile.profileId);
+        failedProfileIds.push(admittedPurges[index]!.profileId);
       }
     }
     return { purgedProfileIds, failedProfileIds };

@@ -217,9 +217,15 @@ async function terminateNativeChildTree(child: ChildProcess): Promise<void> {
       if (!trackedDescendants.has(target.pid)) trackedDescendants.set(target.pid, target);
     }
   }
-  for (const target of trackedDescendants.values()) {
-    if (await isTrackedTargetStillLive(target)) {
-      trySignalPid(target.pid, 'SIGKILL');
+  const remainingTargets = [...trackedDescendants.values()];
+  const liveStatuses = await mapWithBoundedConcurrency(
+    remainingTargets,
+    PROCFS_IO_CONCURRENCY,
+    (target) => isTrackedTargetStillLive(target),
+  );
+  for (let i = 0; i < remainingTargets.length; i += 1) {
+    if (liveStatuses[i]) {
+      trySignalPid(remainingTargets[i]!.pid, 'SIGKILL');
     }
   }
   if (!isChildExited()) {
@@ -323,22 +329,31 @@ export async function resolveAgentLaunchCwd(input: AgentLaunchCwdResolution, sig
   } catch {
     return { status: 'unavailable', reason: 'cwd_unavailable' };
   }
-  const workspaceRoots: Array<string | null> = [];
-  let resolvedRootCount = 0;
-  let firstMissingRootIndex: number | undefined;
-  for (const [rootIndex, root] of input.workspaceRoots.entries()) {
-    signal.throwIfAborted();
+  signal.throwIfAborted();
+  const rootOutcomes = await Promise.all(input.workspaceRoots.map(async (root, rootIndex) => {
     try {
-      workspaceRoots.push(await fileSystem.realpath(root));
-      resolvedRootCount += 1;
+      return { ok: true as const, resolved: await fileSystem.realpath(root) };
     } catch (error) {
       const lexicalMatch = isLexicallyInsideRoot(root, input.cwd) || isLexicallyInsideRoot(root, cwd);
       if (!lexicalMatch && isMissingRootErrno(error)) {
-        workspaceRoots.push(null);
-        firstMissingRootIndex ??= rootIndex;
-        continue;
+        return { ok: true as const, resolved: null as string | null, missingIndex: rootIndex };
       }
-      return { status: 'unavailable', reason: 'root_unavailable', rootIndex };
+      return { ok: false as const, rootIndex };
+    }
+  }));
+  signal.throwIfAborted();
+  const workspaceRoots: Array<string | null> = [];
+  let resolvedRootCount = 0;
+  let firstMissingRootIndex: number | undefined;
+  for (const outcome of rootOutcomes) {
+    if (!outcome.ok) {
+      return { status: 'unavailable', reason: 'root_unavailable', rootIndex: outcome.rootIndex };
+    }
+    workspaceRoots.push(outcome.resolved);
+    if (outcome.resolved !== null) {
+      resolvedRootCount += 1;
+    } else {
+      firstMissingRootIndex ??= outcome.missingIndex;
     }
   }
   if (input.workspaceRoots.length > 0 && resolvedRootCount === 0) {
@@ -366,11 +381,11 @@ export async function executeAgentLaunchPayload(input: AgentLaunchPayload | Agen
     const home = await realpath(io.agentHome);
     // Selected files are launch material even when they live beside retained
     // native resume state. Unlink only those exact files, never the native tree.
-    for (const file of payload.selectedMaterials) {
+    await Promise.all(payload.selectedMaterials.map(async (file) => {
       const path = join(root, file.relativePath);
       await assertMaterialParent(home, path);
       await rm(path, { force: true });
-    }
+    }));
     if (payload.selectedMaterials.some(file => file.relativePath.startsWith('files/'))) {
       // Another invocation may share the retained runtime Home. Empty-only
       // removal cannot consume its selected files or primary Session context.

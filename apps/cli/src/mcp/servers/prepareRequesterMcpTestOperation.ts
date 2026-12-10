@@ -127,9 +127,8 @@ export async function prepareRequesterMcpTestOperation(input: Readonly<{
     live = false;
     nativeMaterial = undefined;
     let failed = false;
-    for (const attachment of attachments) {
-      try { await attachment.cleanup(); } catch { failed = true; }
-    }
+    const cleanupResults = await Promise.allSettled([...attachments].map(attachment => attachment.cleanup()));
+    if (cleanupResults.some(result => result.status === 'rejected')) failed = true;
     attachments.clear();
     try { await retireMaterial(); } catch { failed = true; }
     if (failed) {

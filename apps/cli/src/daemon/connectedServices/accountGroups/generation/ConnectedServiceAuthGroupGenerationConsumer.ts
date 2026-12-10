@@ -138,28 +138,29 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
     sessions: readonly Pick<LocalGenerationSession, 'sessionId' | 'activity'>[];
     signal?: AbortSignal;
   }>): Promise<Readonly<{ acknowledgeable: boolean; recordedSessionCount: number }>> {
+    input.signal?.throwIfAborted();
+    const liveSessions = input.sessions.filter(session => session.activity === 'live');
+    if (liveSessions.length === 0) return { acknowledgeable: true, recordedSessionCount: 0 };
+    const enforce = this.deps.enforceGroupUnavailable;
+    if (!enforce) return { acknowledgeable: false, recordedSessionCount: 0 };
+    const outcomes = await Promise.all(liveSessions.map(async (session) => {
+      try {
+        await enforce({
+          sessionId: session.sessionId,
+          serviceId: input.serviceId,
+          groupId: input.groupId,
+        });
+        return { ok: true as const };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    }));
+    input.signal?.throwIfAborted();
     let recordedSessionCount = 0;
     let acknowledgeable = true;
-    for (const session of input.sessions) {
-      input.signal?.throwIfAborted();
-      try {
-        if (session.activity === 'live') {
-          if (!this.deps.enforceGroupUnavailable) {
-            acknowledgeable = false;
-            continue;
-          }
-          await this.deps.enforceGroupUnavailable({
-            sessionId: session.sessionId,
-            serviceId: input.serviceId,
-            groupId: input.groupId,
-          });
-          input.signal?.throwIfAborted();
-          recordedSessionCount += 1;
-        }
-      } catch (error) {
-        if (input.signal?.aborted) throw error;
-        acknowledgeable = false;
-      }
+    for (const outcome of outcomes) {
+      if (outcome.ok) recordedSessionCount += 1;
+      else acknowledgeable = false;
     }
     return { acknowledgeable, recordedSessionCount };
   }
@@ -191,6 +192,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       };
     };
 
+    const liveCurrentSessions: LocalGenerationSession[] = [];
     for (const session of input.sessions) {
       input.signal?.throwIfAborted();
       if (session.isCurrent?.() === false) continue;
@@ -203,22 +205,33 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
         };
         continue;
       }
-      // Recipient filtering is owned by the projection reconciler using exact revision proof.
-      // The consumer never treats profile+generation alone as convergence because A rev1 -> A rev2
-      // is an ABA change with the same group tuple.
-      let application: Awaited<ReturnType<typeof this.deps.resolveGenerationApplicationScope>>;
+      liveCurrentSessions.push(session);
+    }
+
+    // Recipient filtering is owned by the projection reconciler using exact revision proof.
+    // The consumer never treats profile+generation alone as convergence because A rev1 -> A rev2
+    // is an ABA change with the same group tuple.
+    const scopeResolutions = await Promise.all(liveCurrentSessions.map(async (session) => {
       try {
-        application = await this.deps.resolveGenerationApplicationScope({
+        const application = await this.deps.resolveGenerationApplicationScope({
           sessionId: session.sessionId,
           serviceId: input.committedGeneration.decisionCommittedTarget.serviceId,
           applicationOwnerId: session.applicationOwnerId ?? null,
         });
-        input.signal?.throwIfAborted();
+        return { ok: true as const, session, application };
       } catch (error) {
-        if (input.signal?.aborted) throw error;
+        return { ok: false as const, session, error };
+      }
+    }));
+    input.signal?.throwIfAborted();
+
+    for (const resolution of scopeResolutions) {
+      const { session } = resolution;
+      if (!resolution.ok) {
         recordFailure(session.sessionId, 'generation_application_scope_unavailable');
         continue;
       }
+      const { application } = resolution;
       if (application.status !== 'supported') {
         recordFailure(session.sessionId, application.errorCode);
         continue;

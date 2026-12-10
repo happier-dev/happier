@@ -340,15 +340,18 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
         const capabilityId = `cli.${agentId}` as CapabilityId;
         const probes: Record<string, unknown> = {};
 
-        for (const method of methods) {
-            const result = await service.invoke({
+        const probeResults = await Promise.all(methods.map(async (method) => ({
+            method,
+            result: await service.invoke({
                 id: capabilityId,
                 method,
                 params: {
                     cwd,
                     ...(timeoutMs ? { timeoutMs } : {}),
                 },
-            });
+            }),
+        })));
+        for (const { method, result } of probeResults) {
             if (!result.ok) {
                 const code = typeof result.error?.code === 'string' ? result.error.code : 'probe_failed';
                 const message = typeof result.error?.message === 'string' ? result.error.message : `Agent probe failed: ${method}`;

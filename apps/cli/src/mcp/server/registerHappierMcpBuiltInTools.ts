@@ -397,15 +397,20 @@ export function registerHappierMcpBuiltInTools(
                         // Browser Action dispatch owns consent/redaction. Only its authorized result
                         // is projected; arbitrary plugin or non-browser results are not file claims.
                         if (typeof requestedActionId === 'string' && requestedActionId.startsWith('browser.context.')) {
-                            for (const media of readBrowserResultMedia(result.result)) {
+                            const browserMedia = readBrowserResultMedia(result.result);
+                            if (browserMedia.length > 0) {
                                 if (!sessionId) throw new SessionMediaUnavailableError();
-                                const verified = await verifySessionStructuredImageInput({
-                                    cwd: params.workingDirectory ?? process.cwd(), sessionId,
-                                    image: browserMediaToStructuredImageInput(media),
-                                    maxBytes: configuration.filesUploadMaxFileBytes,
-                                });
-                                if (verified.status !== 'verified') throw new BrowserMediaUnavailableError();
-                                images.push({ type: 'image', data: verified.bytes.toString('base64'), mimeType: verified.mimeType });
+                                const cwd = params.workingDirectory ?? process.cwd();
+                                const verifiedImages = await Promise.all(browserMedia.map(async (media) => {
+                                    const verified = await verifySessionStructuredImageInput({
+                                        cwd, sessionId,
+                                        image: browserMediaToStructuredImageInput(media),
+                                        maxBytes: configuration.filesUploadMaxFileBytes,
+                                    });
+                                    if (verified.status !== 'verified') throw new BrowserMediaUnavailableError();
+                                    return { type: 'image' as const, data: verified.bytes.toString('base64'), mimeType: verified.mimeType };
+                                }));
+                                images.push(...verifiedImages);
                             }
                         }
                         if (typeof requestedActionId === 'string' && requestedActionId.trim() === 'computer.capture') {

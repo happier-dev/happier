@@ -90,6 +90,24 @@ function prepareIngestStatements(db: SqliteDatabaseSync) {
         deleteFacts: db.prepare('DELETE FROM observations WHERE owner=?'),
         deleteDirectory: db.prepare('DELETE FROM dirs WHERE id=?'),
         deleteCoverage: db.prepare('DELETE FROM coverage WHERE path=?'),
+        resetVisibleSeen: db.prepare('UPDATE nodes SET visible=0,seen=0 WHERE parent=?'),
+        deleteSmallItems: db.prepare("DELETE FROM nodes WHERE parent=? AND kind='small-items'"),
+        markRetained: db.prepare('UPDATE nodes SET visible=?,seen=1,retained=1 WHERE id=?'),
+        hasUnseenChild: db.prepare("SELECT 1 FROM nodes WHERE parent=? AND kind NOT IN ('small-items','hidden-space','reserved') AND seen=0 LIMIT 1"),
+        selectDirStarted: db.prepare('SELECT started FROM dirs WHERE id=?'),
+        resetVisible: db.prepare('UPDATE nodes SET visible=0 WHERE parent=?'),
+        selectNodeVisible: db.prepare('SELECT visible FROM nodes WHERE id=?'),
+        markChildSeen: db.prepare('UPDATE nodes SET seen=1 WHERE id=? AND parent=?'),
+        markChildRetained: db.prepare('UPDATE nodes SET retained=1 WHERE id=? AND parent=?'),
+        selectNodeParentVisible: db.prepare('SELECT parent,visible FROM nodes WHERE id=?'),
+        countVisibleChildren: db.prepare("SELECT COUNT(*) AS count FROM nodes WHERE parent=? AND visible=1 AND kind NOT IN ('small-items','hidden-space','reserved')"),
+        upsertDir: db.prepare('INSERT OR REPLACE INTO dirs(id,complete,scanned,threshold,unknown,months3,months6,months12,enumerated,ownLogical,started,materialized) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)'),
+        upsertCoverage: db.prepare('INSERT OR REPLACE INTO coverage VALUES(?,?,?)'),
+        deleteFrontier: db.prepare('DELETE FROM frontier WHERE path=?'),
+        insertUnfinishedChildFrontier: db.prepare(`INSERT OR IGNORE INTO frontier SELECT n.id FROM nodes n LEFT JOIN dirs d ON d.id=n.id
+            WHERE n.parent=? AND n.kind='folder' AND (d.id IS NULL OR d.complete=0)`),
+        hasChildFolder: db.prepare("SELECT 1 FROM nodes WHERE parent=? AND kind='folder' LIMIT 1"),
+        insertFrontier: db.prepare('INSERT OR IGNORE INTO frontier VALUES(?)'),
         insertSkipped: db.prepare('INSERT OR IGNORE INTO skipped_paths(path) VALUES(?)'),
         listSkipped: db.prepare('SELECT path FROM skipped_paths ORDER BY rowid'),
     };
@@ -227,7 +245,7 @@ function upsert(db: SqliteDatabaseSync, node: DiskNodeV1, visible = 1, nativeKin
 function saveObservations(db: SqliteDatabaseSync, owner: string, producer: Readonly<{ allocationFacts?: readonly AllocationFact[] }>) {
     const facts = producer.allocationFacts;
     if (!facts) return;
-    db.prepare('DELETE FROM observations WHERE owner=?').run(owner);
+    ingestion(db).deleteFacts.run(owner);
     for (const fact of facts) saveObservation(db, owner, fact);
 }
 function saveObservation(db: SqliteDatabaseSync, owner: string, fact: AllocationFact) {
@@ -242,9 +260,10 @@ function removeSelectedNodes(db: SqliteDatabaseSync) {
         DELETE FROM frontier WHERE path IN (SELECT id FROM replacing); DROP TABLE replacing;`);
 }
 function startDirectory(db: SqliteDatabaseSync, id: string) {
-    db.prepare('DELETE FROM observations WHERE owner=?').run(id);
-    db.prepare('UPDATE nodes SET visible=0,seen=0 WHERE parent=?').run(id);
-    db.prepare("DELETE FROM nodes WHERE parent=? AND kind='small-items'").run(id);
+    const statements = ingestion(db);
+    statements.deleteFacts.run(id);
+    statements.resetVisibleSeen.run(id);
+    statements.deleteSmallItems.run(id);
 }
 function ingestEntry(db: SqliteDatabaseSync, record: Extract<NativeDiskScanRecord, { type: 'dir-entry' }>) {
     const { node, parent, retained, visible, replaceFacts } = record;
@@ -265,7 +284,7 @@ function ingestEntry(db: SqliteDatabaseSync, record: Extract<NativeDiskScanRecor
     }
     if (retained) {
         // Cached subtree facts remain dated to their actual observation, not this relist.
-        db.prepare('UPDATE nodes SET visible=?,seen=1,retained=1 WHERE id=?').run(Number(visible), node.id);
+        statements.markRetained.run(Number(visible), node.id);
         return;
     }
     const projected = nodeFromNative(node, parent);
@@ -273,6 +292,7 @@ function ingestEntry(db: SqliteDatabaseSync, record: Extract<NativeDiskScanRecor
     statements.observed.run(node.id);
 }
 function pruneUnseenEntries(db: SqliteDatabaseSync, parent: string) {
+    if (!ingestion(db).hasUnseenChild.get(parent)) return;
     db.exec('CREATE TEMP TABLE replacing(id TEXT PRIMARY KEY)');
     db.prepare(`INSERT INTO replacing WITH RECURSIVE subtree(id) AS (
         SELECT id FROM nodes WHERE parent=? AND kind NOT IN ('small-items','hidden-space','reserved') AND seen=0
@@ -284,38 +304,43 @@ function hasStagedFrontier(db: SqliteDatabaseSync): boolean {
     return Boolean(db.prepare("SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='frontier_replacement'").get());
 }
 function ingestDirectory(db: SqliteDatabaseSync, record: Extract<NativeDiskScanRecord, { type: 'dir' | 'dir-start' }>, now: number) {
-    const started = db.prepare('SELECT started FROM dirs WHERE id=?').get(record.id);
+    const statements = ingestion(db);
+    const started = record.type === 'dir-start' || record.streamed ? undefined : statements.selectDirStarted.get(record.id);
     const initial = record.type === 'dir-start' || (!record.streamed && (!started || !startedFlagRow.parse(started).started));
     if (initial) startDirectory(db, record.id);
     if (!record.streamed) {
         // Legacy array records enter the same entry/fact owner. The real native
         // stream never materializes these arrays in the daemon.
-        db.prepare('UPDATE nodes SET visible=0 WHERE parent=?').run(record.id);
+        statements.resetVisible.run(record.id);
         saveObservations(db, record.id, record);
+        const retainedSet = record.retainedSubtrees?.length ? new Set(record.retainedSubtrees) : undefined;
         for (const child of record.children) {
-            const retained = record.retainedSubtrees?.includes(child.id) ?? false;
+            const retained = retainedSet?.has(child.id) ?? false;
             ingestEntry(db, { v: 1, type: 'dir-entry', parent: record.id, node: child, visible: true, retained, replaceFacts: initial && !retained });
             if (!retained) saveObservations(db, child.id, child);
         }
+        const childIdSet = record.files.length > 0 && record.children.length > 0
+            ? new Set(record.children.map(value => value.id)) : undefined;
         for (const child of record.files) {
-            const visible = db.prepare('SELECT visible FROM nodes WHERE id=?').get(child.id);
+            const visible = statements.selectNodeVisible.get(child.id);
             ingestEntry(db, { v: 1, type: 'dir-entry', parent: record.id, node: child,
                 visible: Boolean(visible && visibleRow.parse(visible).visible), retained: false,
-                replaceFacts: initial && !record.children.some(value => value.id === child.id) });
+                replaceFacts: initial && !(childIdSet?.has(child.id) ?? false) });
             saveObservations(db, child.id, child);
         }
-        for (const id of record.directChildIds ?? []) db.prepare('UPDATE nodes SET seen=1 WHERE id=? AND parent=?').run(id, record.id);
-        for (const id of record.retainedSubtrees ?? []) db.prepare('UPDATE nodes SET retained=1 WHERE id=? AND parent=?').run(id, record.id);
+        for (const id of record.directChildIds ?? []) statements.markChildSeen.run(id, record.id);
+        for (const id of record.retainedSubtrees ?? []) statements.markChildRetained.run(id, record.id);
     }
     if (record.enumerated ?? record.complete) pruneUnseenEntries(db, record.id);
-    const existing = db.prepare('SELECT parent,visible FROM nodes WHERE id=?').get(record.id);
+    const existing = statements.selectNodeParentVisible.get(record.id);
     const previous = existing ? parentVisibleRow.parse(existing) : undefined;
-    const selectedRootParent = record.id === metadata(db, 'root') ? metadata(db, 'rootParent') : undefined;
+    const isRoot = record.id === metadata(db, 'root');
+    const selectedRootParent = isRoot ? metadata(db, 'rootParent') : undefined;
     const self = nodeFromNative({ ...record, kind: 'folder' }, record.parent ?? previous?.parent ?? (selectedRootParent || undefined));
-    const count = db.prepare("SELECT COUNT(*) AS count FROM nodes WHERE parent=? AND visible=1 AND kind NOT IN ('small-items','hidden-space','reserved')").get(record.id);
+    const count = statements.countVisibleChildren.get(record.id);
     self.childCount = countRow.parse(count).count + Number(record.folded.items > 0);
     upsert(db, self, previous?.visible ?? 1);
-    db.prepare("DELETE FROM nodes WHERE parent=? AND kind='small-items'").run(record.id);
+    statements.deleteSmallItems.run(record.id);
     if (record.folded.items > 0) upsert(db, { ...self, nodeId: `small-items:${record.id}`, parentId: record.id,
         name: 'Small items', kind: 'small-items', childCount: 0, items: record.folded.items, logicalBytes: record.folded.logicalBytes,
         size: { ...self.size, allocatedBytes: record.folded.allocatedBytes } });
@@ -323,17 +348,16 @@ function ingestDirectory(db: SqliteDatabaseSync, record: Extract<NativeDiskScanR
     // folder can have complete allocation facts before its direct level is opened.
     const summarized = 'summarized' in record && record.summarized === true;
     const materialized = (record.enumerated ?? record.complete) && !summarized
-        ? record.id === metadata(db, 'root') ? 2 : 1 : 0;
-    db.prepare('INSERT OR REPLACE INTO dirs(id,complete,scanned,threshold,unknown,months3,months6,months12,enumerated,ownLogical,started,materialized) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(record.id, Number(record.complete), now,
+        ? isRoot ? 2 : 1 : 0;
+    statements.upsertDir.run(record.id, Number(record.complete), now,
         Math.floor(record.allocatedBytes / STORAGE_CHART_MAX_DRAWABLE_NODES), record.ageGroupBytes.unknown,
         record.ageGroupBytes.months3, record.ageGroupBytes.months6, record.ageGroupBytes.months12,
         Number(record.enumerated ?? record.complete), record.ownLogicalBytes ?? null, 1, materialized);
-    db.prepare('INSERT OR REPLACE INTO coverage VALUES(?,?,?)').run(record.id, now, Number(record.complete));
-    db.prepare('DELETE FROM frontier WHERE path=?').run(record.id);
+    statements.upsertCoverage.run(record.id, now, Number(record.complete));
+    statements.deleteFrontier.run(record.id);
     if (!record.complete) {
-        db.prepare(`INSERT OR IGNORE INTO frontier SELECT n.id FROM nodes n LEFT JOIN dirs d ON d.id=n.id
-            WHERE n.parent=? AND n.kind='folder' AND (d.id IS NULL OR d.complete=0)`).run(record.id);
-        if (!db.prepare("SELECT 1 FROM nodes WHERE parent=? AND kind='folder' LIMIT 1").get(record.id)) db.prepare('INSERT OR IGNORE INTO frontier VALUES(?)').run(record.id);
+        statements.insertUnfinishedChildFrontier.run(record.id);
+        if (!statements.hasChildFolder.get(record.id)) statements.insertFrontier.run(record.id);
     }
 }
 function reclaimScanSpace(db: SqliteDatabaseSync) {

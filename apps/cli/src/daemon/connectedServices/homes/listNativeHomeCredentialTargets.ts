@@ -41,12 +41,15 @@ export async function listNativeHomeCredentialTargets(input: Readonly<{
   for (const groupId of await readConnectedServiceHomeDirectoryNames(groups)) {
     selections.push({ directory: join(groups, groupId), target: { kind: 'group', service: input.account.service, groupId } });
   }
-  for (const selection of selections) {
+  const scannedSelections = await Promise.all(selections.map(async (selection) => {
     const group = selection.directory;
+    const names = await readConnectedServiceHomeDirectoryNames(group);
+    const hasQuarantine = names.includes('.quarantine');
+    const quarantineEntries = hasQuarantine ? await readConnectedServiceHomeDirectoryNames(join(group, '.quarantine')) : [];
     const homes: Array<{ agentId: CatalogAgentId; path: string }> = [];
-    for (const name of await readConnectedServiceHomeDirectoryNames(group)) {
+    for (const name of names) {
       if (name === '.quarantine') {
-        for (const entry of await readConnectedServiceHomeDirectoryNames(join(group, name))) {
+        for (const entry of quarantineEntries) {
           // The existing quarantine owner writes <time>-<agent>[-<collision>].
           const original = entry.replace(/^\d+-/u, '');
           const agentId = resolveHomeAgentId(original) ?? resolveHomeAgentId(original.replace(/-\d+$/u, ''));
@@ -57,8 +60,18 @@ export async function listNativeHomeCredentialTargets(input: Readonly<{
         if (agentId) homes.push({ agentId, path: join(group, name) });
       }
     }
+    return { selection, homes };
+  }));
+
+  const uniqueAgentIds = [...new Set(scannedSelections.flatMap(({ homes }) => homes.map((home) => home.agentId)))];
+  const descriptorsByAgentId = new Map(await Promise.all(uniqueAgentIds.map(async (agentId) => [
+    agentId,
+    await readCurrentCatalogHook(agentId, entry => entry.getConnectedServiceStateSharingDescriptor?.()),
+  ] as const)));
+
+  for (const { selection, homes } of scannedSelections) {
     for (const home of homes) {
-      const descriptor = await readCurrentCatalogHook(home.agentId, entry => entry.getConnectedServiceStateSharingDescriptor?.());
+      const descriptor = descriptorsByAgentId.get(home.agentId);
       if (!descriptor) throw new CatalogAgentNotInstalledError(home.agentId);
       if (!descriptor.nativeHome || descriptor.authIsolation.mode !== 'materialized_home') continue;
       const nativeRoot = resolveConnectedServiceNativeHomeTargetRoot({ agentId: home.agentId,

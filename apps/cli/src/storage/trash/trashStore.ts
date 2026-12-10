@@ -129,9 +129,9 @@ export function createTrashStore(deps: TrashStoreDeps) {
     function assertCleanablePath(path: string) {
         if (storageSystemPartitionReason(path)) throw Object.assign(new Error('System partition cannot be cleaned'), { code: 'storage_system_partition' });
     }
-    async function load(root: Awaited<ReturnType<typeof roots>>[number], entryId: string) {
+    async function load(root: Awaited<ReturnType<typeof roots>>[number], entryId: string, rootVerified = false) {
         component.parse(entryId);
-        await verifyProtectedLocalStatePath(root.path, 'directory');
+        if (!rootVerified) await verifyProtectedLocalStatePath(root.path, 'directory');
         const directory = join(root.path, entryId);
         await verifyProtectedLocalStatePath(directory, 'directory');
         const manifest = storedManifestSchema.parse(JSON.parse(await readProtectedLocalStateFile(join(directory, 'entry.json'))) as unknown);
@@ -143,13 +143,13 @@ export function createTrashStore(deps: TrashStoreDeps) {
     }
     type Record = Awaited<ReturnType<typeof load>>;
     async function records(selection: TrashSelection = {}, onPermissionDenied?: () => void): Promise<Record[]> {
-        const result: Record[] = [];
         await deps.refreshVolumes?.();
-        for (const root of await roots()) {
-            if (selection.volumeId && selection.volumeId !== root.volumeId) continue;
+        const selectedEntryIds = selection.entryIds ? new Set(selection.entryIds) : null;
+        const matchingRoots = (await roots()).filter(root => !selection.volumeId || selection.volumeId === root.volumeId);
+        const perRoot = await Promise.all(matchingRoots.map(async (root): Promise<Record[]> => {
             let entryIds: string[];
             try {
-                if (!await present(root.path)) continue;
+                if (!await present(root.path)) return [];
                 await verifyProtectedLocalStatePath(root.path, 'directory');
                 entryIds = await readdir(root.path);
             } catch (error) {
@@ -157,24 +157,27 @@ export function createTrashStore(deps: TrashStoreDeps) {
                 // strict enumeration path and never treat denied roots as empty.
                 if (!onPermissionDenied || !isPermissionError(error)) throw error;
                 onPermissionDenied();
-                continue;
+                return [];
             }
-            for (const entryId of entryIds) {
-                if (activePreparations.has(entryId)) continue;
-                if (!component.safeParse(entryId).success || selection.entryIds && !selection.entryIds.includes(entryId)) continue;
+            const candidateIds = entryIds.filter(entryId => !activePreparations.has(entryId)
+                && component.safeParse(entryId).success
+                && (!selectedEntryIds || selectedEntryIds.has(entryId)));
+            const loaded = await Promise.all(candidateIds.map(async (entryId): Promise<Record | null> => {
                 try {
-                    const record = await load(root, entryId);
-                    if (!selection.batchId || selection.batchId === record.manifest.entry.batchId) result.push(record);
+                    const record = await load(root, entryId, true);
+                    return !selection.batchId || selection.batchId === record.manifest.entry.batchId ? record : null;
                 } catch (error) {
                     if (onPermissionDenied && isPermissionError(error)) onPermissionDenied();
                     // An interrupted prepare can leave a directory without a manifest.
                     // Keep unknown bytes untouched: without the manifest neither owner
                     // authority nor safe recovery can be established for this entry.
                     logger.warnLocalFile('[storage/trash] Retaining unreadable entry', { entryId });
+                    return null;
                 }
-            }
-        }
-        return result;
+            }));
+            return loaded.filter((record): record is Record => record !== null);
+        }));
+        return perRoot.flat();
     }
     async function save(record: Record) {
         await writeProtectedLocalStateFileAtomic(join(record.directory, 'entry.json'), JSON.stringify(manifestSchema.parse(record.manifest)));

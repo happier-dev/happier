@@ -44,10 +44,11 @@ export async function assertNativeComposeSharedDataPaths(input: Readonly<{
     if (!input.paths.length) return;
     const shared = join(await realpath(input.storage.environmentRoot), 'shared');
     if (await realpathWithAbsentSuffix(shared) !== shared) return refusal();
-    for (const path of input.paths) {
-        const target = resolveContainedWorkspaceMaterializationPath({ workspaceRoot: shared, candidatePath: path,
-            errorMessage: 'Shared deployment bind escaped its owner' });
-        if (await realpathWithAbsentSuffix(target) !== target) return refusal();
+    const targets = input.paths.map(path => resolveContainedWorkspaceMaterializationPath({ workspaceRoot: shared, candidatePath: path,
+        errorMessage: 'Shared deployment bind escaped its owner' }));
+    const resolvedTargets = await Promise.all(targets.map(target => realpathWithAbsentSuffix(target)));
+    for (let index = 0; index < targets.length; index += 1) {
+        if (resolvedTargets[index] !== targets[index]) return refusal();
     }
 }
 
@@ -65,12 +66,13 @@ export function createNativeComposeIncumbentBindReader(input: Readonly<{
             if (listed.exitCode !== undefined && listed.exitCode !== 0) return refusal();
             const ids = listed.stdout.trim().split('\n').filter(Boolean);
             if (!ids.length) return [];
-            if (ids.some(id => !/^[a-f0-9]{64}$/u.test(id)) || new Set(ids).size !== ids.length) return refusal();
+            const idSet = new Set(ids);
+            if (ids.some(id => !/^[a-f0-9]{64}$/u.test(id)) || idSet.size !== ids.length) return refusal();
             const inspected = await input.run(['inspect', '--type', 'container', ...ids]);
             if (inspected.exitCode !== undefined && inspected.exitCode !== 0) return refusal();
             const observed: unknown = JSON.parse(inspected.stdout);
             if (!Array.isArray(observed) || observed.length !== ids.length || observed.some(row => !record(row) || typeof row.Id !== 'string'
-                || !ids.includes(row.Id) || !Array.isArray(row.Mounts)
+                || !idSet.has(row.Id) || !Array.isArray(row.Mounts)
                 || !record(row.State) || typeof row.State.Status !== 'string')) return refusal();
             // Docker is the native boundary; every consumed field was checked.
             return observed as Record<string, unknown>[];
@@ -121,30 +123,39 @@ export function createNativeComposeIncumbentBindReader(input: Readonly<{
         if (current.some(match => match.path !== current[0].path)) return refusal();
         return { path: current[0].path, running: current.some(match => match.running) };
     }, async bindSources() {
-        const paths = new Set<string>();
+        const rawSources: string[] = [];
         for (const row of await read()) {
             if (!Array.isArray(row.Mounts)) return refusal();
             for (const mount of row.Mounts) {
-            if (!record(mount) || mount.Type !== 'bind') continue;
-            if (typeof mount.Source !== 'string') return refusal();
-            paths.add(await realpathWithAbsentSuffix(mount.Source));
+                if (!record(mount) || mount.Type !== 'bind') continue;
+                if (typeof mount.Source !== 'string') return refusal();
+                rawSources.push(mount.Source);
             }
         }
-        return [...paths];
+        return [...new Set(await Promise.all(rawSources.map(source => realpathWithAbsentSuffix(source))))];
     }, async writers(paths: readonly string[]) {
-        const selected = await Promise.all(paths.map(path => realpathWithAbsentSuffix(path)));
-        const ids = new Set<string>();
-        for (const row of await read()) {
+        const [selected, rows] = await Promise.all([
+            Promise.all(paths.map(path => realpathWithAbsentSuffix(path))),
+            read(),
+        ]);
+        const candidates: Array<Readonly<{ row: Record<string, unknown>; mountSource: string }>> = [];
+        for (const row of rows) {
             if (!record(row.State) || ['created', 'exited', 'dead'].includes(String(row.State.Status)) || !Array.isArray(row.Mounts)) continue;
             for (const mount of row.Mounts) {
                 if (!record(mount) || mount.Type !== 'bind' || typeof mount.Source !== 'string' || mount.RW === false) continue;
-                const source = await readWriterBindSource(mount.Source);
-                if (!selected.some(path => path === source || contained(source, path) || contained(path, source))) continue;
-                if (!record(row.Config) || !record(row.Config.Labels)
-                    || row.Config.Labels['com.docker.compose.project'] !== input.projectName
-                    || typeof row.Config.Labels['com.docker.compose.service'] !== 'string') return refusal();
-                ids.add(String(row.Id));
+                candidates.push({ row, mountSource: mount.Source });
             }
+        }
+        const resolvedSources = await Promise.all(candidates.map(({ mountSource }) => readWriterBindSource(mountSource)));
+        const ids = new Set<string>();
+        for (let index = 0; index < candidates.length; index += 1) {
+            const { row } = candidates[index]!;
+            const source = resolvedSources[index]!;
+            if (!selected.some(path => path === source || contained(source, path) || contained(path, source))) continue;
+            if (!record(row.Config) || !record(row.Config.Labels)
+                || row.Config.Labels['com.docker.compose.project'] !== input.projectName
+                || typeof row.Config.Labels['com.docker.compose.service'] !== 'string') return refusal();
+            ids.add(String(row.Id));
         }
         return [...ids];
     } };
@@ -182,7 +193,10 @@ export async function projectNativeComposeSharedData(input: Readonly<{
             const target = resolveContainedWorkspaceMaterializationPath({ workspaceRoot: shared, candidatePath: relativePath,
                 errorMessage: 'Shared deployment bind escaped its owner' });
             let exists = false;
-            try { exists = (await lstat(target)).isFile() || (await lstat(target)).isDirectory(); }
+            try {
+                const targetStat = await lstat(target);
+                exists = targetStat.isFile() || targetStat.isDirectory();
+            }
             catch (error) { if (!missing(error)) throw error; }
             if (!exists && input.storage.bindings?.some(binding => binding.relativePath === bindingPath)) return refusal();
             const incumbent = !exists && typeof mount.target === 'string' ? await input.readIncumbentBind?.(service, mount.target, relativePath) : undefined;

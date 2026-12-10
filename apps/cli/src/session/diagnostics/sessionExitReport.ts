@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configuration } from '@/configuration';
@@ -18,6 +18,17 @@ export type SessionExitReport = {
   lastRpcAt?: number | null;
   error?: string | null;
 };
+
+async function readExistingReport(path: string): Promise<Record<string, unknown>> {
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {};
+  } catch {
+    return {};
+  }
+}
 
 function readExistingReportSync(path: string): Record<string, unknown> {
   try {
@@ -43,13 +54,16 @@ export async function writeSessionExitReport(opts: {
   report: SessionExitReport;
 }): Promise<string> {
   const baseDir = opts.baseDir ?? join(configuration.happyHomeDir, 'logs', 'session-exit');
-  await mkdir(baseDir, { recursive: true });
-
   const sessionPart = opts.sessionId ? `session-${opts.sessionId}` : 'session-unknown';
   const path = join(baseDir, `${sessionPart}-pid-${opts.pid}.json`);
 
+  const [, existing] = await Promise.all([
+    mkdir(baseDir, { recursive: true }),
+    readExistingReport(path),
+  ]);
+
   const payload = {
-    ...readExistingReportSync(path),
+    ...existing,
     sessionId: opts.sessionId ?? null,
     pid: opts.pid,
     ...opts.report,

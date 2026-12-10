@@ -73,13 +73,20 @@ export async function writeAgentIsolationMemberBinding(activeServerDir: string, 
     // Existing setup-operation admission serializes this commit. Retained
     // private files reserve UIDs even when their OS account is absent. Ordinary
     // launch readers use the exact binding and never perform this cold scan.
-    let ownBinding = false;
+    const bindingNames: string[] = [];
     for (const existingName of await readdir(root)) {
       // writeJsonAtomic's uncommitted staging files can survive process loss.
       // They are not retained binding authority; preserve them for recovery.
       if (/^\.tmp-[1-9]\d*--?\d+-[a-f0-9]*\.json$/u.test(existingName)) continue;
       if (!/^[a-f0-9]{64}\.json$/u.test(existingName)) throw unavailable();
-      const existing = await readBinding(root, existingName);
+      bindingNames.push(existingName);
+    }
+    const existingBindings = await Promise.all(bindingNames.map(async (existingName) => ({
+      existingName,
+      existing: await readBinding(root, existingName),
+    })));
+    let ownBinding = false;
+    for (const { existingName, existing } of existingBindings) {
       if (existingName === name) { requireMatch(existing, observed); ownBinding = true; }
       else if (existing.uid === value.uid) throw unavailable();
     }

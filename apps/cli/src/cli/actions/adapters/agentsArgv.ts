@@ -190,12 +190,24 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
     const machines = await readInstallNowMachines(item, typeof caller.machineId === 'string' ? [caller.machineId] : undefined);
     if (!machines) return true;
     const installOn: string[] = [];
-    for (const machineId of machines) {
-      let observed: ReturnType<typeof MachinesAgentsListOutputSchema.parse> | undefined;
-      await runRead(['machines', 'agents', 'list'], { machineId, agentId: 'custom-acp', definitionId: definition.id },
-        value => { observed = MachinesAgentsListOutputSchema.parse(value); });
-      if (!observed) return true;
-      if (observed.items.some(agent => agent.definitionId === definition.id && agent.installed)) installOn.push(machineId);
+    if (machines.length > 0) {
+      const listLeaf = await resolveAdmittedActionCliCommand(['machines', 'agents', 'list']);
+      if (!listLeaf) throw new Error('Agent Action command unavailable: machines agents list');
+      const observations = await Promise.all(machines.map(async (machineId) => {
+        let observed: ReturnType<typeof MachinesAgentsListOutputSchema.parse> | undefined;
+        await runCompiledActionCliCommand({
+          command: listLeaf,
+          argv: [...listLeaf.path, '--input-json', JSON.stringify({ machineId, agentId: 'custom-acp', definitionId: definition.id }), ...transport],
+          signal: params.signal,
+          deps: scopedDeps,
+          consumeSuccess: payload => { observed = MachinesAgentsListOutputSchema.parse(payload); return true; },
+        });
+        return { machineId, observed };
+      }));
+      for (const { machineId, observed } of observations) {
+        if (!observed) return true;
+        if (observed.items.some(agent => agent.definitionId === definition.id && agent.installed)) installOn.push(machineId);
+      }
     }
     const leaf = await resolveAdmittedActionCliCommand(['agents', 'acp', 'backends', 'install-from-registry']);
     if (!leaf) throw new Error('Registry Agent install Action is unavailable.');

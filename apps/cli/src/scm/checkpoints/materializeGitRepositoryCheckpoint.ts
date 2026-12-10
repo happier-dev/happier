@@ -162,7 +162,7 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
         if (!batch.success || index !== files.length || pending.length || descriptor !== undefined) throw new Error(batch.stderr || 'The captured checkpoint contents are incomplete');
     } finally { if (descriptor !== undefined) await descriptor.close(); await writes.catch(() => undefined); }
     // Install links only after all ordinary files are written, so links never redirect writes.
-    for (const file of symlinkFiles) {
+    await Promise.all(symlinkFiles.map(async (file) => {
         const targetBytes = await source.readFile(file.path);
         const target = targetBytes.toString('utf8');
         if (!Buffer.from(target).equals(targetBytes)) throw new Error('Checkpoint symlink cannot be represented exactly');
@@ -171,10 +171,10 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
             pathRepresentation: 'native_literal' });
         await source.rm(file.path);
         await source.symlink(target, file.path);
-    }
-    for (const file of symlinkFiles) {
+    }));
+    await Promise.all(symlinkFiles.map(async (file) => {
         assertWorkspaceMaterializationSymlinkTarget({ workspaceRoot: input.directory, linkPath: file.path,
             target: await source.readlink(file.path), pathRepresentation: 'native_literal', installed: true });
-    }
+    }));
     await assertNativeSpelling();
 }
