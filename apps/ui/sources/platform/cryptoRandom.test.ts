@@ -1,18 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getRandomBytes, getRandomBytesAsync } from './cryptoRandom';
+import { installOptionalNativeModuleForTests } from '../dev/expoModulesCoreStub';
 
-const nativeCrypto = vi.hoisted(() => ({ getRandomValues: vi.fn<(bytes: Uint8Array) => void>() }));
+const nativeCrypto = { getRandomValues: vi.fn<(bytes: Uint8Array) => void>() };
+const restoreNativeCrypto = installOptionalNativeModuleForTests('ExpoCrypto', nativeCrypto);
+afterAll(restoreNativeCrypto);
 
-vi.mock('expo-modules-core', async (importOriginal) => {
-    const original = await importOriginal<typeof import('../dev/expoModulesCoreStub')>();
-    return {
-        ...original,
-        requireNativeModule: (name: string) => name === 'ExpoCrypto'
-            ? nativeCrypto
-            : original.requireNativeModule(name),
-    };
-});
+const { getRandomBytes, getRandomBytesAsync } = await import('./cryptoRandom');
 
 describe('platform secure random bytes', () => {
     beforeEach(() => {
