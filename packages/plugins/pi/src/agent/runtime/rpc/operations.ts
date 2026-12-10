@@ -1445,9 +1445,11 @@ function createPiConversationRuntime(params: Readonly<{
         return { status: 'admitted' };
       } catch (error) {
         if (error instanceof AgentInputImageUnavailableError) {
-          const reason = diagnostic(error.code, error.message);
-          publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: error.retryable }, publishCustody);
-          return { status: 'rejected', diagnostic: reason, retryable: error.retryable };
+          const refusal = error.toSendResult();
+          publishAgentSessionInputCustody(request, {
+            kind: 'rejected', diagnostic: refusal.diagnostic, retryable: refusal.retryable,
+          }, publishCustody);
+          return refusal;
         }
         const outcomeUnknown = error instanceof PiRpcSubmissionOutcomeUnknownError;
         const providerFailure = error instanceof PiRpcNegativeAcknowledgementError

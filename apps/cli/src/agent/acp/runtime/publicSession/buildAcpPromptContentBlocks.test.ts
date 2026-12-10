@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
 
+import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
 import { buildAcpPromptContentBlocks } from './buildAcpPromptContentBlocks';
 
 it('projects scoped browser media into image blocks and rejects non-vision and missing media', async () => {
@@ -18,7 +19,8 @@ it('projects scoped browser media into image blocks and rejects non-vision and m
       sha256: createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.byteLength,
       provenance: { kind: 'browserSessionMedia', sessionId: 'session-1', storage: 'session' },
     }] };
-    const params = { cwd, sessionId: 'session-1', text: 'Inspect the page', structuredInput, acceptsImageInput: true };
+    const inputFiles = createAgentInputFilesService({ directory: cwd, sessionId: 'session-1', signal: new AbortController().signal });
+    const params = { inputFiles, text: 'Inspect the page', structuredInput, acceptsImageInput: true };
     expect(await buildAcpPromptContentBlocks(params)).toEqual([
       { type: 'text', text: params.text }, { type: 'image', data: bytes.toString('base64'), mimeType: 'image/png' },
     ]);
@@ -26,9 +28,9 @@ it('projects scoped browser media into image blocks and rejects non-vision and m
     expect(await buildAcpPromptContentBlocks({ ...params, structuredInput: { v: 1,
       imageInputs: Array.from({ length: 17 }, (_, index) => ({ ...structuredInput.imageInputs[0], id: `image-${index}` })),
     } })).toHaveLength(18);
-    await expect(buildAcpPromptContentBlocks({ ...params, acceptsImageInput: false })).rejects.toMatchObject({ code: 'acp_image_input_unsupported' });
+    await expect(buildAcpPromptContentBlocks({ ...params, acceptsImageInput: false })).rejects.toMatchObject({ code: 'browser_media_unavailable' });
     await rm(join(cwd, mediaPath));
-    await expect(buildAcpPromptContentBlocks(params)).rejects.toMatchObject({ code: 'acp_image_input_untrusted' });
+    await expect(buildAcpPromptContentBlocks(params)).rejects.toMatchObject({ code: 'browser_media_unavailable' });
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

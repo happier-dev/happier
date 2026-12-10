@@ -523,8 +523,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
           nativeInput = await resolveMuseTurnInput(input.input, { msp, nativeSessionId,
             inputFiles: scopeServices.inputFiles, signal: options?.signal });
         } catch (error) {
-          if (error instanceof AgentInputImageUnavailableError) return { status: 'rejected', retryable: error.retryable,
-            diagnostic: { code: error.code, severity: 'error', message: error.message } };
+          if (error instanceof AgentInputImageUnavailableError) return error.toSendResult();
           return { status: 'unavailable', retryable: true,
             diagnostic: { code: 'PLUGIN_EXEC_FAILED', severity: 'error' } };
         }

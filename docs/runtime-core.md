@@ -414,6 +414,14 @@ are derived by id from that order and never persisted. Upload descriptors in
 attachments use their existing `instanceId`. An attachment retained after its
 chip is deleted remains in the block without an in-text marker.
 
+In 0.3 development, the Plugin SDK's
+[`verifiedInputImages`](../packages/plugin-sdk/src/agentRuntime/verifiedInputImages.ts)
+admits image references and resolves the full batch through the host's
+Session-scoped verifier. ACP uses that result for both new turns and steers.
+If image support is unavailable or a reference fails verification, these
+paths return the non-retryable `browser_media_unavailable` diagnostic before
+sending the prompt.
+
 Session entries carry an id and read-with-a-tool guidance, never pasted
 transcripts. Workflow and widget entries use current send-time identity/title
 resolution and a read Action when one exists; unavailable references are data,

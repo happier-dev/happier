@@ -554,7 +554,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       return { status: 'admitted' as const };
     } catch (error) {
       if (error instanceof AgentInputImageUnavailableError) {
-        return { status: 'rejected' as const, diagnostic: diagnostic(error.code, error.message), retryable: error.retryable };
+        return error.toSendResult();
       }
       if (ownedPendingSend) {
         const identityUnproven = error instanceof OpenCodePromptIdentityUnresolvedError;

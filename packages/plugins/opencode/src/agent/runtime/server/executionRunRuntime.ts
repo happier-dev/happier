@@ -122,7 +122,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
       } catch (error) {
         if (activeTurnId === request.delivery.turnId) activeTurnId = null;
         if (error instanceof AgentInputImageUnavailableError) {
-          return { status: 'rejected', diagnostic: diagnostic(error.code, error.message), retryable: error.retryable };
+          return error.toSendResult();
         }
         const identityUnproven = error instanceof OpenCodePromptIdentityUnresolvedError;
         return {

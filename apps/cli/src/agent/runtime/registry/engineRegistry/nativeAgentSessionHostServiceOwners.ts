@@ -14,9 +14,8 @@ import type {
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
 import { resolveCliFeatureDecision, type CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';
 import { readDaemonPluginCatalog } from '@/daemon/controlClient';
@@ -94,36 +93,6 @@ export type NativeAgentSessionHostServiceOwners = Readonly<{
 }>;
 
 type Disposable = Readonly<{ dispose(): void | Promise<void> }>;
-
-/** One verified-image boundary for Session and detached Run lifetimes. */
-export function createNativeAgentInputFilesService(params: Readonly<{
-    signal: AbortSignal;
-    directory: string;
-    sessionId?: string;
-    assertAvailable(): void;
-}>): NonNullable<AgentSessionHostServices['inputFiles']> {
-    return Object.freeze({
-        async readVerifiedImage(input, options) {
-            params.assertAvailable();
-            const signal = options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal;
-            signal.throwIfAborted();
-            const verification = await verifySessionStructuredImageInput({
-                cwd: params.directory,
-                ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-                image: input,
-                maxBytes: configuration.filesUploadMaxFileBytes,
-            });
-            params.assertAvailable();
-            signal.throwIfAborted();
-            if (verification.status !== 'verified') return null;
-            return Object.freeze({
-                url: `data:${verification.mimeType};base64,${verification.bytes.toString('base64')}`,
-                mimeType: verification.mimeType,
-                filename: verification.filename,
-            });
-        },
-    });
-}
 
 export function createNativeAgentFeatureService(
     runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null,
@@ -323,7 +292,7 @@ export function createNativeAgentExecutionRunHostServices(params: Readonly<{
                 return files;
             },
         }) } : {}),
-        inputFiles: createNativeAgentInputFilesService({
+        inputFiles: createAgentInputFilesService({
             signal: params.signal,
             directory: params.directory,
             assertAvailable: assertActive,

@@ -19,7 +19,7 @@ import {
   isWorkflowInteractionCapacityError,
   WORKFLOW_INTERACTION_CAPACITY_EXCEEDED,
 } from '@/agent/permissions/interactionPersistenceError';
-import { createExecutionRunHostBackendFromConversationRuntime, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, createExecutionRunHostBackendFromConversationRuntime, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpCompletionEvidenceOutcome,
   AgentAcpModel,
@@ -124,10 +124,8 @@ import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedSe
 import { createPublicAcpPermissionHandler } from './createPublicAcpPermissionHandler';
 import { resolvePermissionMode } from './permissionMode';
 import { importToolSidechain } from './importToolSidechain';
-import {
-  AcpPromptProjectionError,
-  buildAcpPromptContentBlocks,
-} from './buildAcpPromptContentBlocks';
+import { buildAcpPromptContentBlocks } from './buildAcpPromptContentBlocks';
+import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
 import { createPublicAcpPreAcknowledgementBuffer } from './publicAcpPreAcknowledgementBuffer';
 import { deliverAcpSteer, observeAcpSteerReceipt, prepareAcpSteer } from './deliverAcpSteer';
 import { createAcpToolUpdatePolicy } from './acpToolUpdatePolicy';
@@ -1215,6 +1213,37 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const readProviderInputText = (text: string): string => ('runId' in request
     ? makeHappierAuthoredPromptTextInert(text, dependencies.agentId as AgentId)
     : text);
+  const inputFiles = createAgentInputFilesService({
+    directory: request.cwd,
+    sessionId: 'sessionId' in request ? request.sessionId : undefined,
+    signal: dependencies.signal,
+  });
+  const acceptsImageInput = () => backend.supportsImagePrompts()
+    || options.definition?.acceptsVerifiedImageInput === true;
+  async function preparePrompt(
+    input: AgentSessionSendRequest['input'], signal?: AbortSignal,
+  ): Promise<{ content: readonly ContentBlock[] } | { refusal: Exclude<AgentSessionSendResult, { status: 'admitted' }> }> {
+    try {
+      const content = await buildAcpPromptContentBlocks({
+        inputFiles,
+        text: readProviderInputText(input.text),
+        structuredInput: input.structuredInput,
+        acceptsImageInput: acceptsImageInput(),
+        signal,
+      });
+      if (content.length > 0) return { content };
+      return {
+        refusal: {
+          status: 'rejected',
+          retryable: false,
+          diagnostic: diagnostic('acp_prompt_empty', 'ACP prompt must contain text or an authorized image'),
+        },
+      };
+    } catch (error) {
+      if (!(error instanceof AgentInputImageUnavailableError)) throw error;
+      return { refusal: error.toSendResult() };
+    }
+  }
   const publishNativeChildChunk = (
     message: Extract<ProjectedBackendMessage, { type: 'native-subagent-chunk' }>, fallbackTurnId?: string,
   ): void => {
@@ -2582,7 +2611,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       return {
         localControl: null,
         rollbackModes: conversationRollback?.supportedModes ?? [],
-        backend: { session: { media: { acceptsImageInput: { supported: backend.supportsImagePrompts() } } } },
+        backend: { session: { media: { acceptsImageInput: { supported: acceptsImageInput() } } } },
         ...(options.providerTurnSource ? { providerContinuations: { supported: true as const } } : {}),
         sessionCapabilities: {
           sessionListing: capabilities.listSessions ? 'supported' : 'unsupported',
@@ -2681,28 +2710,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         if (!inFlightSteerSupported) {
           return { status: 'unsupported' as const, diagnostic: diagnostic('acp_steer_unsupported'), retryable: false };
         }
-        let promptContent: readonly ContentBlock[];
-        try {
-          promptContent = await buildAcpPromptContentBlocks({
-            cwd: request.cwd,
-            sessionId: 'sessionId' in request ? request.sessionId : undefined,
-            text: readProviderInputText(sendRequest.input.text),
-            ...(sendRequest.input.structuredInput === undefined
-              ? {}
-              : { structuredInput: sendRequest.input.structuredInput }),
-            acceptsImageInput: backend.supportsImagePrompts()
-              || options.definition?.acceptsVerifiedImageInput === true,
-          });
-        } catch (error) {
-          if (error instanceof AcpPromptProjectionError) {
-            return {
-              status: error.code === 'acp_image_input_unsupported' ? 'unsupported' : 'rejected',
-              diagnostic: diagnostic(error.code, error.message),
-              retryable: false,
-            };
-          }
-          throw error;
-        }
+        const prompt = await preparePrompt(sendRequest.input, sendOptions?.signal);
+        if ('refusal' in prompt) return prompt.refusal;
+        const promptContent = prompt.content;
         if (disposed || runtimeEnded || dependencies.signal.aborted || !dependencies.isCurrent()) {
           return {
             status: 'unavailable' as const,
@@ -2802,28 +2812,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           retryable: true,
         };
       }
-      let promptContent;
-      try {
-        promptContent = await buildAcpPromptContentBlocks({
-          cwd: request.cwd,
-          sessionId: 'sessionId' in request ? request.sessionId : undefined,
-          text: readProviderInputText(sendRequest.input.text),
-          ...(sendRequest.input.structuredInput === undefined
-            ? {}
-            : { structuredInput: sendRequest.input.structuredInput }),
-          acceptsImageInput: backend.supportsImagePrompts()
-            || options.definition?.acceptsVerifiedImageInput === true,
-        });
-      } catch (error) {
-        if (error instanceof AcpPromptProjectionError) {
-          return {
-            status: error.code === 'acp_image_input_unsupported' ? 'unsupported' : 'rejected',
-            diagnostic: diagnostic(error.code, error.message),
-            retryable: false,
-          };
-        }
-        throw error;
-      }
+      const prompt = await preparePrompt(sendRequest.input, sendOptions?.signal);
+      if ('refusal' in prompt) return prompt.refusal;
+      const promptContent = prompt.content;
       if (permissionSessionModeIds && providerSessionId) {
         const syncSessionId = providerSessionId;
         const synchronizeMode = configurationUpdateTail.then(async () => {

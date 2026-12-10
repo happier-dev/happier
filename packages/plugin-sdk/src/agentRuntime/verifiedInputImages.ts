@@ -13,6 +13,14 @@ export class AgentInputImageUnavailableError extends Error {
       : 'The Session image attachment could not be verified.');
     this.name = 'AgentInputImageUnavailableError';
   }
+
+  toSendResult() {
+    return {
+      status: 'rejected' as const,
+      retryable: this.retryable,
+      diagnostic: { code: this.code, message: this.message, severity: 'error' as const },
+    };
+  }
 }
 
 /** Other Agent-specific structured payloads may omit the shared image envelope. */

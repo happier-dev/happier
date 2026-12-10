@@ -264,10 +264,8 @@ import type {
     ProviderBindingLaunchHandoffV1,
 } from '@/plugins/runtime/providerBindings/handoff';
 import { beginSessionLaunchSecretRedaction } from '@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction';
-import {
-    createNativeAgentInputFilesService,
-    type NativeAgentSessionHostServiceOwners,
-} from './nativeAgentSessionHostServiceOwners';
+import type { NativeAgentSessionHostServiceOwners } from './nativeAgentSessionHostServiceOwners';
+import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
 import { createTerminalRuntimeHostOrchestration } from '@/agent/runtime/session/terminal/orchestration';
 import { createAgentRuntimeSwitchState } from '@/agent/runtime/mode/switching/createSwitchState';
 import { createTerminalRuntimeProjectionHostService } from '@/agent/runtime/session/terminal/projection';
@@ -933,7 +931,7 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
             });
         },
     });
-    const inputFiles = createNativeAgentInputFilesService({
+    const inputFiles = createAgentInputFilesService({
         signal: params.signal,
         directory: params.directory,
         sessionId: params.sessionId,

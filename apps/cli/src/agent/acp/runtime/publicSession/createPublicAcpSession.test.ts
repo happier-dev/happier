@@ -6033,7 +6033,7 @@ describe('createPublicAcpSession', () => {
             provenance: { kind: 'untrusted' },
           }] } },
           delivery: { kind: 'steer', turnId: 'turn-primary' },
-        })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'acp_image_input_untrusted' } });
+        })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'browser_media_unavailable' } });
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['untrusted'] }));
         await expect(session.send({ inputIds: ['safe-text'], input: { text: 'change direction' },
           delivery: { kind: 'steer', turnId: 'turn-primary' } })).resolves.toMatchObject({ status: 'admitted' });
@@ -7804,7 +7804,7 @@ describe('createPublicAcpSession', () => {
           delivery: { kind: 'newTurn', turnId: 'turn-media-untrusted' },
         })).resolves.toMatchObject({
           status: 'rejected',
-          diagnostic: { code: 'acp_image_input_untrusted' },
+          diagnostic: { code: 'browser_media_unavailable' },
         });
         await expect(session.send({
           inputIds: ['input-media-arbitrary-path'],
@@ -7815,7 +7815,7 @@ describe('createPublicAcpSession', () => {
           delivery: { kind: 'newTurn', turnId: 'turn-media-arbitrary-path' },
         })).resolves.toMatchObject({
           status: 'rejected',
-          diagnostic: { code: 'acp_image_input_untrusted' },
+          diagnostic: { code: 'browser_media_unavailable' },
         });
       } finally {
         subscription.dispose();
@@ -7833,8 +7833,8 @@ describe('createPublicAcpSession', () => {
           input: { text: 'look', structuredInput: strictStructuredInput },
           delivery: { kind: 'newTurn', turnId: 'turn-media-unsupported' },
         })).resolves.toMatchObject({
-          status: 'unsupported',
-          diagnostic: { code: 'acp_image_input_unsupported' },
+          status: 'rejected', retryable: false,
+          diagnostic: { code: 'browser_media_unavailable' },
         });
       } finally {
         await unsupported.dispose();
@@ -7917,7 +7917,7 @@ describe('createPublicAcpSession', () => {
           },
           delivery: { kind: 'newTurn', turnId: 'turn-media-override-untrusted' },
         })).resolves.toMatchObject({
-          status: 'rejected', diagnostic: { code: 'acp_image_input_untrusted' },
+          status: 'rejected', diagnostic: { code: 'browser_media_unavailable' },
         });
       } finally {
         subscription.dispose();
