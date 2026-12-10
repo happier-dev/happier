@@ -130,10 +130,15 @@ export function HomeBillingCancelSheet(
     () => homeBillingPlanChoices(subject.plans, locale),
     [locale, subject.plans],
   );
-  const fromPlanId = target === 'polar' ? planId : person.effective.planId;
-  const currentPlan = plans.find(
-    (entry) => entry.id !== null && entry.id === fromPlanId,
-  );
+  // Only ending the source that holds their effective plan changes what they have; a source another one outranks
+  // ends with nothing they'd notice.
+  const endsEffective =
+    person.effective.source === (target === 'polar' ? 'polar' : 'manual');
+  const currentPlan = endsEffective
+    ? plans.find(
+        (entry) => entry.id !== null && entry.id === person.effective.planId,
+      )
+    : undefined;
   const remainingPlan =
     plans.find((entry) => entry.id === remainingPlanId) ?? null;
   const changesFrom =

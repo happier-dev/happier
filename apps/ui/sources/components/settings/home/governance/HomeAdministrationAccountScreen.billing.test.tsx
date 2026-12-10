@@ -550,6 +550,29 @@ describe('the billing sheets', () => {
     expect([changes.props.from.id, changes.props.to.id]).toEqual(['pro', 'lite']);
   });
 
+  it('shows no plan change when cancelling a Polar subscription a higher Home grant outranks (J08)', async () => {
+    const GRANT_ENDS = Date.UTC(2027, 0, 4);
+    const home = await addHome({
+      person: {
+        ...polarPerson(),
+        effective: { planId: 'pro', source: 'manual', endsAt: GRANT_ENDS },
+        manualGrant: { planId: 'pro', endsAt: GRANT_ENDS },
+        providerPlans: [
+          { planId: 'lite', source: 'polar', endsAt: RENEWS_AT, renews: true },
+        ],
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-cancel',
+      'home-billing-cancel-body',
+    );
+    // The grant keeps them on Pro either way, so nothing they have changes.
+    expect(hasTestId(screen, 'home-billing-cancel-changes')).toBe(false);
+  });
+
   it('adds voice minutes in seconds and keeps one key across a retry', async () => {
     const home = await addHome();
     harness.answer(home, CREDITS_PATH, {
