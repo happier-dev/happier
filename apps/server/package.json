@@ -134,6 +134,7 @@
     "@happier-dev/protocol": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0",
     "@happier-dev/release-runtime": "0.0.0",
+    "@happier-dev/seo-protocol": "0.0.0",
     "@happier-dev/session-core": "0.0.0",
     "@prisma/adapter-mariadb": "7.10.1",
     "@prisma/adapter-pg": "7.10.1",

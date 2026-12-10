@@ -767,6 +767,9 @@ importers:
       '@happier-dev/sdk':
         specifier: 0.0.0
         version: link:../../packages/sdk
+      '@happier-dev/seo-protocol':
+        specifier: 0.0.0
+        version: link:../../packages/seo-protocol
       '@happier-dev/session-core':
         specifier: 0.0.0
         version: link:../../packages/session-core
@@ -1196,6 +1199,9 @@ importers:
       '@happier-dev/release-runtime':
         specifier: 0.0.0
         version: link:../../packages/release-runtime
+      '@happier-dev/seo-protocol':
+        specifier: 0.0.0
+        version: link:../../packages/seo-protocol
       '@happier-dev/session-core':
         specifier: 0.0.0
         version: link:../../packages/session-core
@@ -1770,6 +1776,9 @@ importers:
       '@happier-dev/release-runtime':
         specifier: 0.0.0
         version: link:../../packages/release-runtime
+      '@happier-dev/seo-protocol':
+        specifier: 0.0.0
+        version: link:../../packages/seo-protocol
       '@happier-dev/session-core':
         specifier: 0.0.0
         version: link:../../packages/session-core
