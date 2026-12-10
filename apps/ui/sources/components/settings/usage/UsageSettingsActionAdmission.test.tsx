@@ -1,3 +1,5 @@
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -47,7 +49,6 @@ const { UsageSubscriptionPriceEditor } = await import('./widgets/plans/UsagePlan
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { SessionModelRoutingHint } = await import('@/components/sessions/modelPicker/SessionModelRoutingHint');
 const { createResolvedAgentCatalogEntryFixture } = await import('@/dev/testkit/fixtures/agentCatalogFixtures');
-const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -165,6 +166,15 @@ function priceSlice() {
     return { query, slice: { key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query, pending: false,
         sources: [{ source: 'accounting' as const, status: 'available' as const }],
         accounting: { v: 1 as const, totals: { eventCount: 1, tokens, cost: contribution.cost }, contributions: [contribution] } } };
+}
+
+function routingPoolBindings(
+    service: Parameters<typeof buildQualifiedPluginContributionKey>[0],
+    groupId: string,
+): ConnectedServiceBindingsV2 {
+    return { v: 2, bindingsByServiceId: {
+        [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'group', groupId },
+    } };
 }
 
 describe('Usage settings UI Action admission', () => {
@@ -812,15 +822,8 @@ describe('Usage settings UI Action admission', () => {
         const declaration = entry.connectedAccounts[0]!;
         expect(entry.identity).toBeTruthy();
         expect(declaration).toBeTruthy();
-        applyConnectedAccountCatalogSnapshot({ serverId, accountId: 'usage-account' }, 'purposes', {
-            status: 'ready', revision: 1,
-            record: { key: 'purposes', value: { v: 1, bindings: [{
-                purpose: { consumer: entry.identity!, purpose: declaration.purpose },
-                target: { kind: 'group', service: declaration.service, groupId: 'fallbacks' },
-            }] } },
-        }, true);
         const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ForegroundPickerControl /><SessionModelRoutingHint entry={entry} machineId={null} /></InjectedAuthProvider>);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ForegroundPickerControl /><SessionModelRoutingHint entry={entry} machineId={null} connectedServices={routingPoolBindings(declaration.service, 'fallbacks')} /></InjectedAuthProvider>);
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-model-routing-hint.hide')).toBeTruthy());
 
         const reason = t('usage.board.plans.pooledValueMissingWitness');
@@ -842,15 +845,8 @@ describe('Usage settings UI Action admission', () => {
         const declaration = entry.connectedAccounts[0]!;
         expect(entry.identity).toBeTruthy();
         expect(declaration).toBeTruthy();
-        applyConnectedAccountCatalogSnapshot({ serverId, accountId: 'usage-account' }, 'purposes', {
-            status: 'ready', revision: 1,
-            record: { key: 'purposes', value: { v: 1, bindings: [{
-                purpose: { consumer: entry.identity!, purpose: declaration.purpose },
-                target: { kind: 'group', service: declaration.service, groupId: 'fallbacks' },
-            }] } },
-        }, true);
         const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><SessionModelRoutingHint entry={entry} machineId={null} /></InjectedAuthProvider>);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><SessionModelRoutingHint entry={entry} machineId={null} connectedServices={routingPoolBindings(declaration.service, 'fallbacks')} /></InjectedAuthProvider>);
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-model-routing-hint.hide')).toBeTruthy());
         await screen.pressByTestIdAsync('session-model-routing-hint.hide');
         await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
@@ -870,13 +866,6 @@ describe('Usage settings UI Action admission', () => {
         const entry = createResolvedAgentCatalogEntryFixture({ agentId: 'claude' });
         const declaration = entry.connectedAccounts[0]!;
         const group = { service: declaration.service, groupId: 'fallbacks' };
-        applyConnectedAccountCatalogSnapshot({ serverId, accountId: 'usage-account' }, 'purposes', {
-            status: 'ready', revision: 1,
-            record: { key: 'purposes', value: { v: 1, bindings: [{
-                purpose: { consumer: entry.identity!, purpose: declaration.purpose },
-                target: { kind: 'group', ...group },
-            }] } },
-        }, true);
         const selected = { profileId: 'second-member', priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: null };
         const fallback = { ...selected, profileId: 'first-member', priority: 2 };
         const response = ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: 1,
@@ -905,7 +894,7 @@ describe('Usage settings UI Action admission', () => {
             const detail = buildSessionAgentPickerDetailContent({
                 backendTarget: { kind: 'backend', backendId: 'claude' }, agentCatalogEntry: entry, runtimeCarrierAgentId: 'claude',
                 selectedMachineId: 'routing-machine', capabilityServerId: serverId, cwd: null, settings: storage.getState().settings,
-                connectedServices: null, selection: { modelId: 'default', sessionModeId: null, configOverrides: {} },
+                connectedServices: routingPoolBindings(group.service, group.groupId), selection: { modelId: 'default', sessionModeId: null, configOverrides: {} },
                 onSelectionChange() {},
             });
             const content = <InjectedAuthProvider credentials={credentials}>{detail}</InjectedAuthProvider>;
