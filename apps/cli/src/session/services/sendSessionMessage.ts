@@ -8,6 +8,7 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { FILE_REVIEW_NOTE_KIND, readFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 
@@ -1269,6 +1270,8 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
         ? Math.max(1, Math.trunc(params.timeoutMs))
         : 1);
 
+  const removed = new AbortController();
+  const { signal, dispose } = mergeAbortSignals([params.signal, removed.signal]);
   let events: SessionEventSource | undefined;
   try {
     const sessionTarget = params.resolvedSessionTarget && params.resolvedSessionTarget.sessionId === params.idOrPrefix
@@ -1279,7 +1282,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
           credentials: params.credentials,
           idOrPrefix: params.idOrPrefix,
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-          ...(params.signal ? { signal: params.signal } : {}),
+          ...(signal ? { signal } : {}),
           ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
         });
     if (!sessionTarget.ok) {
@@ -1294,6 +1297,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       token: params.credentials.token,
       sessionId: sessionTarget.sessionId,
       scope: params.scope,
+      onSessionDeleted: () => removed.abort(),
       watch: buildPromptDeliveryWatch(sessionTarget.sessionId, localId),
     });
     const deliveryParams = {
@@ -1305,12 +1309,14 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       events,
       ...(params.recipient ? { recipient: params.recipient } : {}),
       ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
-      ...(params.signal ? { signal: params.signal } : {}),
+      ...(signal ? { signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     };
     const promptDelivery = params.observeReply
       ? await waitForCurrentPromptDelivery({ ...deliveryParams, replyCredentials: params.credentials })
       : await waitForCurrentPromptDelivery(deliveryParams);
+    if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
+    if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     if (promptDelivery.kind === 'rejected') return { ok: false, code: promptDelivery.code };
     if (promptDelivery.kind === 'fulfilled') {
       return { ok: true, sessionId: sessionTarget.sessionId, localId,
@@ -1334,7 +1340,6 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
     if (promptDelivery.kind === 'missing') {
-      if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
       if (observation?.kind !== 'snapshot' && params.scope === 'user' && deadlineMs !== null && Date.now() >= deadlineMs) {
         return { ok: false, code: 'session_reply_timeout' };
       }
@@ -1364,7 +1369,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       serverFeaturesSnapshot: params.serverFeaturesSnapshot,
       ...(params.onAttentionRequired ? { initialSession: sessionTarget.rawSession,
         onAttentionRequired: params.onAttentionRequired } : {}),
-      ...(params.signal ? { signal: params.signal } : {}),
+      ...(signal ? { signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     };
     let originalReply: Awaited<ReturnType<typeof readOriginalReply>> | undefined;
@@ -1373,6 +1378,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
           reply: { credentials: params.credentials, observePendingSendToolOutcome: params.observePendingSendToolOutcome,
             onRead: value => { originalReply = value; } } })
       : await waitForAssistantCompletionAfterCurrentUserTurn(completionParams);
+    if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if ('ok' in outcome) return { ok: false, code: outcome.error };
     const replyOutcome = originalReply?.status === 'available' ? originalReply.progress.outcome : undefined;
     if (outcome.kind === 'missing') {
@@ -1397,9 +1403,11 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
           { serverId, sessionId: sessionTarget.sessionId }),
     };
   } catch {
+    if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     return { ok: false, code: 'result_read_failed' };
   } finally {
+    dispose();
     await events?.close();
   }
 }

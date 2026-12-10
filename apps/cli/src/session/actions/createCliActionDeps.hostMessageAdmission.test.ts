@@ -1,8 +1,13 @@
+import fastify from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema, ExternalActionExecutionAuthorizationV1Schema, SessionInputRequestV1Schema, type ApprovalRequest } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { registerDaemonExternalActionRoute } from '@/daemon/externalActions/registerDaemonExternalActionRoute';
+import { configuration } from '@/configuration';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { z } from 'zod/mini';
@@ -18,6 +23,7 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareAcpTranscriptDispatch } from '@/api/session/outbound/transcriptDispatch';
 import { resolveAcpSessionMessageRole } from '@/api/session/messageRole/resolveAcpSessionMessageRole';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createCliActionDeps } from './createCliActionDeps';
 import { SessionMessageSendResultV1Schema, SessionInputRequestV2Schema, deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -31,7 +37,11 @@ vi.mock('axios', async (importOriginal) => {
 });
 vi.mock('@/api/session/sockets', async importOriginal => {
   const actual = await importOriginal<typeof import('@/api/session/sockets')>();
-  return { ...actual, createSessionScopedSocketConnection: sockets.connect };
+  return { ...actual,
+    createSessionScopedSocketConnection: sockets.connect,
+    createUserScopedSocketConnection: sockets.connect,
+    acquireSharedUserScopedSocket: () => null,
+  };
 });
 
 describe('CLI host Message admission', () => {
@@ -558,7 +568,7 @@ describe('CLI host Message admission', () => {
     expect(content).toMatchObject({ t: 'plain', v: { meta: { happierInputRequestV1: { replyIntent: { mode: 'wait' } } } } });
   });
 
-  it.each(['refusal', 'approval', 'allow-no-client', 'allow-held', 'allow-offline', 'other-turn'] as const)('settles a Pending Send tool %s from the accepted turn without consuming an answer', async scenario => {
+  it.each(['refusal', 'stalled-release', 'approval', 'allow-no-client', 'allow-held', 'allow-offline', 'other-turn'] as const)('settles a Pending Send tool %s from the accepted turn without consuming an answer', async scenario => {
     const sessionId = 'cmv3hostadmissionaaaaaaaaa';
     const localId = 'original-pending-wait';
     const createdAt = Date.now();
@@ -614,9 +624,17 @@ describe('CLI host Message admission', () => {
       }) } };
       throw new Error(`Unexpected HTTP read: ${url}`);
     });
-    http.post.mockImplementation(async (url: string, body: { content?: unknown }) => {
+    http.post.mockImplementation(async (url: string, body: { content?: unknown }, options?: { signal?: AbortSignal }) => {
       if (url.endsWith('/pending')) { content = body.content; return { status: 200, data: { didWrite: true, terminal: false } }; }
       observations.push(body);
+      if (scenario === 'stalled-release') {
+        // A connected Home can leave an observer write in flight.
+        await new Promise<void>((_resolve, reject) => {
+          const abort = () => reject(options?.signal?.reason);
+          if (options?.signal?.aborted) abort();
+          else options?.signal?.addEventListener('abort', abort, { once: true });
+        });
+      }
       return { status: 200, data: { v: 1, ok: true, progress: { ...progress, disposition: 'released' } } };
     });
     const deps = createCliActionDeps({ token: 'test-account-token', sessionId, mode: 'plain', ctx: null,
@@ -632,7 +650,68 @@ describe('CLI host Message admission', () => {
           : { kind: 'action_refused', actionId: 'session.pending.sendNow', code: refusalCode } });
       expect(SessionMessageSendResultV1Schema.parse(sent)).toEqual(sent);
     }
-    expect(observations).toEqual([{ kind: 'release' }]);
+    expect(observations).toEqual(scenario === 'other-turn' ? [] : [{ kind: 'release' }]);
+  });
+
+  it.each([
+    { surface: 'cli', removeSession: false, code: 'session_reply_timeout' },
+    { surface: 'cli', removeSession: true, code: 'session_not_found' },
+    { surface: 'mcp', removeSession: false, code: 'session_reply_timeout' },
+  ] as const)('settles a $surface reply wait before input delivery (Session removal: $removeSession)', async ({ surface, removeSession, code }) => {
+    const sessionId = 'cmv3hostadmissionheldaaaaa';
+    const localId = 'accepted-held-input';
+    const credentials = { token: 'test-account-token', encryption: null };
+    const progress = { v: 1, mode: 'wait', disposition: 'observing' } as const;
+    const pending: unknown[] = [];
+    const socket = createApiSessionSocketStub({ connected: true });
+    sockets.connect.mockImplementation(() => ({ socket, transport: createSocketTransportAdapter(socket as never) }));
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+      if (url.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200, data: { v: 1, status: 'available', progress } };
+      if (url.endsWith(`/messages/by-local-id/${localId}`)) {
+        if (removeSession) socket.trigger('update', {
+          id: 'delete-update', seq: 1, createdAt: Date.now(), body: { t: 'delete-session', sid: sessionId },
+        });
+        return { status: 404, data: { error: 'Message not found' } };
+      }
+      if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active: true, encryptionMode: 'plain', metadata: '{}',
+      }) } };
+      throw new Error(`Unexpected HTTP read: ${url}`);
+    });
+    http.post.mockImplementation(async (url: string, body: unknown) => {
+      if (url.endsWith('/pending')) {
+        pending.push(body);
+        return { status: 200, data: { didWrite: true, terminal: false } };
+      }
+      if (url.endsWith(`/messages/by-local-id/${localId}/reply`)) {
+        return { status: 200, data: { v: 1, ok: true, progress: { ...progress, disposition: 'released' } } };
+      }
+      throw new Error(`Unexpected HTTP write: ${url}`);
+    });
+    const deps = createCliActionDeps({ token: credentials.token, sessionId, mode: 'plain', ctx: null, credentials });
+    const input = {
+      sessionId, localId, message: 'Keep this input pending.', reply: 'wait' as const,
+      ...(removeSession ? {} : { timeoutSeconds: 1 }),
+      requestedAction: { v: 1, kind: 'enqueue' } as const,
+    };
+    const signal = AbortSignal.timeout(2_000);
+    const executor = createActionExecutor({
+      ...deps,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({
+        v: 1, approvalWaivedSurfaces: { 'session.message.send': [surface] },
+      }),
+    });
+    const bridge = createActionToolExecutorBridge({ surface, executor });
+    const result = surface === 'mcp'
+      ? await bridge.executeActionByToolName('session_message_send', input, sessionId, { signal })
+      : await executor.execute('session.message.send', input, {
+        surface, authority: 'present_user', signal, ...(removeSession ? { accountPendingSessionId: sessionId } : {}),
+      });
+    expect(result).toMatchObject({ ok: false, errorCode: code, details: { admission: { status: 'accepted', localId } } });
+    expect(pending).toEqual([expect.objectContaining({ localId })]);
   });
 
   it('returns the accepted failed turn typed runtime cause with an ordinary CLI reply wait', async () => {
@@ -773,26 +852,42 @@ describe('CLI host Message admission', () => {
     expect(SessionInputRequestV1Schema.safeParse(write?.[1].content.v.meta.happierInputRequestV1).success).toBe(true);
   });
 
-  it('protects an API-token Session input so causal permission authority can reach provider dispatch', async () => {
+  it.each(['none', 'wait'] as const)('protects a signed HTTP Session input with reply %s', async reply => {
     const sessionId = 'cmv3apitokenadmissionaaaa';
     const machineId = 'api-token-machine';
     const target = { kind: 'session' as const, sessionId };
     const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] },
       permissionModes: ['default' as const] };
+    const envelope = { v: 1 as const, requestId: 'api-message', target, input: {
+      sessionId, message: 'Run a command that requires approval', localId: 'api-input',
+      reply, ...(reply === 'wait' ? { timeoutSeconds: 1 } : {}),
+      requestedAction: { v: 1 as const, kind: 'enqueue' as const },
+    } };
+    const principal = {
+      accountId: 'api-account', principalId: 'api-principal', credentialId: 'api-credential', grant,
+    };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1,
       token: 'requester-proof',
       binding: {
-        accountId: 'api-account', principalId: 'api-principal', credentialId: 'api-credential', grant,
+        ...principal,
         serverIdentityId: 'api-home', machineId, custodianAccountId: 'api-account', installationId: 'api-installation',
         actionId: 'session.message.send', requestId: 'api-message', target,
-        requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), accountEncryptionMode: 'plain',
       },
     });
+    const socket = createApiSessionSocketStub({ connected: true });
+    sockets.connect.mockImplementation(() => ({ socket, transport: createSocketTransportAdapter(socket as never) }));
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/encryption/currentness')) {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       }
+      if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+      if (url.endsWith('/messages/by-local-id/api-input/reply')) return { status: 200, data: {
+        v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing' },
+      } };
+      if (url.endsWith('/messages/by-local-id/api-input')) return { status: 404, data: { error: 'Message not found' } };
+      if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
       if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
         id: sessionId, active: true, encryptionMode: 'plain', machineId,
         metadata: JSON.stringify({ machineId, permissionMode: 'default', permissionModeUpdatedAt: 1 }),
@@ -802,24 +897,51 @@ describe('CLI host Message admission', () => {
     const admitted: unknown[] = [];
     const machineAdmissionTransport: NonNullable<Parameters<typeof createCliActionDeps>[0]['machineAdmissionTransport']> =
       async request => { admitted.push(request); return { status: 'accepted', localId: request.localId }; };
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: principal.accountId })).toString('base64url')}.signature`;
     const deps = createCliActionDeps({
-      token: 'daemon-token', credentials: { token: 'daemon-token', encryption: null },
+      token, credentials: { token, encryption: null },
+      resolveServerFeaturesSnapshot: () => ({
+        status: 'ready', provenance: 'authenticated',
+        features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: false } }, capabilities: {} }),
+      }),
       sessionId: 'daemon-global', mode: 'plain', ctx: null, serverIdentityId: 'api-home', machineAdmissionTransport,
+      runtimeActionMachineId: machineId,
       externalActionMachineInstallationId: 'api-installation',
       externalActionMachineRequestPrivateKey: new Uint8Array(64),
     });
-    const result = await deps.sessionSendMessage!({
-      sessionId, message: 'Run a command that requires approval', localId: 'api-input',
-      callerInputConstraints: grant, callerSurface: 'api', actionCaller: { kind: 'host' },
-      context: {
-        surface: 'api', authority: 'account_automation', externalActionTarget: target,
-        externalActionCredential: { accountId: 'api-account', principalId: 'api-principal',
-          credentialId: 'api-credential', grant },
-        externalActionExecutionAuthorization: authorization,
+    const app = fastify();
+    registerDaemonExternalActionRoute(app, {
+      currentMachineId: machineId,
+      currentServerId: configuration.activeServerId,
+      resolveInstallationId: () => 'api-installation',
+      externalActionMachineRequestPrivateKey: new Uint8Array(64),
+      // Home signs and verifies installation-scoped admission across this boundary.
+      verifyPat: async () => ({ ok: true, authority: 'account_automation', expiresAt: null, ...principal }),
+      mintExecutionAuthorization: async () => ({ ok: true, authorization }),
+      verifyExecutionAuthorization: async () => true,
+      resolveTarget: async ({ target, onAdmittedSessionMachine }) => {
+        onAdmittedSessionMachine?.(machineId);
+        return target ?? null;
       },
-      requestedAction: { v: 1, kind: 'enqueue' },
+      executor: createActionExecutor({
+        ...deps,
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({
+          v: 1, approvalWaivedSurfaces: { 'session.message.send': ['api'] },
+        }),
+      }),
     });
-    expect(result).toEqual({ status: 'accepted', localId: 'api-input' });
+    try {
+      const result = await app.inject({
+        method: 'POST', url: '/v1/actions/session.message.send',
+        headers: { authorization: `Bearer hap_v1_2c67deea-5ae7-4706-9ad6-b5b992df1cba_${'A'.repeat(43)}` },
+        payload: envelope,
+      });
+      expect(result.statusCode).toBe(200);
+      expect(result.json(), result.body).toMatchObject({ execution: reply === 'wait'
+        ? { ok: false, errorCode: 'session_reply_timeout', details: { admission: { status: 'accepted', localId: 'api-input' } } }
+        : { ok: true, result: { status: 'accepted', localId: 'api-input' } },
+      });
+    } finally { await app.close(); }
     expect(admitted).toEqual([expect.objectContaining({ content: expect.objectContaining({
       t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({
         happierInputRequestV1: expect.objectContaining({ producer: 'sessionAction', caller: { kind: 'host' } }),

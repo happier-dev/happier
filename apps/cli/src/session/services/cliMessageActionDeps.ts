@@ -1,4 +1,5 @@
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
+import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
@@ -609,9 +610,8 @@ export function createCliMessageActionDeps(
           ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
           ...(sessionInputSource && params.sessionMessageReplyPublisher ? { sourceSession: params.sessionMessageReplyPublisher } : {}) };
         const observe = async (operation: 'inline' | 'release', observationSignal?: AbortSignal) => {
+          observationSignal?.throwIfAborted();
           if (sourceReplyTransport?.ok && context) {
-            // Ending a tool's wait releases observation without cancelling the
-            // accepted ask. The transport and Session lifetime own that release.
             const { signal: _observerSignal, ...sourceContext } = context;
             const input = SessionMessageReplyObservationRequestV1Schema.parse({
               requestSessionId: sent.sessionId, requestLocalId: admission.localId, operation,
@@ -623,10 +623,6 @@ export function createCliMessageActionDeps(
           const { mutateSessionMessageReplyObservation } = await import("@/session/services/sessionMessageReply");
           return mutateSessionMessageReplyObservation({ ...address, operation, ...(observationSignal ? { signal: observationSignal } : {}) });
         };
-        const release = async () => {
-          try { await observe('release'); }
-          catch { /* Accepted execution and original progress survive an unavailable observer. */ }
-        };
         if (reply === 'return') {
           try {
             const released = await observe('release');
@@ -635,8 +631,20 @@ export function createCliMessageActionDeps(
           return { ok: false as const, errorCode: 'session_reply_return_unavailable', error: 'session_reply_return_unavailable',
             details: { admission } };
         }
-        const failObservation = async (errorCode: string) => {
-          await release();
+        const deadlineMs = timeoutSeconds === undefined ? undefined : Date.now() + timeoutSeconds * 1000;
+        const { waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
+        // The reply wait starts at admission and includes Pending delivery.
+        // Observer mutations share the budget. The admitted input has its own lifetime.
+        const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, signal);
+        const observationSignal = deadline?.signal ?? signal;
+        const release = async () => {
+          try { await observe('release', observationSignal); }
+          catch { /* Accepted input and original progress survive an unavailable observer. */ }
+        };
+        const failObservation = async (code: string) => {
+          const errorCode = code === 'cancelled' && deadline?.expired() && !signal?.aborted
+            ? 'session_reply_timeout' : code;
+          if (errorCode !== 'session_not_found') await release();
           const error = errorCode === 'permission_mode_not_granted'
             ? 'Choose an allowed permission mode or ask the session owner for permission to approve prompts.'
             : errorCode;
@@ -644,7 +652,6 @@ export function createCliMessageActionDeps(
         };
         const accountPending = context?.accountPendingSessionId === sent.sessionId;
         try {
-          const { waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
           const observed = await waitForSessionInputResult({ credentials: replyCredentials,
             idOrPrefix: sent.sessionId, localId: admission.localId, observeReply: true,
             observePendingSendToolOutcome: recipient?.kind !== 'execution_run',
@@ -654,13 +661,11 @@ export function createCliMessageActionDeps(
             ...(accountPending ? { scope: 'user' as const } : {}),
             ...((serverId ?? params.serverId) ? { serverId: serverId ?? params.serverId } : {}),
             ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
-            observation: timeoutSeconds === undefined ? { kind: 'no_deadline' }
-              : accountPending ? { kind: 'absolute_deadline', deadlineMs: Date.now() + timeoutSeconds * 1000 }
-                : { kind: 'after_input', timeoutMs: timeoutSeconds * 1000 },
+            observation: { kind: 'no_deadline' },
             ...(sendServerFeaturesSnapshot ? { serverFeaturesSnapshot: sendServerFeaturesSnapshot } : {}),
-            ...(signal ? { signal } : {}),
+            ...(observationSignal ? { signal: observationSignal } : {}),
           });
-          if (!observed.ok) return failObservation(observed.code);
+          if (!observed.ok) return await failObservation(observed.code);
           const blocked = observed.blockedSend && projectSessionMessageSendActionResult(observed.blockedSend);
           if (blocked) {
             await release();
@@ -687,13 +692,15 @@ export function createCliMessageActionDeps(
               ? (result.runtimeIssueV1 ? { kind: 'failed' as const, runtimeIssueV1: result.runtimeIssueV1 } : { kind: 'failed' as const })
             : result.kind === 'fulfilled' && !('result' in result.outcome)
               ? result.outcome : null;
-          if (!outcome) return failObservation('session_reply_unavailable');
-          const consumed = await observe('inline', signal);
-          if (!consumed.ok) return failObservation(consumed.error);
+          if (!outcome) return await failObservation('session_reply_unavailable');
+          const consumed = await observe('inline', observationSignal);
+          if (!consumed.ok) return await failObservation(consumed.error);
           return { status: 'replied', localId: admission.localId, outcome,
             ...(observed.inputMessageRef ? { inputMessageRef: observed.inputMessageRef } : {}) };
         } catch {
-          return failObservation(signal?.aborted ? 'cancelled' : 'session_reply_unavailable');
+          return await failObservation(observationSignal?.aborted ? 'cancelled' : 'session_reply_unavailable');
+        } finally {
+          deadline?.dispose();
         }
       };
       // Local authority stays bound to its own Session. Standalone/other-Session

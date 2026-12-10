@@ -165,6 +165,7 @@ export function openSessionEventSource(opts: {
     token: string; sessionId: string; scope?: 'user';
     executionRun?: Readonly<{ runId: string; sidechainId: string | null }>;
     watch?: SessionEventSourceWatch;
+    onSessionDeleted?: () => void;
     onSessionUpdate?: (body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => void;
     onConnected?: () => void;
 }): SessionEventSource {
@@ -199,12 +200,16 @@ export function openSessionEventSource(opts: {
         const parsed = UpdateContainerSchema.safeParse(raw);
         if (!parsed.success) return;
         const body = parsed.data.body;
+        if (body.t === 'delete-session' && body.sid === opts.sessionId) {
+            opts.onSessionDeleted?.();
+            changed();
+            return;
+        }
         if (opts.executionRun) {
             // Finite collaborators can receive durable sidechain messages even
             // when the live Run projection is outside their delivery ceiling.
-            if (((body.t === 'new-message' || body.t === 'message-updated') && body.sid === opts.sessionId
-                && opts.executionRun.sidechainId !== null && body.message.sidechainId === opts.executionRun.sidechainId)
-                || (body.t === 'delete-session' && body.sid === opts.sessionId)) changed();
+            if ((body.t === 'new-message' || body.t === 'message-updated') && body.sid === opts.sessionId
+                && opts.executionRun.sidechainId !== null && body.message.sidechainId === opts.executionRun.sidechainId) changed();
             return;
         }
         if (body.t === 'update-session' && body.id === opts.sessionId) {
@@ -212,9 +217,8 @@ export function openSessionEventSource(opts: {
             if (matchesSessionUpdate(body)) changed();
             return;
         }
-        if ((body.t === 'new-session' || body.t === 'delete-session')
-            && body.id === opts.sessionId) {
-            if (body.t === 'delete-session' || currentWatch?.sessionUpdates !== false) changed();
+        if (body.t === 'new-session' && body.id === opts.sessionId) {
+            if (currentWatch?.sessionUpdates !== false) changed();
             return;
         }
         if (body.t === 'pending-changed'
