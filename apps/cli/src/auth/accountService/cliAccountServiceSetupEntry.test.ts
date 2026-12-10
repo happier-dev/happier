@@ -23,7 +23,7 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { updateSettings, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, updateSettings, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import {
@@ -2439,6 +2439,7 @@ describe('production CLI Account Service approval continuation', () => {
 
 describe('CLI named-account key login accepts the displayed recovery-key form', () => {
   afterEach(async () => {
+    promptMultipleChoiceMock.mockClear();
     authenticateCliAccountServiceMock.mockReset();
     authenticateCliAccountServiceMock.mockImplementation(async () => ({ kind: 'failed' }));
     fetchServerFeaturesSnapshotMock.mockReset();
@@ -2448,6 +2449,39 @@ describe('CLI named-account key login accepts the displayed recovery-key form', 
     else process.env.HAPPIER_HOME_DIR = originalHome;
     reloadConfiguration();
     await Promise.all(roots.splice(0).map(async (root) => await rm(root, { recursive: true, force: true })));
+  });
+
+  it.each([undefined, 'sign_in'] as const)('refuses a recovery key on a Restricted Machine (stopAfter=%s)', async (stopAfter) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-restricted-key-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    const claims = {
+      sub: 'account-1', tokenEpoch: 0,
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      extras: { sid: 'installed-restricted-sign-in',
+        restrictedMachine: { v: 1, homeId: 'srv_home', machineId: 'restricted-machine', installationId: 'restricted-installation' } },
+    };
+    const installedToken = `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+    await writeCredentialsTokenOnly({ token: installedToken });
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    authenticateCliAccountServiceMock.mockImplementation((input) =>
+      authenticateCliAccountServiceActual.fn!(input as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[0]));
+    const fetchBoundary = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', fetchBoundary);
+
+    const outcome = await runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint,
+      promptInputFn: async () => 'k',
+      promptSecretInputFn: async () => 'AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB-4IBCE-QTCQK-RMFYY-DENBW-HA5DY-PQ',
+      timeoutMs: 10_000,
+      ...(stopAfter ? { stopAfter } : {}),
+    });
+    expect.soft(outcome).toEqual({ kind: 'restricted_machine_recovery_key_login_unavailable' });
+    expect.soft(fetchBoundary).not.toHaveBeenCalled();
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+    expect.soft(await session.readCredential(accountService)).toBeNull();
+    expect(await readStoredCredentials()).toMatchObject({ token: installedToken, encryption: null });
   });
 
   it('authenticates a displayed dashed recovery key through the real parser and real auth owner', async () => {

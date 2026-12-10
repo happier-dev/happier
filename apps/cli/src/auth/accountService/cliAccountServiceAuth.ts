@@ -12,6 +12,8 @@ import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } fr
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { captureLoopbackOauthRedirect } from '@/cloud/loopbackOauthPkce';
 import { describeBrowserHandoffFallback, openBrowser } from '@/ui/openBrowser';
+import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
+import { configuration } from '@/configuration';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
 import { readCliAccountRecoveryContentHistory } from '@/auth/readCliAccountRecoveryContentHistory';
 import type { CliAccountServiceRestrictedCredential, CliAccountServiceSelection } from './cliAccountServiceSession';
@@ -33,7 +35,7 @@ export type CliAccountServiceAuthOutcome =
       credential: CliAccountServiceRestrictedCredential;
       recoveryKey?: Uint8Array;
     }>
-  | Readonly<{ kind: 'key_required' | 'update_required' | 'account_service_unavailable' | 'cancelled' | 'timed_out' | 'identity_mismatch' | 'destination_mismatch' | 'failed' }>;
+  | Readonly<{ kind: 'key_required' | 'update_required' | 'account_service_unavailable' | 'cancelled' | 'timed_out' | 'identity_mismatch' | 'destination_mismatch' | typeof RestrictedMachineRecoveryKeySignInError.code | 'failed' }>;
 
 type CallbackBinding = Readonly<{
   pending: string;
@@ -92,6 +94,7 @@ function expectedBinding(service: CliAccountServiceSelection): Omit<CallbackBind
 
 function mapError(error: unknown): CliAccountServiceAuthOutcome {
   if (error instanceof CredentialRequestRedirectError) throw error;
+  if (error instanceof RestrictedMachineRecoveryKeySignInError) return { kind: error.code };
   if (error instanceof Error && error.name === 'AbortError') return { kind: 'cancelled' };
   if (error instanceof Error && /timeout/iu.test(error.message)) return { kind: 'timed_out' };
   return { kind: 'account_service_unavailable' };
@@ -215,6 +218,7 @@ export async function authenticateCliAccountService(
         ? (deps.randomBytes ?? ((size: number) => new Uint8Array(nodeRandomBytes(size))))(32)
         : null;
       const bootstrap = input.method.action === 'provision';
+      if (!bootstrap) await assertRecoveryKeySignInAllowed(configuration.activeServerId);
       const rotatedKey = input.key && !(input.key instanceof Uint8Array) ? input.key : null;
       if (bootstrap && rotatedKey) return { kind: 'key_required' };
       const key = rotatedKey?.bytes ?? (input.key instanceof Uint8Array ? input.key : generatedKey);

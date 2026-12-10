@@ -6097,7 +6097,9 @@ UI's existing recovery result links to restore even when Account encryption
 opt-out is disabled.
 An installed Restricted Machine credential makes CLI recovery-key sign-in
 return `restricted_machine_recovery_key_login_unavailable` before requesting a
-Home challenge. The installed credential stays in place.
+challenge. The refusal covers `auth recovery-key login`, `auth login --key`,
+and Account Service key sign-in from `setup` or `auth service use`. The
+installed credential stays in place.
 
 ### Native file sharing and recovery-key backups (v0.3 development)
 

@@ -4,6 +4,7 @@ import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProf
 import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
@@ -681,7 +682,7 @@ export async function runCliAccountServiceSetupEntry(
       const outcome = typeof auth.error === 'object' && auth.error !== null && 'outcome' in auth.error
         ? (auth.error as { outcome?: unknown }).outcome
         : null;
-      if (outcome === 'key_required') return { kind: 'key_required' };
+      if (outcome === RestrictedMachineRecoveryKeySignInError.code || outcome === 'key_required') return { kind: outcome };
       if (outcome === 'update_required') return { kind: 'update_required' };
       if (outcome === 'account_service_unavailable') return { kind: 'account_service_unavailable' };
       if (outcome === 'identity_mismatch') return { kind: 'identity_mismatch' };

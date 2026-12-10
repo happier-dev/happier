@@ -1,7 +1,7 @@
 import { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 export { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
-import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import * as z from 'zod/mini';
 import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
@@ -67,7 +67,6 @@ class NativeEmailCommandError extends Error {
       'not-eligible': 'This operation is no longer eligible. Return to the selected Home and try again.',
       terms_acceptance_required: 'Read https://docs.happier.dev/legal/terms and retry with --accept-terms. Happier Cloud provides tools, not managed IT. Liability is capped at the greater of US$100 or the fees you paid in the prior 12 months, subject to the stated legal exceptions.',
       password_hash_overloaded: 'The Home is temporarily unable to process passwords. Try again shortly.',
-      restricted_machine_recovery_key_login_unavailable: "This is a Restricted Machine, so it can't sign in with your recovery key. Nothing changed: this CLI stays signed in as before. To approve something, use the Happier app. To give this Machine your whole Account, pair it again as Full.",
       challenge_unavailable: 'The Home could not issue the required key challenge. Try again.',
       history_unavailable: 'This Home could not verify the Account recovery history. Retry with your current recovery key.',
       invalid_reset: 'This password reset link is invalid, expired, or already used. Request a new one.',
@@ -982,10 +981,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     if (rest.includes('--force') !== keepMachineId) {
       throw new NativeEmailCommandError('invalid_arguments', 'Use --force and --keep-machine-id together for recovery-key re-pairing.');
     }
-    const installed = await readStoredCredentialCustodyForServerId(configuration.activeServerId);
-    if (installed && readRestrictedMachineCredentialScope(installed.token) !== undefined) {
-      throw new NativeEmailCommandError('restricted_machine_recovery_key_login_unavailable');
-    }
+    await assertRecoveryKeySignInAllowed(configuration.activeServerId);
     const key = await readSecretFlagOrPrompt(rest, '--key', 'Recovery key: ', wantsJson(args));
     diagnosticLeases.push(registerSensitiveDiagnosticValues([key]));
     // Typed secret-safe recovery: reuse the canonical parser, never log or
@@ -1090,7 +1086,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
   } catch (error) {
     const diagnostic = projectSafeAuthError(error);
     const code = redactBugReportSensitiveText(String(diagnostic.code ?? `recovery_key_${phase}_failed`));
-    const message = error instanceof NativeEmailCommandError
+    const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
       ? error.message
       : `Recovery-key login failed during ${phase} (${code}).`;
     // Only describe the real error's text and actionable fields. Never hand

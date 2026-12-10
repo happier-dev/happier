@@ -1,3 +1,4 @@
+import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { USAGE } from './serviceHelp';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 
@@ -27,6 +28,8 @@ function describeUnfinishedSignIn(outcome: Exclude<CliAccountServiceSetupEntryOu
       return 'That sign-in service answered with a different identity than the one saved here. Check the address before signing in again.';
     case 'destination_mismatch':
       return 'The sign-in returned a credential for a different destination. Check the address before signing in again.';
+    case RestrictedMachineRecoveryKeySignInError.code:
+      return RestrictedMachineRecoveryKeySignInError.message;
     case 'key_required':
       return 'That account needs its account key to sign in on this computer.';
     case 'update_required':

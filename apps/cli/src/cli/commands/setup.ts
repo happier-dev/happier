@@ -1,3 +1,4 @@
+import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { buildSetupHelpPage } from './setupHelp';
 import { hostname } from 'node:os';
@@ -160,6 +161,8 @@ function describeAccountServiceEntryOutcome(result: AccountServiceEntryOutcome):
             return 'Your sign-in service is unavailable. You can still connect directly to a Home.';
         case 'home_unavailable':
             return 'The selected Home did not answer. You can still connect directly to a Home.';
+        case RestrictedMachineRecoveryKeySignInError.code:
+            return RestrictedMachineRecoveryKeySignInError.message;
         case 'key_required':
             return 'That account needs its account key to sign in on this computer. You can still connect directly to a Home.';
         case 'update_required':
@@ -1034,6 +1037,7 @@ export async function handleSetupCommand(
         } else if (result.kind === 'account_connected_no_homes'
             || result.kind === 'account_service_unavailable'
             || result.kind === 'home_unavailable'
+            || result.kind === RestrictedMachineRecoveryKeySignInError.code
             || result.kind === 'key_required'
             || result.kind === 'update_required'
             || result.kind === 'identity_mismatch'
