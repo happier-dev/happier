@@ -342,6 +342,7 @@ describe('scoped Account workflow Artifact operations', () => {
             if (path === '/health' || path === '/v1/auth/ping') return json({});
             if (path === '/v1/features') return json({ features: {}, capabilities: {} });
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/artifacts/read') {
                 const request: unknown = JSON.parse(String(init?.body));
                 batches.push(request);
@@ -430,6 +431,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path !== `/v1/artifacts/${artifactId}`) throw new Error(`Unexpected route ${path}`);
             reads++;
             started.resolve();
@@ -1109,6 +1111,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === `/v1/artifacts/${artifactId}`) return json({ ...row, publicAudience });
             if (path === `/v1/artifacts/${artifactId}/access/grants`) return json({ artifactId, ownerAccountId: 'artifact-account', access: 'owner', grants: [] });
             if (path === '/v1/public-shares') return json({ error: 'not_found' }, 404);
@@ -1155,6 +1158,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === `/v1/artifacts/${artifactId}/access/grants` && init?.method === 'DELETE') {
                 revoked = true;
                 return json({ artifactId, ownerAccountId: 'owner', access: null, grants: [], changed: true });
@@ -1325,6 +1329,7 @@ describe('scoped Account workflow Artifact operations', () => {
             } } });
             expect(target.origin).toBe(home.serverUrl);
             if (target.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (target.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
                 const write = JSON.parse(String(init.body)) as ArtifactCreateRequest;
                 // Exact-id create may acknowledge an incumbent row after a same-id race.
@@ -1432,6 +1437,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
+            if (!lockedOnly && target.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (target.pathname === '/v1/account/encryption') {
                 // The E2EE receiver has only its sign-in token, with no client encryption material.
                 return json({ mode: lockedOnly ? 'e2ee' : 'plain', updatedAt: 0 });
@@ -1776,16 +1782,16 @@ describe('scoped Account workflow Artifact operations', () => {
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                 declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
-            if (path === '/v1/account/encryption') {
+            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') {
                 if (holdMode) {
                     holdMode = false;
                     modeSignal = init?.signal;
                     started.resolve();
                     await held.promise;
                 }
-                return json({ mode: 'plain', updatedAt: 0 });
+                return json(createPlainAccountEncryptionCurrentnessFixture());
             }
-            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v2/account/settings') {
                 if (init?.method === 'POST') {
                     const write = JSON.parse(String(init.body)) as { content: { v: Record<string, unknown> } };
@@ -1976,6 +1982,7 @@ describe('scoped Account workflow Artifact operations', () => {
         runtimeFetch.mockImplementation(async (url: unknown) => {
             const target = new URL(String(url));
             if (target.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (target.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (target.pathname === '/v1/artifacts/held') {
                 readStarted!();
                 await new Promise<void>((resolve) => { releaseRead = resolve; });
@@ -2166,7 +2173,8 @@ describe('scoped Account workflow Artifact operations', () => {
     it('batches loadAiLaunchProfileArtifacts reads through workflowArtifacts.readMany into one POST /v1/artifacts/read', async () => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://profile-catalog-batch-read.test', scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(new Uint8Array(32).fill(26), 'base64url') });
+        const secret = new Uint8Array(32).fill(26);
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(secret, 'base64url') });
         const rows = new Map<string, Artifact>();
         const readBatchBodies: Array<{ artifactIds?: string[] }> = [];
         const singleGetRequests: string[] = [];
@@ -2179,6 +2187,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (target.pathname === '/v1/account/encryption/currentness') return json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
                 const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
                 const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
@@ -2243,7 +2252,8 @@ describe('scoped Account workflow Artifact operations', () => {
     it('preserves per-row 403 typed rejection from workflowArtifacts.readMany in definitions.list instead of collapsing to not_found', async () => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://workflow-legacy-403.test', scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(new Uint8Array(32).fill(27), 'base64url') });
+        const secret = new Uint8Array(32).fill(27);
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(secret, 'base64url') });
         const rows = new Map<string, Artifact>();
         const deniedId = '33333332-3333-4333-8333-333333333333';
         runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
@@ -2255,6 +2265,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (target.pathname === '/v1/account/encryption/currentness') return json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
                 const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
                 const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
