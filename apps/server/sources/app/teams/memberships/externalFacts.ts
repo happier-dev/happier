@@ -276,6 +276,7 @@ export async function applyExternalTeamMembershipInTx(
                         teamMembershipId: admitted.membership.teamMembershipId,
                         teamMembershipTeamId: input.teamId,
                     },
+                    select: { id: true },
                 });
             } else {
                 await tx.teamMembershipIdentityConnectionManagement.create({
@@ -284,6 +285,7 @@ export async function applyExternalTeamMembershipInTx(
                         teamId: input.teamId,
                         teamIdentityConnectionId: input.source.teamIdentityConnectionId,
                     },
+                    select: { teamMembershipId: true },
                 });
             }
             if (input.publishChange !== false) {
@@ -629,6 +631,7 @@ export async function applyExternalManagedGroupInTx(
         await tx.teamGroup.update({
             where: { id: group.id },
             data: { archivedAt, name },
+            select: { id: true },
         });
         if (input.publishChange !== false) {
             await publishTeamChangedInTx(tx, { teamId: input.teamId });

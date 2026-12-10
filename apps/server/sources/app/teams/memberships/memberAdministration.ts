@@ -699,7 +699,7 @@ export async function setTeamMemberRoleForActorInTx(
                 && input.role === TeamRole.guest) {
                 await endTeamPlanForMemberInTx(tx, target.accountId, input.teamId);
             }
-            await tx.teamMembership.update({ where: { id: target.id }, data: { role: input.role } });
+            await tx.teamMembership.update({ where: { id: target.id }, data: { role: input.role }, select: { id: true } });
         });
         if (target.status === TeamMembershipStatus.active
             && isSeatedTeamRole(target.role) !== isSeatedTeamRole(input.role)) {
@@ -1007,17 +1007,20 @@ export async function setTeamMemberManagementForActorInTx(
                 await tx.teamProvisionedIdentity.update({
                     where: { id: current.id },
                     data: { teamMembershipId: null, teamMembershipTeamId: null },
+                    select: { id: true },
                 });
             }
             if (currentIdentityConnectionManagement) {
                 await tx.teamMembershipIdentityConnectionManagement.delete({
                     where: { teamMembershipId: target.id },
+                    select: { teamMembershipId: true },
                 });
             }
             if (nextIdentityId) {
                 await tx.teamProvisionedIdentity.update({
                     where: { id: nextIdentityId },
                     data: { teamMembershipId: target.id, teamMembershipTeamId: input.teamId },
+                    select: { id: true },
                 });
             }
             if (current) {

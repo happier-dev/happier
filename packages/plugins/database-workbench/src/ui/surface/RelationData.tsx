@@ -637,8 +637,12 @@ export function RelationData(
   const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
     <StagedCell reviewKey={reviewKey} row={row} column={column} index={index} translate={translate} />
   ), [reviewKey, translate]);
+  const gridContent = React.useMemo(
+    () => ({ rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE }),
+    [page.rows, page.uniqueColumns],
+  );
   const anatomy = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true,
-    { rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE }, 'database-data-row');
+    gridContent, 'database-data-row');
   const tools = React.useMemo<ValueTools>(() => ({
     inspectCell: async (rowKey, column) => {
       if (!page.inspectCell) throw new Error('Rows are not loaded');
@@ -705,6 +709,26 @@ export function RelationData(
     setPageHistory(previous.slice(0, -1));
     void location.navigate({ page: last.page });
   }, [location, previous]);
+  const closeRow = React.useCallback(() => openRow(null), [openRow]);
+  // Pushed (a phone) or in the host pane, the band names the row; beside the table the pane names it itself.
+  const detailHeader = React.useCallback((key: string) => {
+    const row = rowsByKey.get(key);
+    if (!row) return { title: key };
+    const { title, subtitle } = rowIdentity(row, page.columns, page.uniqueColumns ?? NO_UNIQUE, props.relation, translate);
+    return { title, subtitle };
+  }, [rowsByKey, page.columns, page.uniqueColumns, props.relation, translate]);
+  const tableCells = React.useMemo(
+    () => ({ selected: selectedCell, onSelect: setSelectedCell, onEdit: editSelectedCell }),
+    [selectedCell, editSelectedCell],
+  );
+  const tableColumnSizing = React.useMemo(
+    () => ({ widths: widthMap, onResizeEnd: resizeColumn }),
+    [widthMap, resizeColumn],
+  );
+  const selectionProp = React.useMemo(
+    () => ({ multiple: { store: selection } }),
+    [selection],
+  );
   if (page.status === 'unavailable') {
     return (
       <Stack gap="medium">
@@ -722,14 +746,6 @@ export function RelationData(
   const open = openKey
     ? rowsByKey.get(openKey)
     : undefined;
-  const closeRow = () => openRow(null);
-  // Pushed (a phone) or in the host pane, the band names the row; beside the table the pane names it itself.
-  const detailHeader = (key: string) => {
-    const row = rowsByKey.get(key);
-    if (!row) return { title: key };
-    const { title, subtitle } = rowIdentity(row, page.columns, page.uniqueColumns ?? NO_UNIQUE, props.relation, translate);
-    return { title, subtitle };
-  };
   const first = location.page.offset + 1;
   const shownTo = location.page.offset + page.rows.length;
   const total = page.page.approxTotal;
@@ -809,9 +825,9 @@ export function RelationData(
       detail="auto"
       detailOpenIntent="explicit"
       sort={sort}
-      tableCells={{ selected: selectedCell, onSelect: setSelectedCell, onEdit: editSelectedCell }}
-      tableColumnSizing={{ widths: widthMap, onResizeEnd: resizeColumn }}
-      selection={{ multiple: { store: selection } }}
+      tableCells={tableCells}
+      tableColumnSizing={tableColumnSizing}
+      selection={selectionProp}
       collapsedGroups={EMPTY_SET}
       loading={page.status === 'loading' && page.rows.length === 0}
       empty={

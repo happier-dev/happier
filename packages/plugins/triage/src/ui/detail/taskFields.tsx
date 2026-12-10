@@ -292,32 +292,54 @@ export function TriageCreateTaskFields(props: Readonly<{
       supportsCreate, disabled: (!supportsCreate && !(supportsKind && expandable)) || machineUnavailable };
   };
   type PlaceChoice = ReturnType<typeof makeChoice>;
+  const sourceEntryById = React.useMemo(
+    () => new Map(sourceEntries.map((entry) => [entry.source.sourceInstanceId, entry])),
+    [sourceEntries],
+  );
   const choices = React.useMemo(() => sourceEntries.flatMap((entry): PlaceChoice[] => {
     const kinds = (entry.descriptor?.kinds ?? []).filter((kind) => kind.task === true);
     if (entry.places === undefined) return kinds.map(kind => makeChoice(entry, kind));
-    const placeChoices = (placeReads.pages.get(triageTaskCreationPlacesKeyV1(entry.source.sourceInstanceId, undefined, placeQuery))?.places ?? []).flatMap((place) => {
-      const kind = kinds.find(candidate => candidate.id === place.kindId);
-      return kind === undefined ? [] : [makeChoice(entry, kind, place)];
-    });
-    // The places a task can go lead, in the source's order; the ones it refuses follow, still saying why, so a
-    // person never scrolls past a run of unusable repositories to reach theirs.
-    return [...placeChoices.filter(choice => !choice.disabled), ...placeChoices.filter(choice => choice.disabled)];
+    const kindById = new Map(kinds.map((kind) => [kind.id, kind]));
+    const places = placeReads.pages.get(triageTaskCreationPlacesKeyV1(entry.source.sourceInstanceId, undefined, placeQuery))?.places ?? [];
+    const enabled: PlaceChoice[] = [];
+    const disabled: PlaceChoice[] = [];
+    for (const place of places) {
+      const kind = kindById.get(place.kindId);
+      if (kind === undefined) continue;
+      const choice = makeChoice(entry, kind, place);
+      // The places a task can go lead, in the source's order; the ones it refuses follow, still saying why, so a
+      // person never scrolls past a run of unusable repositories to reach theirs.
+      if (choice.disabled) disabled.push(choice);
+      else enabled.push(choice);
+    }
+    if (disabled.length > 0) enabled.push(...disabled);
+    return enabled;
   }), [sourceEntries, placeReads.pages, placeQuery, machineUnavailable, text, context.locale]);
-  const creatable = choices.filter(choice => choice.supportsCreate && choice.place === undefined).map(choice => ({
-    source: choice.source.configured.instance.source, sourceInstanceId: choice.source.sourceInstanceId, kindId: choice.kind.id,
-  }));
+  const creatable = React.useMemo(() => {
+    const list: Array<{ source: SourceEntry['source']['configured']['instance']['source']; sourceInstanceId: string; kindId: string }> = [];
+    for (const choice of choices) {
+      if (choice.supportsCreate && choice.place === undefined) {
+        list.push({
+          source: choice.source.configured.instance.source,
+          sourceInstanceId: choice.source.sourceInstanceId,
+          kindId: choice.kind.id,
+        });
+      }
+    }
+    return list;
+  }, [choices]);
   const defaultPlace = where === undefined ? defaultTriageTaskDraftPlaceV1(creatable, props.sourceSnapshot) : undefined;
   // The chosen place is kept as the source said it, so it stays chosen whatever page of places is in view.
   const chosen = React.useMemo(() => {
     const selection: TriageTaskDraftWhere | null = where !== undefined ? where : defaultPlace === undefined ? null
       : { sourceInstanceId: defaultPlace.sourceInstanceId, kindId: defaultPlace.kindId };
     if (selection === null) return undefined;
-    const entry = sourceEntries.find(candidate => candidate.source.sourceInstanceId === selection.sourceInstanceId);
+    const entry = sourceEntryById.get(selection.sourceInstanceId);
     const kind = entry?.descriptor?.kinds.find(candidate => candidate.task === true && candidate.id === selection.kindId);
     return entry === undefined || kind === undefined || (entry.places !== undefined) !== (selection.place !== undefined) ? undefined
       : makeChoice(entry, kind, selection.place);
-  }, [where, defaultPlace?.sourceInstanceId, defaultPlace?.kindId, sourceEntries, machineUnavailable, text, context.locale]);
-  const chosenEntry = chosen === undefined ? undefined : sourceEntries.find(entry => entry.source.sourceInstanceId === chosen.source.sourceInstanceId);
+  }, [where, defaultPlace?.sourceInstanceId, defaultPlace?.kindId, sourceEntryById, machineUnavailable, text, context.locale]);
+  const chosenEntry = chosen === undefined ? undefined : sourceEntryById.get(chosen.source.sourceInstanceId);
   const child = where?.child;
   // A chosen place's own places refine it: its creation details (a repository), a value it sets (a Linear team's
   // projects), or a narrower place (a Jira project's issue types). Read once it is chosen, never for every place.

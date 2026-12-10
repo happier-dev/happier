@@ -41,11 +41,16 @@ export function createTriageRunConfiguredActionHandler() {
             if (input.drafts !== undefined || input.reviewChoices !== undefined || input.resumeReview !== undefined || input.singleIntent !== undefined) {
                 return finish({ kind: 'unavailable', reason: 'scopeMismatch' });
             }
+            const seenSelected = new Set<string>();
             const selected = [
                 ...(input.handoff.context.kind === 'entry' ? [input.handoff.context.entry] : []),
                 ...input.handoff.evidence.flatMap((evidence) => evidence.kind === 'entry' || evidence.kind === 'alertEntry' ? [evidence.entry] : []),
-            ].filter((entry, index, all) => all.findIndex((candidate) => triageEntryRowKey(candidate.entryRef) === triageEntryRowKey(entry.entryRef)
-                && candidate.sourceInstanceId === entry.sourceInstanceId) === index);
+            ].filter((entry) => {
+                const key = `${entry.sourceInstanceId.length}:${entry.sourceInstanceId}:${triageEntryRowKey(entry.entryRef)}`;
+                if (seenSelected.has(key)) return false;
+                seenSelected.add(key);
+                return true;
+            });
             const entries: Array<TriageConfiguredActionRunRequestV1['entries'][number]> = [];
             if (selected.length > 0) {
                 try {

@@ -190,8 +190,10 @@ export async function readMemberDeploymentDomainContentInTx(tx: Tx, input: Reado
 type DomainCaptureInput = Readonly<{ environmentId: string; domainId: string; expectedDomainRevision: number; capture: DeploymentDomainPlacementV1 }>;
 
 async function readCurrentCaptureInTx(tx: Tx, input: DomainCaptureInput) {
-    const row = await tx.deploymentDomain.findFirst({ where: { id: input.domainId, environmentId: input.environmentId,
-        revision: input.expectedDomainRevision, deletedAt: null } });
+    const row = await tx.deploymentDomain.findFirst({
+        where: { id: input.domainId, environmentId: input.environmentId, revision: input.expectedDomainRevision, deletedAt: null },
+        select: { state: true, capturedPlacements: true },
+    });
     const captures = row ? readCaptures(row) : null;
     const capture = captures?.find(item => isDeepStrictEqual(publicCapture(item), input.capture));
     return row && capture && captures ? { row, capture, captures } : null;
@@ -250,8 +252,10 @@ export async function hasCurrentTemporaryDeploymentDomainInTx(tx: Tx, binding: E
     routing: Extract<DeploymentChildRoutingV1, { kind: 'domainTemporary' }>,
 ): Promise<boolean> {
     if (!isDomainContinuationBinding(binding)) return false;
-    const row = await tx.deploymentDomain.findFirst({ where: { id: routing.input.domainId, environmentId: routing.input.environmentId,
-        revision: routing.expectedDomainRevision, deletedAt: null } });
+    const row = await tx.deploymentDomain.findFirst({
+        where: { id: routing.input.domainId, environmentId: routing.input.environmentId, revision: routing.expectedDomainRevision, deletedAt: null },
+        select: { state: true, capturedPlacements: true },
+    });
     const provider = row && readProviderCapture(row);
     if (!provider?.placement.workload || !isDeepStrictEqual(provider.placement, routing.providerPlacement)) return false;
     if (routing.actionId === 'deployments.domains.verify') {
@@ -275,8 +279,10 @@ export async function isAcceptedDeploymentDomainTransitionInTx(tx: Tx, binding: 
             actionOperationId: capture.placement.actionOperationId, capture }) !== null;
     }
     if (!isDomainContinuationBinding(binding)) return false;
-    const row = await tx.deploymentDomain.findFirst({ where: { id: input.domainId, environmentId: input.environmentId,
-        revision: input.expectedDomainRevision, deletedAt: null } });
+    const row = await tx.deploymentDomain.findFirst({
+        where: { id: input.domainId, environmentId: input.environmentId, revision: input.expectedDomainRevision, deletedAt: null },
+        select: { state: true, capturedPlacements: true },
+    });
     const provider = row && readProviderCapture(row);
     return provider !== null && (row?.state === 'pending' || row?.state === 'removing')
         && isDeepStrictEqual(provider.placement, observed.placement) && matchesAcceptedDeploymentProviderDomainCapture(binding, provider);
@@ -409,7 +415,10 @@ export async function readDeploymentDomainOperationalDestinationsInTx(tx: Tx,
     const domains: { domainId: string; placements: { machineId: string; installationId: string; installationPublicKey: string }[] }[] = [];
     let complete = true;
     for (const ids of portableQueryChunks({ values: [...new Set(input.domainIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.deploymentDomain.findMany({ where: { id: { in: [...ids] }, environmentId: input.environmentId, deletedAt: null } });
+        const rows = await tx.deploymentDomain.findMany({
+            where: { id: { in: [...ids] }, environmentId: input.environmentId, deletedAt: null },
+            select: { id: true, capturedPlacements: true },
+        });
         if (rows.length !== ids.length) complete = false;
         for (const row of rows) {
             const captures = readCaptures(row);
@@ -454,7 +463,6 @@ export async function readDeploymentDomainInTx(tx: Tx, actorAccountId: string, i
     if (!loaded.ok) return loaded;
     const row = await tx.deploymentDomain.findFirst({
         where: { id: input.domainId, environmentId: loaded.row.id },
-        include: { targetLink: { select: { activeDeploymentId: true } } },
     });
     return row ? domainResult(row, loaded.row.revision) : deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.read', causeKind: 'not_found' });
 }

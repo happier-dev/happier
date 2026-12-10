@@ -173,7 +173,9 @@ export function parseDesignCssDeclarations(source: string): DesignStylesV1 | und
 
 export function replaceDesignCssValue(source: string, value: string, replacement: string): string {
     const color = /^(?:#[\da-f]{3,8}$|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\()/iu.test(value);
-    const matchesValue = (candidate: string) => color ? candidate.toLowerCase() === value.toLowerCase() : candidate === value;
+    const needle = color ? value.toLowerCase() : value;
+    if (color ? !source.toLowerCase().includes(needle) : !source.includes(needle)) return source;
+    const matchesValue = (candidate: string) => color ? candidate.toLowerCase() === needle : candidate === needle;
     if (matchesValue(source.trim())) return replacement;
     const matches: { start: number; end: number }[] = [];
     valueParser(source).walk(token => {

@@ -348,6 +348,7 @@ export async function setTeamMembershipStatusInTx(
         await tx.teamMembership.update({
             where: { id: params.membershipId },
             data: { status: params.status },
+            select: { id: true },
         });
         if (current.status !== params.status && isSeatedTeamRole(current.role) && !params.confirmedSeatRequestId) {
             scheduleTeamSeatSyncInTx(tx, params.teamId);
@@ -442,7 +443,7 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
                 teamId: input.teamId, accountIds: [input.accountId],
                 change: { kind: "teamRole", teamId: input.teamId },
             }, async () => {
-                await tx.teamMembership.update({ where: { id: existing.id }, data: { role: input.requestedRole } });
+                await tx.teamMembership.update({ where: { id: existing.id }, data: { role: input.requestedRole }, select: { id: true } });
             });
         } else if (existing.role === input.requestedRole && existing.status === "suspended") {
             await setTeamMembershipStatusInTx(tx, {
@@ -466,12 +467,14 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
         await tx.teamProvisionedIdentity.update({
             where: { id: request.provisionedIdentityId },
             data: { teamMembershipId: membershipId, teamMembershipTeamId: input.teamId },
+            select: { id: true },
         });
     }
     if (request.teamIdentityConnectionId !== null && !existing) {
         await tx.teamMembershipIdentityConnectionManagement.create({
             data: { teamMembershipId: membershipId, teamId: input.teamId,
                 teamIdentityConnectionId: request.teamIdentityConnectionId },
+            select: { teamMembershipId: true },
         });
     }
     const confirmed = await tx.teamSeatRequest.updateMany({

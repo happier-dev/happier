@@ -53,17 +53,21 @@ export async function setMachineConnectorSecretGrantInTx(tx: Tx, input: Readonly
 }> & (Readonly<{ grant: MachineSecretGrantV1; issuer: MachineSecretGrantIssuerV1 }> | Readonly<{ grant: null }>)):
     Promise<MachineConnectorSecretGrant | null> {
     const subjectKey = machineSecretGrantStorageKey(input.subject);
-    const previous = await tx.machineSecretGrant.findUnique({ where: { subjectKey } });
     if (!input.grant) {
-        if (previous) await tx.machineSecretGrant.delete({ where: { subjectKey } });
+        await tx.machineSecretGrant.deleteMany({ where: { subjectKey } });
         return null;
     }
     const parsed = MachineSecretGrantV1Schema.safeParse(input.grant);
     if (!parsed.success || parsed.data.kind !== 'connectorToken' || !matchesGrantIssuer(parsed.data, input.issuer)
         || machineSecretGrantSubjectKey(parsed.data) !== machineSecretGrantSubjectKey(input.subject)) return invalidGrant();
-    if (!previous) await tx.machineSecretGrant.create({ data: grantRow(parsed.data) });
+    const previous = await tx.machineSecretGrant.findUnique({ where: { subjectKey } });
+    if (!previous) await tx.machineSecretGrant.create({ data: grantRow(parsed.data), select: { subjectKey: true } });
     else if (storedGrant(previous).sealedContent !== parsed.data.sealedContent) {
-        await tx.machineSecretGrant.update({ where: { subjectKey }, data: { contentEnvelope: parsed.data.sealedContent } });
+        await tx.machineSecretGrant.update({
+            where: { subjectKey },
+            data: { contentEnvelope: parsed.data.sealedContent },
+            select: { subjectKey: true },
+        });
     }
     return parsed.data;
 }

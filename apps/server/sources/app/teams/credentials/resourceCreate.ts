@@ -194,7 +194,7 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         brokerPoolId: body.brokerPlacement?.kind === 'machine_pool' ? body.brokerPlacement.poolId : null,
         allMembersDeliveryMode: storedAudience.allMembersDeliveryMode,
         quotaVisible: body.quotaVisible,
-    } });
+    }, select: { id: true, revision: true } });
     if (storedAudience.groupGrants.length > 0) {
         const groupGrantRows = storedAudience.groupGrants.map(grant => ({ resourceId: resource.id, ...grant }));
         for (const batch of portableQueryChunks({ values: groupGrantRows, bindingsPerValue: 6, fixedBindings: 1 })) {

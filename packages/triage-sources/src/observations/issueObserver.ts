@@ -212,16 +212,20 @@ export function createTriageIssueEventSourceAdapterV1(provider: TriageIssueObser
       if (!await input.isCurrent()) return;
       const storage = input.context.services.storage.account;
       if (!storage) throw new PluginError({ code: 'triage_issue_checkpoint_unavailable', message: 'Account checkpoint storage is unavailable.' });
+      input.context.signal.throwIfAborted();
+      const transitionPublishes: Array<Promise<unknown>> = [];
       for (const change of input.checkpoint.changes) {
-        input.context.signal.throwIfAborted();
         if (change.transition && change.occurrenceId) {
-          await publishTriageIssueTransitionV1(input.context, {
+          transitionPublishes.push(publishTriageIssueTransitionV1(input.context, {
             providerDisplayName: provider.displayName, sourceInstanceId: input.definition.sourceInstanceId,
             transition: change.transition, occurrenceId: change.occurrenceId, entryRef: change.entryRef,
             title: change.present.snapshot.title,
             ...(change.present.locator.webUrl === undefined ? {} : { webUrl: change.present.locator.webUrl }),
-          });
+          }));
         }
+      }
+      if (transitionPublishes.length > 0) {
+        await Promise.all(transitionPublishes);
         input.context.signal.throwIfAborted();
       }
       await writeIssueCheckpoints(storage.collection(TRIAGE_ISSUE_CHECKPOINT_COLLECTION_V1),

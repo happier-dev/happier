@@ -1,4 +1,4 @@
-import { acquireAccountChangePublicationLocksInTx, markAccountChangesBatch, markAccountProjectionChanges, markAccountsChanged, type MarkAccountChangeBatchEntry } from '@/app/changes/markAccountChanged';
+import { acquireAccountChangePublicationLocksInTx, markAccountChangesBatch, markAccountProjectionChanges, type MarkAccountChangeBatchEntry } from '@/app/changes/markAccountChanged';
 import { lockMachinePublicationInTx } from '@/app/machines/machineAccess';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Tx } from '@/storage/inTx';
@@ -118,16 +118,16 @@ export async function publishDeploymentChangesInTx(tx: Tx, admission: Pick<Deplo
     completion: DeploymentReceiptCompletionV1 | null = null,
     completionRequesterAccountId?: string | null): Promise<void> {
     const accountIds = knownAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [admission.source]);
-    await markAccountsChanged(tx, { accountIds, ...buildDeploymentAccountChangeV1({ projectSourceId: admission.source.id, environmentId, revision,
-        ...(deploymentId ? { deploymentId } : {}) }),
-        ...(deploymentId ? completion !== null && completionRequesterAccountId !== undefined
-            ? { wakeEntityIdForAccount: (accountId: string) => buildDeploymentReceiptCompletionWakeV1(environmentId, deploymentId,
-                accountId === completionRequesterAccountId ? completion : null) }
-            : { wakeEntityId: buildDeploymentReceiptCompletionWakeV1(environmentId, deploymentId, completion) } : {}),
-    });
-    if (activityChanged) await markAccountsChanged(tx, { accountIds, ...buildDeploymentAccountChangeV1({
-        projectSourceId: admission.source.id, environmentId, revision, activityChanged: true,
-    }) });
+    await publishDeploymentChangesBatchInTx(tx, [{
+        projectSourceId: admission.source.id,
+        environmentId,
+        revision,
+        ...(deploymentId ? { deploymentId } : {}),
+        ...(activityChanged ? { activityChanged: true } : {}),
+        accountIds,
+        completion,
+        completionRequesterAccountId,
+    }]);
 }
 
 export interface DeploymentChangePublicationEntry {

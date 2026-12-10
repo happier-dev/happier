@@ -459,6 +459,7 @@ async function applyPeopleBatchInTx(
                 },
             },
             data,
+            select: { id: true },
         });
     }
 }
@@ -631,6 +632,7 @@ async function applyGroupsBatchInTx(
                 },
             },
             data,
+            select: { id: true },
         });
     }
 }

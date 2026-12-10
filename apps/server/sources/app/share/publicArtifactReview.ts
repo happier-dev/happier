@@ -160,12 +160,12 @@ export async function readGuestReviewCommentsInTx(tx: Tx, access: ReviewAccess, 
         return (comment.content.t === 'plain') === (access.mode === 'plain') ? [comment] : [];
     });
     const targetIds = matching.map(comment => comment.id);
-    const accountFactsByTarget = targetIds.length > 0
-        ? await readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds)
-        : new Map();
-    const guestFactsByTarget = targetIds.length > 0
-        ? await readPublicShareGuestReactionsForTargetsInTx(tx, targetIds)
-        : new Map();
+    const [accountFactsByTarget, guestFactsByTarget] = targetIds.length > 0
+        ? await Promise.all([
+            readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds),
+            readPublicShareGuestReactionsForTargetsInTx(tx, targetIds),
+        ])
+        : [new Map(), new Map()];
     return {
         ...access.review,
         guestActorId: access.guestGrantId,
@@ -260,12 +260,12 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<Rev
     }) : [];
     const selected = rows.slice(0, page.limit);
     const targetIds = selected.map(row => row.id);
-    const accountFactsByTarget = targetIds.length > 0
-        ? await readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds)
-        : new Map();
-    const guestFactsByTarget = targetIds.length > 0
-        ? await readPublicShareGuestReactionsForTargetsInTx(tx, targetIds)
-        : new Map();
+    const [accountFactsByTarget, guestFactsByTarget] = targetIds.length > 0
+        ? await Promise.all([
+            readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds),
+            readPublicShareGuestReactionsForTargetsInTx(tx, targetIds),
+        ])
+        : [new Map(), new Map()];
     return {
         comments: selected.map(row => {
             const comment = projectReviewComment(row);

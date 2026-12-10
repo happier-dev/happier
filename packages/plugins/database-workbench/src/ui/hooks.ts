@@ -286,9 +286,17 @@ export function useWorkbenchDraft(instance: WorkbenchInstance, scope?: Readonly<
     const get = useCallback(() => instance.applyOutcomes.get(key), [instance, key]);
     const outcome = useSyncExternalStore(subscribe, get, get);
     return useMemo(() => {
+        let edits = 0;
+        let inserts = 0;
+        let removals = 0;
+        for (let i = 0; i < selected.length; i += 1) {
+            const kind = selected[i]!.change.kind;
+            if (kind === 'update') edits += 1;
+            else if (kind === 'insert') inserts += 1;
+            else if (kind === 'delete') removals += 1;
+        }
         return {
-            counts: { edits: selected.filter(item => item.change.kind === 'update').length, inserts: selected.filter(item => item.change.kind === 'insert').length,
-                removals: selected.filter(item => item.change.kind === 'delete').length },
+            counts: { edits, inserts, removals },
             stage: (change: WorkbenchChange) => instance.drafts.stage(instance.draftKey(change), change),
             takeBack: (change: Pick<WorkbenchChange, 'rowKey' | 'relation' | 'targetKey'>) => instance.takeBackChanges(change, [change.rowKey]),
             discard: () => { if (relation) instance.takeBackChanges({ targetKey, relation }, selected.map(change => change.rowKey)); },

@@ -149,7 +149,9 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
     return React.useMemo(() => {
         const [lead, ...rest] = columns;
         const named = namingColumnIndex(columns, uniqueColumns);
-        const leadTitle = (row: Row) => presentCell(row.cells[0], translate, { identifier: isIdentifierColumn(lead) }).text;
+        const leadIsIdentifier = isIdentifierColumn(lead);
+        const restIsIdentifier = rest.map((column) => isIdentifierColumn(column));
+        const leadTitle = (row: Row) => presentCell(row.cells[0], translate, { identifier: leadIsIdentifier }).text;
         const namedTitle = (row: Row) => named > 0 && row.cells[named]?.type === 'text' ? presentCell(row.cells[named], translate).text : null;
         const fields: CollectionField<Row>[] = rest.map((column, index) => ({
             key: column.name, title: column.name, subtitle: column.typeLabel, minWidth: columnWidths[index + 1] ?? gridColumnWidth(column, 0), priority: rest.length - index,
@@ -169,14 +171,29 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
             listTitle: row => namedTitle(row) ?? leadTitle(row),
             // Narrow (phone), the fields drop: the first few values that are not keys, and not the row's name, say
             // what the row is under it (lab dbBrowse/gridp). Partial values stay in the row detail.
-            byline: (row, layout) => layout?.fieldColumns ? null : rest
-                .map((column, index) => ({ column, cell: row.cells[index + 1], at: index + 1 }))
-                .filter(({ column, cell, at }) => (column.primaryKey === undefined || !isIdentifierColumn(column))
-                    && !(at === named && namedTitle(row) !== null)
-                    && cell !== undefined && cell.type !== 'null' && cell.type !== 'partial')
-                .slice(0, BYLINE_VALUES)
-                .map(({ column, cell }) => presentCell(cell, translate, { identifier: isIdentifierColumn(column) }).text)
-                .join(' · ') || null,
+            byline: (row, layout) => {
+                if (layout?.fieldColumns) return null;
+                let hasNamedTitle: boolean | undefined;
+                let out = '';
+                let count = 0;
+                for (let index = 0; index < rest.length; index += 1) {
+                    const column = rest[index]!;
+                    const isId = restIsIdentifier[index]!;
+                    if (column.primaryKey !== undefined && isId) continue;
+                    const at = index + 1;
+                    if (at === named) {
+                        hasNamedTitle ??= named > 0 && row.cells[named]?.type === 'text';
+                        if (hasNamedTitle) continue;
+                    }
+                    const cell = row.cells[at];
+                    if (cell === undefined || cell.type === 'null' || cell.type === 'partial') continue;
+                    const text = presentCell(cell, translate, { identifier: isId }).text;
+                    out = count === 0 ? text : `${out} · ${text}`;
+                    count += 1;
+                    if (count >= BYLINE_VALUES) break;
+                }
+                return out || null;
+            },
             titleIdentifier: true,
             fields,
             // The name and the key, in every geometry: the table leads with the key, the phone row with the name.

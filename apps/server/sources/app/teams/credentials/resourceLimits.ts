@@ -374,17 +374,21 @@ export async function upsertTeamCredentialUsageLimitInTx(
     const auth = await resolveManagerResourceInTx(tx, input.actorAccountId, body.resourceId, input.authentication);
     if (!auth.ok) return auth;
     if (auth.resource.revision !== body.expectedRevision) return { ok: false, error: 'resource_changed' };
+    const [groupGrants, memberGrants] = await Promise.all([
+        tx.teamCredentialGroupGrant.findMany({
+            where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
+        }),
+        tx.teamCredentialMemberGrant.findMany({
+            where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
+        }),
+    ]);
     const validated = await validateTeamCredentialUsageLimitDraftInTx(tx, {
         teamId: auth.resource.teamId,
         limit: body.limit,
         usageCapabilities: resolveCurrentTeamCredentialUsageCapabilitiesForResource({
             allMembersDeliveryMode: auth.resource.allMembersDeliveryMode,
-            groupGrants: await tx.teamCredentialGroupGrant.findMany({
-                where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-            }),
-            memberGrants: await tx.teamCredentialMemberGrant.findMany({
-                where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-            }),
+            groupGrants,
+            memberGrants,
             sessionUsePolicy: auth.resource.sessionUsePolicy,
         }),
     });

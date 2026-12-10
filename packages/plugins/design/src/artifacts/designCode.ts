@@ -191,9 +191,91 @@ function resolveSelectorCandidates(
     return { candidates: best, exact: singleDirectMatch };
 }
 
+function isAsciiCssWhitespace(code: number): boolean {
+    return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+}
+
+function hasWhitespaceSeparatedWord(haystack: string, needle: string): boolean {
+    const nLen = needle.length;
+    if (nLen === 0) return false;
+    for (let i = 0; i < nLen; i += 1) {
+        if (isAsciiCssWhitespace(needle.charCodeAt(i))) return false;
+    }
+    const len = haystack.length;
+    let pos = 0;
+    while (pos < len) {
+        while (pos < len && isAsciiCssWhitespace(haystack.charCodeAt(pos))) pos += 1;
+        if (pos >= len) break;
+        let end = pos + 1;
+        while (end < len && !isAsciiCssWhitespace(haystack.charCodeAt(end))) end += 1;
+        if (end - pos === nLen && haystack.startsWith(needle, pos)) return true;
+        pos = end + 1;
+    }
+    return false;
+}
+
+function isSimpleCompoundSelector(tokens: readonly Selector[]): boolean {
+    if (tokens.length === 0) return false;
+    for (let i = 0; i < tokens.length; i += 1) {
+        const token = tokens[i]!;
+        if (token.type === SelectorType.Tag && token.namespace === null) continue;
+        if (token.type === SelectorType.Universal && token.namespace === null) continue;
+        if (
+            token.type === SelectorType.Attribute
+            && token.namespace === null
+            && token.ignoreCase !== true
+            && (token.action === AttributeAction.Exists
+                || token.action === AttributeAction.Equals
+                || token.action === AttributeAction.Element)
+        ) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+function matchesSimpleCompound(tokens: readonly Selector[], layer: ElementLayer): boolean {
+    for (let i = 0; i < tokens.length; i += 1) {
+        const token = tokens[i]!;
+        if (token.type === SelectorType.Tag) {
+            if (layer.tag !== token.name) return false;
+        } else if (token.type === SelectorType.Attribute) {
+            if (!Object.hasOwn(layer.attributes, token.name)) return false;
+            if (token.action === AttributeAction.Equals) {
+                if (layer.attributes[token.name] !== token.value) return false;
+            } else if (token.action === AttributeAction.Element) {
+                if (!hasWhitespaceSeparatedWord(layer.attributes[token.name]!, token.value)) return false;
+            }
+        }
+    }
+    return true;
+}
+
 export function findDesignLayers(tree: DesignLayerTreeV1, selector: string): string[] {
-    const matches = compile<AnyNode, Element>(selector, { xmlMode: true, cacheResults: false });
-    return [...designDom(tree)].filter(([, element]) => matches(element)).map(([id]) => id);
+    const parsed = parse(selector);
+    if (parsed.length === 1 && isSimpleCompoundSelector(parsed[0]!)) {
+        const tokens = parsed[0]!;
+        const out: string[] = [];
+        const pending: (readonly string[])[] = [tree.roots];
+        while (pending.length) {
+            const ids = pending.pop()!;
+            for (let i = 0; i < ids.length; i += 1) {
+                const id = ids[i]!;
+                const layer = tree.nodes[id]!;
+                if (layer.kind !== 'element') continue;
+                if (matchesSimpleCompound(tokens, layer)) out.push(id);
+                pending.push(layer.children);
+            }
+        }
+        return out;
+    }
+    const matches = compile<AnyNode, Element>(parsed, { xmlMode: true, cacheResults: false });
+    const out: string[] = [];
+    for (const [id, element] of designDom(tree)) {
+        if (matches(element)) out.push(id);
+    }
+    return out;
 }
 
 function inlineStylesOnly(frame: DesignFrameV1): ReadonlyMap<string, DesignStylesV1> {

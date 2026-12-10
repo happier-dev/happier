@@ -150,8 +150,45 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
     // Validate the complete batch before mutating any row. Callers may use a
     // successful transaction for other Session state, so a rejected binding
     // batch must never leave a partially-applied witness behind.
-    if (input.teamVisibilityGrantConsent && input.intents[0]?.resourceId == null) {
-        return { ok: false, reason: "invalid_input" };
+    if (input.teamVisibilityGrantConsent) {
+        const firstIntent = input.intents[0];
+        if (firstIntent?.resourceId == null) {
+            return { ok: false, reason: "invalid_input" };
+        }
+        if (firstIntent.teamId !== undefined && firstIntent.teamId !== input.teamVisibilityGrantConsent.teamId) {
+            return { ok: false, reason: "invalid_input" };
+        }
+    }
+    const nonConsentResourceIds = input.authentication
+        ? [...new Set(input.intents.flatMap((intent, index) =>
+            intent.resourceId !== null && !(index === 0 && input.teamVisibilityGrantConsent)
+                ? [intent.resourceId]
+                : []))]
+        : [];
+    let preloadedResources: Map<string, SessionCredentialResourceRow> | undefined;
+    let preloadedEntitlements: Map<string, TeamCredentialEntitlementDecision> | undefined;
+    if (nonConsentResourceIds.length >= 2) {
+        preloadedResources = new Map();
+        for (const chunk of portableQueryChunks({ values: nonConsentResourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.teamCredentialResource.findMany({
+                where: { id: { in: [...chunk] } },
+                select: sessionCredentialResourceSelect(),
+            });
+            for (const row of rows) preloadedResources.set(row.id, row);
+        }
+        const loadedList = nonConsentResourceIds
+            .map((id) => preloadedResources!.get(id))
+            .filter((row): row is SessionCredentialResourceRow => row !== undefined);
+        if (loadedList.length > 0) {
+            const resolvedEntitlements = await resolveTeamCredentialEntitlementsForResourcesInTx(
+                tx,
+                loadedList.map((resource) => ({ resource, accountId: input.accountId })),
+            );
+            preloadedEntitlements = new Map();
+            loadedList.forEach((resource, idx) => {
+                preloadedEntitlements!.set(resource.id, resolvedEntitlements[idx]!);
+            });
+        }
     }
     const validatedResourceRouteByKey = new Map<
         string,
@@ -169,9 +206,6 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             authentication: input.authentication,
         };
         const consent = index === 0 ? input.teamVisibilityGrantConsent : undefined;
-        if (consent && intent.teamId !== undefined && intent.teamId !== consent.teamId) {
-            return { ok: false, reason: "invalid_input" };
-        }
         let resolved: Awaited<ReturnType<typeof validateAdmittedSessionTeamCredentialResourceInTx>>;
         if (consent) {
             resolved = await resolveRequiredTeamVisibilityInTx(tx, { ...bindingInput,
@@ -182,7 +216,19 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             if (cached !== undefined) {
                 resolved = cached;
             } else {
-                resolved = await validateAdmittedSessionTeamCredentialResourceInTx(tx, { ...bindingInput, policy });
+                if (preloadedResources) {
+                    const resource = preloadedResources.get(intent.resourceId);
+                    resolved = resource
+                        ? await validateLoadedSessionTeamCredentialResourceInTx(
+                            tx,
+                            { ...bindingInput, policy },
+                            resource,
+                            preloadedEntitlements!.get(intent.resourceId)!,
+                        )
+                        : { ok: false, reason: "access_removed" };
+                } else {
+                    resolved = await validateAdmittedSessionTeamCredentialResourceInTx(tx, { ...bindingInput, policy });
+                }
                 validatedResourceRouteByKey.set(validationKey, resolved);
             }
         }
@@ -450,6 +496,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
                             nativeManagedId: effect.nativeManagedId,
                             nativeDeliveryJson: effect.nativeDeliveryJson,
                         },
+                        select: { sessionId: true },
                     });
                 }
             }
