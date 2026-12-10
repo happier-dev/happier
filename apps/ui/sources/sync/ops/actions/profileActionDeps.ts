@@ -142,21 +142,21 @@ export function createUiProfileActionExecuteV1(account: LazyActionAccountContext
                         request: input, signal: context.signal, onDispatched });
                     assertCurrent();
                     return result;
-                } catch (error) { return { status: 'error', error: providerErrorFromRpcFailure(error, input) }; }
+                } catch (error) { return { status: 'error', error: providerErrorFromRpcFailure(error, { machineId: input.machineId, sourceProfileId: input.sourceProfileId }) }; }
             },
             legacyConvert: async input => {
                 assertCurrent();
                 try {
                     return await confirmLegacyProfileMigration({ serverId: account.serverId, accountId: account.accountId,
                         request: input, signal: context.signal, onDispatched });
-                } catch (error) { return { status: 'error', error: providerErrorFromRpcFailure(error, input) }; }
+                } catch (error) { return { status: 'error', error: providerErrorFromRpcFailure(error, { machineId: input.machineId, sourceProfileId: input.sourceProfileId }) }; }
             },
             legacyResolveConflict: async input => {
                 assertCurrent();
                 try {
                     return await confirmLegacyProfileMigrationConflict({ serverId: account.serverId, accountId: account.accountId,
                         request: input, signal: context.signal, onDispatched });
-                } catch (error) { return { status: 'error', error: providerErrorFromRpcFailure(error, input) }; }
+                } catch (error) { return { status: 'error', error: providerErrorFromRpcFailure(error, { machineId: input.machineId, sourceProfileId: input.sourceProfileId }) }; }
             },
         });
         return execute(request, context);

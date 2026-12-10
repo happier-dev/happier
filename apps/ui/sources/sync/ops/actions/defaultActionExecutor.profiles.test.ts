@@ -1228,7 +1228,7 @@ describe('UI Profile Action front door', () => {
         expect(f.profileRows()[0]?.content).toMatchObject({ t: 'plain', v: { definition: { profile: { name: 'Reviewed draft' } } } });
         await act(async () => { screen.unmount(); });
     });
-    it('routes legacy preview through the captured-Account Machine transport and reports its typed unavailable outcome', async () => {
+    it('routes legacy preview through the captured-Account Machine transport and reports Home\'s withdrawn-access outcome as a typed grant refusal', async () => {
         const f = await fixture();
         // Same reviewed mapping as the real CLI migration boundary fixture; the strict Action schema remains the ingress owner.
         const reviewedMapping = { connection: { v: 1, id: 'pc-company', source: { kind: 'custom', template: {
@@ -1244,7 +1244,7 @@ describe('UI Profile Action front door', () => {
         if (!result.ok) throw new Error('Legacy preview did not enter its typed port');
         const preview = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.legacy.preview'].parse(result.result);
         if (preview.status !== 'error') throw new Error('Missing Machine unexpectedly accepted preview');
-        expect(ProviderErrorV1Schema.parse(preview.error)).toMatchObject({ code: 'machine_offline', machineId: 'missing-machine', sourceProfileId: 'company' });
+        expect(ProviderErrorV1Schema.parse(preview.error)).toMatchObject({ code: 'provider_machine_grant_stale', machineId: 'missing-machine', sourceProfileId: 'company' });
         expect(f.requests.some(path => path.includes('/machines'))).toBe(true);
         expect(f.requests.some(path => path.includes('/entity-rows/profiles'))).toBe(false);
         expect(f.settingsMutations).toEqual([]);
