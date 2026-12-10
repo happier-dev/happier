@@ -1286,11 +1286,9 @@ it('pushes configured health result batches without per-row reads or equal-resul
     const controller = new AbortController();
     const published: Parameters<Parameters<typeof observeConfiguredHealthResults>[0]['publish']>[0][] = [];
     const dispose = observeConfiguredHealthResults({ kv: harness.client.accountKv, signal: controller.signal, sourceIds,
-        subscribe: listener => {
-            const watches = sourceIds.map(id => registerActivePluginCollectionChangeWatch({ pluginId,
-                kvKey: healthResultCheckpointKey(id), lifetime, onInvalidated: listener }));
-            return () => { for (const watch of watches) watch.dispose(); };
-        }, publish: value => published.push(value) });
+        subscribe: (id, listener) => registerActivePluginCollectionChangeWatch({ pluginId,
+            kvKey: healthResultCheckpointKey(id), lifetime, onInvalidated: listener }).dispose,
+        publish: value => published.push(value) });
     const reads = () => harness.transport.mock.calls.filter(([path]) => path === '/v1/account/plugin-storage/' + pluginId).length;
     const { buildPluginDomainAccountChangeEntityId, PluginDomainChangeEntrySchema } = await import('@happier-dev/protocol/changes');
     const hint = (cursor: number, id: string) => publishActivePluginCollectionChanges([PluginDomainChangeEntrySchema.parse({ kind: 'pluginDomain', changedAt: 1,

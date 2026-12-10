@@ -13,7 +13,8 @@ export type ConfiguredHealthResultsState = Readonly<{ kind: 'loading' }> | Reado
 export const CONFIGURED_HEALTH_LOADING: ConfiguredHealthResultsState = Object.freeze({ kind: 'loading' });
 const NEVER_OBSERVED: ConfiguredHealthResultsState = Object.freeze({ kind: 'neverObserved' });
 const NOT_LOADED: ConfiguredHealthResultsState = Object.freeze({ kind: 'notLoaded' });
-export type ConfiguredHealthResultsSnapshot = ReadonlyMap<string, Readonly<{ revision: number; selector: string; state: ConfiguredHealthResultsState }>>;
+type ConfiguredHealthResult = Readonly<{ revision: number; selector: string; state: ConfiguredHealthResultsState }>;
+export type ConfiguredHealthResultsSnapshot = ReadonlyMap<string, ConfiguredHealthResult>;
 export type ConfiguredHealthResultsPage = Readonly<{ results: ConfiguredHealthResultsSnapshot; pending?: true; refreshError?: Readonly<{ code: string }> }>;
 export type ConfiguredHealthResultsRead = ConfiguredHealthResultsPage | Readonly<{ kind: 'unavailable'; code: string }>;
 export const configuredHealthResultKey = (automationId: string, triggerId: string) => JSON.stringify([automationId, triggerId]);
@@ -50,8 +51,13 @@ export async function readConfiguredHealthResults(kv: Pick<AccountKvService, 'tr
     const selected: Awaited<ReturnType<typeof readHealthResultProjectionsForSources>> = sourceIds.length === 0 ? new Map()
         : await readHealthResultProjectionsForSources(kv, [...new Set(sourceIds)], signal);
     signal.throwIfAborted();
-    const next = new Map<string, Readonly<{ revision: number; selector: string; state: ConfiguredHealthResultsState }>>();
-    for (const { projection, source } of selected.values()) {
+    return projectConfiguredHealthResults(selected.values(), previous);
+}
+
+function projectConfiguredHealthResults(selected: Iterable<HealthResultProjectionPage['items'][number]>,
+    previous: ConfiguredHealthResultsPage): ConfiguredHealthResultsPage {
+    const next = new Map<string, ConfiguredHealthResult>();
+    for (const { projection, source } of selected) {
         for (const member of projection.members) {
             const key = configuredHealthResultKey(member.automationId, member.triggerId);
             const prior = previous.results.get(key);
@@ -70,35 +76,96 @@ export async function readConfiguredHealthResults(kv: Pick<AccountKvService, 'tr
 /** One snapshot opens the saved sources demanded by this collection, never the Account inventory. */
 export function observeConfiguredHealthResults(input: Readonly<{ kv: Pick<AccountKvService, 'transaction'>; signal: AbortSignal;
     sourceIds: readonly string[]; initial?: ConfiguredHealthResultsPage;
-    subscribe(listener: () => void): () => void; publish(snapshot: ConfiguredHealthResultsRead): void }>) {
+    subscribe(sourceId: string, listener: () => void): () => void; publish(snapshot: ConfiguredHealthResultsRead): void }>) {
     let previous: ConfiguredHealthResultsPage = input.initial ?? { results: new Map() };
     let published: ConfiguredHealthResultsRead | undefined;
+    const sources = new Map<string, { dispose(): void; results?: ConfiguredHealthResultsSnapshot; error?: string }>();
+    const pending = new Set<string>();
     let running = false;
-    let pending = false;
-    const refresh = async () => {
-        pending = true;
+    let initialized = false;
+    let disposed = false;
+    const publish = (next: ConfiguredHealthResultsRead) => {
+        if (input.signal.aborted || disposed || published === next) return;
+        published = next;
+        input.publish(next);
+    };
+    const publishPage = () => {
+        const next = new Map<string, ConfiguredHealthResult>();
+        let unresolved = false;
+        let error: string | undefined;
+        for (const source of sources.values()) {
+            error ??= source.error;
+            if (!source.results) unresolved = true;
+            else for (const [key, value] of source.results) next.set(key, value);
+        }
+        const results = next.size === previous.results.size && [...next].every(([key, value]) => previous.results.get(key) === value)
+            ? previous.results : next;
+        previous = results === previous.results && unresolved === (previous.pending === true) && !previous.refreshError ? previous
+            : { results, ...(unresolved ? { pending: true as const } : {}) };
+        const prior = published && !('kind' in published) ? published : undefined;
+        if (!error) publish(previous);
+        else if (prior?.results === results && prior.pending === previous.pending && prior.refreshError?.code === error) publish(prior);
+        else publish({ ...previous, refreshError: { code: error } });
+    };
+    const refresh = async (ids: Iterable<string>) => {
+        for (const id of ids) if (sources.has(id)) pending.add(id);
         if (running) return;
         running = true;
         try {
-            while (pending && !input.signal.aborted) {
-                pending = false;
+            while (pending.size && !input.signal.aborted && !disposed) {
+                const batch = new Map([...pending].map(id => [id, sources.get(id)!]));
+                pending.clear();
                 try {
-                    const next = await readConfiguredHealthResults(input.kv, input.signal, previous, input.sourceIds);
-                    if (!input.signal.aborted) { previous = next; if (published !== next) { published = next; input.publish(next); } }
+                    const selected = await readHealthResultProjectionsForSources(input.kv, [...batch.keys()], input.signal);
+                    if (input.signal.aborted || disposed) return;
+                    for (const [id, source] of batch) {
+                        if (sources.get(id) !== source) continue;
+                        const projection = selected.get(id);
+                        source.results = projectConfiguredHealthResults(projection ? [projection] : [], previous).results;
+                        source.error = undefined;
+                    }
+                    initialized = true;
+                    publishPage();
                 } catch (error) {
-                    if (!input.signal.aborted) {
+                    if (!input.signal.aborted && !disposed) {
                         const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'health_result_read_failed';
-                        if (!published || ('kind' in published ? published.code !== code : published.refreshError?.code !== code)) {
-                            published = input.initial || (published && !('kind' in published))
-                                ? { ...previous, refreshError: { code } } : { kind: 'unavailable', code };
-                            input.publish(published);
-                        }
+                        let affected = false;
+                        for (const [id, source] of batch) if (sources.get(id) === source) { source.error = code; affected = true; }
+                        if (!affected) continue;
+                        if (initialized) publishPage();
+                        else if (!published || ('kind' in published ? published.code !== code : published.refreshError?.code !== code))
+                            publish(input.initial ? { ...previous, refreshError: { code } } : { kind: 'unavailable', code });
                     }
                 }
             }
         } finally { running = false; }
     };
-    const unsubscribe = input.subscribe(() => { void refresh(); });
-    void refresh();
-    return { dispose: unsubscribe, retry() { void refresh(); } };
+    const setSourceIds = (ids: readonly string[]) => {
+        if (disposed || input.signal.aborted) return;
+        const selected = new Set(ids);
+        let removed = false;
+        for (const [id, source] of sources) if (!selected.has(id)) {
+            source.dispose(); sources.delete(id); pending.delete(id); removed = true;
+        }
+        const added: string[] = [];
+        for (const id of selected) if (!sources.has(id)) {
+            const source = { dispose: () => {} };
+            sources.set(id, source);
+            source.dispose = input.subscribe(id, () => { void refresh([id]); });
+            added.push(id);
+        }
+        if (initialized && (removed || added.length)) publishPage();
+        if (added.length) void refresh(added);
+        else if (!sources.size) { initialized = true; publishPage(); }
+    };
+    const dispose = () => {
+        if (disposed) return;
+        disposed = true;
+        for (const source of sources.values()) source.dispose();
+        sources.clear(); pending.clear();
+        input.signal.removeEventListener('abort', dispose);
+    };
+    input.signal.addEventListener('abort', dispose, { once: true });
+    setSourceIds(input.sourceIds);
+    return { dispose, setSourceIds, retry() { void refresh(sources.keys()); } };
 }
