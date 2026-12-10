@@ -473,7 +473,21 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                         instantiateCommittedModule: () => ({ activate: deploymentTemplates.activate }) }],
                     resolveContributes: readContributes, runtimeOptions: { ...runtimeOptions, pluginIds: deploymentPluginIds },
                 }));
-                cleanup.push(() => mounted.dispose());
+                const incumbentServices = new Set(mounted.registry.projectManagedServices.listProjectServices());
+                cleanup.push(async () => {
+                    // Dispose only this fixture's exact observation handles before
+                    // aborting its lifetime signal; mounted.dispose() retains
+                    // running services on the shared reload controller.
+                    const handles = mounted.registry.projectManagedServices.listProjectServices()
+                        .filter(handle => !incumbentServices.has(handle));
+                    try {
+                        const results = await Promise.allSettled(handles.map(handle => handle.dispose()));
+                        const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+                        if (rejected) throw rejected.reason;
+                    } finally {
+                        await mounted.dispose();
+                    }
+                });
                 if (!daemon.publishDaemonState) throw new Error('F14 requires the real Machine daemon-state publisher');
                 // Observe the configured host through the canonical native
                 // provider. This fixture never joins or creates a network.
