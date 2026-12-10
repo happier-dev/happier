@@ -143,6 +143,7 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
   const recipePlans: MachineReachabilityPlanBasisV1['recipePlans'] = [];
   let credentialFileReview: MachineReachabilityPlanBasisV1['credentialFileReview'];
   let membershipEntry: MachineReachabilityPlanBasisV1['recipePlans'][number] | undefined;
+  let ensureManagedInstall: (() => Promise<unknown>) | undefined;
   let removeSavedSelection = false;
   const nativeProfiles: NonNullable<MachineReachabilityPlanBasisV1['nativeProfiles']> = [];
   if (change?.kind === 'posture') {
@@ -213,8 +214,28 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
         ...(requestId ? { firewallObservation: { requestId, elevation: () => ({ ...deps.elevation, verifyCurrent: deps.isCurrent }) } } : {}) };
       let itemIndex = 0;
       const recipeRef = install?.kind === 'recipe' ? install.ref : undefined;
-      if (install) {
-        if (!recipeRef) return refuse('access_provider_target_unsupported');
+      if (install && install.kind !== 'recipe') {
+        if (selected.kind !== 'plugin') return refuse('admission_unavailable', undefined, false);
+        const { pluginId } = selected.contribution;
+        if (install.kind === 'systemTool') {
+          const resolveReady = deps.runtimeRegistry.resolveReadyManagedExecutable;
+          if (!resolveReady) return refuse('admission_unavailable', undefined, false);
+          try {
+            await resolveReady(install, pluginId);
+          } catch (error) {
+            if (!isPluginError(error)) throw error;
+            return { ok: false as const, errorCode: error.code, error: error.code, effectAttempted: false,
+              ...(error.data.failureCause ? { failureCause: error.data.failureCause } : {}),
+              ...(error.details ? { details: error.details } : {}) };
+          }
+        } else {
+          const owner = deps.runtimeRegistry.managedDependencies?.bind(pluginId);
+          if (!owner) return refuse('admission_unavailable', undefined, false);
+          const id = typeof install.id === 'string' ? install.id : install.id.localId;
+          ensureManagedInstall = () => owner.ensure(id, { signal: deps.context.signal });
+        }
+      }
+      if (recipeRef) {
         const recipeOccurrenceId = deps.runtimeRegistry.contributes.occurrenceIdsByPluginId?.[recipeRef.pluginId];
         if (!recipeOccurrenceId || deps.runtimeRegistry.readPluginOccurrenceId(recipeRef.pluginId) !== recipeOccurrenceId) return refuse('admission_unavailable');
         occurrences.push({ provider: { pluginId: recipeRef.pluginId, localId: recipeRef.recipeId }, occurrenceId: recipeOccurrenceId });
@@ -364,7 +385,8 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
   // that same plan, so prerequisite filtering cannot accidentally execute the
   // membership program before its protected credential is materialized.
   const reviewedMembership = membershipEntry && plan?.basis.recipePlans.find(entry => sameStrictJsonValue(entry, membershipEntry));
-  return { state, providers, observation, plan, initialPostureReview, membershipEntry: reviewedMembership, removeSavedSelection };
+  return { state, providers, observation, plan, initialPostureReview, membershipEntry: reviewedMembership,
+    removeSavedSelection, ensureManagedInstall };
 }
 
 async function prepareHomeRelay(input: MachineReachabilityInspectInputV1, deps: MachineReachabilityHostDependencies,
@@ -611,6 +633,21 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
         // The original complete plan was admitted before these prerequisites.
         // Do not grant or disclose the connector until the native client exists
         // and its exact selected profile can be checked by the ordinary role.
+        if (prepared.ensureManagedInstall) {
+          try {
+            await machineNativeEffectAdmission.runStage(native, prepared.ensureManagedInstall);
+          } catch (error) {
+            if (!isPluginError(error)) throw error;
+            if (error.code === 'plugin_exec_termination_incomplete') machineNativeEffectAdmission.markUnsettled(native);
+            return { ok: false as const, errorCode: error.code, error: error.code,
+              ...(error.data.effectAttempted === undefined ? {} : { effectAttempted: error.data.effectAttempted }),
+              ...(error.data.failureCause ? { failureCause: error.data.failureCause } : {}),
+              ...(error.details ? { details: error.details } : {}) };
+          }
+          anyNativeEffectPossible = true;
+          setupApplied = true;
+          deps.context.operationProgress?.update({ phase: 'setup_applied' });
+        }
         const prerequisites = plan.basis.recipePlans.filter(entry => entry !== membershipEntry);
         if (prerequisites.length) {
           const previouslyAttempted = anyNativeEffectPossible;

@@ -32,6 +32,37 @@ afterEach(() => { vi.mocked(homedir).mockReset(); });
 // Generic physical plugin authoring drives the same production factory,
 // custody, parent Action, native admission and retained approval owners.
 describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('public generic Machine reachability journey', () => {
+it('retains the declared system tool refusal on Join without native or metadata effects', async () => {
+  const authoredProvider = createDockerNetworkAuthoredProvider(false, true, false, {
+    keyless: true, executableInstall: 'systemTool',
+  });
+  const selected: AccessProviderSelectionV1 = { ...selection, credentialRefs: [] };
+  const fixture = await journey('external', [], { providerSelection: selected, authoredProvider, keylessNetworkClient: true });
+  await expect(fixture.inspect('join')).rejects.toMatchObject({ code: 'plugin_system_tool_unavailable' });
+  expect(fixture.approvalCreates).toEqual([]);
+  expect(fixture.elevation.launches).toHaveLength(0);
+  expect(fixture.hostNative.networkMutations()).toBe(0);
+}, 120_000);
+
+it('joins through one parent approval with a declared managed dependency', async () => {
+  const authoredProvider = createDockerNetworkAuthoredProvider(false, true, false, {
+    keyless: true, executableInstall: 'managedDependency',
+  });
+  const selected: AccessProviderSelectionV1 = { ...selection, credentialRefs: [] };
+  const fixture = await journey('external', [], { providerSelection: selected, authoredProvider, keylessNetworkClient: true });
+  const review = await fixture.inspect('join');
+  expect(fixture.hostNative.networkMutations()).toBe(0);
+  const requested = await fixture.configure(review);
+  expect(requested).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'generic-approval-1' } });
+  expect(fixture.hostNative.networkMutations()).toBe(0);
+  const result = await fixture.approve('generic-approval-1');
+  expect(result).toMatchObject({ ok: true, result: { status: 'executed', execution: {
+    ok: true, result: { status: 'applied', selections: [selected] },
+  } } });
+  expect(fixture.hostNative.networkJoined()).toBe(true);
+  expect(fixture.approvalCreates.map(request => request.actionId)).toEqual(['machines.reachability.configure']);
+}, 120_000);
+
 it('reviews keyless plugin membership using its inspected profile without preparing a Saved Secret', async () => {
   const authoredProvider = createDockerNetworkAuthoredProvider(false, true, false, { keyless: true, observedMembership: true });
   const selected: AccessProviderSelectionV1 = { ...selection, credentialRefs: [] };

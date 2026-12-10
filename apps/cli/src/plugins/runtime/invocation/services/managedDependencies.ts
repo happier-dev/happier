@@ -101,6 +101,16 @@ function fail(code: string, message: string, cause?: unknown): never {
     }) });
 }
 
+function managedInstallConsentRequired(dependencyId: string): PluginError {
+    return new PluginError({
+        code: 'plugin_managed_dependency_consent_required',
+        message: 'Managed dependency installation requires an explicit user action',
+        details: { remedy: 'Install this dependency on the Machine and try again.' },
+        remediation: { kind: 'installDependency', dependencyId },
+        effectAttempted: false,
+    });
+}
+
 function assertNotAborted(signal?: AbortSignal): void {
     if (signal?.aborted) {
         fail('plugin_managed_dependency_aborted', 'Managed dependency operation was aborted');
@@ -899,16 +909,10 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
                     const machineId = typeof settingsRecord.machineId === 'string' ? settingsRecord.machineId : '';
                     const policy = resolveEffectiveInstallablePolicy({ settings, machineId, descriptor });
                     if (!policy.autoInstallWhenNeeded || descriptor.consent.install === 'required') {
-                        return fail(
-                            'plugin_managed_dependency_consent_required',
-                            'Managed dependency installation requires an explicit user action',
-                        );
+                        throw managedInstallConsentRequired(publicId);
                     }
                 } else if (v2MutationRequiresHostConsent(owner)) {
-                    return fail(
-                        'plugin_managed_dependency_consent_required',
-                        'Managed dependency installation requires an explicit user action',
-                    );
+                    throw managedInstallConsentRequired(publicId);
                 }
             } else if (owner.kind === 'legacy' && owner.contribution.descriptor.consent.update === 'required') {
                 return fail(

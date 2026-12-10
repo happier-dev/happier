@@ -44,12 +44,12 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { inspectMachineReachability, executeMachineReachabilityTransition,
   type MachineReachabilityHostDependencies } from '@/machines/reachability/machineReachabilityHost';
-import { projectMachineReachabilityObservation } from '@/machines/reachability/readMachineReachability';
+import { projectMachineReachabilityObservation, readMachineReachabilityMetadata } from '@/machines/reachability/readMachineReachability';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
-import { createReachabilityProviderHost } from '@/machines/reachability/reachabilityProviderHost';
+import { createReachabilityProviderHost, prepareReachabilityReviewedChildrenForHost } from '@/machines/reachability/reachabilityProviderHost';
 import { reachabilityConnectorSubject, withReachabilityJoinCredential } from '@/machines/reachability/prepareReachabilityJoinCredential';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { ApiClient } from '@/api/api';
@@ -1534,6 +1534,17 @@ export async function createGenericComposedJourney(occurrence: 'external', manag
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       runActionOperation: operations.runActionOperation,
+      prepareHostReviewedChildren: async request => prepareReachabilityReviewedChildrenForHost({ ...request,
+        runtimeRegistry: runtime.registry, selections: (await readMachineReachabilityMetadata(metadata.port)).selections }),
+      async invokeContributedAction({ action, input, context }) {
+        const attempted = await executeContributedAction({ runtimeRegistry: runtime.registry,
+          actionId: buildQualifiedPluginContributionKey(action), input, approvalContext: context,
+          actionsSettings: context.actionsSettings ?? undefined,
+          context: { surface: 'plugin', invocationSurface: 'plugin', originSurface: 'cli',
+            runtimeAccountId: context.runtimeAccountId, serverId: context.serverId, signal: context.signal } });
+        if (!attempted.matched) throw new Error('Expected the authored provider Action');
+        return ActionExecuteResultSchema.parse(attempted.result);
+      },
       isApprovalExecutionOriginCurrent: async () => targetCurrent,
       approvalsCreate: async ({ request }) => {
         const parsed = ApprovalRequestSchema.parse(request), artifactId = `generic-approval-${approvalCreates.length + 1}`;
@@ -1573,8 +1584,7 @@ export async function createGenericComposedJourney(occurrence: 'external', manag
         change: review.plan.basis.change, reviewedPlanDigest: review.plan.reviewedPlanDigest, reviewedPlanBasis: review.plan.basis };
     };
     const configure = async (review: Awaited<ReturnType<typeof inspect>>, transform: (input: ReturnType<typeof configureInput>) => ReturnType<typeof configureInput> = input => input) => {
-      // Owner-level fault cases retain the supported Agent blocking Ask waiter.
-      // Ordinary CLI deferred approval/replay is exercised by the default API journey.
+      // Invoke the Agent's normal Ask policy. The person decides any retained request through the executor.
       const result = await executor.execute('machines.reachability.configure', transform(configureInput(review)), { ...context(), surface: 'agent',
         authority: resolveInvocationAuthority({ credential: 'agent', surface: 'agent' }) });
       const configured = result.ok ? MachineReachabilityConfigureResultV1Schema.safeParse(result.result) : undefined;
@@ -1608,6 +1618,9 @@ export async function createGenericComposedJourney(occurrence: 'external', manag
         });
       },
       approvalCreates, approvalRows, operationSnapshots, context, dependencies, inspect, configure, configureInput,
+      approve(artifactId: string) {
+        return executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, { ...context(), surface: 'ui' });
+      },
       privateSetupKey, happyHomeDir, accountRuntime, installationIdentityFile, installationPublicKey: keys.publicKey,
       allowConfigure() { settings = setActionApprovalOverride({ settings, actionId: 'machines.reachability.configure', surface: 'agent', approvalRequired: false }); },
       retireTarget() { targetCurrent = false; }, retireCredential() { credentialCurrent = false; },
@@ -2279,7 +2292,7 @@ function inspectFixtureDiagnostic(site: string, error: unknown) {
 
 export function createDockerNetworkAuthoredProvider(enabled = false, nativeJoin = false, installClient = false,
   options: Readonly<{ installDockerService?: boolean; keyless?: boolean; serviceIngress?: boolean | 'homeRelay';
-    observedMembership?: boolean }> = {}): AuthoredProvider {
+    observedMembership?: boolean; executableInstall?: 'systemTool' | 'managedDependency' }> = {}): AuthoredProvider {
   const pluginId = 'com.example.docker-network';
   const membership = (role: 'join' | 'leave'): MachineRecipeV1 => ({
     id: `network-${role}`, revision: '1', title: role, inputSchema: ROLE_SCHEMAS[`${role}Input`].jsonSchema,
@@ -2293,7 +2306,13 @@ export function createDockerNetworkAuthoredProvider(enabled = false, nativeJoin 
     entrypoints: { daemon: './daemon.mjs' },
     hostAccess: { required: [{ id: 'network-client', capability: 'process', reason: 'Observe this fixture native client',
       scope: { executables: [{ kind: 'systemTool', id: 'network-client-tool' }] } }], optional: [] },
-    systemTools: { 'network-client-tool': { title: 'Network fixture client', executableNames: ['network-client'] } },
+    systemTools: { 'network-client-tool': { title: 'Network fixture client', executableNames: ['network-client'] },
+      ...(options.executableInstall === 'systemTool' ? { 'join-prerequisite': {
+        title: 'Missing fixture prerequisite', executableNames: ['happier-qa-missing-join-prerequisite'],
+      } } : {}) },
+    ...(options.executableInstall === 'managedDependency' ? { managedDependencies: { 'join-prerequisite': {
+      title: 'Network fixture client', executable: 'network-client', sources: [{ kind: 'system' as const, executableNames: ['network-client'] }],
+    } } } : {}),
     machineRecipes: { 'docker-service': { revision: '1', title: 'Docker-backed network service',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       steps: [{ id: 'docker-unit', kind: 'serviceUnit', unit: 'docker.service', enabled, running: true }] },
@@ -2308,7 +2327,8 @@ export function createDockerNetworkAuthoredProvider(enabled = false, nativeJoin 
         capabilities: ['management', 'privateNetwork', 'ingress'] as const,
         https: { hostname: 'providerAssigned' as const, ports: [443], paths: true },
         actions: { ...GENERIC_ACCESS_PROVIDER.actions, configure: 'configure', disable: 'disable' } } : {}),
-      ...(nativeJoin && !installClient && !options.installDockerService ? {}
+      ...(options.executableInstall ? { install: { kind: options.executableInstall, id: 'join-prerequisite' } }
+        : nativeJoin && !installClient && !options.installDockerService ? {}
         : { install: { kind: 'recipe' as const, ref: { pluginId, recipeId: installClient ? 'network-client' : 'docker-service', revision: '1' } } }),
       membership: { join: membership('join'), leave: membership('leave') },
     } },
