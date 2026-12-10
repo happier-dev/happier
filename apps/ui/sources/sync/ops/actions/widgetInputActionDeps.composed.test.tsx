@@ -16,7 +16,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { createHomeHubArtifactHttpBoundary, createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, WidgetAreaLayoutV1Schema, WIDGET_SURFACE_ARTIFACT_KIND_V1, type WidgetAreaLayoutV1 } from '@happier-dev/protocol/widgets';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { widgetProjectionEntry, widgetProjectionOf, widgetInstalledPackage } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
@@ -1016,7 +1016,10 @@ it('keeps Channels Refresh pending while its source establishes, unavailable wit
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://channels-refresh.test', accountId: 'viewer', request: http.request });
     const previous = storage.getState();
     const account = await captureLazyActionAccountContext(connection.home.id);
-    let tree: renderer.ReactTestRenderer | null = null;
+    const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+    const { createPluginUiExecutionOriginCandidatePublication } = await import('@/sync/domains/plugins/ui/projectionUnion');
+    const candidates = createPluginUiExecutionOriginCandidatePublication();
+    let unpublish: (() => void) | undefined;
     try {
         const scope = { serverId: account.serverId, accountId: account.accountId };
         const pluginId = 'happier.channels';
@@ -1034,10 +1037,14 @@ it('keeps Channels Refresh pending while its source establishes, unavailable wit
         const publishMembers = async (members: Parameters<typeof unionPluginUiProjections>[0],
             origin?: import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1').PluginMachineExecutionOriginV1) => {
             const projected = unionPluginUiProjections(members, origin ? new Map([[pluginId, origin]]) : new Map());
-            const content = <AppShellPluginUiProjectionValueProvider value={{ ...projected,
-                pluginBrowserProjection: null, platform: 'web', accountLifetime: account.accountLifetime!, clientExecutableActivation: { status: 'ready' },
-                reloadClientExecutables() {}, reloadConnectedAccountProjection() {} }}><></></AppShellPluginUiProjectionValueProvider>;
-            await act(async () => { if (tree) tree.update(content); else tree = renderer.create(content); });
+            candidates.publish(projected.pluginUiProjection, members, [pluginId], projected.establishingExecutionTargetsByPluginId);
+            unpublish?.();
+            const isCurrent = (input?: { scope: typeof scope }) => account.accountLifetime?.isCurrent()
+                && (!input || input.scope.accountId === scope.accountId && input.scope.serverId === scope.serverId);
+            unpublish = publishCommittedAppShellPluginUiProjection(
+                input => isCurrent(input) && (input?.declarationsOnly || projected.phase === 'current') ? projected.pluginUiProjection : null,
+                (id, input) => isCurrent(input) ? candidates.read(id) : null,
+            );
         };
         const publish = (projection: ReturnType<typeof normalizePluginUiProjection>,
             origin?: import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1').PluginMachineExecutionOriginV1) => publishMembers([{
@@ -1111,14 +1118,28 @@ it('keeps Channels Refresh pending while its source establishes, unavailable wit
         expect(daemon.resourceRead.mock.calls.map(call => call[1]?.resource)).toEqual(resources);
         expect(daemon.resourceRead.mock.calls.every(call => call[1]?.expectedCallerOccurrenceId === occurrenceId)).toBe(true);
     } finally {
-        if (tree) await act(async () => { tree!.unmount(); });
+        unpublish?.();
         storage.setState(previous, true); account.dispose(); await connection.dispose();
     }
 });
 
-it.each(['about', 'widget', 'saved-widget'] as const)('acquires Channels Resource declarations for an opened %s while bundled presentation is current', async entry => {
+it.each(['about', 'widget', 'saved-widget', 'declarative-board'] as const)('acquires the Resource declarations for an opened %s while bundled presentation is current', async entry => {
     const serverIdentityId = `srv_channels_demand_${entry}`;
-    const http = createHomeHubArtifactHttpBoundary('viewer');
+    const isDeclarative = entry === 'declarative-board';
+    const pluginId = isDeclarative ? 'happier.analytics-views' : 'happier.channels';
+    const machineId = `resource-demand-${entry}`;
+    const occurrenceId = 'resource-demand-occurrence';
+    const machine = createMachineFixture({ id: machineId, activeAt: Date.now() });
+    const installation = PluginMachineMaterializationV1Schema.parse({ serverIdentityId, machineId,
+        materializationId: 'resource-demand-installation', pluginId, version: '1.0.0', sourceClass: 'localPath',
+        portableRelease: false, enabled: true, trustState: 'trusted', observedAt: 1, uiArtifacts: [] });
+    const materializations = { availabilityCursor: 1, materializations: [installation],
+        snapshots: [{ serverIdentityId, machineId, materializations: [installation] }] };
+    const http = createHomeHubArtifactHttpBoundary('viewer', undefined, {
+        machines: [createPlainMachineRowFixture({ id: machineId, accountId: 'viewer', machine })],
+        pluginMaterializations: materializations,
+        sessionList: () => [],
+    });
     const connection = await restoreServerAccountForTest({ serverUrl: `https://channels-demand-${entry}.test`,
         serverIdentityId, accountId: 'viewer', request: http.request });
     const previous = storage.getState();
@@ -1126,33 +1147,42 @@ it.each(['about', 'widget', 'saved-widget'] as const)('acquires Channels Resourc
     const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
     const { readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
     const { PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness');
-    const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { mountedPluginUiSections } = await import('@/sync/domains/plugins/ui/projectionSections');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { AppShellPluginUiProjectionProvider, useAppShellPluginUiProjectionCurrentness } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
     const { WidgetSurface } = await import('@/components/widgets/surface/WidgetSurface');
     let tree: renderer.ReactTestRenderer | null = null;
     try {
         const scope = { serverId: account.serverId, accountId: account.accountId };
-        const surface = { ...scope, owner: { kind: 'home' as const } };
-        const pluginId = 'happier.channels';
-        const machineId = 'channels-demand-machine';
-        const occurrenceId = 'channels-demand-occurrence';
+        const boardId = '22222222-2222-4222-8222-222222222227';
+        const surface = { ...scope, owner: isDeclarative ? { kind: 'workBoard' as const, boardId } : { kind: 'home' as const } };
         const definition = { kind: 'installed' as const, surface: { pluginId, localId: 'channels' } };
-        const resources = ['bindings-v1', 'connections-v1'].map(localId => ({ pluginId, localId }));
-        const savedDefinition: WidgetDefinitionV1 = { v: 1, id: 'saved-channels', name: 'Saved Channels', body: definition,
+        const resources = (isDeclarative ? ['saved-view-options'] : ['bindings-v1', 'connections-v1']).map(localId => ({ pluginId, localId }));
+        const savedDefinition: WidgetDefinitionV1 = { v: 1, id: 'saved-channels', name: 'Saved widget',
+            body: isDeclarative ? { kind: 'declarative', document: { version: 1, root: {
+                kind: 'metric', label: 'Options count', data: { kind: 'resource', resource: resources[0]!,
+                    inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'number' } },
+                value: { path: [], type: 'number' },
+            } } } : definition,
             sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
             inputSchema: { type: 'object', properties: {}, additionalProperties: false }, provenance: { source: { kind: 'authored' } } };
         const instance = { v: 1 as const, id: 'channels-demand-copy',
-            definition: entry === 'saved-widget' ? { kind: 'inline' as const, definition: savedDefinition } : definition, bindings: {} };
+            definition: (isDeclarative || entry === 'saved-widget') ? { kind: 'inline' as const, definition: savedDefinition } : definition, bindings: {} };
         http.seed({ v: 1, order: [], hidden: [], items: [{ kind: 'widget', instance }] });
-        const machine = createMachineFixture({ id: machineId, activeAt: Date.now() });
-        storage.setState({ profileScope: scope, profile: AccountProfileSchema.parse({ id: scope.accountId }),
-            machines: { [machineId]: machine }, machineListByServerId: { [scope.serverId]: [machine] },
-            machineListStatusByServerId: { [scope.serverId]: 'idle' } });
-        observeMachinePresenceForTest(scope, [machineId]);
-        const installation = PluginMachineMaterializationV1Schema.parse({ serverIdentityId, machineId,
-            materializationId: 'channels-demand-installation', pluginId, version: '1.0.0', sourceClass: 'localPath',
-            portableRelease: false, enabled: true, trustState: 'trusted', observedAt: 1, uiArtifacts: [] });
-        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
-            materializations: [installation], snapshots: [{ serverIdentityId, machineId, materializations: [installation] }], intentReads: [] } });
+        let boardExecutor: ReturnType<typeof import('./defaultActionExecutor').createDefaultActionExecutor> | undefined;
+        const ref = { surface, instanceId: instance.id };
+        const context = { surface: 'ui' as const, authority: 'present_user' as const,
+            serverId: scope.serverId, expectedAccountId: scope.accountId, bypassApprovals: true };
+        if (isDeclarative) {
+            const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+            const board = createWorkBoardArtifactBoundary({ v: 1, boards: [{ id: boardId, name: 'Resource Board',
+                source: { picked: [] }, mode: 'canvas', snap: true, positionsByItemRef: {}, pinnedInSessions: false }] });
+            boardExecutor = createDefaultActionExecutor({ workBoardArtifacts: createWorkBoardArtifactPortV1(board.transport) });
+            expect(await boardExecutor.execute('boards.apply', { intent: { kind: 'widget_add', boardId, ref, instance } }, context))
+                .toMatchObject({ ok: true });
+        }
+        await publishMachineInventoryForTest(scope, [machine]);
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { ...materializations, intentReads: [] } });
         const metadata = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
             installedPackagesById: { [pluginId]: { ...widgetInstalledPackage(pluginId, 'Channels'), occurrenceId } },
             familiesById: { pluginUi: { family: 'pluginUi', entriesById: {
@@ -1167,6 +1197,7 @@ it.each(['about', 'widget', 'saved-widget'] as const)('acquires Channels Resourc
             resourcesById: Object.fromEntries(resources.map(resource => [buildQualifiedPluginContributionKey(resource), {
                 id: resource.localId, pluginId, occurrenceId, executionOrigin: origin,
                 resourceKind: 'config', scope: 'global', contentType: 'application/json',
+                ...(isDeclarative ? { execution: { target: 'daemon' } } : {}),
             }])) });
         daemon.projections.set(machineId, executable);
         daemon.projectionDescribe.mockClear();
@@ -1180,7 +1211,13 @@ it.each(['about', 'widget', 'saved-widget'] as const)('acquires Channels Resourc
             materializationsByPluginId: { [pluginId]: installation } }]);
         expect(projected.phase).toBe('current');
         let flows: ReturnType<typeof useWidgetDefinitionFlows> | undefined;
+        function BoardWidget({ visible }: Readonly<{ visible: boolean }>) {
+            const appRuntime = useAppShellPluginUiProjectionCurrentness();
+            return <WidgetSurface scope={surface} admittedViewer={scope} instance={instance} descriptor={null}
+                appRuntime={appRuntime} providedContext={{}} enabled={visible} recordRevision="board:1" presentation="content" testID="resource-board" />;
+        }
         function Presented({ visible }: Readonly<{ visible: boolean }>) {
+            if (isDeclarative) return <AppShellPluginUiProjectionProvider><BoardWidget visible={visible} /></AppShellPluginUiProjectionProvider>;
             const runtime = { ...projected, pluginBrowserProjection: null, platform: 'web' as const,
                 accountLifetime: account.accountLifetime!, clientExecutableActivation: { status: 'ready' as const },
                 reloadClientExecutables() {}, reloadConnectedAccountProjection() {} };
@@ -1195,33 +1232,41 @@ it.each(['about', 'widget', 'saved-widget'] as const)('acquires Channels Resourc
             flows = useWidgetDefinitionFlows({ scope: surface, instance, anchorRef: React.useRef(null), testID: 'channels-demand' });
             return flows.panel;
         }
-        const cacheTarget = { serverId: scope.serverId, machineId, sections: PLUGIN_UI_SECTIONS };
+        const cacheTarget = { serverId: scope.serverId, machineId, sections: isDeclarative ? mountedPluginUiSections(pluginId) : PLUGIN_UI_SECTIONS };
         await act(async () => { tree = renderer.create(<Presented visible={false} />); });
         await flushHookEffects({ cycles: 2 });
         expect(readCachedDaemonMergedProjectionCacheEntry(cacheTarget)).toBeNull();
-        expect(daemon.projectionDescribe).not.toHaveBeenCalled();
+        if (!isDeclarative) expect(daemon.projectionDescribe).not.toHaveBeenCalled();
         expect(daemon.resourceRead).not.toHaveBeenCalled();
         await act(async () => { if (entry === 'about') flows!.about!(); else tree!.update(<Presented visible />); });
         await vi.waitFor(() => expect(readCachedDaemonMergedProjectionCacheEntry(cacheTarget)?.kind).toBe('ready'));
         const acquired = readCachedDaemonMergedProjectionCacheEntry(cacheTarget);
         if (acquired?.kind !== 'ready') throw new Error('Expected the opened surface to acquire its Machine projection');
         expect(daemon.projectionDescribe).toHaveBeenCalledWith(machineId, expect.any(Object));
-        expect(acquired.inputs.pluginUiProjection.installedPackagesById[pluginId]?.resourceDeclarationsComplete).toBe(true);
+        if (!isDeclarative) expect(acquired.inputs.pluginUiProjection.installedPackagesById[pluginId]?.resourceDeclarationsComplete).toBe(true);
         expect(Object.keys(acquired.inputs.pluginUiProjection.resourcesById)).toEqual(resources.map(buildQualifiedPluginContributionKey));
-        // The fixture publisher exposes the real acquisition owner's answer;
-        // About and Refresh consume the same committed projection as AppShell.
-        projected = unionPluginUiProjections([{ machineId, serverId: scope.serverId, serverIdentityId,
-            projection: acquired.inputs.pluginUiProjection, phase: 'current', interactionEnabled: true }], new Map([[pluginId, origin]]));
-        await act(async () => { tree!.update(<Presented visible />); });
+        if (isDeclarative) {
+            await vi.waitFor(() => expect(daemon.resourceRead).toHaveBeenCalledWith(machineId,
+                expect.objectContaining({ expectedCallerOccurrenceId: occurrenceId }), expect.anything()));
+            daemon.resourceRead.mockClear();
+        } else {
+            // About and installed Refresh consume the same committed projection as AppShell.
+            projected = unionPluginUiProjections([{ machineId, serverId: scope.serverId, serverIdentityId,
+                projection: acquired.inputs.pluginUiProjection, phase: 'current', interactionEnabled: true }], new Map([[pluginId, origin]]));
+            await act(async () => { tree!.update(<Presented visible />); });
+        }
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
-        const ref = { surface, instanceId: instance.id };
-        expect(await createDefaultActionExecutor().execute('widgets.item.refresh', { ref }, { surface: 'ui', authority: 'present_user',
-            serverId: scope.serverId, expectedAccountId: scope.accountId, bypassApprovals: true }))
-            .toEqual({ ok: true, result: { ref, status: 'refreshed' } });
+        await act(async () => {
+            expect(await (boardExecutor ?? createDefaultActionExecutor()).execute('widgets.item.refresh', { ref }, context))
+                .toEqual({ ok: true, result: { ref, status: 'refreshed' } });
+        });
         expect(daemon.resourceRead.mock.calls.map(call => call[1]?.resource)).toEqual(resources);
+        if (isDeclarative) expect(daemon.resourceRead.mock.calls[0]?.slice(0, 2)).toMatchObject([
+            machineId, { context: { kind: 'global' }, expectedCallerOccurrenceId: occurrenceId },
+        ]);
     } finally {
         if (tree) await act(async () => { tree!.unmount(); });
-        clearPluginAccountAvailabilityProjection(); clearDaemonMergedProjectionCacheForTests(); daemon.projections.delete('channels-demand-machine');
+        clearPluginAccountAvailabilityProjection(); clearDaemonMergedProjectionCacheForTests(); daemon.projections.delete(machineId);
         storage.setState(previous, true); account.dispose(); await connection.dispose();
     }
 });

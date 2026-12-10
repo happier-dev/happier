@@ -34,6 +34,7 @@ import { PublicProfileWidgetSurface } from '@/components/settings/account/public
 import { useProjectContext } from '@/components/projects/useProjectContext';
 import { t } from '@/text';
 import { usePluginSessionSurfaceTarget } from '@/components/plugins/surfaces/pluginSurfaceContext';
+import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 
@@ -131,9 +132,16 @@ function AuthoredReadyBody(props: WidgetSurfaceProps & Readonly<{ descriptor: Wi
         case 'builtin': return isCurrent() ? <BuiltinWidgetBody id={definition.body.id} target={resolution.target}
             input={resolution.input} serverId={props.scope.serverId} testID={props.testID} /> : <UnavailableInstalledWidget
             unresolved={{ state: 'unavailable', reasonCode: 'widget_scope_unavailable' }} testID={props.testID} />;
-        case 'declarative': return <DeclarativeWidgetDocument document={definition.body.document}
-            input={resolution.input} runtime={resolution.runtime} accountLifetime={lifetime} isCurrent={isCurrent}
-            sessionId={resolution.target.kind === 'session' ? resolution.target.sessionId : undefined} enabled={props.enabled} testID={props.testID} />;
+        case 'declarative': return <>
+            {resolution.target.kind !== 'session' && props.enabled !== false && isCurrent()
+                ? [...new Set(props.descriptor.resources?.map(resource => resource.pluginId))].map(pluginId =>
+                    <PluginSurfaceProjectionDemand key={pluginId} pluginId={pluginId} accountScope={lifetime.scope}
+                        sections={mountedPluginUiSections(pluginId)} />)
+                : null}
+            <DeclarativeWidgetDocument document={definition.body.document}
+                input={resolution.input} runtime={resolution.runtime} accountLifetime={lifetime} isCurrent={isCurrent}
+                sessionId={resolution.target.kind === 'session' ? resolution.target.sessionId : undefined} enabled={props.enabled} testID={props.testID} />
+        </>;
         case 'html': return <AuthoredHtmlBody {...props} definition={definition} body={definition.body} resolution={resolution} isCurrent={isCurrent} />;
         case 'installed': return <ConfiguredInstalledWidgetSurface resolution={resolution} isCurrent={isCurrent} source={{ kind: 'installedSurface', surface: definition.body.surface }}
             guestNetworkOverride={props.instance.networkOverride ?? readWidgetDefinitionNetworkOverrideV1(definition)}

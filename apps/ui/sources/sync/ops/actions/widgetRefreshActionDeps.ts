@@ -13,7 +13,7 @@ import { readPluginUiContributionOrigin, resolvePluginUiExecutionDeclaration } f
 import { readCompletePluginUiResourceDeclarations, readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { acquirePluginContextualResourceStore, createPluginDeclaredResourceStore } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { resolveDeclarativeDataResourceBinding } from '@/components/plugins/surfaces/declarativeDataSource';
-import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { readCurrentAppShellPluginUiExecutionOriginCandidates, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { describeAuthoredWidgetDefinitionV1, readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
 import { readWidgetActionRuntimeV1, readWidgetSurfaceActionPortV1 } from './widgetCatalogActionDeps';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -89,9 +89,9 @@ export function createWidgetRefreshActionDepsV1(account: LazyActionAccountContex
         // Currentness owns the phase: while a trusted installation's Machine
         // projection has not answered, a missing or incomplete declaration is
         // pending, not unavailable. The fact is published with declarations.
-        const projectionUnavailable = () => unavailable(installedDefinition && readCurrentAppShellPluginUiProjection({
-            scope: { serverId: account.serverId, accountId: account.accountId }, declarationsOnly: true,
-        })?.establishingExecutionTargetsByPluginId?.[installedDefinition.surface.pluginId]?.length
+        const projectionUnavailable = () => unavailable(installedDefinition && readCurrentAppShellPluginUiExecutionOriginCandidates(
+            installedDefinition.surface.pluginId, { scope: { serverId: account.serverId, accountId: account.accountId }, declarationsOnly: true },
+        ).establishingTargets.length
             ? 'widget_projection_establishing' : 'widget_projection_unavailable');
         if (installedDefinition && !readWidgetDescriptor(readCurrentAppShellPluginUiProjection(), installedDefinition)) {
             const refusal = projectionUnavailable();
