@@ -25,6 +25,7 @@ const daemon = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: daemon }));
 
 const { storage } = await import('@/sync/domains/state/storage');
+const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { buildProjectPaneScopeId } = await import('./detail/projectPaneScope');
 const { ProjectDetailScreen } = await import('./ProjectDetailScreen');
 const { resolveProjectRightTabId } = await import('./detail/resolveProjectRightTabId');
@@ -86,9 +87,12 @@ afterEach(async () => {
 });
 
 async function renderProject(page: 'context' | 'overview' = 'context') {
-    await act(async () => root.render(<runtime.Wrapper><ProjectDetailScreen
-        workspaceRefId="wr_1" serverId={runtime.serverId} page={page}
-    /></runtime.Wrapper>));
+    await act(async () => root.render(<runtime.Wrapper>
+        <DestinationInstanceHost tabId="fixture-project" ref={{ kind: 'project', params: { id: 'wr_1', serverId: runtime.serverId } }}
+            pathname="/projects/wr_1" focused visible stackOwned>
+            <ProjectDetailScreen workspaceRefId="wr_1" serverId={runtime.serverId} page={page} />
+        </DestinationInstanceHost>
+    </runtime.Wrapper>));
 }
 function element(testId: string) {
     const node = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
@@ -150,6 +154,7 @@ describe('Project companion pane dismissal in the DOM', () => {
         await vi.waitFor(() => expect(container.querySelectorAll('[data-testid="project-overview-main.add"]')).toHaveLength(1));
         expect(container.querySelector('[data-testid="project-overview-aside.add"]')).toBeNull();
         await act(async () => element('project-overview-main.add').click());
+        await vi.waitFor(() => expect(element('project-overview-main.add').getAttribute('aria-expanded')).toBe('true'));
         // Real BaseModal portal, gallery and strict Action/Artifact wiring; no renderer substitute.
         const gallery = () => document.querySelector<HTMLElement>('[data-testid="project-overview-main.addPopover.sheet"]');
         await vi.waitFor(() => expect(gallery()).not.toBeNull());
