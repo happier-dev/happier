@@ -1367,7 +1367,7 @@ describe('BrowserSurfaceHost', () => {
         } } });
         expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
         const host = Object.assign(new EventTarget(), {
-            location: { origin: 'https://browser-host.example.test' },
+            location: browserRuntime.window.location,
             postMessage: (data: string) => {
                 const event = new Event('message');
                 Object.defineProperties(event, { data: { value: data }, origin: { value: 'https://preview.happier.test' }, source: { value: frame } });
