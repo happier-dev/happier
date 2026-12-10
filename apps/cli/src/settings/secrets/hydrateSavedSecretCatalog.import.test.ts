@@ -24,7 +24,7 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happie
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, sealConnectedAccountCatalogContentV1, openConnectedAccountCatalogContentV1,
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, sealConnectedAccountCatalogContentV1, openConnectedAccountCatalogContentV1,
   type ConnectedAccountCatalogRecordV1, type ConnectedAccountCatalogRowReadResponseV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -1006,7 +1006,7 @@ describe('SavedSecret material-demand legacy import', () => {
       return;
     }
     expect(historyMutations[0]?.operation).toMatchObject({ kind: 'normalize', removedRoots: activeConnected
-      ? ['connectedAccountServiceConfigurationsV1', 'connectedAccountPurposeBindingsV1']
+      ? [...CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1.configurations, ...CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1.purposes]
       : activeReferenceCatalogs || deletedReferenceCatalogs ? ['notificationChannelsV1', 'remoteHostsV1']
       : activeRegistry ? ['promptRegistrySourcesV1'] : [],
       savedSecretTransfers: [{ ...(inference ? { source: { kind: 'legacy-inference-openai-key' } } : { savedSecretId: legacy.id }), resourceId, expectedRevision: 1 }] });
