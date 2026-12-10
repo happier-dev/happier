@@ -18,6 +18,7 @@ export type WorkflowRunPublicationRequest = Readonly<{
 
 const emptyArtifacts: readonly DecryptedArtifact[] = [];
 const emptyArtifactRows: Readonly<Record<string, DecryptedArtifact>> = {};
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
 const publicationSelection = { kinds: [APPROVAL_ARTIFACT_KINDS_V1.builtIn, APPROVAL_ARTIFACT_KINDS_V1.targetAction], approvalStates: ['open'] as const };
 
 /** Read-only navigation from the canonical approval inventory; no separate loader or lifecycle. */
@@ -29,13 +30,24 @@ export function useWorkflowRunPublicationRequests(input: Readonly<{
     const { scope, runId, active } = input;
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
+    const publicationScope = React.useMemo(
+        () => (active && runId && serverId && accountId
+            ? {
+                isDataReady: true as const,
+                profileScope: true as const,
+                artifactWorkflowPublicationArtifactsByRunId: [runId] as const,
+                artifactUnclassifiedWorkflowPublicationArtifacts: true as const,
+            }
+            : EMPTY_STORAGE_SCOPE),
+        [accountId, active, runId, serverId],
+    );
     const { current, related, legacy } = useStorage(useShallow(state => {
         const current = active && Boolean(runId) && Boolean(serverId) && Boolean(accountId) && state.isDataReady
             && areServerAccountScopesEqual(state.profileScope, scope);
         return { current,
             related: current ? state.artifactWorkflowPublicationArtifactsByRunId[runId] ?? emptyArtifactRows : emptyArtifactRows,
             legacy: current ? state.artifactUnclassifiedWorkflowPublicationArtifacts : emptyArtifactRows };
-    }));
+    }), publicationScope);
     const artifacts = React.useMemo(() => current ? [...Object.values(related), ...Object.values(legacy)] : emptyArtifacts,
         [current, related, legacy]);
     const profilesGeneration = useServerProfilesGeneration();

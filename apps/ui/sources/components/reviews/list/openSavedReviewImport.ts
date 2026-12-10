@@ -1,26 +1,28 @@
 import { REVIEW_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/reviewStart';
-
-import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-
-const executeAction = createFrontDoorActionExecute();
 
 /**
  * Import saved review: the catalog Action's own form (Machine, reviewer, saved document, project directory) through
  * the one Action front door. Loading and typed refusals stay in that form; an admitted import opens its Review.
  */
-export function openSavedReviewImport(
+export async function openSavedReviewImport(
   params: Readonly<{
     serverId: string;
     onImported: (reviewId: string) => void;
   }>,
 ): Promise<void> {
+  const [spec, { createFrontDoorActionExecute }, { openCatalogAction }] = await Promise.all([
+    loadActionSpecAsync(REVIEW_IMPORT_ACTION_ID_V1),
+    import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
+    import('@/components/sessions/actions/openCatalogAction'),
+  ]);
+  if (!spec) return;
+  const executeAction = createFrontDoorActionExecute();
   return openCatalogAction({
-    spec: getActionSpec(REVIEW_IMPORT_ACTION_ID_V1),
+    spec,
     context: {},
     targetMode: 'ask',
     pickerContext: { serverId: params.serverId },

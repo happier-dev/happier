@@ -84,14 +84,41 @@ export type SplitCanvasHostControls = Readonly<{
     resizeSplit: (splitId: string, ratio: number) => boolean;
 }>;
 
+function computeSubtreeMinimumSizes<TLeafPayload>(
+    root: SplitCanvasNode<TLeafPayload>,
+    getLeafMinimumSizePx: (leaf: SplitCanvasLeafNode<TLeafPayload>) => MinimumSize,
+    dividerSizePx: DividerSizes,
+): ReadonlyMap<object, MinimumSize> {
+    const minimums = new Map<object, MinimumSize>();
+    function visit(node: SplitCanvasNode<TLeafPayload>): MinimumSize {
+        if (node.kind === 'leaf') {
+            const min = getLeafMinimumSizePx(node);
+            minimums.set(node, min);
+            return min;
+        }
+        const first = visit(node.first);
+        const second = visit(node.second);
+        const combined = node.axis === 'row'
+            ? { width: first.width + second.width + dividerSizePx.row, height: Math.max(first.height, second.height) }
+            : { width: Math.max(first.width, second.width), height: first.height + second.height + dividerSizePx.column };
+        minimums.set(node, combined);
+        return combined;
+    }
+    visit(root);
+    return minimums;
+}
+
 function subtreeMinimumSize<TLeafPayload>(
     node: SplitCanvasNode<TLeafPayload>,
     getLeafMinimumSizePx: (leaf: SplitCanvasLeafNode<TLeafPayload>) => MinimumSize,
     dividerSizePx: DividerSizes,
+    subtreeMinimums?: ReadonlyMap<object, MinimumSize> | null,
 ): MinimumSize {
+    const precomputed = subtreeMinimums?.get(node);
+    if (precomputed) return precomputed;
     if (node.kind === 'leaf') return getLeafMinimumSizePx(node);
-    const first = subtreeMinimumSize(node.first, getLeafMinimumSizePx, dividerSizePx);
-    const second = subtreeMinimumSize(node.second, getLeafMinimumSizePx, dividerSizePx);
+    const first = subtreeMinimumSize(node.first, getLeafMinimumSizePx, dividerSizePx, subtreeMinimums);
+    const second = subtreeMinimumSize(node.second, getLeafMinimumSizePx, dividerSizePx, subtreeMinimums);
     return node.axis === 'row'
         ? { width: first.width + second.width + dividerSizePx.row, height: Math.max(first.height, second.height) }
         : { width: Math.max(first.width, second.width), height: first.height + second.height + dividerSizePx.column };
@@ -102,11 +129,12 @@ function splitNodeSizing<TLeafPayload>(
     size: MinimumSize,
     getLeafMinimumSizePx?: (leaf: SplitCanvasLeafNode<TLeafPayload>) => MinimumSize,
     dividerSizePx: DividerSizes = SPLIT_CANVAS_DIVIDER_SIZE_PX,
+    subtreeMinimums?: ReadonlyMap<object, MinimumSize> | null,
 ) {
     const containerAxisSizePx = node.axis === 'row' ? size.width : size.height;
     const availableSizePx = Math.max(0, containerAxisSizePx - dividerSizePx[node.axis]);
-    const firstMinimum = getLeafMinimumSizePx ? subtreeMinimumSize(node.first, getLeafMinimumSizePx, dividerSizePx) : null;
-    const secondMinimum = getLeafMinimumSizePx ? subtreeMinimumSize(node.second, getLeafMinimumSizePx, dividerSizePx) : null;
+    const firstMinimum = getLeafMinimumSizePx ? subtreeMinimumSize(node.first, getLeafMinimumSizePx, dividerSizePx, subtreeMinimums) : null;
+    const secondMinimum = getLeafMinimumSizePx ? subtreeMinimumSize(node.second, getLeafMinimumSizePx, dividerSizePx, subtreeMinimums) : null;
     const minimumFirstSizePx = firstMinimum ? (node.axis === 'row' ? firstMinimum.width : firstMinimum.height) : 0;
     const minimumSecondSizePx = secondMinimum ? (node.axis === 'row' ? secondMinimum.width : secondMinimum.height) : 0;
     const hasMeasuredMinimums = firstMinimum !== null && secondMinimum !== null && availableSizePx > 0;
@@ -224,14 +252,23 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         resizeHandlers.current.set(splitId, resize);
         return () => { if (resizeHandlers.current.get(splitId) === resize) resizeHandlers.current.delete(splitId); };
     }, []);
-    const normalLeafRectsById = React.useMemo(() => {
+    const subtreeMinimums = React.useMemo(
+        () => (props.state.root && props.getLeafMinimumSizePx
+            ? computeSubtreeMinimumSizes(props.state.root, props.getLeafMinimumSizePx, dividerSizePx)
+            : null),
+        [dividerSizePx, props.getLeafMinimumSizePx, props.state.root],
+    );
+    const normalLeafRects = React.useMemo(() => {
         if (!props.state.root || !hostSize) return null;
-        const rects = collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, ...hostSize }, {
+        return collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, ...hostSize }, {
             dividerSizePx,
-            resolveRatio: (node, nodeSize) => resolveSplitRatio(node.ratio, splitNodeSizing(node, nodeSize, props.getLeafMinimumSizePx, dividerSizePx)),
+            resolveRatio: (node, nodeSize) => resolveSplitRatio(node.ratio, splitNodeSizing(node, nodeSize, props.getLeafMinimumSizePx, dividerSizePx, subtreeMinimums)),
         });
-        return new Map(rects.map((rect) => [rect.leafId, rect]));
-    }, [dividerSizePx, hostSize, props.getLeafMinimumSizePx, props.state.root]);
+    }, [dividerSizePx, hostSize, props.getLeafMinimumSizePx, props.state.root, subtreeMinimums]);
+    const normalLeafRectsById = React.useMemo(
+        () => (normalLeafRects ? new Map(normalLeafRects.map((rect) => [rect.leafId, rect])) : null),
+        [normalLeafRects],
+    );
     const readSplitMeasurement = React.useCallback((leafId: string, direction: SplitCanvasDirection) => {
         if (!props.getLeafMinimumSizePx) return null;
         let size: MinimumSize | undefined = leafSizesRef.current.get(leafId);
@@ -243,7 +280,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
             } else {
                 size = collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, ...liveHostSize }, {
                     dividerSizePx,
-                    resolveRatio: (node, nodeSize) => resolveSplitRatio(node.ratio, splitNodeSizing(node, nodeSize, props.getLeafMinimumSizePx, dividerSizePx)),
+                    resolveRatio: (node, nodeSize) => resolveSplitRatio(node.ratio, splitNodeSizing(node, nodeSize, props.getLeafMinimumSizePx, dividerSizePx, subtreeMinimums)),
                 }).find((rect) => rect.leafId === leafId);
             }
         } else if (props.state.maximizedLeafId) {
@@ -253,13 +290,13 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         if (!size || !leaf) return null;
         const axis = direction === 'left' || direction === 'right' ? 'row' : 'column';
         const extent = axis === 'row' ? size.width : size.height;
-        const minimum = props.getLeafMinimumSizePx(leaf);
+        const minimum = subtreeMinimums?.get(leaf) ?? props.getLeafMinimumSizePx(leaf);
         const minimumExistingSizePx = axis === 'row' ? minimum.width : minimum.height;
         const availableSizePx = extent - dividerSizePx[axis];
         if (!Number.isFinite(availableSizePx) || availableSizePx <= 0
             || !Number.isFinite(minimumExistingSizePx) || minimumExistingSizePx < 0) return null;
         return { availableSizePx, minimumExistingSizePx };
-    }, [dividerSizePx, hostSize, leavesById, normalLeafRectsById, props.getLeafMinimumSizePx, props.state.maximizedLeafId, props.state.root]);
+    }, [dividerSizePx, hostSize, leavesById, normalLeafRectsById, props.getLeafMinimumSizePx, props.state.maximizedLeafId, props.state.root, subtreeMinimums]);
     React.useLayoutEffect(() => {
         if (!props.controlsRef) return;
         const controls: SplitCanvasHostControls = {
@@ -385,6 +422,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
                 dispatch={dispatch}
                 renderNode={renderNode}
                 getLeafMinimumSizePx={props.getLeafMinimumSizePx}
+                subtreeMinimums={subtreeMinimums}
                 registerResize={registerResize}
                 publishLiveRatio={publishLiveRatio}
                 dividerSizePx={dividerSizePx}
@@ -397,15 +435,18 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         registerResize,
         publishLiveRatio,
         dividerSizePx,
+        subtreeMinimums,
     ]);
 
+    const hasLiveRatios = Object.keys(liveRatios).length > 0;
     const leafRects = React.useMemo(() => {
         if (!props.state.root) return [];
+        if (!hasLiveRatios && normalLeafRects) return normalLeafRects;
         return collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, width: hostSize?.width ?? 0, height: hostSize?.height ?? 0 }, {
             dividerSizePx,
-            resolveRatio: (node, size) => resolveSplitRatio(liveRatios[node.id] ?? node.ratio, splitNodeSizing(node, size, props.getLeafMinimumSizePx, dividerSizePx)),
+            resolveRatio: (node, size) => resolveSplitRatio(liveRatios[node.id] ?? node.ratio, splitNodeSizing(node, size, props.getLeafMinimumSizePx, dividerSizePx, subtreeMinimums)),
         });
-    }, [dividerSizePx, hostSize?.height, hostSize?.width, liveRatios, props.getLeafMinimumSizePx, props.state.root]);
+    }, [dividerSizePx, hasLiveRatios, hostSize?.height, hostSize?.width, liveRatios, normalLeafRects, props.getLeafMinimumSizePx, props.state.root, subtreeMinimums]);
     const leafRectsById = React.useMemo(() => new Map(leafRects.map((rect) => [rect.leafId, rect])), [leafRects]);
 
     if (!props.state.root) return null;
@@ -720,6 +761,7 @@ const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayloa
     dispatch: (action: SplitCanvasAction<TLeafPayload>) => void;
     renderNode: (node: SplitCanvasNode<TLeafPayload>) => React.ReactNode;
     getLeafMinimumSizePx?: (leaf: SplitCanvasLeafNode<TLeafPayload>) => MinimumSize;
+    subtreeMinimums?: ReadonlyMap<object, MinimumSize> | null;
     registerResize: (splitId: string, resize: (ratio: number) => boolean) => () => void;
     publishLiveRatio: (splitId: string, ratio: number | null) => void;
     dividerSizePx: DividerSizes;
@@ -730,7 +772,7 @@ const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayloa
     const secondVisible = !props.maximizedLeafId || splitCanvasSubtreeContainsLeaf(props.node.second, props.maximizedLeafId);
     const {
         containerAxisSizePx, availableSizePx, minimumFirstSizePx, minimumSecondSizePx, hasMeasuredMinimums, minRatio, maxRatio,
-    } = splitNodeSizing(props.node, containerSize, props.getLeafMinimumSizePx, props.dividerSizePx);
+    } = splitNodeSizing(props.node, containerSize, props.getLeafMinimumSizePx, props.dividerSizePx, props.subtreeMinimums);
     const effectiveRatio = resolveSplitRatio(dragRatio ?? props.node.ratio, { minRatio, maxRatio });
     const inverseRatio = roundRatio(1 - effectiveRatio);
     React.useLayoutEffect(() => {
@@ -828,6 +870,7 @@ const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayloa
     dispatch: (action: SplitCanvasAction<TLeafPayload>) => void;
     renderNode: (node: SplitCanvasNode<TLeafPayload>) => React.ReactNode;
     getLeafMinimumSizePx?: (leaf: SplitCanvasLeafNode<TLeafPayload>) => MinimumSize;
+    subtreeMinimums?: ReadonlyMap<object, MinimumSize> | null;
     registerResize: (splitId: string, resize: (ratio: number) => boolean) => () => void;
     publishLiveRatio: (splitId: string, ratio: number | null) => void;
     dividerSizePx: DividerSizes;

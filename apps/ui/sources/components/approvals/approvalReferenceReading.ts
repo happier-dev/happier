@@ -410,7 +410,14 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         reference?.kind === 'session' ? reference.id : '', undefined, options);
     const viewer = useAccountSettingsScope();
     const ownHome = areServerProfileIdentifiersEquivalent(viewer?.serverId, approvalServerId);
-    const sessionTagName = useStorage(state => readSessionTagName(state, reference, ownHome ? approvalServerId : null));
+    const sessionTagKey = reference?.kind === 'sessionTag' && ownHome && approvalServerId
+        ? buildSessionOrganizationServerKey(approvalServerId, reference.id)
+        : null;
+    const sessionTagScope = React.useMemo(
+        () => (sessionTagKey ? { sessionOrganizationTagsByTagKey: [sessionTagKey] as const } : {}),
+        [sessionTagKey],
+    );
+    const sessionTagName = useStorage(state => readSessionTagName(state, reference, ownHome ? approvalServerId : null), sessionTagScope);
     const artifact = useArtifact((reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome ? reference.id : '');
     // A Document this Account can open names itself on a cold page: the one exact demand Doc labels use opens it.
     const artifactRefs = React.useMemo(() => (reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome

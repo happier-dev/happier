@@ -132,6 +132,8 @@ export function useTreeDropRegistry(onGeometryChange?: () => void): TreeDropGeom
         }
     }, []);
 
+    const getRow = React.useCallback((rowId: string): TreeContentRow | undefined => rowsRef.current.get(rowId), []);
+
     const queryRowAtContentPointer = React.useCallback((pointer: TreeContentPointer): string | null => {
         const row = hitTestRowAtPointer(getContentGeometry().rows, pointer);
         return row ? row.id : null;
@@ -143,9 +145,11 @@ export function useTreeDropRegistry(onGeometryChange?: () => void): TreeDropGeom
         registerDropZone,
         unregisterDropZone,
         queryRowAtContentPointer,
+        getRow,
         getContentGeometry,
     }), [
         getContentGeometry,
+        getRow,
         queryRowAtContentPointer,
         registerDropZone,
         registerRow,

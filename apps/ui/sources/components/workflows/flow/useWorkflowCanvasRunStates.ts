@@ -12,6 +12,8 @@ import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 
 import type { WorkflowFlowNodeRunState } from './workflowFlowProjection';
 
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
+
 /**
  * The inspected Run's state on each canvas tile, from the bodyless invocation index alone: N status
  * updates read N index pages and open no invocation body. Placement is the Run screen's structure owner.
@@ -25,11 +27,14 @@ export function useWorkflowCanvasRunStates(
   }>,
 ): ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]> | undefined {
   const { runId, definition, frozenChildren, scope } = input;
-  const facts = useStorage((state) =>
-    runId === null
-      ? undefined
-      : state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId, scope)]
-          ?.factsById,
+  const storeKey = runId === null ? null : workflowRunStoreKey(runId, scope);
+  const invocationScope = React.useMemo(
+    () => (storeKey === null ? EMPTY_STORAGE_SCOPE : { workflowRunInvocationsByRunId: [storeKey] as const }),
+    [storeKey],
+  );
+  const facts = useStorage(
+    (state) => (storeKey === null ? undefined : state.workflowRunInvocationsByRunId[storeKey]?.factsById),
+    invocationScope,
   );
   // Index the frozen Run definition once per definition/children identity rather than re-walking it on every status tick.
   const projectStructure = React.useMemo(

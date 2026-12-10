@@ -88,6 +88,8 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         attachmentComposition: unknown;
         sessionRow: unknown;
         recordingVisibility: unknown;
+        workspace: unknown;
+        workspaceRefs: unknown;
         atOffset: number | null;
         editable: boolean;
         scopeServerId: string;
@@ -242,9 +244,13 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 ? storage.getState().sessionListRowsByServerId?.[props.scope.serverId]?.[item.address.sessionId] ?? null
                 : null;
             const recordingVisibility = item.kind === 'session' ? readSessionRecordingVisibility() : null;
+            const workspace = needsWorkspace
+                ? (props.fileScope ?? (sessionId ? resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId }) : null))
+                : null;
+            const workspaceRefs = needsWorkspace ? readProjectWorkspaceRefs(storage.getState()) : null;
             const itemLabel = needsItemLabel ? runtime.describeSource(runtime.getSnapshot().sourceId ?? '')?.title : undefined;
             const cached = hoverResolutionCache.current;
-            const cacheEligible = pointer !== null && item.kind !== 'plugin' && !needsWorkspace && isCurrent();
+            const cacheEligible = pointer !== null && item.kind !== 'plugin' && isCurrent();
             if (
                 cacheEligible
                 && cached
@@ -253,6 +259,8 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 && cached.attachmentComposition === attachmentComposition
                 && cached.sessionRow === sessionRow
                 && cached.recordingVisibility === recordingVisibility
+                && cached.workspace === workspace
+                && cached.workspaceRefs === workspaceRefs
                 && cached.atOffset === atOffset
                 && cached.editable === props.editable
                 && cached.scopeServerId === props.scope.serverId
@@ -274,8 +282,8 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 sessions: item.kind === 'session' ? readComposerSessionSuggestionItems({
                     serverId: props.scope.serverId, currentSessionId: sessionId, candidateSessionId: item.address.sessionId,
                 }, recordingVisibility!) : [],
-                workspace: needsWorkspace ? (props.fileScope ?? (sessionId ? resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId }) : null)) : null,
-                readWorkspaceRefs: () => readProjectWorkspaceRefs(storage.getState()),
+                workspace,
+                readWorkspaceRefs: () => workspaceRefs ?? readProjectWorkspaceRefs(storage.getState()),
                 referenceHost: props.referenceHost,
                 platform,
                 dragSources,
@@ -303,6 +311,8 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 attachmentComposition,
                 sessionRow,
                 recordingVisibility,
+                workspace,
+                workspaceRefs,
                 atOffset,
                 editable: props.editable,
                 scopeServerId: props.scope.serverId,

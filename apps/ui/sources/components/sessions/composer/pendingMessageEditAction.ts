@@ -1,7 +1,6 @@
-import { SessionPendingEditResultV1Schema, type SessionPendingEditInputV1, type SessionPendingEditResultV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionPendingEditResultV1Schema, type SessionPendingEditInputV1, type SessionPendingEditResultV1 } from '@happier-dev/protocol/actions/specs/session/pendingEdit';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
 /** The mounted editor retains its document until canonical Action admission and any approval settle. */
@@ -15,6 +14,7 @@ export async function executePendingMessageEditWithActionApproval(params: Readon
 }>): Promise<SessionPendingEditResultV1 | Readonly<{ status: 'rejected' }>> {
   const rejected = { status: 'rejected' } as const;
   if (!params.isCurrent() || params.signal.aborted) return rejected;
+  const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
   const execute = createFrontDoorActionExecute(undefined, {
     pendingMessageEditIsCurrent: params.isCurrent,
     hostActionApprovalLifetime: { actionId: 'session.pending.edit', signal: params.signal, surface: 'ui' },

@@ -92,14 +92,18 @@ export function entityReorderRefused(code: string): EntityDropAdmissionV1 {
     return { status: 'refused', reason: { code, message: t(ENTITY_DROP_UNCHANGED_CODES.has(code) ? 'entityDragDrop.reasons.noChange' : 'entityDragDrop.reasons.gone') } };
 }
 
-/** A place in the list's own reading direction: above/below in a column, before/after along a row (a strip). */
-export function entityReorderPreview(position: AnchoredListPositionV1, items: EntityFlatReorderBinding['items'], axis: EntityFlatAxis = 'vertical'): import('@happier-dev/protocol/plugins/ui').EntityDropPreviewV1 {
-    const target = items.find(item => item.id === position.anchorId)?.title ?? t('entityDragDrop.organize.title');
+function entityReorderPreviewForTitle(position: AnchoredListPositionV1, targetTitle: string | undefined, axis: EntityFlatAxis = 'vertical'): import('@happier-dev/protocol/plugins/ui').EntityDropPreviewV1 {
+    const target = targetTitle ?? t('entityDragDrop.organize.title');
     const before = position.placement === 'before';
     if (axis === 'horizontal') {
         return { glyph: 'move', verb: t(before ? 'entityDragDrop.preview.moveBefore' : 'entityDragDrop.preview.moveAfter', { target }), target };
     }
     return { glyph: before ? 'above' : 'below', verb: t(before ? 'entityDragDrop.preview.moveAbove' : 'entityDragDrop.preview.moveBelow', { target }), target };
+}
+
+/** A place in the list's own reading direction: above/below in a column, before/after along a row (a strip). */
+export function entityReorderPreview(position: AnchoredListPositionV1, items: EntityFlatReorderBinding['items'], axis: EntityFlatAxis = 'vertical'): import('@happier-dev/protocol/plugins/ui').EntityDropPreviewV1 {
+    return entityReorderPreviewForTitle(position, items.find(item => item.id === position.anchorId)?.title, axis);
 }
 
 type FlatContext = Readonly<{
@@ -108,6 +112,7 @@ type FlatContext = Readonly<{
     binding: EntityFlatReorderBinding;
     itemsById: ReadonlyMap<string, EntityFlatReorderBinding['items'][number]>;
     sourceIdToItemId: ReadonlyMap<string, string>;
+    rowTargetIds: ReadonlySet<string>;
     acceptedKinds: readonly EntityDragKindV1[];
     readCachedRowBounds(id: string): WindowBounds | null | undefined;
     writeCachedRowBounds(id: string, bounds: WindowBounds | null): void;
@@ -180,7 +185,10 @@ export function EntityFlatReorderList(props: Readonly<{
     const scrollOffsetY = useSharedValue(0);
     const contentHeight = useSharedValue(0);
     const viewportBounds = React.useRef<WindowBounds | null>(null);
-    const registry = useTreeDropRegistry(runtime.refresh);
+    const handleRegistryGeometryChange = React.useCallback(() => {
+        if (runtime.getSnapshot().phase !== 'idle') runtime.refresh();
+    }, [runtime]);
+    const registry = useTreeDropRegistry(handleRegistryGeometryChange);
     const [rowNodes] = React.useState(() => new Map<string, View>());
     const readBoundsEpoch = useDragSessionBoundsEpoch(runtime);
     const rowBoundsCache = React.useRef<{ epoch: number; byId: Map<string, WindowBounds | null> }>({ epoch: -1, byId: new Map() });
@@ -383,13 +391,13 @@ export function EntityFlatReorderList(props: Readonly<{
         [props.binding.kind],
     );
     const context = React.useMemo(() => ({
-        id, runtime, binding: props.binding, itemsById, sourceIdToItemId, acceptedKinds,
+        id, runtime, binding: props.binding, itemsById, sourceIdToItemId, rowTargetIds, acceptedKinds,
         readCachedRowBounds, writeCachedRowBounds, invalidateRowBounds,
         organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
         readInternalScrollOffset: hasInternalViewport ? readInternalScrollOffset : null,
         readViewportBounds: hasInternalViewport ? readViewportBounds : null,
         measure, autoscroll, admittedMoves, landedItemId,
-    }), [id, runtime, props.binding, itemsById, sourceIdToItemId, acceptedKinds,
+    }), [id, runtime, props.binding, itemsById, sourceIdToItemId, rowTargetIds, acceptedKinds,
         readCachedRowBounds, writeCachedRowBounds, invalidateRowBounds,
         organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
         hasInternalViewport, readInternalScrollOffset, readViewportBounds, measure, autoscroll, admittedMoves, landedItemId]);
@@ -485,7 +493,7 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
             latest.current.writeCachedRowBounds(id, live);
             return live;
         }
-        const row = registry.getContentGeometry().rows.find(row => row.id === id);
+        const row = registry.getRow ? registry.getRow(id) : registry.getContentGeometry().rows.find(row => row.id === id);
         if (!row) {
             latest.current.writeCachedRowBounds(id, null);
             return null;
@@ -511,7 +519,8 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
         // Each place is listed once: a gap between two rows is "before" the lower one; only the end is "after" a row.
         listDestinations: () => (latest.current.binding.items.at(-1)?.id === id ? ['before', 'after'] as const : ['before'] as const).map(placement => {
             const position = { anchorId: id, placement };
-            return { destination: position, label: entityReorderPreview(position, latest.current.binding.items, latest.current.axis).verb };
+            const targetTitle = latest.current.itemsById.get(id)?.title;
+            return { destination: position, label: entityReorderPreviewForTitle(position, targetTitle, latest.current.axis).verb };
         }),
         resolve: ({ item, pointer, destination, hitBounds }) => {
             const source = latest.current.binding.getSourceId(item);
@@ -646,9 +655,9 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
     const rawDestinations = useEntityDragDestinations(runtime, sourceId, chooserOpen && reorderable);
     const destinations = React.useMemo(
         () => chooserOpen && reorderable
-            ? rawDestinations.filter(destination => context.binding.items.some(item => rowTargetId(context, item.id) === destination.targetId))
+            ? rawDestinations.filter(destination => context.rowTargetIds.has(destination.targetId))
             : [],
-        [chooserOpen, context, rawDestinations, reorderable],
+        [chooserOpen, context.rowTargetIds, rawDestinations, reorderable],
     );
     const sections = React.useMemo(
         () => chooserOpen && reorderable

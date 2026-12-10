@@ -147,7 +147,7 @@ function WorkspaceCanvas(props: Readonly<{
                 }
                 break;
         }
-    }, [visibleGroups, workspace]);
+    }, [workspace]);
     // Top-row panes' tabs live in the title strip when the shell draws one (workspace lab T/S).
     const titleBarGeometry = React.useContext(WorkspaceBarGeometryContext);
     const titleBarKey = titleBarGeometry ? resolveWorkspaceTopRowGroupIds(workspace.state).join('|') : '';
@@ -327,17 +327,19 @@ const RetainedWorkspaceTab = React.memo(function RetainedWorkspaceTab(props: Rea
 });
 
 /** A pane owns only the physical window edges reached by its current canvas placement. */
-function WorkspaceLeafSafeArea(props: Readonly<{
+export function WorkspaceLeafSafeArea(props: Readonly<{
     touchesLeftEdge: boolean;
     touchesRightEdge: boolean;
     children: React.ReactNode;
 }>) {
     const area = useHorizontalSafeArea();
-    return <HorizontalSafeAreaProvider value={{
-        left: props.touchesLeftEdge ? area.left : 0,
-        right: props.touchesRightEdge ? area.right : 0,
-        padded: area.padded,
-    }}>{props.children}</HorizontalSafeAreaProvider>;
+    const left = props.touchesLeftEdge ? area.left : 0;
+    const right = props.touchesRightEdge ? area.right : 0;
+    const value = React.useMemo(
+        () => ({ left, right, padded: area.padded }),
+        [area.padded, left, right],
+    );
+    return <HorizontalSafeAreaProvider value={value}>{props.children}</HorizontalSafeAreaProvider>;
 }
 
 function WorkspaceGroupView(props: Readonly<{

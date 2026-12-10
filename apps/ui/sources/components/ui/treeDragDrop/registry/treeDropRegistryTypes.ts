@@ -96,6 +96,8 @@ export type TreeDropGeometryRegistry = Readonly<{
      * content-vs-content geometry and needs no viewport metrics of its own.
      */
     queryRowAtContentPointer: (pointer: TreeContentPointer) => string | null;
+    /** O(1) live lookup for one registered row by id. */
+    getRow?: (rowId: string) => TreeContentRow | undefined;
     /** Live snapshot of registered content geometry, for the resolver. */
     getContentGeometry: () => TreeDropContentGeometry;
 }>;

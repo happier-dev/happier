@@ -3,6 +3,17 @@ import type { EntityDragCarry, EntityDragDropRuntime, EntityDropDestination } fr
 import { useEntityDragDestinations, useEntityDragSourceState } from './entityDragDropHooks';
 import { t } from '@/text';
 
+const COMPOSER_MENTIONABLE_ENTITY_KINDS: ReadonlySet<string> = new Set([
+    'session',
+    'repository-file',
+    'workflow',
+    'work-board-widget',
+    'widget-area-instance',
+    'artifact',
+    'destination',
+    'plugin',
+]);
+
 export function isComposerEntityDropDestination(destination: EntityDropDestination): boolean {
     return destination.admission.status === 'allowed'
         ? destination.admission.effect.actionId === 'composer.transaction.apply'
@@ -17,7 +28,7 @@ export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: s
     const destinations = useMemo(() => {
         if (!open || state.phase !== 'carrying' || currentDestinations.some(isComposerEntityDropDestination)) return currentDestinations;
         const item = runtime.getSnapshot().item;
-        if (!item || !['session', 'repository-file', 'workflow', 'work-board-widget', 'widget-area-instance', 'destination', 'plugin'].includes(item.kind)) return currentDestinations;
+        if (!item || !COMPOSER_MENTIONABLE_ENTITY_KINDS.has(item.kind)) return currentDestinations;
         return [...currentDestinations, { targetId: 'unavailable-composer', label: t('entityDragDrop.composer.mentionInComposer'),
             admission: { status: 'refused' as const, reason: { code: 'composerUnavailable', message: t('entityDragDrop.composer.unavailable') } } }];
     }, [currentDestinations, open, runtime, state.phase]);
