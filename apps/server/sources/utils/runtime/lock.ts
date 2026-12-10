@@ -20,7 +20,8 @@ type LockWaiter = Readonly<{
 
 export class AsyncLock {
     private permits: number;
-    private promiseResolverQueue: LockWaiter[] = [];
+    private promiseResolverQueue: (LockWaiter | undefined)[] = [];
+    private queueHead = 0;
 
     constructor(private readonly capacity: number = 1) {
         if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error("Lock capacity must be a positive integer");
@@ -53,9 +54,9 @@ export class AsyncLock {
             const timeout = deadlineAtMs === undefined
                 ? null
                 : setTimeout(() => {
-                    const index = this.promiseResolverQueue.indexOf(waiter);
+                    const index = this.promiseResolverQueue.indexOf(waiter, this.queueHead);
                     if (index < 0) return;
-                    this.promiseResolverQueue.splice(index, 1);
+                    this.promiseResolverQueue[index] = undefined;
                     reject(new LockAdmissionDeadlineExceededError());
                 }, Math.max(0, deadlineAtMs - Date.now()));
             waiter = { resolve, reject, timeout, deadlineAtMs };
@@ -69,10 +70,18 @@ export class AsyncLock {
             throw new Error('Lock released without an acquired permit.');
         }
         const queue = this.promiseResolverQueue;
-        if (queue.length === 0) return;
-        while (queue.length > 0) {
-            const nextWaiter = queue.length === 1 ? queue.pop() : queue.shift();
-            if (nextWaiter) {
+        while (this.queueHead < queue.length) {
+            const nextWaiter = queue[this.queueHead];
+            queue[this.queueHead] = undefined;
+            this.queueHead += 1;
+            if (this.queueHead >= queue.length) {
+                queue.length = 0;
+                this.queueHead = 0;
+            } else if (this.queueHead > 64 && this.queueHead * 2 >= queue.length) {
+                this.promiseResolverQueue = queue.slice(this.queueHead);
+                this.queueHead = 0;
+            }
+            if (nextWaiter !== undefined) {
                 if (nextWaiter.timeout !== null) clearTimeout(nextWaiter.timeout);
                 if (nextWaiter.deadlineAtMs !== undefined && nextWaiter.deadlineAtMs <= Date.now()) {
                     nextWaiter.reject(new LockAdmissionDeadlineExceededError());

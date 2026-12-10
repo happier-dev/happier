@@ -695,6 +695,328 @@ export function orderAsDeclared<T extends object>(schema: object, value: T): T {
     return orderValue(schema, value) as T;
 }
 
+const FAST_RESPONSE_INVALID = Symbol('fast-response-invalid');
+type FastResponseValidator = (value: unknown) => unknown;
+
+type CompiledResponseField = Readonly<{
+    key: string;
+    optional: boolean;
+    validate: FastResponseValidator;
+}>;
+
+function extractSimpleLengthBounds(def: Record<string, unknown>): { min: number; max: number } | null {
+    const checks = def.checks;
+    if (checks === undefined) return { min: 0, max: Infinity };
+    if (!Array.isArray(checks)) return null;
+    let min = 0;
+    let max = Infinity;
+    for (let i = 0; i < checks.length; i += 1) {
+        const check = checks[i];
+        if (check === null || typeof check !== 'object') return null;
+        const cZod = Reflect.get(check, '_zod');
+        const cDef = cZod !== null && typeof cZod === 'object' ? Reflect.get(cZod, 'def') : undefined;
+        if (cDef === null || typeof cDef !== 'object') return null;
+        const kind = Reflect.get(cDef, 'check');
+        if (kind === 'min_length') {
+            const minimum = Reflect.get(cDef, 'minimum');
+            if (typeof minimum !== 'number' || !Number.isFinite(minimum) || minimum < 0) return null;
+            if (minimum > min) min = minimum;
+        } else if (kind === 'max_length') {
+            const maximum = Reflect.get(cDef, 'maximum');
+            if (typeof maximum !== 'number' || !Number.isFinite(maximum) || maximum < 0) return null;
+            if (maximum < max) max = maximum;
+        } else {
+            return null;
+        }
+    }
+    return { min, max };
+}
+
+function extractSimpleNumberBounds(def: Record<string, unknown>): {
+    safeInt: boolean;
+    min: number;
+    minInclusive: boolean;
+    max: number;
+    maxInclusive: boolean;
+} | null {
+    const checks = def.checks;
+    let safeInt = false;
+    let min = -Infinity;
+    let minInclusive = true;
+    let max = Infinity;
+    let maxInclusive = true;
+    if (checks === undefined) return { safeInt, min, minInclusive, max, maxInclusive };
+    if (!Array.isArray(checks)) return null;
+    for (let i = 0; i < checks.length; i += 1) {
+        const check = checks[i];
+        if (check === null || typeof check !== 'object') return null;
+        const cZod = Reflect.get(check, '_zod');
+        const cDef = cZod !== null && typeof cZod === 'object' ? Reflect.get(cZod, 'def') : undefined;
+        if (cDef === null || typeof cDef !== 'object') return null;
+        const kind = Reflect.get(cDef, 'check');
+        if (kind === 'number_format') {
+            if (Reflect.get(cDef, 'format') !== 'safeint') return null;
+            safeInt = true;
+        } else if (kind === 'greater_than') {
+            const bound = Reflect.get(cDef, 'value');
+            const inclusive = Reflect.get(cDef, 'inclusive');
+            if (typeof bound !== 'number' || !Number.isFinite(bound) || typeof inclusive !== 'boolean') return null;
+            if (bound > min || (bound === min && !inclusive)) {
+                min = bound;
+                minInclusive = inclusive;
+            }
+        } else if (kind === 'less_than') {
+            const bound = Reflect.get(cDef, 'value');
+            const inclusive = Reflect.get(cDef, 'inclusive');
+            if (typeof bound !== 'number' || !Number.isFinite(bound) || typeof inclusive !== 'boolean') return null;
+            if (bound < max || (bound === max && !inclusive)) {
+                max = bound;
+                maxInclusive = inclusive;
+            }
+        } else {
+            return null;
+        }
+    }
+    return { safeInt, min, minInclusive, max, maxInclusive };
+}
+
+/**
+ * Compile a zero-Zod, fail-closed validator for eligible response schemas (objects, arrays,
+ * primitives, literals, enums, optional/nullable/readonly wrappers with no transforms/refines).
+ * Any unsupported schema node returns null at compile time; any runtime mismatch returns
+ * FAST_RESPONSE_INVALID so the serializer falls back to core.safeParse.
+ */
+function tryCompileFastResponseValidator(schema: object, depth = 0): FastResponseValidator | null {
+    if (depth > 16) return null;
+    const def = readDefinition(schema);
+    if (!def) return null;
+    const type = def.type;
+    const hasChecks = Array.isArray(def.checks) && def.checks.length > 0;
+
+    if (type === 'string') {
+        const bounds = extractSimpleLengthBounds(def);
+        if (bounds === null) return null;
+        const { min, max } = bounds;
+        if (min === 0 && max === Infinity) {
+            return (v) => (typeof v === 'string' ? v : FAST_RESPONSE_INVALID);
+        }
+        return (v) => (typeof v === 'string' && v.length >= min && v.length <= max ? v : FAST_RESPONSE_INVALID);
+    }
+
+    if (type === 'number') {
+        const bounds = extractSimpleNumberBounds(def);
+        if (bounds === null) return null;
+        const { safeInt, min, minInclusive, max, maxInclusive } = bounds;
+        if (!safeInt && min === -Infinity && max === Infinity) {
+            return (v) => (typeof v === 'number' && Number.isFinite(v) ? v : FAST_RESPONSE_INVALID);
+        }
+        return (v) => {
+            if (typeof v !== 'number') return FAST_RESPONSE_INVALID;
+            if (safeInt ? !Number.isSafeInteger(v) : !Number.isFinite(v)) return FAST_RESPONSE_INVALID;
+            if (min !== -Infinity && (minInclusive ? v < min : v <= min)) return FAST_RESPONSE_INVALID;
+            if (max !== Infinity && (maxInclusive ? v > max : v >= max)) return FAST_RESPONSE_INVALID;
+            return v;
+        };
+    }
+
+    if (type === 'boolean') {
+        if (hasChecks) return null;
+        return (v) => (typeof v === 'boolean' ? v : FAST_RESPONSE_INVALID);
+    }
+
+    if (type === 'null') {
+        if (hasChecks) return null;
+        return (v) => (v === null ? null : FAST_RESPONSE_INVALID);
+    }
+
+    if (type === 'undefined') {
+        if (hasChecks) return null;
+        return (v) => (v === undefined ? undefined : FAST_RESPONSE_INVALID);
+    }
+
+    if (type === 'literal') {
+        if (hasChecks || !Array.isArray(def.values) || def.values.length === 0) return null;
+        const literals = def.values as unknown[];
+        for (let i = 0; i < literals.length; i += 1) {
+            const lit = literals[i];
+            if (
+                lit !== null
+                && typeof lit !== 'string'
+                && typeof lit !== 'number'
+                && typeof lit !== 'boolean'
+            ) {
+                return null;
+            }
+            if (typeof lit === 'number' && Number.isNaN(lit)) return null;
+        }
+        if (literals.length === 1) {
+            const expected = literals[0];
+            return (v) => (v === expected ? v : FAST_RESPONSE_INVALID);
+        }
+        const allowed = new Set<unknown>(literals);
+        return (v) => (allowed.has(v) ? v : FAST_RESPONSE_INVALID);
+    }
+
+    if (type === 'enum') {
+        if (hasChecks || def.entries === null || typeof def.entries !== 'object') return null;
+        const values = Object.values(def.entries as Record<string, unknown>);
+        if (values.length === 0) return null;
+        for (let i = 0; i < values.length; i += 1) {
+            const entry = values[i];
+            if (typeof entry !== 'string' && typeof entry !== 'number') return null;
+        }
+        const allowed = new Set<unknown>(values);
+        return (v) => (allowed.has(v) ? v : FAST_RESPONSE_INVALID);
+    }
+
+    if (type === 'optional') {
+        if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
+        const inner = tryCompileFastResponseValidator(def.innerType, depth + 1);
+        if (inner === null) return null;
+        return (v) => (v === undefined ? undefined : inner(v));
+    }
+
+    if (type === 'nullable') {
+        if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
+        const inner = tryCompileFastResponseValidator(def.innerType, depth + 1);
+        if (inner === null) return null;
+        return (v) => (v === null ? null : inner(v));
+    }
+
+    if (type === 'readonly') {
+        if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
+        return tryCompileFastResponseValidator(def.innerType, depth + 1);
+    }
+
+    if (type === 'array') {
+        const bounds = extractSimpleLengthBounds(def);
+        if (bounds === null || def.element === null || typeof def.element !== 'object') return null;
+        const elementValidator = tryCompileFastResponseValidator(def.element, depth + 1);
+        if (elementValidator === null) return null;
+        const { min, max } = bounds;
+        return (v) => {
+            if (!Array.isArray(v)) return FAST_RESPONSE_INVALID;
+            const len = v.length;
+            if (len < min || len > max) return FAST_RESPONSE_INVALID;
+            let copy: unknown[] | undefined;
+            for (let i = 0; i < len; i += 1) {
+                const item = v[i];
+                const validated = elementValidator(item);
+                if (validated === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                if (validated !== item) {
+                    if (copy === undefined) copy = v.slice();
+                    copy[i] = validated;
+                }
+            }
+            return copy ?? v;
+        };
+    }
+
+    if (type === 'object') {
+        if (hasChecks) return null;
+        let mode: 'strip' | 'strict' | 'loose';
+        if (def.catchall === undefined) {
+            mode = 'strip';
+        } else if (typeof def.catchall === 'object' && def.catchall !== null) {
+            const catchallType = readDefinition(def.catchall)?.type;
+            if (catchallType === 'never') mode = 'strict';
+            else if (catchallType === 'unknown') mode = 'loose';
+            else return null;
+        } else {
+            return null;
+        }
+        const shape = def.shape;
+        if (shape === null || typeof shape !== 'object') return null;
+        const shapeRecord = shape as Record<string, unknown>;
+        const keys = Object.keys(shapeRecord);
+        const keyCount = keys.length;
+        const keyIndices = Object.create(null) as Record<string, number>;
+        const fields: CompiledResponseField[] = new Array(keyCount);
+        for (let i = 0; i < keyCount; i += 1) {
+            const key = keys[i]!;
+            const fieldSchema = shapeRecord[key];
+            if (fieldSchema === null || typeof fieldSchema !== 'object') return null;
+            const fieldDef = readDefinition(fieldSchema);
+            if (!fieldDef) return null;
+            const optional = fieldDef.type === 'optional';
+            const validate = tryCompileFastResponseValidator(fieldSchema, depth + 1);
+            if (validate === null) return null;
+            keyIndices[key] = i;
+            fields[i] = { key, optional, validate };
+        }
+        return (v) => {
+            if (v === null || typeof v !== 'object' || Array.isArray(v)) return FAST_RESPONSE_INVALID;
+            if (!isSafeFlatObjectPrototype(Object.getPrototypeOf(v))) return FAST_RESPONSE_INVALID;
+            const record = v as Record<string, unknown>;
+            let expected = 0;
+            let seenPassthrough = false;
+            let needsRebuild = false;
+            for (const key in record) {
+                if (expected < keyCount && key === keys[expected]) {
+                    if (seenPassthrough) needsRebuild = true;
+                    else expected++;
+                } else {
+                    const idx = keyIndices[key];
+                    if (idx === undefined) {
+                        if (mode === 'strict') return FAST_RESPONSE_INVALID;
+                        seenPassthrough = true;
+                        if (mode === 'strip') needsRebuild = true;
+                    } else {
+                        if (seenPassthrough || idx < expected) needsRebuild = true;
+                        else expected = idx + 1;
+                    }
+                }
+            }
+            let out: Record<string, unknown> | undefined = needsRebuild ? {} : undefined;
+            for (let i = 0; i < keyCount; i += 1) {
+                const field = fields[i]!;
+                const raw = record[field.key];
+                if (raw === undefined) {
+                    if (!field.optional) return FAST_RESPONSE_INVALID;
+                    if (field.key in record && out !== undefined) {
+                        out[field.key] = undefined;
+                    }
+                    continue;
+                }
+                const validated = field.validate(raw);
+                if (validated === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                if (validated !== raw && out === undefined) {
+                    out = {};
+                    for (let j = 0; j < i; j += 1) {
+                        const prevKey = fields[j]!.key;
+                        if (prevKey in record) out[prevKey] = record[prevKey];
+                    }
+                }
+                if (out !== undefined) {
+                    out[field.key] = validated;
+                }
+            }
+            if (out === undefined) return record;
+            if (mode === 'loose' && seenPassthrough) {
+                for (const key in record) {
+                    if (keyIndices[key] === undefined) {
+                        out[key] = record[key];
+                    }
+                }
+            }
+            return out;
+        };
+    }
+
+    return null;
+}
+
+const fastResponseValidators = new WeakMap<core.$ZodType, FastResponseValidator | null>();
+
+function getFastResponseValidator(schema: core.$ZodType): FastResponseValidator | null {
+    let validator = fastResponseValidators.get(schema);
+    if (validator === undefined) {
+        validator = tryCompileFastResponseValidator(schema);
+        fastResponseValidators.set(schema, validator);
+    }
+    return validator;
+}
+
 const responseSchemas = new WeakMap<object, core.$ZodType | null>();
 
 function resolveResponseZodSchema(schema: unknown, declared?: unknown): core.$ZodType | null {
@@ -716,6 +1038,7 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
     const declared = route.schema !== null && typeof route.schema === 'object'
         ? declaredSchemas.get(route.schema) ?? route.schema : route.schema;
     let compiledSchema: core.$ZodType | null | undefined;
+    let fastValidate: FastResponseValidator | null = null;
     let fallbackSerializer: ReturnType<typeof serializerCompiler> | undefined;
     return function serializeAdmittedResponse(data: unknown) {
         if (data !== null && typeof data === 'object') {
@@ -738,10 +1061,18 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
             compiledSchema = resolveResponseZodSchema(route.schema, declared);
             if (compiledSchema === null) {
                 fallbackSerializer = serializerCompiler(route);
+            } else {
+                fastValidate = getFastResponseValidator(compiledSchema);
             }
         }
         if (compiledSchema === null) {
             return fallbackSerializer!(data);
+        }
+        if (fastValidate !== null) {
+            const fast = fastValidate(data);
+            if (fast !== FAST_RESPONSE_INVALID) {
+                return JSON.stringify(fast);
+            }
         }
         const result = core.safeParse(compiledSchema, data);
         if (result.error) {

@@ -39,27 +39,22 @@ export function instrumentRedisClient<TClient extends object>(client: TClient): 
 
             const observer = createRedisCommandObserver(String(property));
             const fn = value as (...args: unknown[]) => unknown;
-            const wrapped = (...args: unknown[]) => {
+            const wrapped = function wrappedRedisMethod(a0?: unknown, a1?: unknown, a2?: unknown) {
                 const startedAt = Date.now();
+                const argCount = arguments.length;
 
                 try {
                     let result: unknown;
-                    switch (args.length) {
-                        case 0:
-                            result = fn.call(target);
-                            break;
-                        case 1:
-                            result = fn.call(target, args[0]);
-                            break;
-                        case 2:
-                            result = fn.call(target, args[0], args[1]);
-                            break;
-                        case 3:
-                            result = fn.call(target, args[0], args[1], args[2]);
-                            break;
-                        default:
-                            result = fn.apply(target, args);
-                            break;
+                    if (argCount === 1) {
+                        result = fn.call(target, a0);
+                    } else if (argCount === 2) {
+                        result = fn.call(target, a0, a1);
+                    } else if (argCount === 0) {
+                        result = fn.call(target);
+                    } else if (argCount === 3) {
+                        result = fn.call(target, a0, a1, a2);
+                    } else {
+                        result = fn.apply(target, arguments as unknown as unknown[]);
                     }
                     if (result instanceof Promise || isThenable(result)) {
                         return awaitObservedRedisResult(result, observer, startedAt);

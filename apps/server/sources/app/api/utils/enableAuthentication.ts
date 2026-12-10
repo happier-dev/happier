@@ -151,24 +151,33 @@ export function enableAuthentication(app: Fastify) {
 
     enableExternalActionHttpBody(app);
 
-    app.addHook("onRequest", async (request, reply) => {
-        if (request.headers.origin === undefined) return;
-        const bearer = readBearerCredential(request.headers.authorization);
-        if (bearer === null || parseAccountApiTokenBearerV1(bearer) === null) return;
-        const verification = await verifyRequestPrincipal({
-            request,
-            authorizationHeader: request.headers.authorization,
-            allowLegacyHomeToken: request.routeOptions.config.allowAccountDirectoryToken !== true,
-            readEnv: () => readRequestHomeLoginEligibilityEnv(request),
-        });
-        // Routes that authenticate in preHandler reuse the canonical verification;
-        // only browser-origin admission runs before the body becomes available.
-        earlyRequestPrincipals.set(request, verification);
-        if (verification.status !== "verified" || !verification.principal.apiTokenPrincipal) return;
-        stampApiTokenPrincipal(request, verification.principal.apiTokenPrincipal);
-        if (await isApiTokenRequestOriginDenied(request)) {
-            return reply.code(403).send({ error: "credential_origin_denied" });
+    // Sync callback fast-path avoids allocating an async Promise + microtask on every non-CORS request.
+    app.addHook("onRequest", (request, reply, done) => {
+        if (request.headers.origin === undefined) {
+            done();
+            return;
         }
+        const bearer = readBearerCredential(request.headers.authorization);
+        if (bearer === null || parseAccountApiTokenBearerV1(bearer) === null) {
+            done();
+            return;
+        }
+        void (async () => {
+            const verification = await verifyRequestPrincipal({
+                request,
+                authorizationHeader: request.headers.authorization,
+                allowLegacyHomeToken: request.routeOptions.config.allowAccountDirectoryToken !== true,
+                readEnv: () => readRequestHomeLoginEligibilityEnv(request),
+            });
+            // Routes that authenticate in preHandler reuse the canonical verification;
+            // only browser-origin admission runs before the body becomes available.
+            earlyRequestPrincipals.set(request, verification);
+            if (verification.status !== "verified" || !verification.principal.apiTokenPrincipal) return;
+            stampApiTokenPrincipal(request, verification.principal.apiTokenPrincipal);
+            if (await isApiTokenRequestOriginDenied(request)) {
+                await reply.code(403).send({ error: "credential_origin_denied" });
+            }
+        })().then(() => done(), (err) => done(err as Error));
     });
 
     app.decorate('authenticate', async function (request: any, reply: any) {
@@ -496,12 +505,13 @@ export function enableAuthentication(app: Fastify) {
         request.authSignInId = principal.signIn?.id;
         request.authMachineId = principal.terminalCredential?.machineId ?? principal.predecessorMachine?.machineId
             ?? principal.signIn?.machineId;
-        recordRequestMachineDriveReach(
-            request,
-            !principal.terminalCredential && principal.signIn?.machineId && principal.signIn.machineDriveReach
-                ? { machineId: principal.signIn.machineId, ...principal.signIn.machineDriveReach }
-                : undefined,
-        );
+        if (!principal.terminalCredential && principal.signIn?.machineId && principal.signIn.machineDriveReach) {
+            recordRequestMachineDriveReach(request, {
+                machineId: principal.signIn.machineId,
+                rule: principal.signIn.machineDriveReach.rule,
+                restricted: principal.signIn.machineDriveReach.restricted,
+            });
+        }
         request.authLegacySignIn = principal.legacySignIn;
         request.authTerminalPairingClaimConsumed = principal.terminalPairingClaimConsumed;
         request.authTerminalCredential = principal.terminalCredential;

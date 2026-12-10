@@ -49,19 +49,24 @@ const COMMON_HTTP_STATUS_STRINGS: Readonly<Record<number, string>> = Object.free
     503: '503',
 });
 
-type CachedHttpMetricLabels = Readonly<{
-    base: Readonly<{ method: string; route: string; status: string }>;
-    hot: Readonly<{ family: string; method: string; route: string; status: string }> | null;
+type CachedHttpMetricHandles = Readonly<{
+    baseCounter: ReturnType<typeof httpRequestsCounter.labels>;
+    baseHistogram: ReturnType<typeof httpRequestDurationHistogram.labels>;
+    hotCounter: ReturnType<typeof httpHotEndpointRequestsCounter.labels> | null;
+    hotHistogram: ReturnType<typeof httpHotEndpointRequestDurationHistogram.labels> | null;
 }>;
 
 // Bounded by finite registered Fastify route templates × HTTP methods × status codes
 // (unmatched paths share one 'unmatched' route label).
+// Pre-binding prom-client child handles avoids per-request Histogram.observe closure
+// allocations while remaining safe across register.resetMetrics() (prom-client bound
+// closures resolve this.hashMap dynamically on every observation).
 const MAX_CACHED_HTTP_METRIC_LABELS = 4096;
 let httpMetricLabelsCacheCount = 0;
-const httpMetricLabelsByRoute = new Map<string, Map<string, Map<number, CachedHttpMetricLabels>>>();
+const httpMetricLabelsByRoute = new Map<string, Map<string, Map<number, CachedHttpMetricHandles>>>();
 const routeHotFamilyCache = new Map<string, string | null>();
 
-function getCachedHttpMetricLabels(method: string, route: string, statusCode: number): CachedHttpMetricLabels {
+function getCachedHttpMetricHandles(method: string, route: string, statusCode: number): CachedHttpMetricHandles {
     let byMethod = httpMetricLabelsByRoute.get(route);
     let byStatus = byMethod?.get(method);
     const existing = byStatus?.get(statusCode);
@@ -75,18 +80,25 @@ function getCachedHttpMetricLabels(method: string, route: string, statusCode: nu
             routeHotFamilyCache.set(route, family);
         }
     }
-    const base = { method, route, status };
-    const entry: CachedHttpMetricLabels = {
-        base,
-        hot: family ? { family, method, route, status } : null,
+    const baseLabels = { method, route, status };
+    const baseCounter = httpRequestsCounter.labels(baseLabels);
+    const baseHistogram = httpRequestDurationHistogram.labels(baseLabels);
+    const hotLabels = family ? { family, method, route, status } : null;
+    const hotCounter = hotLabels ? httpHotEndpointRequestsCounter.labels(hotLabels) : null;
+    const hotHistogram = hotLabels ? httpHotEndpointRequestDurationHistogram.labels(hotLabels) : null;
+    const entry: CachedHttpMetricHandles = {
+        baseCounter,
+        baseHistogram,
+        hotCounter,
+        hotHistogram,
     };
     if (httpMetricLabelsCacheCount < MAX_CACHED_HTTP_METRIC_LABELS) {
         if (byMethod === undefined) {
-            byMethod = new Map<string, Map<number, CachedHttpMetricLabels>>();
+            byMethod = new Map<string, Map<number, CachedHttpMetricHandles>>();
             httpMetricLabelsByRoute.set(route, byMethod);
         }
         if (byStatus === undefined) {
-            byStatus = new Map<number, CachedHttpMetricLabels>();
+            byStatus = new Map<number, CachedHttpMetricHandles>();
             byMethod.set(method, byStatus);
         }
         byStatus.set(statusCode, entry);
@@ -133,12 +145,12 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
             recordWebLatencyPhase(`http.${method}.${route}`, duration * 1000);
         }
 
-        const labels = getCachedHttpMetricLabels(method, route, reply.statusCode);
-        httpRequestsCounter.inc(labels.base);
-        httpRequestDurationHistogram.observe(labels.base, duration);
-        if (labels.hot !== null) {
-            httpHotEndpointRequestsCounter.inc(labels.hot);
-            httpHotEndpointRequestDurationHistogram.observe(labels.hot, duration);
+        const handles = getCachedHttpMetricHandles(method, route, reply.statusCode);
+        handles.baseCounter.inc();
+        handles.baseHistogram.observe(duration);
+        if (handles.hotCounter !== null) {
+            handles.hotCounter.inc();
+            handles.hotHistogram!.observe(duration);
         }
         done();
     });

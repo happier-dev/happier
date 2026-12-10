@@ -76,9 +76,18 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                     : { result: 'success', version: current.machine.daemonStateVersion }));
             };
             type AdmittedMachine = Extract<Awaited<ReturnType<typeof readContent>>, { machine: object }>['machine'];
-            const publishContent = async (tx: Tx, recipientAccountIds: string[], machine: AdmittedMachine, timestamp: number) => {
+            const publishContent = async (
+                tx: Tx,
+                recipientAccountIds: string[],
+                machine: AdmittedMachine,
+                timestamp: number,
+                optimisticPreLockObservation: boolean,
+            ): Promise<Awaited<ReturnType<typeof recordMachineAliveInTx>> | { retryWithFreshMachine: AdmittedMachine }> => {
                 // Under the held Machine lock, fold monotonic liveness into the same content UPDATE
                 // instead of issuing a second UPDATE "Machine" inside recordMachineAliveInTx.
+                // When acting on the pre-lock observation (avoiding a 2nd SELECT "Machine"), fence
+                // active + lastActiveAt in the CAS WHERE so any concurrent heartbeat or content write
+                // returns count === 0 and falls back cleanly to a locked readContent(tx).
                 const presencePersisted = Number.isFinite(timestamp)
                     && timestamp >= machine.lastActiveAt.getTime()
                     && timestamp + resolvePresenceTimeoutConfig().machineTimeoutMs > Date.now();
@@ -87,6 +96,7 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                         accountId: userId, id: machineId, daemonStateVersion: expectedVersion,
                         dataEncryptionKey: machine.dataEncryptionKey, installationId: machine.installationId,
                         revokedAt: null, replacedByMachineId: null,
+                        ...(optimisticPreLockObservation ? { active: machine.active, lastActiveAt: machine.lastActiveAt } : {}),
                     },
                     data: {
                         ...encodeMachineStoredContent({
@@ -98,6 +108,14 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                 });
 
                 if (count === 0) {
+                    if (optimisticPreLockObservation) {
+                        const freshObservation = await readContent(tx);
+                        if (freshObservation.kind === 'change_required') {
+                            return { retryWithFreshMachine: freshObservation.machine };
+                        }
+                        acknowledgeRead(tx, freshObservation);
+                        return null;
+                    }
                     const fresh = await tx.machine.findFirst({
                         where: { accountId: userId, id: machineId },
                         select: withMachineContentSelect({ daemonStateVersion: true, daemonState: true, dataEncryptionKey: true, installationId: true, revokedAt: true, replacedByMachineId: true }),
@@ -165,6 +183,7 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                 return { recipientAccountIds, wasOffline: !machine.active, lastActiveAt: machine.lastActiveAt,
                     accountChanges: publications, ...(presencePersisted ? { presencePersisted: true } : {}) };
             };
+            let retryHintedAccountIds: string[] | undefined;
             const presence = await inTx(async tx => {
                 // Rejected/stale CAS requests and unchanged content
                 // need no publication fence, content write or liveness update.
@@ -175,21 +194,46 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                 }
                 const guestAccountIds = observed.machine.active ? [] :
                     await readManagedWakeControllerPublicationAccountIdsInTx(tx, [machineId]);
-                const recipientAccountIds = await acquireMachinePublicationLocksInTx(tx, machineId, guestAccountIds);
-                // SQLite already serializes writers inside `inTx`, so `observed` cannot go stale across lock acquisition.
-                // PostgreSQL/MySQL ReadCommitted re-reads after taking the publication fence.
-                const current = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
-                    ? observed
-                    : await readContent(tx);
-                if (current.kind !== 'change_required') {
-                    acknowledgeRead(tx, current);
-                    return null;
-                }
+                const recipientAccountIds = await acquireMachinePublicationLocksInTx(tx, machineId, guestAccountIds, {
+                    optimisticCustodianAccountId: userId,
+                    hintedAccountIds: retryHintedAccountIds,
+                    onAudienceDiscovered: (discovered) => { retryHintedAccountIds = discovered; },
+                });
+                const isSqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
                 const timestamp = Date.now();
-                const admission = await recordMachineAliveInTx(tx, { accountId: userId, machineId, timestamp },
-                    (_, machine) => publishContent(tx, recipientAccountIds, { ...current.machine,
-                        active: machine.active, lastActiveAt: machine.lastActiveAt }, timestamp), current.machine);
-                return admission ? { admission, timestamp } : null;
+                let retryFreshMachine: AdmittedMachine | null = null;
+                const firstAdmission = await recordMachineAliveInTx(tx, { accountId: userId, machineId, timestamp },
+                    async (_, machine) => {
+                        const result = await publishContent(
+                            tx,
+                            recipientAccountIds,
+                            { ...observed.machine, active: machine.active, lastActiveAt: machine.lastActiveAt },
+                            timestamp,
+                            !isSqlite,
+                        );
+                        if (result && 'retryWithFreshMachine' in result) {
+                            retryFreshMachine = result.retryWithFreshMachine;
+                            return null;
+                        }
+                        return result;
+                    }, observed.machine);
+                if (retryFreshMachine !== null) {
+                    const freshMachine: AdmittedMachine = retryFreshMachine;
+                    const retryTimestamp = Date.now();
+                    const retryAdmission = await recordMachineAliveInTx(tx, { accountId: userId, machineId, timestamp: retryTimestamp },
+                        async (_, machine) => {
+                            const result = await publishContent(
+                                tx,
+                                recipientAccountIds,
+                                { ...freshMachine, active: machine.active, lastActiveAt: machine.lastActiveAt },
+                                retryTimestamp,
+                                false,
+                            );
+                            return result && 'retryWithFreshMachine' in result ? null : result;
+                        }, freshMachine);
+                    return retryAdmission ? { admission: retryAdmission, timestamp: retryTimestamp } : null;
+                }
+                return firstAdmission ? { admission: firstAdmission, timestamp } : null;
             }, {
                 isolationLevel: "ReadCommitted",
                 transactionClass: "machine-daemon-state",

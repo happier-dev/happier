@@ -11,17 +11,6 @@ import { projectAccountKvChangeHint } from './accountKvChangeHint';
 import { isSessionOrganizationRowChangeEntity, projectSessionOrganizationRowChangeHint } from './sessionOrganizationChangeHint';
 import { PluginDomainDataCollectionChangeHintSchema } from '@happier-dev/protocol/changes/pluginDomain';
 
-function isPendingStateChangeHint(value: unknown): value is Record<string, unknown> {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-    const hint = value as Record<string, unknown>;
-    return typeof hint.pendingCount === "number"
-        && Number.isSafeInteger(hint.pendingCount)
-        && hint.pendingCount >= 0
-        && typeof hint.pendingVersion === "number"
-        && Number.isSafeInteger(hint.pendingVersion)
-        && hint.pendingVersion >= 0;
-}
-
 function canProjectPendingExecutionRunTargets(value: unknown): boolean {
     if (value === null || value === undefined) return true;
     if (typeof value !== "object" || Array.isArray(value)) return false;
@@ -138,46 +127,74 @@ export function projectAccountChangesPage(input: Readonly<{
     sessionAccessResolutions: readonly SessionAccessResolutionEntry[] | undefined;
 }>): Exclude<AccountChangesPageRead, Readonly<{ status: 'account-not-found' | 'cursor-gone' }>> {
     const { visibleRows, nextCursor, sessionAccessResolutions } = input;
-    if (sessionAccessResolutions?.some(({ resolution }) => resolution.status === 'authentication_unavailable')) {
-        return { status: 'authentication-unavailable' };
-    }
-    const unavailableSessionIds = new Set(sessionAccessResolutions?.flatMap(({ sessionId: id, resolution }) =>
-        resolution.status === 'available' ? [] : [id]) ?? []);
-    const sessionAccessWitness = sessionAccessResolutions !== undefined
-        ? {
-            v: 1 as const,
-            throughCursor: nextCursor,
-            entries: sessionAccessResolutions.map(({ sessionId: id, cursor, resolution }) => ({
-                sessionId: id,
-                cursor,
-                status: resolution.status === 'available' ? 'available' as const : 'unavailable' as const,
-            })),
+    let unavailableSessionIds: Set<string> | null = null;
+    let sessionAccessWitness:
+        | {
+            v: 1;
+            throughCursor: number;
+            entries: Array<{ sessionId: string; cursor: number; status: 'available' | 'unavailable' }>;
         }
-        : undefined;
-    return { status: 'ok', page: {
-        changes: visibleRows.map((row) => {
-            const base = { cursor: row.cursor, kind: row.kind, entityId: row.entityId, changedAt: row.changedAt.getTime() };
-            if (row.kind === 'session' && unavailableSessionIds.has(row.entityId.trim())) {
-                // The access-loss event itself: only an authoritative deletion fact survives.
-                const deletion = readAuthoritativeSessionDeletionChangeV1({ ...base, hint: row.hint ?? null });
-                return { ...base, hint: deletion ? row.hint : null };
+        | undefined;
+    if (sessionAccessResolutions !== undefined) {
+        const entries = new Array<{ sessionId: string; cursor: number; status: 'available' | 'unavailable' }>(
+            sessionAccessResolutions.length,
+        );
+        for (let i = 0; i < sessionAccessResolutions.length; i += 1) {
+            const entry = sessionAccessResolutions[i]!;
+            const status = entry.resolution.status;
+            if (status === 'authentication_unavailable') {
+                return { status: 'authentication-unavailable' };
             }
-            if (row.kind === 'pluginDomain') return { ...base, hint: projectCollectionChangeHint(row.hint, input.after) ?? null };
-            if (row.kind === 'kv') return { ...base, hint: projectAccountKvChangeHint(row.hint, input.after) ?? null };
-            if (isSessionOrganizationRowChangeEntity(row.kind, row.entityId)) {
-                return { ...base, hint: projectSessionOrganizationRowChangeHint(row.hint, input.after) ?? null };
+            const available = status === 'available';
+            if (!available) {
+                (unavailableSessionIds ??= new Set<string>()).add(entry.sessionId);
             }
-            return { ...base,
-                hint: row.kind === 'session' && canProjectPendingExecutionRunTargets(row.hint)
-                    ? {
-                        ...(isPendingStateChangeHint(row.hint) || (row.hint && typeof row.hint === 'object' && !Array.isArray(row.hint))
-                            ? row.hint
-                            : {}),
-                        pendingExecutionRunIds: input.pendingRunIdsBySessionId.get(row.entityId) ?? [],
-                    }
-                    : row.hint ?? null,
+            entries[i] = {
+                sessionId: entry.sessionId,
+                cursor: entry.cursor,
+                status: available ? 'available' : 'unavailable',
             };
-        }),
+        }
+        sessionAccessWitness = { v: 1, throughCursor: nextCursor, entries };
+    }
+    const changes = new Array<ChangesResponse['changes'][number]>(visibleRows.length);
+    for (let i = 0; i < visibleRows.length; i += 1) {
+        const row = visibleRows[i]!;
+        const changedAt = row.changedAt.getTime();
+        const kind = row.kind;
+        let hint: unknown;
+        if (kind === 'session') {
+            if (unavailableSessionIds !== null && unavailableSessionIds.has(row.entityId.trim())) {
+                // The access-loss event itself: only an authoritative deletion fact survives.
+                const deletion = readAuthoritativeSessionDeletionChangeV1({
+                    cursor: row.cursor,
+                    kind,
+                    entityId: row.entityId,
+                    changedAt,
+                    hint: row.hint ?? null,
+                });
+                hint = deletion ? row.hint : null;
+            } else if (canProjectPendingExecutionRunTargets(row.hint)) {
+                const pendingExecutionRunIds = input.pendingRunIdsBySessionId.get(row.entityId) ?? [];
+                hint = row.hint !== null && typeof row.hint === 'object' && !Array.isArray(row.hint)
+                    ? { ...(row.hint as Record<string, unknown>), pendingExecutionRunIds }
+                    : { pendingExecutionRunIds };
+            } else {
+                hint = row.hint ?? null;
+            }
+        } else if (kind === 'pluginDomain') {
+            hint = projectCollectionChangeHint(row.hint, input.after) ?? null;
+        } else if (kind === 'kv') {
+            hint = projectAccountKvChangeHint(row.hint, input.after) ?? null;
+        } else if (isSessionOrganizationRowChangeEntity(kind, row.entityId)) {
+            hint = projectSessionOrganizationRowChangeHint(row.hint, input.after) ?? null;
+        } else {
+            hint = row.hint ?? null;
+        }
+        changes[i] = { cursor: row.cursor, kind, entityId: row.entityId, changedAt, hint };
+    }
+    return { status: 'ok', page: {
+        changes,
         nextCursor,
         ...(input.full === undefined ? {} : { full: input.full }),
         ...(sessionAccessWitness === undefined ? {} : { sessionAccessWitness }),
@@ -346,17 +363,20 @@ async function readAccountChangesSnapshotPostgres(input: Readonly<{
     }));
     const pendingRunIdsBySessionId = new Map<string, string[]>();
     const rawTargets = Array.isArray(snapshot.pendingTargets) ? snapshot.pendingTargets : [];
-    const seen = new Set<string>();
-    for (const target of rawTargets) {
-        const parsedSession = SessionIdSchema.safeParse(target.sessionId);
-        const parsedRun = ExecutionRunIdSchema.safeParse(target.runId);
-        if (!parsedSession.success || !parsedRun.success) continue;
-        const key = `${parsedSession.data}\u0000${parsedRun.data}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const existing = pendingRunIdsBySessionId.get(parsedSession.data);
-        if (existing) existing.push(parsedRun.data);
-        else pendingRunIdsBySessionId.set(parsedSession.data, [parsedRun.data]);
+    if (rawTargets.length > 0) {
+        const seen = new Set<string>();
+        for (let i = 0; i < rawTargets.length; i += 1) {
+            const target = rawTargets[i]!;
+            const parsedSession = SessionIdSchema.safeParse(target.sessionId);
+            const parsedRun = ExecutionRunIdSchema.safeParse(target.runId);
+            if (!parsedSession.success || !parsedRun.success) continue;
+            const key = `${parsedSession.data}\u0000${parsedRun.data}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const existing = pendingRunIdsBySessionId.get(parsedSession.data);
+            if (existing) existing.push(parsedRun.data);
+            else pendingRunIdsBySessionId.set(parsedSession.data, [parsedRun.data]);
+        }
     }
     return {
         status: 'ok',

@@ -16,20 +16,41 @@ import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import * as privacyKit from 'privacy-kit';
 
-export async function acquireMachinePublicationLocksInTx(tx: Tx, machineId: string, additionalAccountIds: readonly string[] = []): Promise<string[]> {
+export type AcquireMachinePublicationLocksOptions = Readonly<{
+    /** Known custodian account for single-owner optimistic locking (1 WITH RECURSIVE instead of 2 on unshared Machines). */
+    optimisticCustodianAccountId?: string;
+    /** Request-local recipient hint captured from a prior attempt in the same inTx retry loop. */
+    hintedAccountIds?: readonly string[];
+    /** Reports the discovered audience before throwing TransactionReplayRequiredError so the retry locks all recipients first. */
+    onAudienceDiscovered?: (accountIds: string[]) => void;
+}>;
+
+export async function acquireMachinePublicationLocksInTx(
+    tx: Tx,
+    machineId: string,
+    additionalAccountIds: readonly string[] = [],
+    options?: AcquireMachinePublicationLocksOptions,
+): Promise<string[]> {
     // SQLite already admits one writer. PostgreSQL/MySQL use the same ordered
     // Account fence as the publication that follows the Machine CAS.
     if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") {
-        return resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId);
+        return resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId, options?.optimisticCustodianAccountId);
     }
-    const hintedAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId);
-    await acquireAccountChangePublicationLocksInTx(tx, [...hintedAccountIds, ...additionalAccountIds], { includeSingleAccount: true });
+    const hintedAccountIds = options?.hintedAccountIds
+        ?? (options?.optimisticCustodianAccountId !== undefined
+            ? [options.optimisticCustodianAccountId]
+            : await resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId));
+    const accountsToLock = additionalAccountIds.length === 0
+        ? hintedAccountIds
+        : [...hintedAccountIds, ...additionalAccountIds];
+    await acquireAccountChangePublicationLocksInTx(tx, accountsToLock, { includeSingleAccount: true });
     // KEY SHARE admits concurrent content publishers. Read the revision and
     // installation only after the Machine row itself excludes another writer.
     await lockMachinePublicationInTx(tx, machineId);
-    const lockedAccountIds = new Set(hintedAccountIds);
-    const currentAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId);
+    const lockedAccountIds = new Set(accountsToLock);
+    const currentAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId, options?.optimisticCustodianAccountId);
     if (currentAccountIds.some(accountId => !lockedAccountIds.has(accountId))) {
+        options?.onAudienceDiscovered?.(currentAccountIds);
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }
     // The stabilized admission supplies this finite publication. New grants

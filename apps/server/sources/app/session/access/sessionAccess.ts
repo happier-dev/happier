@@ -647,6 +647,9 @@ export function projectEffectiveSessionAccess(
     const owner = row.accountId === accountId;
     if (owner && !isActiveHomeAccountStatus(row.account.status)) return null;
     if (!owner && !isSessionTranscriptShareable(row)) return null;
+    if (owner && row.grants.length === 0) {
+        return createOwnerEffectiveSessionAccess(accountId, row);
+    }
     const grants = matchSessionGrantContributions(row, accountId, options.mode !== 'legacy_owner_or_direct')
         .filter(({ team }) => !team || options.includeCredentialRestrictedTeamEntitlements || options.qualifiedTeamIds?.has(team.id))
         .map(({ grant }) => grant);

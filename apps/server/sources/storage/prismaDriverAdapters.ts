@@ -157,21 +157,38 @@ function normalizeValidPostgresStatementTimeoutMs(statementTimeoutMs: number | u
         : undefined;
 }
 
+const STATIC_BEGIN_READ_COMMITTED_15S = "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = 15000";
+const STATIC_BEGIN_READ_COMMITTED_RO_15S = "BEGIN ISOLATION LEVEL READ COMMITTED, READ ONLY; SET LOCAL statement_timeout = 15000";
+const STATIC_BEGIN_REPEATABLE_READ_RO_15S = "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET LOCAL statement_timeout = 15000";
+const STATIC_BEGIN_REPEATABLE_READ_15S = "BEGIN ISOLATION LEVEL REPEATABLE READ; SET LOCAL statement_timeout = 15000";
+const STATIC_BEGIN_READ_COMMITTED = "BEGIN ISOLATION LEVEL READ COMMITTED";
+const STATIC_BEGIN_REPEATABLE_READ_RO = "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+
 /** Formats a single PostgreSQL `BEGIN ...[; SET LOCAL statement_timeout = ...]` wire statement from validated modes. */
 export function formatPostgresBeginStatement(
     isolationLevel: string | undefined,
     readOnly: boolean,
     statementTimeoutMs?: number,
 ): string | null {
+    if (statementTimeoutMs === 15_000) {
+        if (isolationLevel === "READ COMMITTED") {
+            return readOnly ? STATIC_BEGIN_READ_COMMITTED_RO_15S : STATIC_BEGIN_READ_COMMITTED_15S;
+        }
+        if (isolationLevel === "REPEATABLE READ") {
+            return readOnly ? STATIC_BEGIN_REPEATABLE_READ_RO_15S : STATIC_BEGIN_REPEATABLE_READ_15S;
+        }
+    } else if (statementTimeoutMs === undefined) {
+        if (isolationLevel === "READ COMMITTED" && !readOnly) return STATIC_BEGIN_READ_COMMITTED;
+        if (isolationLevel === "REPEATABLE READ" && readOnly) return STATIC_BEGIN_REPEATABLE_READ_RO;
+    }
     if (isolationLevel !== undefined && !POSTGRES_ISOLATION_LEVELS.has(isolationLevel)) {
         return null;
     }
-    const modes: string[] = [];
-    if (isolationLevel) modes.push(`ISOLATION LEVEL ${isolationLevel}`);
-    if (readOnly) modes.push("READ ONLY");
     const validTimeoutMs = normalizeValidPostgresStatementTimeoutMs(statementTimeoutMs);
-    if (modes.length === 0 && validTimeoutMs === undefined) return null;
-    const beginClause = modes.length > 0 ? `BEGIN ${modes.join(", ")}` : "BEGIN";
+    if (!isolationLevel && !readOnly && validTimeoutMs === undefined) return null;
+    const beginClause = isolationLevel
+        ? (readOnly ? `BEGIN ISOLATION LEVEL ${isolationLevel}, READ ONLY` : `BEGIN ISOLATION LEVEL ${isolationLevel}`)
+        : (readOnly ? "BEGIN READ ONLY" : "BEGIN");
     return validTimeoutMs !== undefined
         ? `${beginClause}; SET LOCAL statement_timeout = ${validTimeoutMs}`
         : beginClause;
@@ -189,7 +206,7 @@ export type PostgresDriverTrace = Readonly<{
 type PendingPostgresBegin = {
     readonly sql: string;
     applied: boolean;
-    restore?: () => void;
+    client: ManagedPostgresClientInstance | null;
 };
 
 interface ManagedPostgresClientInstance extends pg.PoolClient {
@@ -201,60 +218,78 @@ interface ManagedPostgresClientInstance extends pg.PoolClient {
  * or `delete` on `conn.query`) that handles single-round-trip `BEGIN ...; SET LOCAL ...`
  * rewriting and optional driver statement observation without rest-array allocations.
  */
+function rewritePendingBeginConfig(pendingBegin: PendingPostgresBegin, config: unknown): unknown {
+    if (!pendingBegin.applied) {
+        if (config === "BEGIN") {
+            pendingBegin.applied = true;
+            return pendingBegin.sql;
+        }
+        if (config && typeof config === "object" && (config as { text?: unknown }).text === "BEGIN") {
+            pendingBegin.applied = true;
+            // Clear values and name so node-postgres always uses the simple
+            // query protocol ('Q'), which supports BEGIN ...; SET LOCAL ...
+            // in a single wire round-trip (including PgBouncer transaction mode).
+            return { ...(config as Record<string, unknown>), text: pendingBegin.sql, values: undefined, name: undefined };
+        }
+    }
+    return config;
+}
+
 function createManagedPostgresClient(
     Client: typeof pg.Client,
     onDriverStatement: DriverStatementObserver | undefined,
     sqlTelemetry: boolean,
 ): typeof pg.Client {
-    const observe = Boolean(onDriverStatement || sqlTelemetry);
-    return class ManagedPostgresClient extends Client {
+    if (!onDriverStatement && !sqlTelemetry) {
+        return class ManagedPostgresClient extends Client {
+            __happierPendingBegin: PendingPostgresBegin | null = null;
+
+            // super.query resolves Client.prototype.query dynamically on each call so
+            // connections opened before initializeServerSentry() immediately observe Sentry's unpatch.
+            override query(config?: unknown, values?: unknown, callback?: unknown): any {
+                const pendingBegin = this.__happierPendingBegin;
+                if (pendingBegin !== null) {
+                    this.__happierPendingBegin = null;
+                    config = rewritePendingBeginConfig(pendingBegin, config);
+                }
+                if (callback === undefined) {
+                    if (values === undefined) {
+                        return (super.query as (c?: unknown) => unknown)(config);
+                    }
+                    return (super.query as (c?: unknown, v?: unknown) => unknown)(config, values);
+                }
+                return (super.query as (c?: unknown, v?: unknown, cb?: unknown) => unknown)(config, values, callback);
+            }
+        };
+    }
+    return class ObservedManagedPostgresClient extends Client {
         __happierPendingBegin: PendingPostgresBegin | null = null;
 
-        // Resolve `Client.prototype.query` dynamically on each call instead of binding in the
-        // constructor so connections opened before `initializeServerSentry()` immediately observe
-        // Sentry's `pg.Client.prototype.query` unpatch.
-        // Statement-cost contracts count what reaches PostgreSQL: adapter-pg sends BEGIN and
-        // SET TRANSACTION itself, outside the statements Prisma's query log reports.
         override query(config?: unknown, values?: unknown, callback?: unknown): any {
-            let effectiveConfig = config;
             const pendingBegin = this.__happierPendingBegin;
             if (pendingBegin !== null) {
                 this.__happierPendingBegin = null;
-                if (!pendingBegin.applied) {
-                    if (typeof config === "string" && config === "BEGIN") {
-                        pendingBegin.applied = true;
-                        effectiveConfig = pendingBegin.sql;
-                    } else if (config && typeof config === "object" && (config as { text?: unknown }).text === "BEGIN") {
-                        pendingBegin.applied = true;
-                        // Clear `values` and `name` so `node-postgres` always uses the simple
-                        // query protocol (`'Q'`), which supports `BEGIN ...; SET LOCAL ...`
-                        // in a single wire round-trip (including PgBouncer transaction mode).
-                        effectiveConfig = { ...(config as Record<string, unknown>), text: pendingBegin.sql, values: undefined, name: undefined };
-                    }
+                config = rewritePendingBeginConfig(pendingBegin, config);
+            }
+            const text = typeof config === "string"
+                ? config
+                : (config as { text?: unknown } | null)?.text;
+            if (typeof text === "string") {
+                if (sqlTelemetry) recordSqlPhysicalStatement(text);
+                if (onDriverStatement) {
+                    const params = typeof config === "string"
+                        ? values
+                        : (config as { values?: unknown }).values;
+                    onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
                 }
             }
-            if (observe) {
-                const text = typeof effectiveConfig === "string"
-                    ? effectiveConfig
-                    : (effectiveConfig as { text?: unknown } | null)?.text;
-                if (typeof text === "string") {
-                    if (sqlTelemetry) recordSqlPhysicalStatement(text);
-                    if (onDriverStatement) {
-                        const params = typeof effectiveConfig === "string"
-                            ? values
-                            : (effectiveConfig as { values?: unknown }).values;
-                        onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
-                    }
-                }
-            }
-            const baseQuery = Client.prototype.query as (...a: unknown[]) => unknown;
             if (callback === undefined) {
                 if (values === undefined) {
-                    return baseQuery.call(this, effectiveConfig);
+                    return (super.query as (c?: unknown) => unknown)(config);
                 }
-                return baseQuery.call(this, effectiveConfig, values);
+                return (super.query as (c?: unknown, v?: unknown) => unknown)(config, values);
             }
-            return baseQuery.call(this, effectiveConfig, values, callback);
+            return (super.query as (c?: unknown, v?: unknown, cb?: unknown) => unknown)(config, values, callback);
         }
     };
 }
@@ -313,6 +348,7 @@ function createPostgresAdapter(
             Client: createManagedPostgresClient(pg.Client, onDriverStatement, sqlTelemetry),
         });
         const pendingBeginStorage = new AsyncLocalStorage<PendingPostgresBegin>();
+        let activePendingBegins = 0;
         const rawConnect = pool.connect.bind(pool);
         const traceCheckout = postgresTrace?.checkout;
         type ConnectCallback = Parameters<pg.Pool["connect"]>[0];
@@ -320,18 +356,14 @@ function createPostgresAdapter(
         function connectManaged(callback: ConnectCallback): void;
         function connectManaged(callback?: ConnectCallback): Promise<pg.PoolClient> | void {
             if (callback) return rawConnect(callback);
-            const pendingBegin = pendingBeginStorage.getStore();
+            const pendingBegin = activePendingBegins > 0 ? pendingBeginStorage.getStore() : undefined;
             // PrismaPg starts transactions through the promise overload.
             const connectPromise = traceCheckout ? traceCheckout(() => rawConnect()) : rawConnect();
             if (!pendingBegin) return connectPromise;
             return connectPromise.then(conn => {
                 const managed = conn as ManagedPostgresClientInstance;
                 managed.__happierPendingBegin = pendingBegin;
-                pendingBegin.restore = () => {
-                    if (managed.__happierPendingBegin === pendingBegin) {
-                        managed.__happierPendingBegin = null;
-                    }
-                };
+                pendingBegin.client = managed;
                 return conn;
             });
         }
@@ -360,12 +392,18 @@ function createPostgresAdapter(
                         if (!beginSql) {
                             return adapter.startTransaction(isolationLevel);
                         }
-                        const pendingBegin: PendingPostgresBegin = { sql: beginSql, applied: false };
+                        const pendingBegin: PendingPostgresBegin = { sql: beginSql, applied: false, client: null };
                         let tx: Transaction;
+                        activePendingBegins += 1;
                         try {
                             tx = await pendingBeginStorage.run(pendingBegin, () => adapter.startTransaction(undefined));
                         } finally {
-                            pendingBegin.restore?.();
+                            activePendingBegins -= 1;
+                            const managed = pendingBegin.client;
+                            if (managed !== null && managed.__happierPendingBegin === pendingBegin) {
+                                managed.__happierPendingBegin = null;
+                            }
+                            pendingBegin.client = null;
                         }
                         if (!pendingBegin.applied) {
                             // Fail closed if @prisma/adapter-pg ever changes its internal BEGIN SQL.

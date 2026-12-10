@@ -42,13 +42,32 @@ const SOURCE_PROJECTION_FACTS = [
     'teamSharedResourcesUnchangedSinceCursor',
 ] as const;
 
+const SESSION_CURSOR_FACT_SET: ReadonlySet<string> = new Set(SESSION_CURSOR_FACTS);
+
 export function sessionChangeHint(hint: unknown): Record<string, unknown> {
     const deletion = readDeletionHint(hint);
     if (deletion) return deletion;
-    const record = hint && typeof hint === 'object' && !Array.isArray(hint) ? hint as Record<string, unknown> : {};
-    const result: Record<string, unknown> = { ...record, followReceiverAvailabilityChanged: record.followReceiverAvailabilityChanged === true };
+    if (!hint || typeof hint !== 'object' || Array.isArray(hint)) {
+        return { followReceiverAvailabilityChanged: false };
+    }
+    const record = hint as Record<string, unknown>;
+    let hasCursorFact = false;
+    for (let i = 0; i < SESSION_CURSOR_FACTS.length; i += 1) {
+        if (SESSION_CURSOR_FACTS[i]! in record) {
+            hasCursorFact = true;
+            break;
+        }
+    }
+    if (!hasCursorFact) {
+        return { ...record, followReceiverAvailabilityChanged: record.followReceiverAvailabilityChanged === true };
+    }
     // Cursor-stamped facts are server-owned. Only the coalescing merge writes them.
-    for (const key of SESSION_CURSOR_FACTS) delete result[key];
+    const result: Record<string, unknown> = {};
+    for (const key in record) {
+        if (SESSION_CURSOR_FACT_SET.has(key)) continue;
+        result[key] = record[key];
+    }
+    result.followReceiverAvailabilityChanged = record.followReceiverAvailabilityChanged === true;
     return result;
 }
 
@@ -111,8 +130,7 @@ export function mergeSessionCoalescedHint(
     return merged;
 }
 
-/** The PostgreSQL form of `mergeSessionCoalescedHint`, over trusted publication columns/parameters, not caller text. */
-export function sessionCoalescedHintSql(existing: string, next: string, cursor: string, previousCursor = '0'): string {
+function buildSessionCoalescedHintSql(existing: string, next: string, cursor: string, previousCursor: string): string {
     return `CASE WHEN ${next}->>'lifecycle' = 'deleted' THEN ${next}
         ELSE (CASE WHEN ${next}->>'followReceiverAvailabilityChanged' = 'true'
         THEN ${next} || jsonb_build_object('followReceiverAvailabilityChangedAtCursor', ${cursor})
@@ -160,6 +178,26 @@ export function sessionCoalescedHintSql(existing: string, next: string, cursor: 
             ELSE '{}'::jsonb END) END`;
 }
 
+const STATIC_COALESCED_CONFLICT_SQL = buildSessionCoalescedHintSql(
+    '"AccountChange"."hint"',
+    'EXCLUDED."hint"',
+    'EXCLUDED."cursor"',
+    '"AccountChange"."cursor"',
+);
+
+/** The PostgreSQL form of `mergeSessionCoalescedHint`, over trusted publication columns/parameters, not caller text. */
+export function sessionCoalescedHintSql(existing: string, next: string, cursor: string, previousCursor = '0'): string {
+    if (
+        existing === '"AccountChange"."hint"'
+        && next === 'EXCLUDED."hint"'
+        && cursor === 'EXCLUDED."cursor"'
+        && previousCursor === '"AccountChange"."cursor"'
+    ) {
+        return STATIC_COALESCED_CONFLICT_SQL;
+    }
+    return buildSessionCoalescedHintSql(existing, next, cursor, previousCursor);
+}
+
 /** A generic source invalidation must withdraw a retained projection-only fact. */
 export function retainSessionSourceChangeHint(hint: unknown): unknown {
     if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return hint;
@@ -184,8 +222,7 @@ export function sessionSourceChangeHintSql(existing: string): string {
         END)`;
 }
 
-/** PostgreSQL computes proof floors from the exact row being coalesced, under the Account writer fence. */
-export function sessionPointCoalescedHintSql(existing: string, next: string, cursor: string, previousCursor = '0'): string {
+function buildSessionPointCoalescedHintSql(existing: string, next: string, cursor: string, previousCursor: string): string {
     const incoming = `COALESCE(${next}, ${sessionSourceChangeHintSql(existing)})`;
     const proofs = PROJECTION_ONLY_FACTS.map(([changed, unchangedSince]) => {
         const previousProof = `${existing}->'${unchangedSince}'`;
@@ -199,8 +236,33 @@ export function sessionPointCoalescedHintSql(existing: string, next: string, cur
                 ELSE to_jsonb(${previousCursor}) END)
             ELSE '{}'::jsonb END`;
     });
-    const coalesced = sessionCoalescedHintSql(existing, incoming, cursor, previousCursor);
+    const coalesced = buildSessionCoalescedHintSql(existing, incoming, cursor, previousCursor);
     return `(${coalesced}) || ${proofs.join(' || ')}`;
+}
+
+const STATIC_POINT_INSERT_SQL = buildSessionPointCoalescedHintSql('NULL::jsonb', '$5::jsonb', 'next."seq"', '0');
+const STATIC_POINT_CONFLICT_SQL = buildSessionPointCoalescedHintSql(
+    '"AccountChange"."hint"',
+    '$5::jsonb',
+    'EXCLUDED."cursor"',
+    '"AccountChange"."cursor"',
+);
+
+/** PostgreSQL computes proof floors from the exact row being coalesced, under the Account writer fence. */
+export function sessionPointCoalescedHintSql(existing: string, next: string, cursor: string, previousCursor = '0'): string {
+    if (next === '$5::jsonb') {
+        if (existing === 'NULL::jsonb' && cursor === 'next."seq"' && previousCursor === '0') {
+            return STATIC_POINT_INSERT_SQL;
+        }
+        if (
+            existing === '"AccountChange"."hint"'
+            && cursor === 'EXCLUDED."cursor"'
+            && previousCursor === '"AccountChange"."cursor"'
+        ) {
+            return STATIC_POINT_CONFLICT_SQL;
+        }
+    }
+    return buildSessionPointCoalescedHintSql(existing, next, cursor, previousCursor);
 }
 
 /** The existing Account publication fence protects this exact coalesced row. */
