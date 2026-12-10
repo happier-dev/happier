@@ -282,9 +282,14 @@ function createMachineRpcTimeoutBudget(params: Readonly<{
     };
 }
 
-function shouldFallbackToScopedMachineRpc(error: unknown): boolean {
+function shouldFallbackToScopedMachineRpc(error: unknown, activeAccountSwitched = false): boolean {
     const rpcErrorCode = readRpcErrorCode(error);
-    if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return true;
+    if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+        || rpcErrorCode === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return true;
+    if (rpcErrorCode === 'MACHINE_ENCRYPTION_UNAVAILABLE' && !activeAccountSwitched) {
+        if (error instanceof Error && error.message.includes('context changed')) return false;
+        return true;
+    }
     if (isMachineRpcTimeoutError(error)) return true;
     if (!(error instanceof Error)) return false;
     return error.message.includes('Machine encryption not found')
@@ -400,7 +405,9 @@ async function machineRpcWithServerTransport<R, A>(
                 if (exactIssuanceAttempted || (params.method === RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE && socketRpcAbortScope.issued)) {
                     throw error;
                 }
-                if (!shouldFallbackToScopedMachineRpc(error) || (socketRpcAbortScope.issued && !noEffect)) {
+                const activeAccountSwitched = Boolean(requestedAccountId)
+                    && apiSocket.getMachineRequestScope()?.accountId !== requestedAccountId;
+                if (!shouldFallbackToScopedMachineRpc(error, activeAccountSwitched) || (socketRpcAbortScope.issued && !noEffect)) {
                     throw error;
                 }
                 // Timeout cannot cancel encryption/preparation already in progress. Fence the

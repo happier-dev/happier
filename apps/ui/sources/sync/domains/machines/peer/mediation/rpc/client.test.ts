@@ -5,6 +5,7 @@ import {
     RPC_METHODS,
     SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
 } from '@happier-dev/protocol/rpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 async function importClient() {
     return await import('./client').catch((error: unknown) => ({ importError: error }));
@@ -608,5 +609,92 @@ describe('machineRpcWithPeerMediationRoute', () => {
 
         expect(result).toEqual({ routed: 'server' });
         expect(serverFallback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reasonCode: 'direct_response_identity_mismatch' }));
+    });
+
+    it.each([
+        {
+            label: 'uncoded ReferenceError surfaces as internal_error instead of target_unavailable',
+            thrown: new ReferenceError('private-value-must-not-escape'),
+            aborted: false,
+            expectedCode: 'internal_error',
+            expectedRpcErrorCode: undefined,
+            expectedErrorClass: 'Error',
+            expectedCauseCode: null,
+        },
+        {
+            label: 'aborted pre-dispatch surfaces as cancelled',
+            thrown: Object.assign(new Error('private-value-must-not-escape'), { name: 'AbortError' }),
+            aborted: true,
+            expectedCode: 'cancelled',
+            expectedRpcErrorCode: undefined,
+            expectedErrorClass: 'AbortError',
+            expectedCauseCode: null,
+        },
+        {
+            label: 'typed refusal preserves its code',
+            thrown: Object.assign(new Error('private-value-must-not-escape'), { code: 'machine_inventory_unavailable' }),
+            aborted: false,
+            expectedCode: 'machine_inventory_unavailable',
+            expectedRpcErrorCode: undefined,
+            expectedErrorClass: 'Error',
+            expectedCauseCode: null,
+        },
+        {
+            label: 'typed RpcError preserves both code and rpcErrorCode',
+            thrown: new RpcError('private-value-must-not-escape', 'MACHINE_ENCRYPTION_UNAVAILABLE'),
+            aborted: false,
+            expectedCode: 'MACHINE_ENCRYPTION_UNAVAILABLE',
+            expectedRpcErrorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE',
+            expectedErrorClass: 'RpcError',
+            expectedCauseCode: 'MACHINE_ENCRYPTION_UNAVAILABLE',
+        },
+    ])('confidential pre-dispatch $label without leaking raw message', async ({
+        thrown,
+        aborted,
+        expectedCode,
+        expectedRpcErrorCode,
+        expectedErrorClass,
+        expectedCauseCode,
+    }) => {
+        const module = await importClient();
+        if ('importError' in module) throw module.importError;
+        const controller = aborted ? new AbortController() : undefined;
+        controller?.abort();
+
+        const caught = await module.machineRpcWithPeerMediationRoute({
+            serverId: 'server_1',
+            accountId: 'account_1',
+            machineId: 'machine_1',
+            method: RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE,
+            payload: { choice: { kind: 'once', value: 'private-value-must-not-escape' } },
+            signal: controller?.signal,
+            resolveDirectRoute: async () => ({
+                kind: 'fallback',
+                receipt: 'peer.route.fallback',
+                reasonCode: 'loopback_locality_unproven',
+            }),
+            postDirect: vi.fn(),
+            serverFallback: async () => {
+                throw thrown;
+            },
+        }).catch((error: unknown) => error);
+
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught).toMatchObject({
+            code: expectedCode,
+            message: expectedCode,
+            failureCause: {
+                phase: 'machine.rpc.route',
+                errorClass: expectedErrorClass,
+                errorCode: expectedCauseCode,
+                httpStatus: null,
+            },
+        });
+        if (expectedRpcErrorCode !== undefined) {
+            expect(caught).toMatchObject({ rpcErrorCode: expectedRpcErrorCode });
+        }
+        expect(readRpcRequestDisposition(caught)).toBe('notSent');
+        expect(JSON.stringify(caught)).not.toContain('private-value-must-not-escape');
+        expect((caught as Error).message).not.toContain('private-value-must-not-escape');
     });
 });

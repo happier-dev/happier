@@ -5,7 +5,8 @@ import type { PeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/p
 import type { SignedDirectRouteGrantV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { RPC_ERROR_CODES, RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isReadOnlyMachineRpcMethod } from '@happier-dev/protocol/actions/actionSpecs';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { markRpcRequestDisposition, readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -98,13 +99,34 @@ function createRequestId(): string {
     return `rpc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 }
 
-/** No cause/message bag may escape a confidential transport boundary. */
-export function createPrivateContinuationTransportError(cause: unknown, issued = false): Error {
+/** No raw exception message may escape a confidential transport boundary. */
+export function createPrivateContinuationTransportError(
+    cause: unknown,
+    issued = false,
+    signal?: AbortSignal,
+): Error {
     const disposition = readRpcRequestDisposition(cause);
     const uncertain = issued || (disposition !== null && disposition !== undefined && disposition !== 'notSent');
-    const code = uncertain ? 'outcome_uncertain' : 'target_unavailable';
-    const error = Object.assign(new Error(code), { code });
-    markRpcRequestDisposition(error, uncertain ? 'outcomeUnknown' : 'notSent');
+    const phase = 'machine.rpc.route';
+    const failureCause = projectActionFailureCauseV1(cause, phase);
+    if (uncertain) {
+        const error = Object.assign(new Error('outcome_uncertain'), {
+            code: 'outcome_uncertain',
+            failureCause,
+        });
+        markRpcRequestDisposition(error, 'outcomeUnknown');
+        return error;
+    }
+    const isAbort = signal?.aborted === true || (cause instanceof Error && cause.name === 'AbortError');
+    const typedCode = readActionErrorCodeV1(cause);
+    const rpcErrorCode = readRpcErrorCode(cause);
+    const code = isAbort ? (typedCode ?? 'cancelled') : (typedCode ?? 'internal_error');
+    const error = Object.assign(new Error(code), {
+        code,
+        ...(rpcErrorCode ? { rpcErrorCode } : {}),
+        failureCause,
+    });
+    markRpcRequestDisposition(error, 'notSent');
     return error;
 }
 
@@ -358,7 +380,7 @@ export async function machineRpcWithPeerMediationRoute<R, A>(
     }
 
     } catch (error) {
-        if (confidential) throw createPrivateContinuationTransportError(error, issued);
+        if (confidential) throw createPrivateContinuationTransportError(error, issued, params.signal);
         throw issued ? markRpcRequestDisposition(error, 'outcomeUnknown') : error;
     }
 }
