@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import renderer, { act } from 'react-test-renderer';
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { AccountDirectoryAuthMethodDiscovery } from '@/auth/accountDirectory/accountDirectoryAuthClient';
@@ -612,7 +613,7 @@ function stubBrowserPage(): () => void {
     const names = ['window', 'document'] as const;
     const prior = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
     Object.defineProperties(globalThis, {
-        window: { configurable: true, writable: true, value: {} },
+        window: { configurable: true, writable: true, value: new EventTarget() },
         document: { configurable: true, writable: true, value: { getElementById: () => null } },
     });
     return () => {
@@ -633,11 +634,14 @@ beforeAll(async () => {
 }, 240_000);
 
 beforeEach(() => {
+    // Source builds only seed a Home when explicitly configured.
+    vi.stubEnv('EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS', JSON.stringify([{ url: HAPPIER_CLOUD_ORIGIN, name: 'Happier Cloud' }]));
     restoreWebLocksMock = installWebLockManagerMock().restore;
     installBrowserClipboardBoundary(async text => { await clipboardMock.setClipboardStringSafe(text); });
 });
 
 afterEach(() => {
+    vi.unstubAllEnvs();
     restoreWebLocksMock?.();
     restoreWebLocksMock = null;
     capture.reset();
@@ -1411,7 +1415,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         const previousSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
         const sessionValues = new Map<string, string>();
         Object.defineProperties(globalThis, {
-            window: { configurable: true, value: {} },
+            window: { configurable: true, value: new EventTarget() },
             document: { configurable: true, value: { getElementById: () => null } },
             sessionStorage: {
                 configurable: true,
@@ -1739,7 +1743,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         const previousSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
         const sessionValues = new Map<string, string>();
         Object.defineProperties(globalThis, {
-            window: { configurable: true, value: {} },
+            window: { configurable: true, value: new EventTarget() },
             document: { configurable: true, value: { getElementById: () => null } },
             sessionStorage: {
                 configurable: true,
@@ -1846,7 +1850,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         const previousSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
         const sessionValues = new Map<string, string>();
         Object.defineProperties(globalThis, {
-            window: { configurable: true, value: {} },
+            window: { configurable: true, value: new EventTarget() },
             document: { configurable: true, value: { getElementById: () => null } },
             sessionStorage: {
                 configurable: true,
@@ -2155,15 +2159,15 @@ describe('ConnectionStatusControl (native popover config)', () => {
         await act(async () => screen.tree?.unmount());
     });
 
-    it('opens the Account & Homes page from the phone/narrow header without mounting a popover', async () => {
+    it('opens the Account & Homes panel from the phone/narrow header', async () => {
         const ConnectionStatusControl = await importConnectionStatusControl();
         const screen = await renderScreen(React.createElement(ConnectionStatusControl, { variant: 'header' }));
 
         await act(async () => pressTestInstanceAsync(screen.findByProps({ accessibilityRole: 'button' })));
 
-        expect(routerMocks.push).toHaveBeenCalledWith('/homes');
-        expect(capture.popoverProps).toBeNull();
-        expect(screen.findByTestId('connection-popover-content')).toBeNull();
+        expect(capture.popoverProps).toMatchObject({ open: true, phonePresentation: 'panel' });
+        expect(screen.findByTestId('connection-popover-content')).toBeTruthy();
+        expect(routerMocks.push).not.toHaveBeenCalled();
 
         await act(async () => screen.tree?.unmount());
     });
