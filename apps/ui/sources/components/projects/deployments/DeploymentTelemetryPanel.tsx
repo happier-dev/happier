@@ -207,8 +207,18 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
   );
 });
 
-type WindowId = 'hour' | 'day' | 'week';
-const WINDOW_MS: Readonly<Record<WindowId, number>> = { hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
+type WindowId = 'hour' | 'day' | 'week' | 'month';
+const WINDOW_MS: Readonly<Record<WindowId, number>> = { hour: 3_600_000, day: 86_400_000, week: 604_800_000, month: 30 * 86_400_000 };
+
+function telemetryWindowTabs(includeMonth: boolean): readonly { id: WindowId; label: string }[] {
+  const tabs: { id: WindowId; label: string }[] = [
+    { id: 'hour', label: t('deploymentTelemetry.window.hour') },
+    { id: 'day', label: t('deploymentTelemetry.window.day') },
+    { id: 'week', label: t('deploymentTelemetry.window.week') },
+  ];
+  if (includeMonth) tabs.push({ id: 'month', label: t('last30Days') });
+  return tabs;
+}
 
 function HostedProductAnalyticsPanel(
   props: Readonly<{
@@ -225,14 +235,8 @@ function HostedProductAnalyticsPanel(
   const environment = detail.environment;
   const transportOverride = React.useContext(TelemetryCaptureTransportContext);
   const [windowId, setWindowId] = React.useState<WindowId>('day');
-  const windowTabs = React.useMemo(
-    () => [
-      { id: 'hour' as const, label: t('deploymentTelemetry.window.hour') },
-      { id: 'day' as const, label: t('deploymentTelemetry.window.day') },
-      { id: 'week' as const, label: t('deploymentTelemetry.window.week') },
-    ],
-    [],
-  );
+  const locale = getPreferredLanguage();
+  const windowTabs = React.useMemo(() => telemetryWindowTabs(true), [locale]);
   const reads = React.useMemo(
     () => createHostedAnalyticsReads(
       {
@@ -476,17 +480,15 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     () => tabIds.map(id => ({ id, label: TAB_LABELS[id]() })),
     [tabIds, locale],
   );
-  const windowTabs = React.useMemo<readonly { id: WindowId; label: string }[]>(() => [
-    { id: 'hour', label: t('deploymentTelemetry.window.hour') },
-    { id: 'day', label: t('deploymentTelemetry.window.day') },
-    { id: 'week', label: t('deploymentTelemetry.window.week') },
-  ], [locale]);
   const [selection, setSelection] = React.useState<{ entry: TelemetryTab | undefined; tab: TelemetryTab } | null>(null);
   const chosenTab = selection && selection.entry === props.initialTelemetryTab ? selection.tab : props.initialTelemetryTab ?? 'endpoints';
   // A capability turned off in settings takes its view with it; the tab falls back to Endpoints.
   const tab = tabIds.includes(chosenTab) ? chosenTab : 'endpoints';
+  const productTab = tab === 'product';
+  const windowTabs = React.useMemo(() => telemetryWindowTabs(productTab), [locale, productTab]);
   const { endpoint, filters: endpointFilter, open: openEndpoint, close: closeEndpoint } = useTelemetryCaptureEndpointSelection(reads, tab === 'endpoints');
-  const [windowId, setWindowId] = React.useState<WindowId>('day');
+  const [selectedWindowId, setWindowId] = React.useState<WindowId>('day');
+  const windowId = selectedWindowId === 'month' && !productTab ? 'day' : selectedWindowId;
   const [llmFilter, setLlmFilter] = React.useState<Readonly<{
     reads: TelemetryCaptureReads;
     selection: TelemetryAppLlmCallSelection;

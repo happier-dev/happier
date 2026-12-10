@@ -1,3 +1,5 @@
+import { z } from 'zod/mini';
+
 /**
  * The Product tab's view contract (plan 2026-12-02 native analytics, U3; lab `native-analytics-1202`).
  *
@@ -264,6 +266,23 @@ export type ProductFilter = Readonly<{
   operator: ProductFilterOperator;
   value: string;
 }>;
+
+const noProductFilters: readonly ProductFilter[] = Object.freeze([]);
+const productFilterRouteSchema = z.array(z.strictObject({
+  dimension: z.enum(PRODUCT_FILTER_DIMENSIONS),
+  operator: z.enum(['is', 'is_not']),
+  value: z.string().check(z.minLength(1)),
+}));
+
+export function readProductFilterRouteParam(value: string | undefined): readonly ProductFilter[] {
+  if (!value) return noProductFilters;
+  try {
+    const parsed = productFilterRouteSchema.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data.reduce(setProductFilter, noProductFilters) : noProductFilters;
+  } catch {
+    return noProductFilters;
+  }
+}
 
 /** One filter per dimension: a new value for a dimension replaces the old one, the order stays the user's. */
 export function setProductFilter(

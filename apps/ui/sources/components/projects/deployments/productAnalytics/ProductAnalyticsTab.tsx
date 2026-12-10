@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { createCoalescedScheduler, type CoalescedScheduler } from '@happier-dev/plugin-sdk/async';
 
+import { useDestinationParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachineServiceResource, type MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { NativeCacheFileShareResult } from '@/sync/runtime/files/nativeCacheFileSink';
@@ -11,6 +13,7 @@ import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import { ProductAnalyticsView } from './ProductAnalyticsView';
+import { readProductFilterRouteParam } from './productAnalyticsModel';
 import type {
   ProductAnalyticsData,
   ProductDeployMarker,
@@ -78,7 +81,8 @@ async function deliverProductExportFile(fileName: string, content: string, mimeT
   }
 }
 
-const NO_FILTERS: readonly ProductFilter[] = Object.freeze([]);
+const selectProductFilters = (params: Readonly<Record<string, string | string[] | undefined>>) =>
+  typeof params.productFilters === 'string' ? params.productFilters : undefined;
 const NO_MARKERS: readonly ProductDeployMarker[] = Object.freeze([]);
 const RETENTION_READING: ProductRetentionState = Object.freeze({ kind: 'reading' });
 const LIVE_PROJECTION = { decode: ({ bytes }: { bytes: Uint8Array }) => readProductLiveSnapshot(bytes) };
@@ -137,8 +141,12 @@ export function ProductAnalyticsTab(
   const { servingDeploymentId } = props;
   const [markers, setMarkers] = React.useState(NO_MARKERS);
   const [receiptFailure, setReceiptFailure] = React.useState<string | null>(null);
-  const [filters, setFilters] =
-    React.useState<readonly ProductFilter[]>(NO_FILTERS);
+  const filterParam = useDestinationParamsSelector(selectProductFilters);
+  const filters = React.useMemo(() => readProductFilterRouteParam(filterParam), [filterParam]);
+  const { setParams } = useRouter();
+  const setFilters = React.useCallback((next: readonly ProductFilter[]) => {
+    setParams({ productFilters: next.length ? JSON.stringify(next) : undefined });
+  }, [setParams]);
   const [read, setRead] = React.useState<Read | null>(null);
   const [funnel, setFunnel] = React.useState<Awaited<ReturnType<typeof readProductFunnel>> | null>(null);
   const [funnelFailure, setFunnelFailure] = React.useState<Readonly<{ code: string }> | null>(null);

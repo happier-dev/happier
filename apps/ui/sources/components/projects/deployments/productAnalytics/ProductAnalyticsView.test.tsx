@@ -54,7 +54,10 @@ const modal = await vi.hoisted(async () =>
   }),
 );
 vi.mock('@/modal', () => modal.module);
-afterEach(standardCleanup);
+afterEach(() => {
+  standardCleanup();
+  router.resetParams();
+});
 
 const { ProductAnalyticsView } = await import('./ProductAnalyticsView');
 const { ProductAnalyticsTab } = await import('./ProductAnalyticsTab');

@@ -2176,6 +2176,9 @@ describe('Environment Telemetry capability views', () => {
   });
 
   it('reads Hosted Product Analytics through the selected Home without a collector Machine', async () => {
+    router.module.router.setParams({
+      productFilters: JSON.stringify([{ dimension: 'page', operator: 'is', value: '/pricing?from=campaign' }]),
+    });
     const homes = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(homes);
     const serverUrl = 'https://hosted-analytics.test';
@@ -2274,6 +2277,9 @@ describe('Environment Telemetry capability views', () => {
         }
       });
       expect(hostedCalls.filter(c => c.operation !== 'retention').map(c => c.operation)).toEqual(['overview']);
+      expect(hostedCalls.find(c => c.operation === 'overview')?.input.filters).toEqual([
+        { kind: 'path', operator: 'is', value: '/pricing?from=campaign' },
+      ]);
       expect(hostedCalls.map(c => c.operation)).not.toContain('funnel');
       expect(screen.findByTestId('project-deployments.telemetry.off')).toBeNull();
       expect(screen.findByTestId('project-deployments.telemetry.hosted-analytics')).not.toBeNull();
@@ -2294,8 +2300,20 @@ describe('Environment Telemetry capability views', () => {
       const [before, after] = windows;
       expect(before!.until).toBe(releaseStart);
       expect(before!.until - before!.since).toBe(after!.until - after!.since);
+      await screen.pressByTestIdAsync(`${testId}.back-to-trend`);
+      await screen.pressByTestIdAsync(`${testId}.clear-all`);
+      await waitForHomeGovernance(() => {
+        expect(router.spies.setParams).toHaveBeenLastCalledWith({ productFilters: undefined });
+        expect(hostedCalls.filter(c => c.operation === 'overview')).toHaveLength(2);
+      });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.hosted.window:month');
+      await waitForHomeGovernance(() => {
+        const monthly = hostedCalls.filter(c => c.operation === 'overview').at(-1)?.input;
+        expect(monthly && monthly.until - monthly.since).toBe(30 * 86_400_000);
+      });
     } finally {
       await screen.unmount();
+      router.resetParams();
     }
   });
 
