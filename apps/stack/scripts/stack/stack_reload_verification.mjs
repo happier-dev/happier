@@ -25,12 +25,20 @@ export async function runRetainedRuntimeCli({ rootDir, stackName, args, kind, ru
   return found;
 }
 
-/** Sanitized: only owner codes leave the envelope, never messages or child logs. */
-function readAgentProbeFailure(phase, envelope) {
-  const code = envelope?.error?.code;
-  const launchErrorCode = envelope?.error?.launchError?.code;
+/** Publish only typed evidence from the retained CLI, without messages or child logs. */
+async function readAgentProbeFailure(phase, envelope) {
+  const error = envelope?.error;
+  const code = error?.code;
+  const launchErrorCode = error?.details?.launchError?.code ?? error?.launchError?.code;
+  let failureCause;
+  if (error?.failureCause !== undefined) {
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions');
+    const parsed = ActionExecuteFailureSchema.shape.failureCause.safeParse(error.failureCause);
+    if (parsed.success) failureCause = parsed.data;
+  }
   return { status: 'failed', phase, code: typeof code === 'string' ? code : null,
-    ...(typeof launchErrorCode === 'string' ? { launchErrorCode } : {}) };
+    ...(typeof launchErrorCode === 'string' ? { launchErrorCode } : {}),
+    ...(failureCause === undefined ? {} : { failureCause }) };
 }
 
 /**

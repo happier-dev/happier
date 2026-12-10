@@ -278,6 +278,34 @@ test('READY requires one real Agent start; a child that exits before webhook kee
     [['session', 'stop', 'probe-1'], ['session', 'archive', 'probe-1']]);
 });
 
+test('Stack readiness reports the external Action launch code without private process details', async () => {
+  const info = readyInfo();
+  const code = 'CHILD_EXITED_BEFORE_WEBHOOK';
+  const failing = fakeRuntimeCli({ 'session create': { ok: false, kind: 'session_create', error: {
+    code: 'spawn_failed',
+    message: 'private launch failure',
+    details: { type: 'error', code: 'spawn_failed', retryable: true, launchError: {
+      kind: 'launch_error', code, message: 'private child diagnostic',
+      childExit: { code: 23, signal: null, stderrHead: 'private native output' },
+    } },
+  } } });
+  const agent = await probeStackAgentStart({ rootDir: '/repo', stackName: 'qa', machineId: 'probe-machine', run: failing.run });
+  assert.deepEqual(projectStackReloadVerification({
+    info, beforeManagedCli: info.runtime.managedCli, auth: { authenticated: true }, agent, ...validity(),
+  }), { status: 'NOT_READY', check: 'agent', evidence: {
+    status: 'failed', phase: 'create', code: 'spawn_failed', launchErrorCode: code,
+  } });
+});
+
+test('Stack readiness reports the external Action preparation cause before any launch', async () => {
+  const failureCause = { phase: 'session.create', errorClass: 'Error', errorCode: 'database_connection_unavailable', httpStatus: 503 };
+  const failing = fakeRuntimeCli({ 'session create': { ok: false, kind: 'session_create', error: {
+    code: 'spawn_failed', message: 'private preparation failure', failureCause,
+  } } });
+  const agent = await probeStackAgentStart({ rootDir: '/repo', stackName: 'qa', machineId: 'probe-machine', run: failing.run });
+  assert.deepEqual(agent, { status: 'failed', phase: 'create', code: 'spawn_failed', failureCause });
+});
+
 test('a source-snapshot stack runs its probe CLI from the source runtime, not a built snapshot', async () => {
   const wrapperArgs = [];
   const run = async (_cmd, args) => {
