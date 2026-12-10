@@ -4,7 +4,7 @@ import { executeOwnServerDatabaseOperationForHost } from './databaseConnection';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { randomBytes } from 'node:crypto';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecutorContext } from '@happier-dev/protocol';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { signExternalActionApprovalInputV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -22,6 +22,7 @@ import { ed25519 } from '@noble/curves/ed25519';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -46,7 +47,7 @@ import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/acces
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { logger } from '@/ui/logger';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -157,7 +158,7 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { encodeRequesterCredentials } from '@/persistence';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, createDeploymentCandidatePublicationV1, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import type { DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/contracts/v1';
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
@@ -455,6 +456,13 @@ describe('own-server target at the Action host boundary', () => {
             git('config', 'user.email', 'health@example.test'); git('add', 'compose.yaml');
             if (scenario === 'required_project_secret') git('add', '.happier/project.json');
             git('commit', '--quiet', '-m', 'A');
+            if (previewCopy) {
+                const base = join(root, 'base.git');
+                git('init', '--bare', '--quiet', base);
+                git('remote', 'add', 'origin', 'https://github.com/owner/app.git');
+                git('config', `url.${pathToFileURL(base).href}.insteadOf`, 'https://github.com/owner/app.git');
+                git('push', '--quiet', 'origin', `${git('rev-parse', 'HEAD')}:refs/pull/17/head`);
+            }
         }
         let environment = createDeploymentEnvironmentDetailV1();
         const previewEnvironments = new Map<string, typeof environment>();
@@ -772,6 +780,9 @@ describe('own-server target at the Action host boundary', () => {
             if (url.endsWith('/execution-authorization/verify')) {
                 readPageAuthorityChecks++;
                 return { status: readAccessRevoked ? 403 : 200, data: { ok: !readAccessRevoked } };
+            }
+            if (new URL(url).pathname === '/v1/artifacts/read') {
+                return artifactReadResponse(input, id => stored.get(id) ?? null);
             }
             if (url.endsWith('/list') || url.endsWith('/read')) return projectAccountRowsReadHttpResponse(rows, url, input);
             const mutation = readCarrierMutation(input);
@@ -1269,21 +1280,28 @@ describe('own-server target at the Action host boundary', () => {
                         async acquirePluginRuntimeRegistryLease() { return mounted.controller.tryAcquireRuntimeRegistry()!; },
                     }) });
                 const routedMembers: string[] = [];
+                // Concurrent receivers have separate OS installation identities in production.
+                // Serialize the fixture's shared installationStore mock across Promise.all member reviews.
+                let reviewMemberTail = Promise.resolve();
                 const router = createOwnServerDeploymentTargetForHost({ ...host, machineId: 'publish-host',
                     // The Machine transport boundary forwards into each real
                     // receiving owner; no native review result is substituted.
-                    reviewMember: async input => {
-                        routedMembers.push(input.machineId);
-                        const identity = installationStore.readInstallationIdentityIfExistsSync();
-                        vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue({ ...identity!,
-                            installationId: input.installationId });
-                        const receivingContext = { ...input.request.context,
-                            machineAdmission: { ...sourceContext.machineAdmission,
-                                machineId: input.machineId, installationId: input.installationId } };
-                        try {
-                            return await (input.machineId === 'machine-a' ? member : nextMember).reviewMember({ ...input,
-                                request: { ...input.request, context: receivingContext } });
-                        } finally { vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(identity); }
+                    reviewMember: input => {
+                        const completed = reviewMemberTail.then(async () => {
+                            routedMembers.push(input.machineId);
+                            const identity = installationStore.readInstallationIdentityIfExistsSync();
+                            vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue({ ...identity!,
+                                installationId: input.installationId });
+                            const receivingContext = { ...input.request.context,
+                                machineAdmission: { ...sourceContext.machineAdmission,
+                                    machineId: input.machineId, installationId: input.installationId } };
+                            try {
+                                return await (input.machineId === 'machine-a' ? member : nextMember).reviewMember({ ...input,
+                                    request: { ...input.request, context: receivingContext } });
+                            } finally { vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(identity); }
+                        });
+                        reviewMemberTail = completed.then(() => {}, () => {});
+                        return completed;
                     } });
                 const reviewRequest = { actionId: request.actionId, input: request.input,
                     content: receipt.content, context: sourceContext };
@@ -2323,7 +2341,7 @@ describe('own-server target at the Action host boundary', () => {
                             vi.spyOn(axios, 'request').mockImplementation(async http => {
                                 const path = new URL(http.url ?? serverHttpBaseUrl).pathname;
                                 const method = http.method?.toUpperCase();
-                                if (previewCopyReview && path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)
+                                if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)
                                     return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
                                 if (method === 'POST' && path === '/v1/machines/managed/actions/list')
                                     return { status: 200, data: { machines: [] } };
@@ -2998,7 +3016,45 @@ describe('own-server target at the Action host boundary', () => {
                                 if (action.actionId !== 'deployments.deploy') throw new Error('Expected native deployment Action');
                                 const authored = await operands(action);
                                 selectChild(authored.environmentId);
-                                const prepared = await deps.prepareDeploymentAction!({ actionId: action.actionId, input: authored, context: actionContext });
+                                let prepareContext: ActionExecutorContext = actionContext;
+                                let admittedDeploy: Awaited<ReturnType<typeof prepareRequesterAccountActionContext>> | undefined;
+                                if ('whenBusy' in authored && authored.whenBusy === 'supersede') {
+                                    const requestId = `preview-deploy-${deploymentId}`;
+                                    const envelope = ExternalActionRequestEnvelopeSchema.parse({
+                                        v: 1, requestId, target: actionContext.externalActionTarget, input: authored,
+                                    });
+                                    const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
+                                    const signedRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+                                        v: 1, token: `signed-${requestId}`, binding: {
+                                            accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+                                            serverIdentityId: host.serverId, machineId: 'machine-a', installationId: 'installation-a', admittedMachineRole: 'manage',
+                                            actionId: action.actionId, requestId, requestEnvelopeDigest, target: actionContext.externalActionTarget,
+                                            deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(action.actionId, authored),
+                                            deploymentCandidatePublication: createDeploymentCandidatePublicationV1({
+                                                accountId, serverIdentityId: host.serverId, actionId: action.actionId, requestId, requestEnvelopeDigest,
+                                                environmentId: environment.environment.id,
+                                                source: { id: environment.environment.projectSourceId, revision: 1 },
+                                            }),
+                                        },
+                                    });
+                                    const privateKey = Buffer.concat([installationSeed, installationPublicKey]);
+                                    admittedDeploy = await prepareRequesterAccountActionContext({
+                                        authorization: signedRoot,
+                                        purpose: { kind: 'external_action' }, machineId: 'machine-a',
+                                        installationId: 'installation-a', installationPrivateKey: privateKey,
+                                        serverId: 'home', serverIdentityId: host.serverId, serverHttpBaseUrl, ownCredentials: credentials,
+                                        isCustodyCurrent: async () => true, isCurrent: async () => true,
+                                        createExecutor: () => executor,
+                                    });
+                                    if (!admittedDeploy) throw new Error(`Expected signed Preview Deploy custody: ${JSON.stringify(await readHomeBoundaryFailures())}`);
+                                    prepareContext = { ...actionContext, externalActionExecutionAuthorization: admittedDeploy.authorization,
+                                        originalActionEnvelope: envelope };
+                                }
+                                const prepared = await (async () => {
+                                    try {
+                                        return await deps.prepareDeploymentAction!({ actionId: action.actionId, input: authored, context: prepareContext });
+                                    } finally { await admittedDeploy?.dispose(); }
+                                })();
                                 if ('errorCode' in prepared) throw new Error(JSON.stringify({ prepared,
                                     boundaryFailures: await readHomeBoundaryFailures(), nativeFailures: await docker.readFailures(),
                                     nativeCommands: (await docker.readInvocations()).slice(-8).map(call => ({ command: call.args[0],
@@ -4790,15 +4846,15 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     launches: native.length })).toMatchObject({ ok: true, state: 'running' });
                 if (scenario === 'member_cost') {
                     // One admitted input snapshot; stage-log/source publication
-                    // uses the authoritative CAS result, without echo reads.
-                    // Member settlement reads its current row to preserve peers.
-                    expect.soft(memberEnvironmentReads - environmentsBefore).toBe(1);
-                    expect(memberReceiptReads - receiptsBefore).toBe(2);
-                } else if (scenario === 'member_child_cost') {
-                    // The receiving child opens one admitted snapshot. Native
-                    // execution consumes it; settlement still reads current peers.
+                    // uses the authoritative CAS result, and member settlement
+                    // reuses the held receipt without an extra pre-CAS read.
                     expect.soft(memberEnvironmentReads - environmentsBefore).toBe(1);
                     expect(memberReceiptReads - receiptsBefore).toBe(1);
+                } else if (scenario === 'member_child_cost') {
+                    // The receiving child opens one admitted snapshot. Native
+                    // execution and member settlement consume it without extra receipt reads.
+                    expect.soft(memberEnvironmentReads - environmentsBefore).toBe(1);
+                    expect(memberReceiptReads - receiptsBefore).toBe(0);
                 } else if (scenario === 'canonical_home_prepare') {
                     expect(host.serverId).not.toBe(homeServerIdentityId);
                     const instanceId = resolveOwnServerDeploymentEnvironmentInstanceIdForHost(homeServerIdentityId, environment.environment.id);

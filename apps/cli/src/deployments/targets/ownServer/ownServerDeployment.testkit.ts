@@ -132,11 +132,11 @@ const withStateLock = fn => {
         try { fs.unlinkSync(lockPath); } catch {}
     }
 };
-const imageFor = reference => {
+const imageFor = (reference, source = state) => {
     // Docker resolves a tagged digest reference by digest, independently of its tag.
     const digestReference = reference.replace(/:[^/:@]+(?=@)/, '');
-    return state.images[state.tags[reference] || reference]
-        || state.images[state.tags[digestReference] || digestReference];
+    return source.images[source.tags[reference] || reference]
+        || source.images[source.tags[digestReference] || digestReference];
 };
 // Docker 29's containerd store reports a digest derived from every native tag.
 // These projected entries are not independent aliases in the image store.
@@ -429,17 +429,20 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     try {
         tar.extractSync({ cwd: unpacked, file: archive });
         const manifest = JSON.parse(fs.readFileSync(path.join(unpacked, 'manifest.json'), 'utf8'));
-        for (const entry of manifest) {
-            const configuration = fs.readFileSync(path.join(unpacked, entry.Config));
-            const image = imageFor('sha256:' + hash(configuration));
-            if (!image) throw new Error('fixture_unregistered_build_image');
-            for (const tag of entry.RepoTags || []) state.tags[tag] = image.image.registryReference;
-        }
-        save();
+        withStateLock(current => {
+            for (const entry of manifest) {
+                const configuration = fs.readFileSync(path.join(unpacked, entry.Config));
+                const image = imageFor('sha256:' + hash(configuration), current);
+                if (!image) throw new Error('fixture_unregistered_build_image');
+                for (const tag of entry.RepoTags || []) current.tags[tag] = image.image.registryReference;
+            }
+        });
     } finally { fs.rmSync(unpacked, { recursive: true, force: true }); }
 } else if (args[0] === 'image' && args[1] === 'tag') {
-    if (!imageFor(args[2])) throw new Error('fixture_image_unavailable');
-    state.tags[args[3]] = state.tags[args[2]] || args[2]; save();
+    withStateLock(current => {
+        if (!imageFor(args[2], current)) throw new Error('fixture_image_unavailable');
+        current.tags[args[3]] = current.tags[args[2]] || args[2];
+    });
 } else if (args[0] === 'compose' && args.includes('config')) {
     if (files.length !== 1) throw new Error('fixture_compose_file_required');
     if (args.includes('--variables')) {

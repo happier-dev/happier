@@ -95,7 +95,7 @@ it.each([
             homeConnectionDescriptorAuthority: 'exact', homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1,
                 homeServerIdentityId: 'srv_rollout_home', canonicalServerUrl: 'https://rollout-home.test', revision: 1,
                 endpoints: [{ kind: 'https', url: 'https://rollout-home.test' }] }) };
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: profile } });
+        vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { home: profile } });
     }
     const advancePlacement = 'advancePlacement' in scenario && scenario.advancePlacement;
     const editBindings = 'editBindings' in scenario && scenario.editBindings;
@@ -496,7 +496,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
         homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_rollout_home',
             canonicalServerUrl: 'https://rollout-home.test', revision: 1,
             endpoints: [{ kind: 'https', url: 'https://rollout-home.test' }] }) };
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: profile } });
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { home: profile } });
     const environmentRoot = async (machineId: string) => {
         const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: join(root, machineId),
             serverId: 'home', environmentId: environment.environment.id });
