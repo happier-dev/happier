@@ -3047,9 +3047,6 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../plugin-ui
-      '@happier-dev/protocol':
-        specifier: 0.0.0
-        version: link:../../protocol
       string-width:
         specifier: 9.0.0
         version: 9.0.0
@@ -3060,6 +3057,9 @@ importers:
       '@happier-dev/agents':
         specifier: 0.0.0
         version: link:../../agents
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
       '@types/react':
         specifier: 19.2.0
         version: 19.2.0
