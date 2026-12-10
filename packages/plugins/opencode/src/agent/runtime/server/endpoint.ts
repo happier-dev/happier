@@ -24,13 +24,11 @@ export function readOpenCodeSessionEnvironment(params: unknown): Readonly<Record
 }
 
 export function readOpenCodeServerEndpoint(
-  ctx: Pick<OpenCodeRuntimeContext, 'config'>,
+  ctx: Partial<Pick<OpenCodeRuntimeContext, 'config'>>,
   params: unknown,
 ): OpenCodeServerEndpoint {
   const request = asRecord(params);
-  const retained = request?.kind === 'fork' || request?.kind === 'resume'
-    ? readCanonicalOpenCodeAgentRuntimeDescriptorV1(request.runtimeDescriptorV1)
-    : null;
+  const retained = readCanonicalOpenCodeAgentRuntimeDescriptorV1(request?.runtimeDescriptorV1);
   if (retained?.serverBaseUrlExplicit && retained.serverBaseUrl) {
     return {
       mode: 'external-attach',

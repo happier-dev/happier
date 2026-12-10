@@ -14,6 +14,9 @@ import type { AgentSessionModelsSnapshot, AgentSessionModelsSource } from '@happ
 import type { AgentSessionModesSnapshot, AgentSessionModesSource } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createOpenCodeServerRuntimeAssembly } from './assembly.js';
+import { readOpenCodeSessionRuntimeHandleFromMetadata } from '../../identity/runtimeDescriptor.js';
+import { createOpenCodeAgentRuntime } from '../nativeRuntime.js';
+import { readOpenCodeServerEndpoint } from './endpoint.js';
 import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 import {
   OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV,
@@ -1260,6 +1263,30 @@ describe('OpenCode server managed-service assembly', () => {
 
   it('keeps explicit V2 for an external dual-surface server', async () => {
     const externalBaseUrl = 'http://127.0.0.1:49203';
+    const agent = await createOpenCodeAgentRuntime({
+      plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+      agent: { id: 'opencode' },
+      signal: new AbortController().signal,
+    });
+    const presentation = await agent.sessions?.resolveTerminalPresentation?.({
+      requestedHost: 'plain',
+      configuration: { options: {
+        opencodeServerBaseUrl: { value: externalBaseUrl, updatedAtMs: 1 },
+        opencodeCliGeneration: { value: 'v2', updatedAtMs: 1 },
+      } },
+      launchEnvironment: { values: { HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:49204' } },
+    }, {
+      settings: { forScope() { throw new Error('Explicit attach must not consult account settings'); } },
+      features: { isEnabled() { throw new Error('Explicit attach must not consult feature policy'); } },
+    });
+    expect(presentation?.kind).toBe('provider_attach');
+    const runtimeDescriptorV1 = presentation?.runtimeDescriptorV1;
+    expect(readOpenCodeSessionRuntimeHandleFromMetadata({ runtimeDescriptorV1 })).toEqual({
+      backendMode: 'server',
+      providerSessionId: null,
+      serverBaseUrl: externalBaseUrl + '/',
+      serverBaseUrlExplicit: true,
+    });
     const requests: string[] = [];
     const ctx = createContextFixture({
       managedServerBaseUrl: externalBaseUrl,
@@ -1287,7 +1314,11 @@ describe('OpenCode server managed-service assembly', () => {
       ctx,
       directory: '/repo',
       happierSessionId: 'happy-session-external-v2-dual',
-      endpoint: { mode: 'external-attach', baseUrl: externalBaseUrl, credential: null },
+      endpoint: readOpenCodeServerEndpoint(ctx, {
+        kind: 'create',
+        runtimeDescriptorV1,
+        env: { HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:49204' },
+      }),
       request: {
         kind: 'create',
         sessionId: 'happy-session-external-v2-dual',
@@ -1304,7 +1335,11 @@ describe('OpenCode server managed-service assembly', () => {
     // An attached V2 server may be the opencode2 preview (/api/health) or the
     // released opencode 2.0.15 (/api/info). The first authenticated operation
     // is the fail-closed reachability check; no single HTTP health path fits both.
-    expect(vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0]?.healthCheck).toEqual({ kind: 'none' });
+    expect(vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0]).toMatchObject({
+      mode: { kind: 'attach', baseUrl: externalBaseUrl },
+      clientAccess: { kind: 'declaredSecretBasic', passwordSecretId: 'opencodeServerPassword' },
+      healthCheck: { kind: 'none' },
+    });
     expect(requests[0]).toBe('/api/session');
     expect(requests.some((path) => path.startsWith('/session'))).toBe(false);
     expect(requests).not.toContain('/global/health');

@@ -35,6 +35,11 @@ import { openCodeHandoffSurface } from '../surfaces/sessions/handoff/descriptor.
 import { resolveOpenCodeReplayChildLaunch } from '../surfaces/sessions/fork/descriptor.js';
 import { buildOpenCodeMcpPermissionRules } from '../permissions/policy.js';
 import { canonicalizeOpenCodeProjectedMcpToolName } from './server/mcpRegistration.js';
+import { readOpenCodeServerEndpoint } from './server/endpoint.js';
+import {
+  buildOpenCodeAgentRuntimeDescriptorV1,
+  readCanonicalOpenCodeAgentRuntimeDescriptorV1,
+} from '../identity/runtimeDescriptor.js';
 
 export {
   openCodeExternalSessionsContribution,
@@ -253,14 +258,27 @@ export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
       ...controlsOwner.sessions,
       async resolveTerminalPresentation(selection) {
         const backendMode = readOpenCodeNativeMode(selection);
-        const source = selection.runtimeDescriptorV1;
+        const source = selection.runtimeDescriptorV1?.agentId === 'opencode'
+          ? selection.runtimeDescriptorV1
+          : undefined;
+        const endpoint = backendMode === 'server' ? readOpenCodeServerEndpoint({}, {
+          configuration: selection.configuration,
+          env: selection.launchEnvironment?.values,
+          runtimeDescriptorV1: source,
+        }) : undefined;
+        const attach = endpoint?.mode === 'external-attach' ? buildOpenCodeAgentRuntimeDescriptorV1({
+          backendMode,
+          providerSessionId: readCanonicalOpenCodeAgentRuntimeDescriptorV1(source)?.providerSessionId,
+          serverBaseUrl: endpoint.baseUrl,
+          serverBaseUrlExplicit: true,
+        }) : undefined;
         const startingMode = resolveProviderAttachStartingMode(selection.requestedHost);
         return {
           kind: backendMode === 'server' ? 'provider_attach' : 'none',
           ...(backendMode === 'server' ? { startingMode } : {}),
           runtimeDescriptorV1: {
-            ...(source?.agentId === 'opencode' ? source : {}), v: 1, agentId: 'opencode',
-            agent: { ...(source?.agentId === 'opencode' ? source.agent : {}), backendMode },
+            ...source, v: 1, agentId: 'opencode',
+            agent: { ...source?.agent, ...attach?.agent, backendMode },
           },
           environmentOverlay: { HAPPIER_OPENCODE_BACKEND_MODE: backendMode },
         };
