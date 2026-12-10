@@ -1,7 +1,6 @@
-import { TERMINAL_SHIFT_TAB_SEQUENCE } from '@happier-dev/agents/runtime/terminal/control';
-import type { TerminalSpecialKey } from '@happier-dev/agents';
+import { TERMINAL_SHIFT_TAB_SEQUENCE, type TerminalSpecialKey } from '@happier-dev/agents/runtime/terminal/control';
 
-export { TERMINAL_SHIFT_TAB_SEQUENCE, TERMINAL_SPECIAL_KEYS } from '@happier-dev/agents';
+export { TERMINAL_SHIFT_TAB_SEQUENCE, TERMINAL_SPECIAL_KEYS } from '@happier-dev/agents/runtime/terminal/control';
 
 export type {
   TerminalControlCapture,
@@ -11,7 +10,7 @@ export type {
   TerminalControlSendResult,
   TerminalControlUnsupportedReason,
   TerminalSpecialKey,
-} from '@happier-dev/agents';
+} from '@happier-dev/agents/runtime/terminal/control';
 
 /**
  * The one raw byte sequence for each {@link TerminalSpecialKey}. The holder PTY writes these

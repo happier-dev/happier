@@ -72,13 +72,19 @@ function shapesBase(path) {
 /** Bases this controller built, or that a reload's preparation built on any host, newest first. */
 async function readKnownBases(treesRoot) {
   const entries = await readdir(treesRoot, { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
-  const known = [];
-  for (const entry of entries) {
-    const revision = entry.isDirectory() && existsSync(join(treesRoot, entry.name, BASE_MARKER)) ? entry.name
-      : entry.isFile() && entry.name.endsWith(DESCRIBED_SUFFIX) ? entry.name.slice(0, -DESCRIBED_SUFFIX.length) : null;
-    if (!revision || !/^[a-f0-9]{40,64}$/.test(revision)) continue;
-    known.push({ revision, at: (await lstat(join(treesRoot, entry.name))).mtimeMs });
-  }
+  const resolved = await Promise.all(entries.map(async entry => {
+    let revision = null;
+    if (entry.isDirectory() && /^[a-f0-9]{40,64}$/.test(entry.name)) {
+      const hasMarker = await lstat(join(treesRoot, entry.name, BASE_MARKER)).then(() => true, () => false);
+      if (hasMarker) revision = entry.name;
+    } else if (entry.isFile() && entry.name.endsWith(DESCRIBED_SUFFIX)) {
+      const candidate = entry.name.slice(0, -DESCRIBED_SUFFIX.length);
+      if (/^[a-f0-9]{40,64}$/.test(candidate)) revision = candidate;
+    }
+    if (!revision) return null;
+    return { revision, at: (await lstat(join(treesRoot, entry.name))).mtimeMs };
+  }));
+  const known = resolved.filter(Boolean);
   return [...new Map(known.sort((a, b) => a.at - b.at).map(base => [base.revision, base])).values()].sort((a, b) => b.at - a.at);
 }
 
@@ -88,8 +94,12 @@ async function readKnownBases(treesRoot) {
  * @returns {Promise<{ revision: string, base: string, key: string, descriptorPath: string, commitPaths: number }>}
  */
 export async function resolveSourceTreeRevision({ repoDir, treesRoot, rev = 'HEAD', overlay = [], outputDir }) {
-  const target = (await git(repoDir, ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`])).trim();
-  const { base, paths } = await selectCompatibleBase(repoDir, target, await readKnownBases(treesRoot));
+  const [targetOut, knownBases] = await Promise.all([
+    git(repoDir, ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`]),
+    readKnownBases(treesRoot),
+  ]);
+  const target = targetOut.trim();
+  const { base, paths } = await selectCompatibleBase(repoDir, target, knownBases);
   // The base is recorded as reusable only once a preparation builds it (recordSourceTreeBases).
   const identity = await resolveSourceRevisionIdentity({ repoDir, rev: base, overlay });
   const descriptorPath = await writeSourceRevisionDescriptor({ repoDir, identity, outputDir, fullTree: true,
@@ -114,9 +124,8 @@ async function selectCompatibleBase(repoDir, target, candidates) {
  * host could build never becomes every later reload's base (P03-QUEUE-2, TREE-GENERATED live 1-3). */
 export async function recordSourceTreeBases({ treesRoot, bases }) {
   await mkdir(treesRoot, { recursive: true });
-  for (const base of new Set(bases)) {
-    if (typeof base === 'string' && /^[a-f0-9]{40,64}$/.test(base)) await writeFile(join(treesRoot, `${base}${DESCRIBED_SUFFIX}`), '');
-  }
+  const validBases = [...new Set(bases)].filter(base => typeof base === 'string' && /^[a-f0-9]{40,64}$/.test(base));
+  await Promise.all(validBases.map(base => writeFile(join(treesRoot, `${base}${DESCRIBED_SUFFIX}`), '')));
 }
 
 async function writeTreeEntry(target, mode, bytes) {

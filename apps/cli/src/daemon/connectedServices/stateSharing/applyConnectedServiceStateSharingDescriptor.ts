@@ -1,5 +1,5 @@
-import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
+import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 
 import { parse, stringify, TomlError, type TomlTable, type TomlValue } from 'smol-toml';
 import type { AgentConnectedAccountSharedStateFileMergeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -19,7 +19,6 @@ import {
   copyConnectedServiceHomeEntry,
   isConnectedServiceHomeEntryLinkedToSource,
   linkConnectedServiceHomeEntry,
-  listDisplacedConnectedServiceHomeDirectories,
   moveConnectedServiceHomeEntryAside,
   prepareManagedConnectedServiceHomeDestination,
   removeLinkedConnectedServiceHomeEntries,
@@ -659,18 +658,30 @@ export async function applyConnectedServiceStateSharingDescriptor(
     const resolveStateSourceRoot = input.resolveStateSourceRoot ?? (() => sourceRoot);
     const degradePolicy = input.symlinkUnavailableDegradePolicy ?? input.descriptor.state.symlinkUnavailableDegradePolicy;
     try {
-      for (const entryName of stateEntryNames) {
+      const preflightCandidates = stateEntryNames.flatMap((entryName) => {
         const descriptorEntry = resolveDescriptorEntryForPath(input.descriptor, 'state', entryName);
         if (!descriptorEntry || descriptorEntry.requiresRealDirectory
-          || (descriptorEntry.mode !== 'linked' && descriptorEntry.mode !== 'linked_or_copied')) continue;
-        if (await isConnectedServiceHomeEntryLinkedToSource(
-          join(resolve(resolveStateSourceRoot(entryName)), entryName), join(targetRoot, entryName),
-        )) continue;
+          || (descriptorEntry.mode !== 'linked' && descriptorEntry.mode !== 'linked_or_copied')) return [];
+        return [{
+          entryName,
+          descriptorEntry,
+          sourcePath: join(resolve(resolveStateSourceRoot(entryName)), entryName),
+          destinationPath: join(targetRoot, entryName),
+        }];
+      });
+      const alreadyLinkedFlags = await Promise.all(
+        preflightCandidates.map(({ sourcePath, destinationPath }) =>
+          isConnectedServiceHomeEntryLinkedToSource(sourcePath, destinationPath),
+        ),
+      );
+      for (let i = 0; i < preflightCandidates.length; i += 1) {
+        if (alreadyLinkedFlags[i]) continue;
+        const { entryName, descriptorEntry, sourcePath, destinationPath } = preflightCandidates[i]!;
         await preflightStateLink({
           providerLabel,
           entryName,
-          sourcePath: join(resolve(resolveStateSourceRoot(entryName)), entryName),
-          destinationPath: join(targetRoot, entryName),
+          sourcePath,
+          destinationPath,
           allowHardLinkFallback:
             input.allowHardLinkFallbackForStateEntry?.(entryName)
             ?? descriptorEntry.allowHardLinkFallback
@@ -697,34 +708,52 @@ export async function applyConnectedServiceStateSharingDescriptor(
   const activeStateEntries = input.requestedStateMode === 'shared' && effectiveStateMode === 'shared' ? stateEntryNames : [];
   const inactiveStateEntries = stateRemovalCandidates.filter((entry) => !activeStateEntries.includes(entry));
   await removeLinkedConnectedServiceHomeEntries(targetRoot, inactiveStateEntries);
-  for (const entryName of inactiveStateEntries) {
-    if (!previousManifest?.stateEntries.includes(entryName)) continue;
+  await Promise.all(inactiveStateEntries.map(async (entryName) => {
+    if (!previousManifest?.stateEntries.includes(entryName)) return;
     const sourcePath = join(resolve(input.resolveStateSourceRoot?.(entryName) ?? sourceRoot), entryName);
-    if (resolvePathForComparison(sourcePath) === resolvePathForComparison(join(targetRoot, entryName))) continue;
+    if (resolvePathForComparison(sourcePath) === resolvePathForComparison(join(targetRoot, entryName))) return;
     if (await isConnectedServiceHomeEntryLinkedToSource(sourcePath, join(targetRoot, entryName))) {
       await rm(join(targetRoot, entryName), { force: true });
     }
-  }
+  }));
 
   // A native writer can retain an open file after its directory is moved aside for a
   // shared link. Re-adopt those later writes before replacement imports/verification;
   // retirement signals and turn completion are not filesystem synchronization points.
   const displacedStateRoots: ConnectedServiceSessionFileImportRoot[] = [];
   const mergeSharedStateFile = input.mergeSharedStateFile;
-  for (const entryName of stateEntryNames) {
+  const displacedCandidates = stateEntryNames.flatMap((entryName) => {
     const entry = resolveDescriptorEntryForPath(input.descriptor, 'state', entryName);
-    if (!entry || (entry.mode !== 'linked' && entry.mode !== 'linked_or_copied')) continue;
+    if (!entry || (entry.mode !== 'linked' && entry.mode !== 'linked_or_copied')) return [];
     const destinationRoot = join(targetRoot, entryName);
-    for (const sourceRoot of await listDisplacedConnectedServiceHomeDirectories(destinationRoot)) {
-      displacedStateRoots.push({
-        sourceRoot,
-        destinationRoot,
-        ...(mergeSharedStateFile ? {
-          mergeSharedStateFile: (file) => mergeSharedStateFile({
-            ...file, entryPath: `${entryName}/${file.entryPath}`,
-          }),
-        } : {}),
-      });
+    return [{ entryName, destinationRoot, parent: dirname(destinationRoot), prefix: `${basename(destinationRoot)}.local-` }];
+  });
+  if (displacedCandidates.length > 0) {
+    const uniqueParents = [...new Set(displacedCandidates.map((candidate) => candidate.parent))];
+    const dirEntriesByParent = new Map(await Promise.all(uniqueParents.map(async (parent): Promise<readonly [string, ReadonlyArray<import('node:fs').Dirent>]> => {
+      try {
+        const entries = await readdir(parent, { withFileTypes: true });
+        return [parent, entries];
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [parent, []];
+        throw error;
+      }
+    })));
+    for (const { entryName, destinationRoot, parent, prefix } of displacedCandidates) {
+      const parentEntries = dirEntriesByParent.get(parent) ?? [];
+      for (const dirEntry of parentEntries) {
+        if (!dirEntry.isDirectory() || !dirEntry.name.startsWith(prefix)) continue;
+        if (!/^\d+(?:-\d+)?$/.test(dirEntry.name.slice(prefix.length))) continue;
+        displacedStateRoots.push({
+          sourceRoot: join(parent, dirEntry.name),
+          destinationRoot,
+          ...(mergeSharedStateFile ? {
+            mergeSharedStateFile: (file) => mergeSharedStateFile({
+              ...file, entryPath: `${entryName}/${file.entryPath}`,
+            }),
+          } : {}),
+        });
+      }
     }
   }
   if (displacedStateRoots.length > 0) {

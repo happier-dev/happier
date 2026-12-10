@@ -1,5 +1,4 @@
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
-import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentApprovalReviewV1Schema, type DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -37,10 +36,11 @@ function describeRollbackReview(preview: unknown): string | undefined {
   ].join('\n');
 }
 
-function describeActionSummaryPrompt(actionId: string, getInput: (() => unknown) | undefined, prompt: string): string {
+async function describeActionSummaryPrompt(actionId: string, getInput: (() => unknown) | undefined, prompt: string): Promise<string> {
   if (!getInput) return prompt;
   try {
-    const spec = findActionSpec(actionId);
+    const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+    const spec = await loadActionSpecAsync(actionId);
     const summary = spec?.approvalPresentation?.summary?.(getInput());
     if (typeof summary === 'string' && summary.trim().length > 0) {
       return [...summary.trim().split('\n').map(terminalText), '', prompt].join('\n');
@@ -73,7 +73,7 @@ async function describeApprovalPrompt(
         preview = await readPreview();
       } catch (error) {
         if (signal.aborted) throw error;
-        return describeActionSummaryPrompt(actionId, getInput, prompt);
+        return await describeActionSummaryPrompt(actionId, getInput, prompt);
       }
       const review = readReview(preview);
       if (review) {
@@ -84,7 +84,7 @@ async function describeApprovalPrompt(
       }
     }
   }
-  return describeActionSummaryPrompt(actionId, getInput, prompt);
+  return await describeActionSummaryPrompt(actionId, getInput, prompt);
 }
 
 export async function presentCliActionApproval(

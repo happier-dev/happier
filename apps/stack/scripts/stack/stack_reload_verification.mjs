@@ -127,19 +127,32 @@ export async function verifyStartedStack({ rootDir, stackName, info, beforeManag
       const { readStackInfoSnapshot } = await import('./stack_info_snapshot.mjs');
       info = await readStackInfoSnapshot({ rootDir, stackName });
     }
-    const reload = await readThisReloadRecord({ stackBaseDir: info?.baseDir, startedAt });
-    // QA train canary: the validity checks refuse READY only on Stacks that opted in (HAPPIER_STACK_QA_TRAIN=1).
-    const { readEnvObjectFromFile } = await import('../utils/env/read.mjs');
-    const enforceValidity = info?.envPath ? (await readEnvObjectFromFile(info.envPath))?.HAPPIER_STACK_QA_TRAIN === '1' : false;
-    check = 'auth';
-    // Keep the envelope private: only the owner's authenticated boolean is exposed.
+    // Overlap independent reload-record, validity-env, auth-status CLI, and key-login HTTP probes
+    // while preserving exact daemon_tree -> auth -> sign_in check attribution and error precedence.
     const runtimeMode = info?.runtime?.mode;
-    const status = await runRetainedRuntimeCli({ rootDir, stackName, args: ['auth', 'status'], kind: 'auth_status', runtimeMode, run, timeoutMs: remainingMs() });
+    const serverUrl = String(info?.urls?.canonicalServerUrl ?? info?.urls?.internalServerUrl ?? '').replace(/\/+$/, '');
+    const [reloadResult, validityResult, statusResult, signInResult] = await Promise.allSettled([
+      readThisReloadRecord({ stackBaseDir: info?.baseDir, startedAt }),
+      info?.envPath
+        ? import('../utils/env/read.mjs').then(async ({ readEnvObjectFromFile }) => (await readEnvObjectFromFile(info.envPath))?.HAPPIER_STACK_QA_TRAIN === '1')
+        : Promise.resolve(false),
+      runRetainedRuntimeCli({ rootDir, stackName, args: ['auth', 'status'], kind: 'auth_status', runtimeMode, run, timeoutMs: remainingMs() }),
+      serverUrl
+        ? import('./qa_bed.mjs').then(({ probeKeyLogin }) => probeKeyLogin(serverUrl))
+        : Promise.resolve({ status: null }),
+    ]);
+    if (reloadResult.status === 'rejected') throw reloadResult.reason;
+    if (validityResult.status === 'rejected') throw validityResult.reason;
+    const reload = reloadResult.value;
+    const enforceValidity = validityResult.value;
+    check = 'auth';
+    if (statusResult.status === 'rejected') throw statusResult.reason;
+    // Keep the envelope private: only the owner's authenticated boolean is exposed.
+    const status = statusResult.value;
     const auth = { authenticated: status?.ok === true && status.data?.authenticated === true };
     check = 'sign_in';
-    const { probeKeyLogin } = await import('./qa_bed.mjs');
-    const serverUrl = String(info?.urls?.canonicalServerUrl ?? info?.urls?.internalServerUrl ?? '').replace(/\/+$/, '');
-    const signIn = serverUrl ? await probeKeyLogin(serverUrl) : { status: null };
+    if (signInResult.status === 'rejected') throw signInResult.reason;
+    const signIn = signInResult.value;
     // Spawn the probe Agent only on an otherwise ready, signed-in runtime.
     const verdict = projectStackReloadVerification({ info, beforeManagedCli, start, auth, reload, signIn, enforceValidity, requireSharedUi });
     if (verdict.status === 'NOT_READY' && verdict.check !== 'agent') {

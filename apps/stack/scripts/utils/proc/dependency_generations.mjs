@@ -95,21 +95,23 @@ export async function createDependencyGeneration(installDir, { genRoot: target, 
   for (const project of projects) {
     for (let dir = project; dir && dir !== '.'; dir = dirname(dir)) spine.add(dir);
   }
-  for (const dir of [...spine].sort()) {
-    await mkdir(join(genRoot, dir), { recursive: true });
-    for (const entry of await readdir(join(root, dir))) {
-      if (entry === 'node_modules' || (dir === '' && SKIPPED_ROOT_ENTRIES.has(entry))) continue;
-      if (dir === '.project' && entry === 'tmp') continue;
+  const sortedSpine = [...spine].sort();
+  await Promise.all(sortedSpine.map(dir => mkdir(join(genRoot, dir), { recursive: true })));
+  await Promise.all(sortedSpine.map(async dir => {
+    const entries = await readdir(join(root, dir));
+    await Promise.all(entries.map(async entry => {
+      if (entry === 'node_modules' || (dir === '' && SKIPPED_ROOT_ENTRIES.has(entry))) return;
+      if (dir === '.project' && entry === 'tmp') return;
       const child = dir ? join(dir, entry) : entry;
-      if (spine.has(child)) continue;
+      if (spine.has(child)) return;
       const source = join(root, child);
       const destination = join(genRoot, child);
       // pnpm checks that a frozen workspace link's manifest resolves inside
       // the install workspace. A symlink here resolves back to the checkout.
       if (entry === 'package.json' && projectRoots.has(dir)) await copyFile(source, destination);
       else await symlink(source, destination);
-    }
-  }
+    }));
+  }));
   return { name, genRoot, projects };
 }
 
@@ -121,13 +123,13 @@ async function replaceWithSymlink(linkPath, target) {
 }
 
 async function listModulesEntries(modulesDir) {
-  const entries = [];
-  for (const entry of await readdir(modulesDir).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error))) {
-    if (entry.startsWith('@')) {
-      for (const scoped of await readdir(join(modulesDir, entry)).catch(() => [])) entries.push(join(modulesDir, entry, scoped));
-    } else entries.push(join(modulesDir, entry));
-  }
-  return entries;
+  const names = await readdir(modulesDir).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
+  const nested = await Promise.all(names.map(async entry => {
+    if (!entry.startsWith('@')) return [join(modulesDir, entry)];
+    const scoped = await readdir(join(modulesDir, entry)).catch(() => []);
+    return scoped.map(name => join(modulesDir, entry, name));
+  }));
+  return nested.flat();
 }
 
 /** pnpm links workspace packages to the generation's project directories. Point
@@ -135,15 +137,16 @@ async function listModulesEntries(modulesDir) {
  * laid out (a fresh `dist`, a new source dir) resolve too. */
 export async function retargetGenerationWorkspaceLinks(installDir, { genRoot, projects }) {
   const root = resolve(installDir);
-  for (const project of ['', ...projects]) {
-    for (const link of await listModulesEntries(join(genRoot, project, 'node_modules'))) {
+  await Promise.all(['', ...projects].map(async project => {
+    const links = await listModulesEntries(join(genRoot, project, 'node_modules'));
+    await Promise.all(links.map(async link => {
       const info = await lstat(link);
-      if (!info.isSymbolicLink()) continue;
+      if (!info.isSymbolicLink()) return;
       const target = resolve(dirname(link), await readlink(link));
-      if (!isInside(genRoot, target) || relative(genRoot, target).split(sep).includes('node_modules')) continue;
+      if (!isInside(genRoot, target) || relative(genRoot, target).split(sep).includes('node_modules')) return;
       await replaceWithSymlink(link, relative(dirname(link), join(root, relative(genRoot, target))));
-    }
-  }
+    }));
+  }));
 }
 
 const lstatOrNull = path => lstat(path).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
@@ -180,27 +183,30 @@ const mkdirInGeneration = path => mkdir(path).catch(error => error.code === 'EEX
  * an older generation are removed), then the current-generation link. */
 export async function flipDependencyGeneration(installDir, { genRoot, projects }) {
   const root = resolve(installDir);
-  for (const project of projects) {
+  await Promise.all(projects.map(async project => {
     const generationModules = join(genRoot, project, 'node_modules');
     await mkdirInGeneration(generationModules);
     await linkInstalledEntry(root, join(root, project, 'node_modules'), relative(join(root, project), generationModules));
-  }
+  }));
   const rootModules = join(root, 'node_modules');
   const generationModules = join(genRoot, 'node_modules');
-  await mkdir(rootModules, { recursive: true });
-  await mkdirInGeneration(generationModules);
+  await Promise.all([
+    mkdir(rootModules, { recursive: true }),
+    mkdirInGeneration(generationModules),
+  ]);
   const installed = (await readdir(generationModules)).filter(name => !CHECKOUT_STATE_ENTRY.test(name)).sort();
-  for (const name of installed) {
-    await linkInstalledEntry(root, join(rootModules, name), relative(rootModules, join(generationModules, name)));
-  }
+  await Promise.all(installed.map(name =>
+    linkInstalledEntry(root, join(rootModules, name), relative(rootModules, join(generationModules, name))),
+  ));
   const container = resolveDependencyGenerationContainer(root);
   const keep = new Set([...installed, CURRENT_GENERATION_LINK]);
-  for (const name of await readdir(rootModules)) {
-    if (keep.has(name)) continue;
+  const rootEntries = await readdir(rootModules);
+  await Promise.all(rootEntries.map(async name => {
+    if (keep.has(name)) return;
     const path = join(rootModules, name);
-    if (!(await lstat(path)).isSymbolicLink() || !isInside(container, resolve(rootModules, await readlink(path)))) continue;
+    if (!(await lstat(path)).isSymbolicLink() || !isInside(container, resolve(rootModules, await readlink(path)))) return;
     await rm(path, { force: true });
-  }
+  }));
   // It names the generation's installed tree, not its shadow root: a crawler
   // that follows it must not find a second copy of the workspace sources.
   await replaceWithSymlink(join(rootModules, CURRENT_GENERATION_LINK), relative(rootModules, generationModules));

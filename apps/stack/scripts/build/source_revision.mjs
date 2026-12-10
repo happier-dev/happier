@@ -122,14 +122,25 @@ async function readCheckoutBytes(path) {
  */
 export async function resolveSourceRevisionIdentity({ repoDir, rev = 'HEAD', overlay = [] }) {
   const revision = (await git(repoDir, ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`])).toString().trim();
-  const overlayFiles = new Set();
-  for (const path of parseSourceOverlayPaths(overlay)) {
+  const parsedOverlayPaths = parseSourceOverlayPaths(overlay);
+  const resolvedPaths = await Promise.all(parsedOverlayPaths.map(async path => {
     const info = await lstat(join(repoDir, path)).catch(() => null);
     if (info?.isDirectory()) {
-      for (const file of nulList(await git(repoDir, ['ls-files', '-z', '-co', '--exclude-standard', '--', path]))) overlayFiles.add(file);
-      for (const file of nulList(await git(repoDir, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', revision, '--', path]))) overlayFiles.add(file);
-    } else if (info || (await git(repoDir, ['ls-tree', '-z', '--name-only', '--full-tree', revision, '--', path])).length) overlayFiles.add(path);
-    else throw new Error(`[source-revision] overlay path is neither in the checkout nor in ${revision}: ${path}`);
+      const [checkoutList, treeList] = await Promise.all([
+        git(repoDir, ['ls-files', '-z', '-co', '--exclude-standard', '--', path]),
+        git(repoDir, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', revision, '--', path]),
+      ]);
+      return { ok: true, files: [...nulList(checkoutList), ...nulList(treeList)] };
+    }
+    if (info || (await git(repoDir, ['ls-tree', '-z', '--name-only', '--full-tree', revision, '--', path])).length) {
+      return { ok: true, files: [path] };
+    }
+    return { ok: false, path };
+  }));
+  const overlayFiles = new Set();
+  for (const item of resolvedPaths) {
+    if (!item.ok) throw new Error(`[source-revision] overlay path is neither in the checkout nor in ${revision}: ${item.path}`);
+    for (const file of item.files) overlayFiles.add(file);
   }
   const sortedOverlayFiles = [...overlayFiles].sort();
   const overlayBytes = await Promise.all(sortedOverlayFiles.map((path) => readCheckoutBytes(join(repoDir, path))));
@@ -156,20 +167,20 @@ export function sourceRevisionKey({ revision, overlayDigest }) {
  */
 export async function writeSourceRevisionDescriptor({ repoDir, identity, outputDir, components = ['server', 'daemon'], fullTree = false,
   commit = null }) {
+  const overlayEntries = Object.entries(identity.overlay);
+  const nonNullOverlayEntries = overlayEntries.filter(([, expected]) => expected !== null);
+  const [treeRaw, readBlobs, commitTreeRaw, untrackedRaw] = await Promise.all([
+    git(repoDir, ['ls-tree', '-r', '-z', '--full-tree', identity.revision]),
+    Promise.all(nonNullOverlayEntries.map(([path]) => readCheckoutBytes(join(repoDir, path)))),
+    commit ? git(repoDir, ['ls-tree', '-r', '-z', '--full-tree', commit.revision]) : Promise.resolve(null),
+    git(repoDir, ['ls-files', '-z', '-o', '--exclude-standard']),
+  ]);
   const tree = {};
-  for (const entry of nulList(await git(repoDir, ['ls-tree', '-r', '-z', '--full-tree', identity.revision]))) {
+  for (const entry of nulList(treeRaw)) {
     const tab = entry.indexOf('\t');
     const [mode, type, id] = entry.slice(0, tab).split(' ');
     if (type === 'blob') tree[entry.slice(tab + 1)] = [mode, id];
   }
-  // A full-tree description (source revision trees) ships no revision blobs:
-  // every base takes the revision's bytes from Git objects (`git archive` here, or
-  // this controller's archive of the revision on a host without Git objects), so
-  // no working tree, moving or mirrored, contributes a tracked byte to a base.
-  // Read the overlay once so inventory and emitted blobs use the same bytes.
-  const overlayEntries = Object.entries(identity.overlay);
-  const nonNullOverlayEntries = overlayEntries.filter(([, expected]) => expected !== null);
-  const readBlobs = await Promise.all(nonNullOverlayEntries.map(([path]) => readCheckoutBytes(join(repoDir, path))));
   const overlayBlobs = {};
   for (let i = 0; i < nonNullOverlayEntries.length; i += 1) {
     const [path, expected] = nonNullOverlayEntries[i];
@@ -235,7 +246,7 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
   // A later commit served as base + its diff (source revision trees): ship the
   // commit's bytes for each changed path, keyed apart from the base's own blobs.
   const commitTree = {};
-  if (commit) for (const entry of nulList(await git(repoDir, ['ls-tree', '-r', '-z', '--full-tree', commit.revision]))) {
+  if (commitTreeRaw) for (const entry of nulList(commitTreeRaw)) {
     const tab = entry.indexOf('\t');
     const [mode, type, id] = entry.slice(0, tab).split(' ');
     if (type === 'blob') commitTree[entry.slice(tab + 1)] = [mode, id];
@@ -246,7 +257,7 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
   const blobs = [...[...revisionFiles].map(path => [path, blobBytes.get(tree[path][1])]),
     ...Object.entries(commitPaths ?? {}).filter(([, entry]) => entry).map(([path, [, id]]) => [`commit:${path}`, blobBytes.get(id)])];
   blobs.push(...Object.entries(overlayBlobs));
-  const untracked = nulList(await git(repoDir, ['ls-files', '-z', '-o', '--exclude-standard']))
+  const untracked = nulList(untrackedRaw)
     .filter(path => !Object.hasOwn(identity.overlay, path));
   const descriptor = { version: SOURCE_REVISION_DESCRIPTOR_VERSION, revision: identity.revision,
     overlayDigest: identity.overlayDigest, key: identity.key, tree, untracked, overlay: identity.overlay, ...(fullTree ? { fullTree: true } : {}),

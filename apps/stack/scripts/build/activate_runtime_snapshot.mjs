@@ -245,30 +245,33 @@ async function isPublishedRuntimeSnapshotReusable({
   const targetValidation = validateRuntimeTarget(validation.manifest, { platform, arch });
   if (!targetValidation.ok || targetValidation.legacy) return false;
 
-  for (const [component, source] of Object.entries(sources)) {
+  const sourceEntries = Object.entries(sources);
+  for (const [component, source] of sourceEntries) {
     if (validation.manifest.components[component]?.artifactFingerprint !== source.artifactFingerprint) return false;
-    const componentPath = join(runtimePaths.snapshotDir, resolveComponentDirectoryName(component));
-    if (process.platform !== 'win32' && isAbsolute(await readlink(componentPath).catch(() => ''))) return false;
-    try {
-      await validatePublishedRuntimeComponentReference({
-        producerStackBaseDir: stackBaseDir,
-        componentPath,
-        component,
-        manifest: validation.manifest,
-        reusableSnapshotIds: validation.manifest.reusedSnapshotIds,
-      });
-    } catch {
-      return false;
-    }
   }
   const daemonComponent = getFirstPartyComponentCatalogEntry('happier-daemon');
-  if (
+  const [componentChecks, daemonEntryOk] = await Promise.all([
+    Promise.all(sourceEntries.map(async ([component]) => {
+      const componentPath = join(runtimePaths.snapshotDir, resolveComponentDirectoryName(component));
+      if (process.platform !== 'win32' && isAbsolute(await readlink(componentPath).catch(() => ''))) return false;
+      try {
+        await validatePublishedRuntimeComponentReference({
+          producerStackBaseDir: stackBaseDir,
+          componentPath,
+          component,
+          manifest: validation.manifest,
+          reusableSnapshotIds: validation.manifest.reusedSnapshotIds,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    })),
     sources.daemon && daemonComponent.nodeEntrypointRelativePath
-    && !(await pathExists(join(runtimePaths.snapshotDir, 'cli', daemonComponent.nodeEntrypointRelativePath)))
-  ) {
-    return false;
-  }
-  return true;
+      ? pathExists(join(runtimePaths.snapshotDir, 'cli', daemonComponent.nodeEntrypointRelativePath))
+      : Promise.resolve(true),
+  ]);
+  return daemonEntryOk && componentChecks.every(Boolean);
 }
 
 export async function publishRuntimeSnapshot({
@@ -295,11 +298,12 @@ export async function publishRuntimeSnapshot({
   }
   const components = RUNTIME_SNAPSHOT_COMPONENTS.filter(component => requiredComponents.includes(component)
     || artifacts[component] || currentSnapshot?.manifest.components[component]);
-  const sources = {};
-  for (const component of components) {
-    sources[component] = await resolveComponentSource({ stackBaseDir, component, artifact: artifacts[component], currentSnapshot,
-      sourceMetadata: runtimeSourceMetadata, target: { platform, arch } });
-  }
+  const resolvedSources = await Promise.all(components.map(async component => [
+    component,
+    await resolveComponentSource({ stackBaseDir, component, artifact: artifacts[component], currentSnapshot,
+      sourceMetadata: runtimeSourceMetadata, target: { platform, arch } }),
+  ]));
+  const sources = Object.fromEntries(resolvedSources);
   const reusedSnapshotIds = [...new Set(Object.values(sources).map(source => source.reusedSnapshotId)
     .filter((value) => typeof value === 'string' && value.trim() && value !== snapshotId))];
 
@@ -329,10 +333,10 @@ export async function publishRuntimeSnapshot({
   }
 
   await buildIntoTempThenReplace(runtimePaths.snapshotDir, async (tmpSnapshotDir) => {
-    for (const [component, source] of Object.entries(sources)) {
-      await materializeRuntimeComponent({ sourceDir: source.sourceDir,
-        targetDir: join(tmpSnapshotDir, resolveComponentDirectoryName(component)) });
-    }
+    await Promise.all(Object.entries(sources).map(([component, source]) =>
+      materializeRuntimeComponent({ sourceDir: source.sourceDir,
+        targetDir: join(tmpSnapshotDir, resolveComponentDirectoryName(component)) }),
+    ));
 
     await writeRuntimeManifest({
       manifestPath: join(tmpSnapshotDir, 'manifest.json'),

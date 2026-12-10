@@ -27,20 +27,20 @@ export async function removeLinkedConnectedServiceHomeEntries(
   destinationHome: string,
   entryNames: readonly string[],
 ): Promise<void> {
-  for (const entryName of entryNames) {
+  await Promise.all(entryNames.map(async (entryName) => {
     const destinationPath = join(destinationHome, entryName);
     let destinationStat;
     try {
       destinationStat = await lstat(destinationPath);
     } catch (error) {
       const err = error as NodeJS.ErrnoException;
-      if (err?.code === 'ENOENT') continue;
+      if (err?.code === 'ENOENT') return;
       throw error;
     }
     if (destinationStat.isSymbolicLink()) {
       await rm(destinationPath, { recursive: true, force: true });
     }
-  }
+  }));
 }
 
 export async function moveConnectedServiceHomeEntryAside(path: string): Promise<void> {
@@ -129,16 +129,22 @@ export async function copyConnectedServiceHomeEntry(
 
   if (sourceStat.isDirectory()) {
     await mkdir(destinationPath, { recursive: true, mode: Number(sourceStat.mode) });
-    const sourceEntries = await readdir(sourcePath);
-    if (options?.removeMissingDestinationEntries) {
+    const [sourceEntries, destinationEntries] = options?.removeMissingDestinationEntries
+      ? await Promise.all([readdir(sourcePath), readdir(destinationPath)])
+      : [await readdir(sourcePath), null];
+    if (destinationEntries) {
       const sourceNames = new Set(sourceEntries);
-      for (const destinationName of await readdir(destinationPath)) {
-        if (!sourceNames.has(destinationName)) await rm(join(destinationPath, destinationName), { recursive: true, force: true });
-      }
+      await Promise.all(
+        destinationEntries
+          .filter((destinationName) => !sourceNames.has(destinationName))
+          .map((destinationName) => rm(join(destinationPath, destinationName), { recursive: true, force: true })),
+      );
     }
-    for (const entryName of sourceEntries) {
-      await copyConnectedServiceHomeEntry(join(sourcePath, entryName), join(destinationPath, entryName), options);
-    }
+    await Promise.all(
+      sourceEntries.map((entryName) =>
+        copyConnectedServiceHomeEntry(join(sourcePath, entryName), join(destinationPath, entryName), options),
+      ),
+    );
     return;
   }
   if (destinationStat?.isFile() && destinationStat.size === sourceStat.size) {

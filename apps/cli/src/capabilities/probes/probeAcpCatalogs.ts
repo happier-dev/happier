@@ -2,7 +2,12 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentPreflightJsonRpcRequestClientV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentModelsProbeObservation, ProbedCatalogOptionValue } from '@happier-dev/protocol/capabilities';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { normalizeSessionConfigOptionValue, observeDeclaredSessionModesWhenOmitted, readSessionConfigOptionsFromSessionResponse, readSessionModelStateFromConfigOptions, readSessionModelStateFromSessionResponse, readSessionModeStateFromSessionResponse, resolveSessionModelConfigOption, composeDeclaredSelectorModelState, type SessionConfigOption, type SessionModelState } from '@/agent/acp/sessionSettings/sessionSettingsState';
+import type { SessionConfigOption, SessionModelState } from '@/agent/acp/sessionSettings/sessionSettingsState';
+
+/** Defer loading sessionSettingsState (and its @agentclientprotocol/sdk schema graph) until an ACP controls probe actually runs. */
+async function loadSessionSettingsState() {
+  return await import('@/agent/acp/sessionSettings/sessionSettingsState');
+}
 import { logger } from '@/ui/logger';
 import type { AcpProbeBackend } from '@/agent/acp/runtime/acpRuntimeBackendContract';
 import { startAcpProbeSession } from './startAcpProbeSession';
@@ -154,6 +159,15 @@ async function applyStandaloneConfigOptionOverrides(params: Readonly<{
   let observedAt: number | undefined;
   const attempted = new Set<string>();
   const overrides = params.configOptionOverrides;
+  if (!configOptions || !overrides) {
+    return { configOptions, applied, observedAt };
+  }
+  const {
+    normalizeSessionConfigOptionValue,
+    readSessionConfigOptionsFromSessionResponse,
+    readSessionModelStateFromConfigOptions,
+    resolveSessionModelConfigOption,
+  } = await loadSessionSettingsState();
   while (configOptions && overrides) {
     params.signal?.throwIfAborted();
     const selector = params.modelConfigOptionId === null ? null : resolveSessionModelConfigOption(configOptions, params.modelConfigOptionId);
@@ -193,7 +207,10 @@ export async function probeAcpSessionControlsFromBackend(params: Readonly<{
   signal?: AbortSignal;
   configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
 }>): Promise<AcpSessionControlsProbeResult> {
-  const { sessionId } = await startAcpProbeSession(params);
+  const [{ readSessionConfigOptionsFromSessionResponse }, { sessionId }] = await Promise.all([
+    loadSessionSettingsState(),
+    startAcpProbeSession(params),
+  ]);
   let modelCatalogObserved = Array.isArray(params.backend.getSessionModelState?.()?.availableModels);
   const { configOptions, applied, observedAt, refreshError, refreshErrorMessage, failureCause } = await applyStandaloneConfigOptionOverrides({
     ...params, configOptions: readSessionConfigOptionsFromSessionResponse({ configOptions: params.backend.getSessionConfigOptionsState?.() }),
@@ -234,6 +251,11 @@ async function observeEachModelScopedOptions(params: Readonly<{
   setOption: (id: string, value: string) => Promise<unknown>;
   observeModels?: (models: SessionModelState['availableModels']) => void;
 }>): Promise<SessionModelState['availableModels'] | null> {
+  const {
+    readSessionConfigOptionsFromSessionResponse,
+    readSessionModelStateFromConfigOptions,
+    resolveSessionModelConfigOption,
+  } = await loadSessionSettingsState();
   const selector = resolveSessionModelConfigOption(params.configOptions, params.modelConfigOptionId);
   const initial = readSessionModelStateFromConfigOptions({ configOptions: params.configOptions }, params.modelConfigOptionId);
   if (!selector || !initial) return null;
@@ -273,6 +295,15 @@ async function observeEachModelScopedOptions(params: Readonly<{
 
 /** Session controls require no command update; draft scopes reuse this temporary session. */
 export async function probeAcpSessionControls(params: AcpPreflightSessionParams): Promise<AcpSessionControlsProbeResult> {
+  const {
+    composeDeclaredSelectorModelState,
+    observeDeclaredSessionModesWhenOmitted,
+    readSessionConfigOptionsFromSessionResponse,
+    readSessionModelStateFromConfigOptions,
+    readSessionModelStateFromSessionResponse,
+    readSessionModeStateFromSessionResponse,
+    resolveSessionModelConfigOption,
+  } = await loadSessionSettingsState();
   return await withAcpPreflightSession(params, async (session, _readCommands, agentVersion, initializeResult) => {
     const allowedModeIds = params.resolveSessionModeIds?.(agentVersion);
     const initializeMetadata = (asRecord(initializeResult)?._meta ?? null) as JsonValue;

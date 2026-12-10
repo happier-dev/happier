@@ -1,4 +1,4 @@
-import { applyProjectedCredentialKindRestrictions } from '@happier-dev/agents';
+import { applyProjectedCredentialKindRestrictions } from '@happier-dev/agents/connectedServices/sessionOptions';
 import type { AccountProfileResponse, ConnectedServiceBindingsV2, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
 import { isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { SessionConnectedServiceAuthSwitchOption } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';

@@ -1,6 +1,6 @@
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ConnectedAccountServiceKey, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
-import { applyProjectedCredentialKindRestrictions } from '@happier-dev/agents';
+import { applyProjectedCredentialKindRestrictions } from '@happier-dev/agents/connectedServices/sessionOptions';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import type { ConnectedServiceBindingSelection } from '../parseConnectedServicesBindings';
