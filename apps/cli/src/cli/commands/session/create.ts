@@ -236,7 +236,7 @@ export async function cmdSessionCreate(
       timeoutSeconds: readSessionWaitTimeoutSecondsFlag(argv),
     }).catch(error => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }));
     if (!waitResult.ok) {
-      const failure = projectCliActionFailure(waitResult);
+      const failure = { ...projectCliActionFailure(waitResult), sessionId: created.sessionId };
       if (json) {
         await printJsonEnvelope({
           ok: false,
@@ -246,7 +246,9 @@ export async function cmdSessionCreate(
         return;
       }
       const { message, ...failureMetadata } = failure;
-      throw Object.assign(new Error(formatCliActionFailureText(message, waitResult)), failureMetadata);
+      throw Object.assign(new Error(formatCliActionFailureText(message, waitResult, {
+        suffix: `Session ${created.sessionId} was created.`,
+      })), failureMetadata);
     }
     if (await tryHandleApprovalRequestCreated({
       envelopeKind: 'session_create',

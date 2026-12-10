@@ -306,7 +306,9 @@ it.each([
   }
 });
 
-it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admission', 'team_authentication'] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
+it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admission', 'wait_timeout', 'team_authentication'] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
+  const waitsAfterCreation = kind === 'wait_admission' || kind === 'wait_timeout';
+  const sessionId = 'c123456789012345678901234';
   const providerError = createProviderErrorV1('provider_endpoint_unavailable', {
     connectionId: 'pc_gateway', machineId: 'machine-a',
   });
@@ -336,12 +338,13 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
     for await (const chunk of request) body += String(chunk);
     const { requestId } = JSON.parse(body) as { requestId?: string };
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ v: 1, actionId: kind === 'wait_admission' && request.url !== '/v1/actions/session.spawn_new'
+    response.end(JSON.stringify({ v: 1, actionId: waitsAfterCreation && request.url !== '/v1/actions/session.spawn_new'
       ? 'session.wait.idle' : 'session.spawn_new', requestId,
-      execution: kind === 'wait_admission' && request.url === '/v1/actions/session.spawn_new'
-        ? { ok: true, result: SessionSpawnNewActionResultV1Schema.parse({ type: 'success', sessionId: 'c123456789012345678901234',
+      execution: waitsAfterCreation && request.url === '/v1/actions/session.spawn_new'
+        ? { ok: true, result: SessionSpawnNewActionResultV1Schema.parse({ type: 'success', sessionId,
           disposition: 'created', executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-a' },
           organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }) }
+        : kind === 'wait_timeout' ? { ok: false, errorCode: 'timeout', error: 'timeout' }
         : kind === 'admission' || kind === 'wait_admission' ? { ...admissionFailure, requestId } : { ok: true, result } }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -356,13 +359,14 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
         token: 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43),
         encryption: null, credentialProvenance: 'api_token' as const,
       }) };
-      const argv = ['--machine-id', 'machine-a', '--path', '/tmp', ...(kind === 'wait_admission' ? ['--wait'] : [])];
+      const argv = ['--machine-id', 'machine-a', '--path', '/tmp', ...(waitsAfterCreation ? ['--wait'] : [])];
       const output = captureConsoleJsonOutput();
       try {
         await cmdSessionCreate([...argv, '--json'], deps);
         const expected = kind === 'admission' || kind === 'wait_admission'
           ? { code: admissionFailure.errorCode, failureCause: admissionFailure.failureCause, effectAttempted: false,
-            ...(kind === 'admission' ? { requestId: expect.any(String) } : {}) }
+            ...(waitsAfterCreation ? { sessionId } : { requestId: expect.any(String) }) }
+          : kind === 'wait_timeout' ? { code: 'timeout', sessionId }
           : kind === 'child_exit' ? { code: 'spawn_failed', launchError: {
             code: 'CHILD_EXITED_BEFORE_WEBHOOK', childExit: { code: 1, signal: null },
           } }
@@ -380,6 +384,7 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
           } : kind === 'child_exit' ? { message: expect.stringContaining('module_not_found: nacl-fast.js') }
           : kind === 'team_authentication' ? { message: expect.stringMatching(/sign in.*method.*team/i) } : {}),
         });
+        if (waitsAfterCreation) expect(thrown.message).toContain(sessionId);
         if (kind === 'admission' || kind === 'wait_admission') {
           expect(thrown).toMatchObject({ message: expect.stringContaining('Phase: session.authorization.mint') });
           expect(thrown).toMatchObject({ message: expect.stringContaining('HTTP 409') });
@@ -391,7 +396,7 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
         if (kind === 'placement' || kind === 'placement_action') {
           expect(thrown).toMatchObject({ message: expect.stringContaining('Reason: machine_sandbox_acquisition_unavailable') });
         }
-        expect(requests).toEqual(kind === 'wait_admission'
+        expect(requests).toEqual(waitsAfterCreation
           ? ['POST /v1/actions/session.spawn_new', 'POST /v1/actions/session.wait.idle',
             'POST /v1/actions/session.spawn_new', 'POST /v1/actions/session.wait.idle']
           : ['POST /v1/actions/session.spawn_new', 'POST /v1/actions/session.spawn_new']);
