@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
+import { t } from '@/text';
+
 import {
     buildPlanLadder,
     formatMinorAmount,
+    formatPlanRestoreActionError,
     formatStorageBytes,
     monthlyPrice,
     nextPlanUp,
@@ -180,5 +183,14 @@ describe('plan facts', () => {
 
         // The same limits change nothing.
         expect(planChangeRows(base, base)).toEqual({ atRest: [], more: [] });
+    });
+});
+
+describe('Restore purchases outcome', () => {
+    it('says the store could not restore when billing.restore refuses as unavailable, and a check failure otherwise', () => {
+        expect(formatPlanRestoreActionError('billing_restore_unavailable')).toBe(t('planSurface.restoreUnavailable'));
+        expect(formatPlanRestoreActionError('plans_unavailable')).toBe(t('planSurface.checkFailed'));
+        expect(formatPlanRestoreActionError(undefined)).toBe(t('planSurface.checkFailed'));
+        expect(t('planSurface.restoreUnavailable')).not.toBe(t('planSurface.checkFailed'));
     });
 });

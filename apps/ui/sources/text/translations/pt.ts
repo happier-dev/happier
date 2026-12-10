@@ -1713,6 +1713,7 @@ export const pt: TranslationStructure = {
         perkValueCredits: "no app",
         claimGitHubSponsor: "Patrocinou ou contribuiu no GitHub?",
         restorePurchases: "Restaurar compras",
+        restoreUnavailable: "A loja não conseguiu restaurar as compras neste dispositivo. Tente novamente daqui a pouco.",
         titlePlans: "Planos",
         titleSupport: 'Apoie o Happier',
         rowSubtitlePlans: 'Seu plano, complementos e o pacote de Apoiador',

@@ -7,7 +7,7 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happ
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
@@ -220,7 +220,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         setInlineError(null);
         try {
             const result = await actions.execute('billing.restore', {}, { surface: 'ui' });
-            if (!result.ok) setInlineError(t('planSurface.checkFailed'));
+            if (!result.ok) setInlineError(formatPlanRestoreActionError(result.errorCode));
         } catch {
             setInlineError(t('planSurface.checkFailed'));
         } finally {

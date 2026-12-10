@@ -1627,6 +1627,7 @@ export const fr: TranslationStructure = {
         perkValueCredits: "dans l’app",
         claimGitHubSponsor: "Sponsor ou contributeur sur GitHub ?",
         restorePurchases: "Restaurer les achats",
+        restoreUnavailable: "La boutique n’a pas pu restaurer les achats sur cet appareil. Réessayez dans un instant.",
         titlePlans: "Forfaits",
         titleSupport: 'Soutenir Happier',
         rowSubtitlePlans: 'Ton forfait, les options et le pack Soutien',

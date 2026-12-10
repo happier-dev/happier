@@ -1645,6 +1645,7 @@ export const ca: TranslationStructure = {
         perkValueCredits: "a l’app",
         claimGitHubSponsor: "Has patrocinat o contribuït a GitHub?",
         restorePurchases: "Restaura les compres",
+        restoreUnavailable: "La botiga no ha pogut restaurar les compres en aquest dispositiu. Torna-ho a provar d’aquí a un moment.",
         titlePlans: "Plans",
         titleSupport: 'Dona suport a Happier',
         rowSubtitlePlans: 'El teu pla, els complements i el paquet de Col·laborador',

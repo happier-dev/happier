@@ -1457,6 +1457,7 @@ export const de: TranslationStructure = {
         perkValueCredits: "in der App",
         claimGitHubSponsor: "Auf GitHub gesponsert oder beigetragen?",
         restorePurchases: "Käufe wiederherstellen",
+        restoreUnavailable: "Der Store konnte die Käufe auf diesem Gerät nicht wiederherstellen. Versuche es gleich noch einmal.",
         titlePlans: "Pläne",
         titleSupport: 'Happier unterstützen',
         rowSubtitlePlans: 'Dein Tarif, Extras und das Unterstützer-Paket',

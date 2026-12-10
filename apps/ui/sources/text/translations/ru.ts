@@ -1692,6 +1692,7 @@ export const ru: TranslationStructure = {
         perkValueCredits: "в приложении",
         claimGitHubSponsor: "Спонсировали или вносили вклад на GitHub?",
         restorePurchases: "Восстановить покупки",
+        restoreUnavailable: "Магазину не удалось восстановить покупки на этом устройстве. Попробуйте ещё раз чуть позже.",
         titlePlans: "Планы",
         titleSupport: 'Поддержать Happier',
         rowSubtitlePlans: 'Ваш тариф, дополнения и набор сторонника',

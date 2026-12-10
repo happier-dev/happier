@@ -1662,6 +1662,7 @@ export const ja: TranslationStructure = {
         perkValueCredits: "アプリ内",
         claimGitHubSponsor: "GitHub でスポンサーやコントリビュートをしましたか？",
         restorePurchases: "購入を復元",
+        restoreUnavailable: "ストアがこのデバイスで購入を復元できませんでした。しばらくしてからもう一度お試しください。",
         titlePlans: "プラン",
         titleSupport: 'Happier を応援する',
         rowSubtitlePlans: 'あなたのプラン、アドオン、サポーターパック',

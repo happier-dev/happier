@@ -33,6 +33,11 @@ export function formatPlanCheckoutActionError(errorCode: string | undefined): st
     return formatPlanCheckoutError(planCheckoutActionFailure(errorCode));
 }
 
+/** What the Restore purchases control says for a `billing.restore` refusal: the store's own outcome, else a check failure. */
+export function formatPlanRestoreActionError(errorCode: string | undefined): string {
+    return errorCode === 'billing_restore_unavailable' ? t('planSurface.restoreUnavailable') : t('planSurface.checkFailed');
+}
+
 export type PlanLadderColumn = Readonly<{
     id: string;
     name: string;

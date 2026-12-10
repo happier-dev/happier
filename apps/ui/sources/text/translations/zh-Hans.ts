@@ -1678,6 +1678,7 @@ export const zhHans: TranslationStructure = {
         perkValueCredits: "在应用内",
         claimGitHubSponsor: "在 GitHub 上赞助或贡献过？",
         restorePurchases: "恢复购买",
+        restoreUnavailable: "商店无法在此设备上恢复购买。请稍后再试。",
         titlePlans: "方案",
         titleSupport: '支持 Happier',
         rowSubtitlePlans: '你的套餐、附加项和支持者礼包',
