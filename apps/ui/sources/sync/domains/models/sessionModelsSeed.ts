@@ -68,6 +68,7 @@ export function buildSessionModelsSeedRequest(params: Readonly<{
             name,
             ...(description ? { description } : {}),
             ...(extendedContextModelId ? { extendedContextModelId } : {}),
+            ...(model.searchRank !== undefined ? { searchRank: model.searchRank } : {}),
             ...(model.modelOptions?.length ? { modelOptions: toStoredModelOptions(model.modelOptions) } : {}),
         }];
     });

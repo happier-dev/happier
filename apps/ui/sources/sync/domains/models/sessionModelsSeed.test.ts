@@ -12,6 +12,7 @@ const preflightModels = {
         id: 'openai/gpt-4o-mini',
         name: 'GPT-4o mini',
         description: 'openai',
+        searchRank: -2,
     }],
     supportsFreeform: true,
 };
