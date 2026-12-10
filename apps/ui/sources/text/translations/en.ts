@@ -5099,6 +5099,8 @@ const enConnectedServices = {
         'The session could not save the new authentication selection. Try again after the session finishes syncing.',
       restartFailed:
         'The session could not be restarted with the new authentication selection. Stop the session and try again.',
+      restartDisallowedByExecutionPolicy:
+        'The new authentication needs a restart, which this session\'s execution policy does not allow. Restart the session yourself to apply it.',
       hotApplyFailed:
         'The running session rejected the new authentication selection. Restart the session and try again.',
       agentMismatch:

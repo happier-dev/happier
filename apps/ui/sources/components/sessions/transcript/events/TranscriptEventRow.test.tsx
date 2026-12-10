@@ -6,7 +6,7 @@ import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/session
 
 import { renderScreen } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { setPreferredLanguageFromSettings, t } from '@/text';
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { normalizeRawMessage, RawRecordSchema, type AgentEvent } from "@happier-dev/session-core/raw";
 
 import { TranscriptEventRow, TranscriptFollowSourceAction, TranscriptFollowSourceNotice } from './TranscriptEventRow';
@@ -343,7 +343,9 @@ describe('TranscriptEventRow', () => {
     it('localizes the Follow wake explanation and leaves every other message event verbatim', async () => {
         // Asserted in a non-English locale on purpose: the English copy and the
         // persisted Protocol marker read the same sentence, so an `en` assertion
-        // would pass against a row that just echoes the stored English string.
+        // would pass against a row that just echoes the stored English string. A non-English bundle is
+        // demand-loaded, and the language setter keeps the current copy until that bundle has arrived.
+        await preloadTranslationsForSettings('es');
         setPreferredLanguageFromSettings('es');
         try {
             const wake = await renderScreen(

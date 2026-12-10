@@ -68,6 +68,8 @@ function resolveSessionConnectedServiceAuthSwitchErrorMessageKey(
             return 'connectedServices.authSwitch.errors.metadataUpdateFailed';
         case 'restart_failed':
             return 'connectedServices.authSwitch.errors.restartFailed';
+        case 'restart_disallowed_by_execution_policy':
+            return 'connectedServices.authSwitch.errors.restartDisallowedByExecutionPolicy';
         case 'hot_apply_failed':
             return 'connectedServices.authSwitch.errors.hotApplyFailed';
         case 'provider_account_adoption_mismatch':

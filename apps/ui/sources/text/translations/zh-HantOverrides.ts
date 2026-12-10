@@ -3416,6 +3416,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 groupMissing: '選取的帳號群組已無法使用。請重新整理帳號清單並選擇其他群組。',
                 metadataUpdateFailed: '工作階段無法儲存新的驗證選擇。請在同步完成後再試一次。',
                 restartFailed: '無法使用新的驗證選擇重新啟動工作階段。請停止工作階段後再試一次。',
+                restartDisallowedByExecutionPolicy: '新的驗證需要重新啟動工作階段，但此工作階段的執行原則不允許重新啟動。請手動重新啟動工作階段以套用。',
                 hotApplyFailed: '執行中的工作階段拒絕了新的驗證選擇。請重新啟動工作階段後再試一次。',
                 agentMismatch: '此驗證選擇與工作階段後端不相符。',
                 sessionNotFound: '此工作階段在選取的機器上已無法使用。',
