@@ -578,6 +578,35 @@ it.each(['Tasks', 'PRs & Issues'] as const)('keeps the %s search and controls on
     }
 });
 
+it('leaves the section switch clickable while the folded search is collapsed', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const noop = () => {};
+    function CollapsedSearchCollection() {
+        const model = useHappierCollection({ items, keyOf, openKey: null, onOpenChange: noop });
+        return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" title="Tasks"
+            presentation="list" detail="none" testID="collapsed-search"
+            search={{ label: 'Search Tasks', testID: 'collapsed-search-field' }}
+            header={slots => <CollectionToolbar slots={slots} testID="collapsed-search-toolbar"
+                sectionSwitch={<Select label="Page" presentation="segmented" onChange={noop} value="Tasks"
+                    options={[{ value: 'Tasks', label: 'Tasks', testID: 'collapsed-search-tab' }, { value: 'PRs & Issues', label: 'PRs & Issues', testID: 'collapsed-search-other-tab' }]} />}
+                primary={{ label: 'New task', onPress: noop }} />} />;
+    }
+    try {
+        await act(async () => root.render(<View style={{ width: 480, height: 800 }}>
+            <CoreCollectionScope><CollapsedSearchCollection /></CoreCollectionScope>
+        </View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 480, height: 900 }, settle: replay => act(replay) });
+        // The folded search is closed: nothing it keeps mounted may take the pointer from the controls beside it.
+        expect(layout.rect('collapsed-search-tab').receivesPointer).toBe(true);
+        expect(layout.rect('collapsed-search-other-tab').receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 it('keeps the section switch, View and create on one rail row', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);

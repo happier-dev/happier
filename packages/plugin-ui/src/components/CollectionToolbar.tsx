@@ -335,8 +335,11 @@ function SectionToolbar({ toolbar: props, compact }: Readonly<{
           searchBelow && search?.shown && { paddingBottom: sectionControls.sizePx + spacing.small }]}>
         {props.sectionSwitch}
         {/* Collection gives the search slot a horizontal flex basis at both widths. */}
+        {/* A closed search stays mounted (its Find and filter anchors) but draws nothing: its row-wide frame must not
+            sit over the section switch and take its clicks, so the frame leaves layout until the field is shown. */}
         <View style={[compactHeadRowStyle, searchBelow
-          ? { position: 'absolute', left: 0, right: 0, bottom: 0, height: sectionControls.sizePx }
+          ? { position: 'absolute', left: 0, right: 0, bottom: 0, height: sectionControls.sizePx,
+            ...(search?.shown === true ? null : { display: 'none' as const }) }
           : { flexShrink: 1, marginHorizontal: spacing.xsmall }]}>
           <HappierCompactSearchFieldContext.Provider value>
             {props.slots?.search}
