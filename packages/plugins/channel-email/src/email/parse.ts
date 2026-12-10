@@ -70,24 +70,9 @@ const HEADER_UNFOLD_RE = /\r?\n[\t ]+/g;
 const EML_EXT_RE = /\.eml$/i;
 const PARSER_OPTIONS = { skipImageLinks: true, skipHtmlToText: true, skipTextToHtml: true, ignoreEmbedded: true } as const;
 
-let emailParserDepsPromise: Promise<Readonly<{
-  simpleParser: typeof import('mailparser').simpleParser;
-  shapeEmailBody: typeof import('./shape.js').shapeEmailBody;
-}>> | undefined;
-
-function loadEmailParserDeps() {
-  emailParserDepsPromise ??= Promise.all([
-    import('mailparser'),
-    import('./shape.js'),
-  ]).then(([mailparser, { shapeEmailBody }]) => {
-    const simpleParser = mailparser.simpleParser ?? mailparser.default?.simpleParser;
-    return { simpleParser, shapeEmailBody };
-  });
-  return emailParserDepsPromise;
-}
-
 async function readEmailParts(raw: Uint8Array) {
-  const { simpleParser, shapeEmailBody } = await loadEmailParserDeps();
+  const [mailparser, { shapeEmailBody }] = await Promise.all([import('mailparser'), import('./shape.js')]);
+  const simpleParser = mailparser.simpleParser ?? mailparser.default?.simpleParser;
   // Mailparser forwards ignoreEmbedded to its MIME splitter. Keep original
   // message bytes here; this owner already shapes forwarded content recursively.
   const mail = await simpleParser(Buffer.from(raw), PARSER_OPTIONS);

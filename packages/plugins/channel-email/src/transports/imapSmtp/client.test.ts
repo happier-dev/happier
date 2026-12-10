@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFile, stat } from 'node:fs/promises';
 import { ImapFlow } from 'imapflow';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountCredentialStore, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
-import { PluginError, type JsonValue, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type ComposerAttachmentResolveResultV1, type JsonValue, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
 import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import type { SessionHandle, SessionSendRequest, SessionSummary } from '@happier-dev/plugin-sdk/sessions';
 import type { ActionHandler, SessionTranscriptGetExternalShareableResultV1 } from '@happier-dev/plugin-sdk/actions';
@@ -213,14 +213,14 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
     // The Session host is an external boundary for the plugin. The separate
     // CLI-owned Channels journey runs real admission; this boundary validates
     // its wire request and returns schema-produced transcript pages.
-    const materializedBytes: Buffer[] = [];
+    const materializedByName = new Map<string, Buffer>();
     const stagedPaths: string[] = [];
     const sessions = { async get(id: string) {
       if (id !== sessionId) return null;
       return { async summary() { return summary; }, async materializeAttachment(request: Parameters<SessionHandle['materializeAttachment']>[0]) {
         stagedPaths.push(request.sourcePath);
         const bytes = await readFile(request.sourcePath);
-        materializedBytes.push(bytes);
+        materializedByName.set(request.name, bytes);
         return { path: `.happier/uploads/${request.name}`, bytes };
       }, async send(request: SessionSendRequest) {
         if (request.kind !== 'userText') throw new Error('Email ingress must send user text');
@@ -482,14 +482,20 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
           instanceId: `pdf-${index}`, key: ComposerAttachmentKeyV1Schema.parse(attachment.value.key), value: ChannelFileValueV1Schema.parse(attachment.value.value),
         })) };
         fetchOne.mockClear();
-        const resolved = await journey.resolveAttachments(dispatch);
+        const resolved = await journey.resolveAttachments(dispatch) as ComposerAttachmentResolveResultV1;
         expect(fetchOne.mock.calls.filter(call => call[1].source)).toHaveLength(1);
         for (const text of ['First lead', 'Second lead', 'Third lead']) expect(JSON.stringify(resolved)).toContain(text);
-        expect(materializedBytes).toEqual(pdfs.map(bytes => Buffer.from(bytes)));
+        expect(resolved.attachments.map(entry => entry.instanceId)).toEqual(['pdf-0', 'pdf-1', 'pdf-2']);
+        expect(materializedByName.size).toBe(pdfs.length);
+        expect(pdfs.map((_, index) => materializedByName.get(`lead-${index}.pdf`))).toEqual(pdfs.map(bytes => Buffer.from(bytes)));
         for (const path of stagedPaths) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+        materializedByName.clear();
         fetchOne.mockClear();
-        await journey.resolveAttachments(dispatch);
+        const resolvedAgain = await journey.resolveAttachments(dispatch) as ComposerAttachmentResolveResultV1;
         expect(fetchOne.mock.calls.filter(call => call[1].source)).toHaveLength(1);
+        expect(resolvedAgain.attachments.map(entry => entry.instanceId)).toEqual(['pdf-0', 'pdf-1', 'pdf-2']);
+        expect(materializedByName.size).toBe(pdfs.length);
+        expect(pdfs.map((_, index) => materializedByName.get(`lead-${index}.pdf`))).toEqual(pdfs.map(bytes => Buffer.from(bytes)));
         for (const path of stagedPaths) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
       } finally { fetchOne.mockRestore(); }
       // Replacing a fixture server can reuse its epoch as well as low UIDs.
