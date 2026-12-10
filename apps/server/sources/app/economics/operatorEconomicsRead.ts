@@ -6,6 +6,7 @@ import { storageSql } from '@/storage/storageSql';
 
 import { dayBounds, isErasedEconomicsAccountId, readOperatorCostRateVersions } from './operatorCosts';
 import { readVoiceDayCorrections } from './operatorEconomicsVoice';
+import { PENDING_POLAR_REFUND_REVERSAL } from '@/app/billing/revenueLedger';
 
 type RevenueTotal = { accountId: string | null; currency: string; grossCents: number;
     feeCents: number; netCents: number; feeEstimated: boolean };
@@ -66,7 +67,7 @@ async function readPeriodInTx(
     const accountWhere = accountId ? { accountId } : {};
     const overview = accountId === null;
     const lastMonth = new Date(end.getTime() - 1).toISOString().slice(0, 7);
-    const revenueWhere = { occurredAt: { gte: start, lt: end }, ...accountWhere };
+    const revenueWhere = { occurredAt: { gte: start, lt: end }, kind: { not: PENDING_POLAR_REFUND_REVERSAL }, ...accountWhere };
     const costWhere = { dayKey: { gte: fromDay, lt: toDay }, ...accountWhere };
     const [revenueGroups, rollupGroups, fixedCosts, rateVersions] = await Promise.all([
         overview ? tx.billingRevenueEntry.groupBy({ by: ['currency', 'feeEstimated'], where: revenueWhere, _sum: revenueAmounts })

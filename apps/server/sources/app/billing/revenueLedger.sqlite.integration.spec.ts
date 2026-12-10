@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { readOperatorEconomicsOverview } from '@/app/economics/operatorEconomicsRead';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { billingRoutes } from './registerBillingRoutes';
@@ -33,10 +34,11 @@ describe('verified revenue movements on SQLite', () => {
             return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
         };
         const app = createAuthenticatedTestApp();
-        billingRoutes(app, { env: {
+        const env = {
             HAPPIER_PLANS__CONFIG: 'cloud', POLAR_ACCESS_TOKEN: 'fixture',
             POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString('base64')}`,
-        }, fetchImpl });
+        };
+        billingRoutes(app, { env, fetchImpl });
         await app.ready();
         const deliver = async (type: string, data: object) => {
             const body = JSON.stringify({ type, data });
@@ -90,7 +92,8 @@ describe('verified revenue movements on SQLite', () => {
             }, { ...reversal, id: 'never-succeeded' }]) {
                 expect((await deliver('refund.updated', event)).statusCode).toBe(200);
             }
-            const retained = await db.billingRevenueEntry.findMany({ where: { provider: 'polar' },
+            const retained = await db.billingRevenueEntry.findMany({ where: {
+                provider: 'polar', externalId: { not: 'never-succeeded' } },
                 orderBy: [{ occurredAt: 'asc' }, { grossCents: 'asc' }],
                 select: { accountId: true, grossCents: true, netCents: true, occurredAt: true, relatedEntryId: true } });
             expect(retained.map(entry => entry.accountId)).toEqual(Array(7).fill(null));
@@ -100,6 +103,27 @@ describe('verified revenue movements on SQLite', () => {
                 [100, 'polar:refund:refund-transition'],
                 [200, 'polar:refund:refund-feb'],
             ]);
+
+            const lateDebit = { ...reversal, id: 'late-debit', amount: 150, status: 'succeeded',
+                created_at: '2026-02-20T12:00:00.000Z' };
+            const earlyReversalAt = '2026-04-04T12:00:00.000Z';
+            const earlyReversal = { ...lateDebit, status: 'canceled', modified_at: earlyReversalAt };
+            expect((await deliver('refund.updated', earlyReversal)).statusCode).toBe(200);
+            expect((await readOperatorEconomicsOverview(env, '2026-04-01', '2026-05-01')).revenue).toEqual([]);
+            for (const [type, event] of [['refund.created', lateDebit],
+                ['refund.created', lateDebit], ['refund.updated', earlyReversal]] as const) {
+                expect((await deliver(type, event)).statusCode).toBe(200);
+                if (event === lateDebit) {
+                    // Settling the late debit must not depend on a second delivery of the reversal.
+                    const amounts = await db.billingRevenueEntry.findMany({ where: { externalId: lateDebit.id },
+                        orderBy: { occurredAt: 'asc' }, select: { netCents: true, occurredAt: true } });
+                    expect(amounts.map(entry => [entry.netCents, entry.occurredAt.toISOString()])).toEqual([
+                        [-150, lateDebit.created_at], [150, earlyReversalAt],
+                    ]);
+                }
+            }
+            expect((await readOperatorEconomicsOverview(env, '2026-04-01', '2026-05-01')).revenue)
+                .toEqual([{ currency: 'usd', grossCents: 150, feeCents: 0, netCents: 150, feeEstimated: true }]);
         } finally { await app.close(); }
     });
 

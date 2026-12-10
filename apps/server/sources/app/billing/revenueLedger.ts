@@ -12,6 +12,14 @@ import type { RevenueCatWebhookEvent } from './revenueCatClient';
 
 const PAID_POLAR_ORDER_STATUSES = new Set(['paid', 'partially_refunded', 'refunded']);
 const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
+export const PENDING_POLAR_REFUND_REVERSAL = 'refund_reversal_pending';
+
+function reversedRefundAmounts(debit: { grossCents: number; feeCents: number; feeEstimated: boolean; netCents: number }) {
+    return {
+        grossCents: -debit.grossCents, feeCents: -debit.feeCents,
+        feeEstimated: debit.feeEstimated, netCents: -debit.netCents,
+    };
+}
 
 function verifiedOrderAmount(order: PolarOrder): number | null {
     if (!order.paid || !PAID_POLAR_ORDER_STATUSES.has(order.status)) return null;
@@ -110,31 +118,41 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
         && order.customer?.external_id === candidateId ? candidateId : null;
     return inTx(async tx => {
         const id = `polar:refund:${refund.id}`;
+        const reversalId = `polar:refund-reversed:${refund.id}`;
+        const orderEntryId = `polar:order:${order.id}`;
+        const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
+        if (!await recordVerifiedPolarOrderInTx(tx, order, env, presentAccountId)) return;
         if (reversed) {
             const debit = await tx.billingRevenueEntry.findUnique({
-                where: { id, relatedEntryId: `polar:order:${order.id}`, currency, grossCents: { lt: 0 } },
+                where: { id, relatedEntryId: orderEntryId, currency, grossCents: { lt: 0 } },
                 select: { accountId: true, grossCents: true, feeCents: true, feeEstimated: true,
                     netCents: true, featureKey: true },
             });
-            if (!debit) return;
-            const reversalId = `polar:refund-reversed:${refund.id}`;
+            // A failed refund alone proves no money moved. Keep its signed correction date
+            // in the same slot so a late debit can settle both entries in one transaction.
             await tx.billingRevenueEntry.upsert({ where: { id: reversalId }, create: {
-                id: reversalId, accountId: debit.accountId, provider: 'polar', kind: 'refund_reversed', externalId: refund.id,
-                relatedEntryId: id, grossCents: -debit.grossCents, feeCents: -debit.feeCents,
-                feeEstimated: debit.feeEstimated, netCents: -debit.netCents,
-                currency, featureKey: debit.featureKey, occurredAt,
+                id: reversalId, accountId: debit ? debit.accountId : presentAccountId, provider: 'polar',
+                kind: debit ? 'refund_reversed' : PENDING_POLAR_REFUND_REVERSAL, externalId: refund.id,
+                relatedEntryId: debit ? id : orderEntryId, currency, occurredAt,
+                featureKey: debit ? debit.featureKey : featureKey(order),
+                ...(debit ? reversedRefundAmounts(debit) : { grossCents: 0, netCents: 0 }),
             }, update: {} });
             return;
         }
-        const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
-        if (!await recordVerifiedPolarOrderInTx(tx, order, env, presentAccountId)) return;
         const grossCents = -refund.amount;
-        await tx.billingRevenueEntry.upsert({ where: { id }, create: {
+        const debit = await tx.billingRevenueEntry.upsert({ where: { id }, create: {
             id, accountId: presentAccountId, provider: 'polar', kind: 'refund', externalId: refund.id,
-            relatedEntryId: `polar:order:${order.id}`, disputeId: refund.dispute?.id ?? null,
+            relatedEntryId: orderEntryId, disputeId: refund.dispute?.id ?? null,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
             currency, featureKey: featureKey(order), occurredAt,
         }, update: {} });
+        if (debit.relatedEntryId === orderEntryId && debit.currency === currency) {
+            await tx.billingRevenueEntry.updateMany({
+                where: { id: reversalId, relatedEntryId: orderEntryId, currency, kind: PENDING_POLAR_REFUND_REVERSAL },
+                data: { kind: 'refund_reversed', relatedEntryId: id, accountId: debit.accountId,
+                    featureKey: debit.featureKey, ...reversedRefundAmounts(debit) },
+            });
+        }
         if (refund.dispute?.id) {
             // A linked provider refund is the movement; a dispute loss must not debit it again.
             await tx.billingRevenueEntry.updateMany({ where: { provider: 'polar', disputeId: refund.dispute.id,
@@ -144,7 +162,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
             await revokeUnusedReferralRewardsForOrderInTx(tx, order.id);
             return order.id;
         }
-    });
+    }, { isolationLevel: 'Serializable' });
 }
 
 /** Record only financially settled dispute transitions, suppressing a linked refund's duplicate debit. */
