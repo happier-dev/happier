@@ -14,6 +14,7 @@ import {
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createServerRequestForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { scheduleNewSessionAfterFirstPaint } from './screenModel/newSessionPostPaint';
 
 /**
  * Why this Home cannot currently offer Temporary computer as a *destination*.
@@ -129,30 +130,35 @@ export function useTemporaryComputerAvailability(input: Readonly<{
         // A superseded Home or an unmounted picker cancels its safe projection
         // read at the transport: a canceled read is not a typed unavailability.
         const abortController = new AbortController();
-        const endpointRequest = createServerFetchAtEndpoint({
-            endpointUrl: profile.serverUrl,
-            serverId: input.serverId,
-        });
-        const client = createRunnerActivationClient(createServerRequestForServerAccountScope({
-            scope: accountScope,
-            activeRequest: endpointRequest,
-        }));
-        void client.listArtifacts(abortController.signal).then((projection) => {
+        const serverId = input.serverId;
+        const cancelSchedule = scheduleNewSessionAfterFirstPaint(() => {
             if (abortController.signal.aborted) return;
-            setLoaded({
-                contextKey: projectionContextKey,
-                result: projection.artifacts.length > 0
-                    ? { status: 'available', artifacts: projection.artifacts, client, retry }
-                    : { status: 'unavailable', reason: 'artifact_unavailable', retry },
+            const endpointRequest = createServerFetchAtEndpoint({
+                endpointUrl: profile.serverUrl,
+                serverId,
             });
-        }).catch((error: RunnerActivationClientError) => {
-            if (abortController.signal.aborted) return;
-            const reason = error?.code ?? 'request_failed';
-            setLoaded({ contextKey: projectionContextKey, result: { status: 'unavailable', reason, retry,
-                ...(error?.publicationFailure ? { publicationFailure: error.publicationFailure } : {}),
-            } });
+            const client = createRunnerActivationClient(createServerRequestForServerAccountScope({
+                scope: accountScope,
+                activeRequest: endpointRequest,
+            }));
+            void client.listArtifacts(abortController.signal).then((projection) => {
+                if (abortController.signal.aborted) return;
+                setLoaded({
+                    contextKey: projectionContextKey,
+                    result: projection.artifacts.length > 0
+                        ? { status: 'available', artifacts: projection.artifacts, client, retry }
+                        : { status: 'unavailable', reason: 'artifact_unavailable', retry },
+                });
+            }).catch((error: RunnerActivationClientError) => {
+                if (abortController.signal.aborted) return;
+                const reason = error?.code ?? 'request_failed';
+                setLoaded({ contextKey: projectionContextKey, result: { status: 'unavailable', reason, retry,
+                    ...(error?.publicationFailure ? { publicationFailure: error.publicationFailure } : {}),
+                } });
+            });
         });
         return () => {
+            cancelSchedule();
             abortController.abort(new Error('runner_artifact_projection_read_superseded'));
         };
     }, [eligibility, input.enabled, input.serverId, projectionContextKey, retry]);

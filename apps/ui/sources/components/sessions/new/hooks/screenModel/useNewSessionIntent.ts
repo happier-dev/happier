@@ -3,6 +3,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { scheduleNewSessionAfterFirstPaint } from './newSessionPostPaint';
 
 /**
  * New Session is open with this Machine selected: one call stays open while the intent lasts, so the
@@ -23,11 +24,17 @@ export function useNewSessionIntent(input: Readonly<{
         const current = bindingRef.current;
         if (!enabled || !machineId || !current) return;
         const controller = new AbortController();
-        machineRpcWithServerScope({ machineId, serverId: current.serverId, accountId: current.accountId,
-            method: RPC_METHODS.DAEMON_SESSION_CREATION_INTENT, payload: {}, signal: controller.signal, operationTimeoutMs: null,
-        }).catch(() => {
-            // Advisory: the machine RPC owner records reachability; an older daemon answers method-not-found.
+        const cancelSchedule = scheduleNewSessionAfterFirstPaint(() => {
+            if (controller.signal.aborted) return;
+            machineRpcWithServerScope({ machineId, serverId: current.serverId, accountId: current.accountId,
+                method: RPC_METHODS.DAEMON_SESSION_CREATION_INTENT, payload: {}, signal: controller.signal, operationTimeoutMs: null,
+            }).catch(() => {
+                // Advisory: the machine RPC owner records reachability; an older daemon answers method-not-found.
+            });
         });
-        return () => controller.abort();
+        return () => {
+            cancelSchedule();
+            controller.abort();
+        };
     }, [key]); // eslint-disable-line react-hooks/exhaustive-deps -- `key` names every input that changes the call
 }

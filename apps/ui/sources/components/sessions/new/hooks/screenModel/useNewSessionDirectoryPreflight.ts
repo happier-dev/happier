@@ -5,6 +5,7 @@ import { SessionCreationTargetPreparationResultV1Schema, projectSessionCreationT
 
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { scheduleNewSessionAfterFirstPaint } from './newSessionPostPaint';
 
 type RpcFailure = NonNullable<ReturnType<typeof projectSessionCreationTargetPreparationRpcFailureV1>>;
 type RpcLaunchFailure = Extract<RpcFailure, { launchError?: unknown }>;
@@ -39,17 +40,23 @@ export function useNewSessionDirectoryPreflight(input: Readonly<{
         if (!enabled || !requesterReady || !machineId || !path || !activeBinding) return;
         const controller = new AbortController();
         const current = () => !controller.signal.aborted && activeBinding.isCurrent();
-        void machineRpcWithServerScope({ machineId, serverId: activeBinding.serverId, accountId: activeBinding.accountId,
-            method: RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
-            payload: { directory: { kind: 'path', path } }, signal: controller.signal, operationTimeoutMs: null,
-        }).then(raw => {
+        const cancelSchedule = scheduleNewSessionAfterFirstPaint(() => {
             if (!current()) return;
-            const result = SessionCreationTargetPreparationResultV1Schema.safeParse(raw);
-            setState({ key, code: result.success ? result.data.ok ? null : result.data.code
-                : readRpcFailureCode(raw) });
-        }, error => { if (current()) setState({ key,
-            code: readRpcFailureCode(error) }); });
-        return () => controller.abort();
+            void machineRpcWithServerScope({ machineId, serverId: activeBinding.serverId, accountId: activeBinding.accountId,
+                method: RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
+                payload: { directory: { kind: 'path', path } }, signal: controller.signal, operationTimeoutMs: null,
+            }).then(raw => {
+                if (!current()) return;
+                const result = SessionCreationTargetPreparationResultV1Schema.safeParse(raw);
+                setState({ key, code: result.success ? result.data.ok ? null : result.data.code
+                    : readRpcFailureCode(raw) });
+            }, error => { if (current()) setState({ key,
+                code: readRpcFailureCode(error) }); });
+        });
+        return () => {
+            cancelSchedule();
+            controller.abort();
+        };
     }, [key]); // eslint-disable-line react-hooks/exhaustive-deps -- `key` names every input that changes the probe
     const settledCode = enabled && binding?.isCurrent() && state && state.key === key ? state.code : undefined;
     return React.useMemo<NewSessionDirectoryPreflight>(() => {

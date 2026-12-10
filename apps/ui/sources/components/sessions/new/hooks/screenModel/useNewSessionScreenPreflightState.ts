@@ -19,6 +19,7 @@ import type {
 import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
 import { useNewSessionPreflightConfigOptionsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightConfigOptionsState';
 import { useNewSessionPreflightSessionModesState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightSessionModesState';
+import { useNewSessionAfterFirstPaint } from '@/components/sessions/new/hooks/screenModel/newSessionPostPaint';
 
 type ModelOptionsProbeState = ReturnType<typeof useNewSessionPreflightModelsState>['probe'];
 
@@ -72,7 +73,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         || params.pluginSettingsReadiness.ready;
     const probesEnabled = pluginSettingsReady && params.connectedAccountDefaultsReady !== false;
     const effectivePluginSettings = probesEnabled ? params.pluginSettings : null;
-    const machineProbesEnabled = probesEnabled && params.machineProbesEnabled !== false;
+    const machineProbesEnabled = useNewSessionAfterFirstPaint(probesEnabled && params.machineProbesEnabled !== false);
     const operationalBackendTarget = React.useMemo(() => resolveNewSessionOperationalBackendTarget({
         backendTarget: params.backendTarget,
         runtimeCarrierAgentId: params.runtimeCarrierAgentId,

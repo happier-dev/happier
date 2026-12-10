@@ -67,6 +67,7 @@ import { SessionDraftHydrationBoundary } from '@/components/sessions/drafts/Sess
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useNewSessionAfterFirstPaint } from '@/components/sessions/new/hooks/screenModel/newSessionPostPaint';
 
 const NewSessionWizard = retryableLazy(async () => ({
     default: (await import('./components/NewSessionWizard')).NewSessionWizard,
@@ -320,8 +321,9 @@ export function NewSessionScreen(props: NewSessionScreenProps) {
         draftAccountId?: string;
     }>();
     const presented = useLayoutPresentationActive();
-    // New Session picks a Machine, a Project and a recent Session folder: a launch to it reads them with it.
-    useAccountInventoryDemand(NEW_SESSION_INVENTORY_DEMAND, presented);
+    const inventoryDemanded = useNewSessionAfterFirstPaint(presented);
+    // New Session picks a Machine, a Project and a recent Session folder: a launch to it reads them after initial paint.
+    useAccountInventoryDemand(NEW_SESSION_INVENTORY_DEMAND, inventoryDemanded);
     const activeDraftScope = useActiveServerAccountScope();
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const creationProfile = useNewSessionHostCreationProfile();

@@ -51,6 +51,7 @@ import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/works
 import { resolvePluginProjectScopeRefusalV1 } from '@happier-dev/protocol/plugins/availability/v1';
 
 type ProfileAvailability = Readonly<{ available: boolean; reason?: string }>;
+const EMPTY_PROFILE_AVAILABILITY_MAP: ReadonlyMap<string, ProfileAvailability> = new Map();
 
 export function useNewSessionAvailabilityState(params: Readonly<{
     selectedMachineId: string | null;
@@ -105,11 +106,11 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     const getBackendEntryMachineAgent = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
         findMachineAgentForBackendTargetKey(machineAgents.agents, entry.backendTargetKey), [machineAgents.agents]);
     const tmuxRequested = resolveTerminalHost({ settings: params.settings, machineId: params.selectedMachineId }) === 'tmux';
-    const availabilitySettingsKeys = getAgentUiSettingsKeys({
+    const availabilitySettingsKeys = React.useMemo(() => getAgentUiSettingsKeys({
         agentIds: behaviorAgentId ? [behaviorAgentId] : [],
         machineId: params.selectedMachineId,
         domain: 'availability',
-    });
+    }), [behaviorAgentId, params.selectedMachineId]);
     const relevantInstallableDepKeys = useSettingsSelector(React.useCallback((settings) => {
         if (!params.selectedMachineId || !behaviorAgentId) return [];
 
@@ -309,6 +310,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     }, [getCompatibleProfileBackendEntries, machineAgentsById, machineAgents.status]);
 
     const profileAvailabilityById = React.useMemo(() => {
+        if (params.allProfiles.length === 0) return EMPTY_PROFILE_AVAILABILITY_MAP as Map<string, ProfileAvailability>;
         const map = new Map<string, ProfileAvailability>();
         for (const profile of params.allProfiles) {
             map.set(profile.id, isProfileAvailable(profile));

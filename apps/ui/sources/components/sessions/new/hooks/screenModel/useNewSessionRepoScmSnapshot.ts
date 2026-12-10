@@ -8,6 +8,7 @@ import {
 } from '@/scm/scmRepositoryService';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { pathBelongsToRepo } from '@/components/sessions/new/modules/worktreePathComparison';
+import { scheduleNewSessionAfterFirstPaint } from './newSessionPostPaint';
 
 /**
  * Fetches the SCM snapshot in TWO stages so the worktree picker chip can render
@@ -109,26 +110,30 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
             cancelled = true;
         };
 
-        void (async () => {
-            try {
-                // STAGE 1: Light fetch (fast).
-                // The checkout chip and picker read repository facts only, never the changed files.
-                const lightSnapshot = await scmRepositoryService.fetchSnapshotForMachinePath({ ...target, detail: 'facts' });
-                if (cancelled) return;
-                const visibleSnapshot = lightSnapshot && cachedEnrichment
-                    ? mergeWorktreesEnrichmentIntoSnapshot(lightSnapshot, cachedEnrichment)
-                    : lightSnapshot;
-                setSnapshot(visibleSnapshot);
-                setEnrichmentSource(visibleSnapshot ? { target, snapshot: visibleSnapshot } : null);
-            } catch (_error) {
-                if (!cancelled) {
-                    applySeed();
+        const cancelSchedule = scheduleNewSessionAfterFirstPaint(() => {
+            if (cancelled) return;
+            void (async () => {
+                try {
+                    // STAGE 1: Light fetch (fast).
+                    // The checkout chip and picker read repository facts only, never the changed files.
+                    const lightSnapshot = await scmRepositoryService.fetchSnapshotForMachinePath({ ...target, detail: 'facts' });
+                    if (cancelled) return;
+                    const visibleSnapshot = lightSnapshot && cachedEnrichment
+                        ? mergeWorktreesEnrichmentIntoSnapshot(lightSnapshot, cachedEnrichment)
+                        : lightSnapshot;
+                    setSnapshot(visibleSnapshot);
+                    setEnrichmentSource(visibleSnapshot ? { target, snapshot: visibleSnapshot } : null);
+                } catch (_error) {
+                    if (!cancelled) {
+                        applySeed();
+                    }
                 }
-            }
-        })();
+            })();
+        });
 
         return () => {
             cancelled = true;
+            cancelSchedule();
         };
     }, [fetchEnabled, input.machineHomeDir, input.machinePlatform, target]);
 

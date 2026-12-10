@@ -111,11 +111,21 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     // Team catalog rows are already provided by the recipient-safe catalog.
     // Native operation probes have no Session authority for either Team delivery
     // mode, and a previous native observation must not become the Team's list.
-    const teamCatalogSelected = params.selectedTeamCredentialModel?.agentTargetKey === backendTargetKey
-        || Object.values(params.probeContext?.capabilityParams?.connectedServices?.bindingsByServiceId ?? {})
-            .some(selection => selection.source === 'team_resource');
-    const connectedAccountSelected = Object.values(params.probeContext?.capabilityParams?.connectedServices?.bindingsByServiceId ?? {})
-        .some(selection => selection.source === 'connected');
+    const bindingsByServiceId = params.probeContext?.capabilityParams?.connectedServices?.bindingsByServiceId;
+    const { hasTeamResourceBinding, connectedAccountSelected } = React.useMemo(() => {
+        let teamResource = false;
+        let connected = false;
+        if (bindingsByServiceId) {
+            for (const key of Object.keys(bindingsByServiceId)) {
+                const source = bindingsByServiceId[key]?.source;
+                if (source === 'team_resource') teamResource = true;
+                else if (source === 'connected') connected = true;
+                if (teamResource && connected) break;
+            }
+        }
+        return { hasTeamResourceBinding: teamResource, connectedAccountSelected: connected };
+    }, [bindingsByServiceId]);
+    const teamCatalogSelected = params.selectedTeamCredentialModel?.agentTargetKey === backendTargetKey || hasTeamResourceBinding;
 
     const backendTargetForProbe = React.useMemo(() => {
         if (!backendTarget) return null;
