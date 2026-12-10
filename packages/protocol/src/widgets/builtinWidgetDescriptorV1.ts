@@ -397,13 +397,19 @@ export function widgetCandidateDefinitionV1(candidate: WidgetCandidateIdentityV1
     return candidate.surface ? { kind: 'installed', surface: candidate.surface } : candidate.definition;
 }
 
+/** Canonical scalar identity key for non-inline widget definitions; inline definitions compare structurally. */
+export function widgetDefinitionIdentityKeyV1(definition: WidgetDefinitionRefV1): string | null {
+    if (definition.kind === 'builtin') return `b:${definition.id}`;
+    if (definition.kind === 'artifact') return `a:${definition.artifactId}`;
+    if (definition.kind === 'installed') return `i:${definition.surface.pluginId.length}:${definition.surface.pluginId}:${definition.surface.localId}`;
+    return null;
+}
+
 export function isSameWidgetDefinitionV1(left: WidgetDefinitionRefV1, right: WidgetDefinitionRefV1): boolean {
     if (left.kind !== right.kind) return false;
-    if (left.kind === 'builtin' && right.kind === 'builtin') return left.id === right.id;
-    if (left.kind === 'artifact' && right.kind === 'artifact') return left.artifactId === right.artifactId;
     if (left.kind === 'inline' && right.kind === 'inline') return sameStrictJsonValue(left.definition, right.definition);
-    return left.kind === 'installed' && right.kind === 'installed'
-        && left.surface.pluginId === right.surface.pluginId && left.surface.localId === right.surface.localId;
+    const leftKey = widgetDefinitionIdentityKeyV1(left);
+    return leftKey !== null && leftKey === widgetDefinitionIdentityKeyV1(right);
 }
 
 /** Gallery copies include explicit shared publications; the Artifact reader enforces id = artifactId. */
