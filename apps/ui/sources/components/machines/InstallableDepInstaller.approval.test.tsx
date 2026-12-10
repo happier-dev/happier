@@ -36,6 +36,8 @@ const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRu
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { ModalProvider } = await import('@/modal');
+// The presenter loads its review lazily on the first Ask; load it here so a press is judged on the review, not on a cold module transform.
+await import('@/components/approvals/ActionConfirmationReview');
 
 async function addInstallerHome(policy: 'Allowed' | 'Ask-first') {
     const profileId = await harness.addHome({ name: 'Installer Home', serverUrl: 'https://installer-policy.test',

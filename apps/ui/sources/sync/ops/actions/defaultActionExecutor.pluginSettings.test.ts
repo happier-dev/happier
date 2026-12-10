@@ -143,8 +143,14 @@ describe('Plugin Settings through the default Account Action host', () => {
             await disconnectActiveServerConnection();
             expect(lifetime.isCurrent()).toBe(false);
             release();
-            await expect(pending).resolves.toEqual({ kind: 'unavailable' });
-            await expect(hook.getCurrent()()).resolves.toEqual({ kind: 'unavailable' });
+            // The host's typed refusal passes through to the reader (0f3732b2847), not a bare `unavailable`.
+            await expect(pending).resolves.toEqual({
+                kind: 'unavailable', failure: { code: 'plugin_settings_unavailable', requestId: expect.any(String) },
+            });
+            // A retired Account's own typed cause (`stale_surface`) is carried the same way.
+            await expect(hook.getCurrent()()).resolves.toEqual({
+                kind: 'unavailable', failure: { code: 'stale_surface', requestId: expect.any(String) },
+            });
             expect(reads).toBe(4);
         } finally { current = false; await hook.unmount(); adapter.dispose(); boundary.dispose?.(); }
     });

@@ -379,6 +379,16 @@ const ACCOUNT_SECRET_DELETE_ID = `settings.plugins.detail.${PLUGIN_ID}.settings.
 const ACCOUNT_SECRET_UNBIND_ID = `settings.plugins.detail.${PLUGIN_ID}.settings.${GROUP_ID}.accountToken.unbind`;
 const ACCOUNT_SECRET_STATUS_ID = `settings.plugins.detail.${PLUGIN_ID}.settings.${GROUP_ID}.accountToken.status`;
 
+/** The Review the Action front door presents for a destructive Action (`ConfirmationReviewModal`); `onAnswer` is its decision port. */
+async function presentedActionReview() {
+    await vi.waitFor(() => expect(modalShowMock).toHaveBeenCalled());
+    const modal = modalShowMock.mock.calls.at(-1)?.[0] as { props?: {
+        actionId: string; destructive?: boolean; irreversible?: boolean; onAnswer: (confirmed: boolean) => void;
+    } } | undefined;
+    if (!modal?.props) throw new Error('Missing Action Review');
+    return modal.props;
+}
+
 async function openAccountKeySheet(screen: Awaited<ReturnType<typeof renderScreen>>, event?: unknown) {
     await vi.waitFor(() => expect(screen.findByTestId(ACCOUNT_SECRET_BIND_ID)?.props.disabled).toBe(false));
     const trigger = screen.findByTestId(ACCOUNT_SECRET_BIND_ID);
@@ -1670,8 +1680,10 @@ describe('PluginDetailGenericSettingsSection', () => {
         expect(accountSettingsWrites).toHaveLength(0);
         expect(screen.findByTestId(ACCOUNT_SECRET_DELETE_ID)).not.toBeNull();
         await act(async () => { screen.pressByTestId(ACCOUNT_SECRET_DELETE_ID); });
-        await flushAsync();
-        expect(modalConfirmMock).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.objectContaining({ destructive: true }));
+        const review = await presentedActionReview();
+        expect(review).toMatchObject({ actionId: 'plugins.settings.secret.delete', destructive: true });
+        expect(accountSettingsWrites).toHaveLength(0);
+        await act(async () => { review.onAnswer(true); });
         await vi.waitFor(() => expect(accountSettingsWrites).toHaveLength(1));
         expect(resolveAccountSettingsPluginSecretBinding(persistedAccountSettings, { pluginId: PLUGIN_ID, localId: 'accountToken' })).toBeNull();
     });
@@ -1773,7 +1785,8 @@ describe('PluginDetailGenericSettingsSection', () => {
             await flushAsync();
         };
         await update(secondProjection);
-        expect(screen.findByTestId(ACCOUNT_SECRET_BIND_ID)?.props.disabled).toBe(true);
+        // A busy Pressable keeps its tab stop on web and announces the refusal through its accessibility state.
+        expect(screen.findByTestId(ACCOUNT_SECRET_BIND_ID)?.props.accessibilityState).toMatchObject({ busy: true, disabled: true });
         await update(thirdProjection);
         await act(async () => { pendingWrite.resolve(); await pendingWrite.promise; });
         await flushAsync();
@@ -2001,7 +2014,6 @@ describe('PluginDetailGenericSettingsSection', () => {
     });
 
     it('leaves daemon-secret confirmation to the admitted Action owner', async () => {
-        modalConfirmMock.mockResolvedValue(false);
         machinePluginSecretStatusMock.mockResolvedValue(secretStatusResult('configured'));
         const { screen } = await renderSection();
 
@@ -2009,15 +2021,15 @@ describe('PluginDetailGenericSettingsSection', () => {
             screen.pressByTestId(SECRET_DELETE_ID);
             await Promise.resolve();
         });
-        await flushAsync();
 
-        // The 2026-10-30 in-place-confirmation ruling leaves one confirmation
-        // at the real Action presenter, with no consumer-owned second prompt.
-        await vi.waitFor(() => expect(modalConfirmMock).toHaveBeenCalledTimes(1));
-        expect(modalConfirmMock).toHaveBeenCalledWith(
-            'actionPresentation.title', 'actionPresentation.summary',
-            expect.objectContaining({ destructive: true }),
-        );
+        // The 2026-10-30 in-place-confirmation ruling leaves one Review at the
+        // real Action presenter, with no consumer-owned second prompt.
+        const review = await presentedActionReview();
+        expect(review).toMatchObject({ actionId: 'plugins.settings.secret.delete', destructive: true, irreversible: true });
+        expect(modalShowMock).toHaveBeenCalledTimes(1);
+        expect(modalConfirmMock).not.toHaveBeenCalled();
+        await act(async () => { review.onAnswer(false); });
+        await flushAsync();
         expect(machinePluginSecretDeleteMock).not.toHaveBeenCalled();
     });
 
