@@ -7,14 +7,39 @@ export function createReadLifetimeResponse(source: Response, body: ResponseBody)
     return new ReadLifetimeResponse(source, body);
 }
 
+/**
+ * Create a streaming read-lifetime Response backed by a single ReadableStream
+ * (avoiding a redundant trackBody wrapper stream on streaming consumers).
+ */
+export function createTrackedReadLifetimeResponse(
+    source: Response,
+    createSource: (markUsed: () => void) => UnderlyingDefaultSource<ResponseBodyChunk>,
+): Response {
+    const state: BodyState = {
+        used: false,
+        stream: null as unknown as ResponseBody,
+    };
+    const markUsed = () => {
+        state.used = true;
+    };
+    state.stream = new ReadableStream<ResponseBodyChunk>(createSource(markUsed), { highWaterMark: 0 });
+    return new ReadLifetimeResponse(source, state);
+}
+
+/**
+ * Create a buffered read-lifetime Response directly from received bytes with zero
+ * ReadableStream allocations unless a consumer explicitly accesses `.body`.
+ */
+export function createBufferedReadLifetimeResponse(
+    source: Response,
+    bytes: Uint8Array<ArrayBuffer>,
+): Response {
+    return new BufferedReadLifetimeResponse(source, bytes, false);
+}
+
 export async function bufferReadLifetimeResponse(source: Response): Promise<Response> {
     const bytes = new Uint8Array(await source.arrayBuffer());
-    return createReadLifetimeResponse(source, new ReadableStream<ResponseBodyChunk>({
-        start(controller) {
-            controller.enqueue(bytes);
-            controller.close();
-        },
-    }));
+    return createBufferedReadLifetimeResponse(source, bytes);
 }
 
 type ResponseBody = NonNullable<Response['body']>;
@@ -51,6 +76,107 @@ function trackBody(body: ResponseBody): BodyState {
     return state;
 }
 
+class BufferedReadLifetimeResponse implements Response {
+    readonly headers: Headers;
+    readonly ok: boolean;
+    readonly redirected: boolean;
+    readonly status: number;
+    readonly statusText: string;
+    readonly type: ResponseType;
+    readonly url: string;
+    private readonly bufferedBytes: Uint8Array<ArrayBuffer>;
+    private shared: boolean;
+    private used = false;
+    private stream: ResponseBody | null = null;
+
+    constructor(source: Response, bytes: Uint8Array<ArrayBuffer>, shared: boolean) {
+        this.headers = new Headers(source.headers);
+        this.ok = source.ok;
+        this.redirected = source.redirected;
+        this.status = source.status;
+        this.statusText = source.statusText;
+        this.type = source.type;
+        this.url = source.url;
+        this.bufferedBytes = bytes;
+        this.shared = shared;
+    }
+
+    get body(): ResponseBody {
+        if (this.stream === null) {
+            let emitted = false;
+            const bytes = this.bufferedBytes;
+            this.stream = new ReadableStream<ResponseBodyChunk>({
+                pull: controller => {
+                    this.used = true;
+                    if (!emitted) {
+                        emitted = true;
+                        if (bytes.byteLength > 0) {
+                            controller.enqueue(this.shared ? bytes.slice() : bytes);
+                        }
+                    }
+                    controller.close();
+                },
+                cancel: () => {
+                    this.used = true;
+                },
+            }, { highWaterMark: 0 });
+        }
+        return this.stream;
+    }
+
+    get bodyUsed(): boolean {
+        return this.used;
+    }
+
+    clone(): Response {
+        if (this.used || this.stream?.locked) throw new TypeError('Response body is already used');
+        if (this.stream !== null) {
+            const [original, cloned] = this.stream.tee();
+            const originalTracked = trackBody(original);
+            this.stream = originalTracked.stream;
+            return createReadLifetimeResponse(this, cloned);
+        }
+        this.shared = true;
+        return new BufferedReadLifetimeResponse(this, this.bufferedBytes, true);
+    }
+
+    private consumeBytes(): Uint8Array<ArrayBuffer> {
+        if (this.used || this.stream?.locked) throw new TypeError('Response body is already used');
+        this.used = true;
+        return this.bufferedBytes;
+    }
+
+    async arrayBuffer(): Promise<ArrayBuffer> {
+        const bytes = this.consumeBytes();
+        if (!this.shared && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+            return bytes.buffer;
+        }
+        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    }
+
+    async bytes(): Promise<Uint8Array<ArrayBuffer>> {
+        const bytes = this.consumeBytes();
+        return this.shared ? bytes.slice() : bytes;
+    }
+
+    async text(): Promise<string> {
+        return sharedTextDecoder.decode(this.consumeBytes());
+    }
+
+    async json(): Promise<unknown> {
+        return JSON.parse(sharedTextDecoder.decode(this.consumeBytes()));
+    }
+
+    async blob(): Promise<Blob> {
+        return new Response(await this.arrayBuffer(), { headers: this.headers }).blob();
+    }
+
+    async formData(): Promise<ResponseFormData> {
+        const formData = await new Response(await this.arrayBuffer(), { headers: this.headers }).formData();
+        return formData as unknown as ResponseFormData;
+    }
+}
+
 class ReadLifetimeResponse implements Response {
     readonly headers: Headers;
     readonly ok: boolean;
@@ -61,7 +187,7 @@ class ReadLifetimeResponse implements Response {
     readonly url: string;
     private state: BodyState;
 
-    constructor(source: Response, body: ResponseBody) {
+    constructor(source: Response, bodyOrState: ResponseBody | BodyState) {
         this.headers = new Headers(source.headers);
         this.ok = source.ok;
         this.redirected = source.redirected;
@@ -69,7 +195,7 @@ class ReadLifetimeResponse implements Response {
         this.statusText = source.statusText;
         this.type = source.type;
         this.url = source.url;
-        this.state = trackBody(body);
+        this.state = 'stream' in bodyOrState && 'used' in bodyOrState ? bodyOrState : trackBody(bodyOrState);
     }
 
     get body(): ResponseBody { return this.state.stream; }

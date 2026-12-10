@@ -35,15 +35,48 @@ export function readPublishedInstalledProjectionDeclaration(model: PluginUiProje
     return readProjectionIndexProof(model)?.installedDeclaration;
 }
 
+const sliceCountByIndex = new WeakMap<PublishedProjectionPluginIndex, number>();
+
+function createPublishedProjectionPluginIndex(
+    slices: Record<string, PublishedPluginSlice>,
+    sliceCount?: number,
+): PublishedProjectionPluginIndex {
+    const index: PublishedProjectionPluginIndex = Object.freeze({ slices: Object.freeze(slices) });
+    if (sliceCount !== undefined) sliceCountByIndex.set(index, sliceCount);
+    return index;
+}
+
+function readSliceCount(index: PublishedProjectionPluginIndex): number {
+    const cached = sliceCountByIndex.get(index);
+    if (cached !== undefined) return cached;
+    const count = countOwnKeys(index.slices);
+    sliceCountByIndex.set(index, count);
+    return count;
+}
+
+/**
+ * Attach the private publication proof directly onto a freshly constructed mutable model
+ * and freeze it once (eliminating a redundant full-model clone + double Object.freeze).
+ */
+export function publishOwnedProjectionPluginIndex(
+    owned: PluginUiProjectionModel,
+    index: PublishedProjectionPluginIndex,
+    installedDeclaration?: PluginUiProjectionModel,
+): PluginUiProjectionModel {
+    const proof: ProjectionIndexProof = Object.freeze({
+        owner: owned,
+        index,
+        ...(installedDeclaration ? { installedDeclaration } : {}),
+    });
+    Object.defineProperty(owned, publishedProjectionPluginIndex, { value: proof });
+    return Object.freeze(owned);
+}
+
 export function publishProjectionPluginIndex(model: PluginUiProjectionModel, index: PublishedProjectionPluginIndex,
     installedDeclaration?: PluginUiProjectionModel): PluginUiProjectionModel {
     const previous = readProjectionIndexProof(model);
     if (previous?.index === index && previous.installedDeclaration === installedDeclaration) return model;
-    const owned = { ...model };
-    const proof: ProjectionIndexProof = Object.freeze({ owner: owned, index,
-        ...(installedDeclaration ? { installedDeclaration } : {}) });
-    Object.defineProperty(owned, publishedProjectionPluginIndex, { value: proof });
-    return Object.freeze(owned);
+    return publishOwnedProjectionPluginIndex({ ...model } as PluginUiProjectionModel, index, installedDeclaration);
 }
 
 const EMPTY_DECLARATION_ENTRIES: readonly unknown[] = Object.freeze([]);
@@ -201,12 +234,22 @@ export function prepareSinglePluginSlice(
 
         let matchedCount = 0;
         let hasForeignEntry = false;
+        let filtered: Record<string, unknown> | undefined;
+        const sourceFrozen = !isCanonicalEmptyFamily(key, rawSource) && Object.isFrozen(rawSource);
         if (!isCanonicalEmptyFamily(key, rawSource)) {
             for (const entryId in rawSource) {
                 if (!Object.hasOwn(rawSource, entryId)) continue;
                 const entry = rawSource[entryId];
                 if (entryPluginId(key, entryId, entry) === pluginId) {
                     matchedCount += 1;
+                    if (!sourceFrozen) {
+                        if (!filtered) filtered = {};
+                        if (entryId === '__proto__') {
+                            Object.defineProperty(filtered, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
+                        } else {
+                            filtered[entryId] = entry;
+                        }
+                    }
                 } else {
                     hasForeignEntry = true;
                 }
@@ -215,22 +258,24 @@ export function prepareSinglePluginSlice(
 
         if (matchedCount > 0) {
             hasAnyEntry = true;
-            if (!hasForeignEntry && Object.isFrozen(rawSource)) {
+            if (!hasForeignEntry && sourceFrozen) {
                 if (!areFamilyMapsEqualDirect(key, previousMap, rawSource!, matchedCount)) {
                     maps[key] = rawSource!;
                     changed = true;
                     if (i < DECLARATION_MAP_KEYS.length) declarationChanged = true;
                 }
             } else {
-                const filtered: Record<string, unknown> = {};
-                for (const entryId in rawSource!) {
-                    if (!Object.hasOwn(rawSource!, entryId)) continue;
-                    const entry = rawSource![entryId];
-                    if (entryPluginId(key, entryId, entry) !== pluginId) continue;
-                    if (entryId === '__proto__') {
-                        Object.defineProperty(filtered, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
-                    } else {
-                        filtered[entryId] = entry;
+                if (!filtered) {
+                    filtered = {};
+                    for (const entryId in rawSource!) {
+                        if (!Object.hasOwn(rawSource!, entryId)) continue;
+                        const entry = rawSource![entryId];
+                        if (entryPluginId(key, entryId, entry) !== pluginId) continue;
+                        if (entryId === '__proto__') {
+                            Object.defineProperty(filtered, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
+                        } else {
+                            filtered[entryId] = entry;
+                        }
                     }
                 }
                 if (!areFamilyMapsEqualDirect(key, previousMap, filtered, matchedCount)) {
@@ -403,12 +448,13 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
         const cached = published ?? preparedIndexByModel.get(model);
         if (cached) {
             if (cached === previous) return previous;
-            const cachedIds = Object.keys(cached.slices);
-            let allRetained = cachedIds.length === countOwnKeys(previous.slices);
+            const prevCount = readSliceCount(previous);
+            let cachedCount = 0;
+            let allRetained = true;
             const slices: Record<string, PublishedPluginSlice> = {};
             Object.setPrototypeOf(slices, null);
-            for (let i = 0; i < cachedIds.length; i += 1) {
-                const id = cachedIds[i]!;
+            for (const id in cached.slices) {
+                cachedCount += 1;
                 const nextSlice = cached.slices[id]!;
                 const oldSlice = previous.slices[id];
                 if (oldSlice === nextSlice || (oldSlice && areSlicesStructurallyEqual(oldSlice, nextSlice))) {
@@ -418,7 +464,8 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
                     allRetained = false;
                 }
             }
-            return allRetained ? previous : Object.freeze({ slices: Object.freeze(slices) });
+            if (cachedCount !== prevCount) allRetained = false;
+            return allRetained ? previous : createPublishedProjectionPluginIndex(slices, cachedCount);
         }
     }
     const changedFamilies: UnionMapKey[] = [];
@@ -458,7 +505,7 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
     }
     const useScopedCollection = changedPluginIds !== null
         && previous !== null && previous !== undefined
-        && changedPluginIds.size * 2 < countOwnKeys(previous.slices);
+        && changedPluginIds.size * 2 < readSliceCount(previous);
     const groups = new Map<string, Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>>>();
     if (changedPluginIds) {
         for (const id of changedPluginIds) groups.set(id, {});
@@ -555,11 +602,17 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
     }
     let result: PublishedProjectionPluginIndex;
     if (previous) {
-        const ids = Object.keys(slices);
-        result = ids.length === Object.keys(previous.slices).length && ids.every(id => slices[id] === previous.slices[id])
-            ? previous : Object.freeze({ slices: Object.freeze(slices) });
+        const prevCount = readSliceCount(previous);
+        let nextCount = 0;
+        let sameAll = true;
+        for (const id in slices) {
+            nextCount += 1;
+            if (sameAll && slices[id] !== previous.slices[id]) sameAll = false;
+        }
+        result = sameAll && nextCount === prevCount
+            ? previous : createPublishedProjectionPluginIndex(slices, nextCount);
     } else {
-        result = Object.freeze({ slices: Object.freeze(slices) });
+        result = createPublishedProjectionPluginIndex(slices);
     }
     if (Object.isFrozen(model) && (allFamiliesImmutable || UNION_MAP_KEYS.every(key => {
         const map = model[key] as Readonly<Record<string, unknown>> | undefined;

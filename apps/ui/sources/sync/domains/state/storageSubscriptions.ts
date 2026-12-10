@@ -12,27 +12,109 @@ const node = (): Node => ({ children: new Map(), subscriptions: new Set() });
 const root = node();
 let nextOrder = 0;
 
+const NOOP_UNSUBSCRIBE = () => {};
+
 /** One notification index for live state and addressed persisted Settings demand. No state is stored here. */
 export function subscribeStoragePaths(paths: readonly (readonly PropertyKey[])[], listener: (event: Notification) => void): () => void {
+    const pathCount = paths.length;
+    if (pathCount === 0) return NOOP_UNSUBSCRIBE;
     const subscription: Subscription = { listener, active: true, order: nextOrder++ };
-    const branches = paths.map(path => {
+
+    // Fast path for single-path subscriptions (95%+ of useStorage hooks): zero array/tuple allocations.
+    if (pathCount === 1) {
+        const path = paths[0]!;
+        const len = path.length;
+        if (len === 1) {
+            const k0 = path[0]!;
+            let n1 = root.children.get(k0);
+            if (!n1) { n1 = node(); root.children.set(k0, n1); }
+            n1.subscriptions.add(subscription);
+            const leaf = n1;
+            return () => {
+                if (!subscription.active) return;
+                subscription.active = false;
+                leaf.subscriptions.delete(subscription);
+                if (leaf.subscriptions.size === 0 && leaf.children.size === 0) {
+                    root.children.delete(k0);
+                }
+            };
+        }
+        if (len === 2) {
+            const k0 = path[0]!;
+            const k1 = path[1]!;
+            let n1 = root.children.get(k0);
+            if (!n1) { n1 = node(); root.children.set(k0, n1); }
+            let n2 = n1.children.get(k1);
+            if (!n2) { n2 = node(); n1.children.set(k1, n2); }
+            n2.subscriptions.add(subscription);
+            const p1 = n1;
+            const leaf = n2;
+            return () => {
+                if (!subscription.active) return;
+                subscription.active = false;
+                leaf.subscriptions.delete(subscription);
+                if (leaf.subscriptions.size === 0 && leaf.children.size === 0) {
+                    p1.children.delete(k1);
+                    if (p1.subscriptions.size === 0 && p1.children.size === 0) {
+                        root.children.delete(k0);
+                    }
+                }
+            };
+        }
+        if (len === 3) {
+            const k0 = path[0]!;
+            const k1 = path[1]!;
+            const k2 = path[2]!;
+            let n1 = root.children.get(k0);
+            if (!n1) { n1 = node(); root.children.set(k0, n1); }
+            let n2 = n1.children.get(k1);
+            if (!n2) { n2 = node(); n1.children.set(k1, n2); }
+            let n3 = n2.children.get(k2);
+            if (!n3) { n3 = node(); n2.children.set(k2, n3); }
+            n3.subscriptions.add(subscription);
+            const p1 = n1;
+            const p2 = n2;
+            const leaf = n3;
+            return () => {
+                if (!subscription.active) return;
+                subscription.active = false;
+                leaf.subscriptions.delete(subscription);
+                if (leaf.subscriptions.size === 0 && leaf.children.size === 0) {
+                    p2.children.delete(k2);
+                    if (p2.subscriptions.size === 0 && p2.children.size === 0) {
+                        p1.children.delete(k1);
+                        if (p1.subscriptions.size === 0 && p1.children.size === 0) {
+                            root.children.delete(k0);
+                        }
+                    }
+                }
+            };
+        }
+    }
+
+    const branches: { current: Node; parents: [Node, PropertyKey, Node][] }[] = new Array(pathCount);
+    for (let i = 0; i < pathCount; i += 1) {
+        const path = paths[i]!;
         let current = root;
-        const parents: [Node, PropertyKey, Node][] = [];
-        for (const key of path) {
+        const parents: [Node, PropertyKey, Node][] = new Array(path.length);
+        for (let j = 0; j < path.length; j += 1) {
+            const key = path[j]!;
             let child = current.children.get(key);
             if (!child) { child = node(); current.children.set(key, child); }
-            parents.push([current, key, child]);
+            parents[j] = [current, key, child];
             current = child;
         }
         current.subscriptions.add(subscription);
-        return { current, parents };
-    });
+        branches[i] = { current, parents };
+    }
     return () => {
         if (!subscription.active) return;
         subscription.active = false;
-        for (const { current, parents } of branches) {
+        for (let i = 0; i < branches.length; i += 1) {
+            const { current, parents } = branches[i]!;
             current.subscriptions.delete(subscription);
-            for (const [parent, key, child] of parents.reverse()) {
+            for (let j = parents.length - 1; j >= 0; j -= 1) {
+                const [parent, key, child] = parents[j]!;
                 if (child.subscriptions.size || child.children.size) break;
                 parent.children.delete(key);
             }

@@ -1,7 +1,7 @@
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName, type SupportedLanguage } from './_all';
 import type { Translations } from './_types';
 import { commitPreferredLanguage, getPreferredLanguage, normalizePreferredLanguage, resolveLanguageFromDeviceLocales } from './preferredLanguage';
-import { hasLocaleBundle, preloadLocaleBundle, readLocaleBundle, type LocaleBundle } from './localeBundlesSync';
+import { getLocaleBundleRevision, hasLocaleBundle, preloadLocaleBundle, readLocaleBundle, type LocaleBundle } from './localeBundlesSync';
 import type { BundledPluginTranslationKey } from './bundledPluginTranslationKeys.generated';
 
 export { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName, type SupportedLanguage };
@@ -56,6 +56,7 @@ const defaultLanguageCacheByBundle = new WeakMap<LocaleBundle, Map<string, unkno
 const pairedLanguageCacheByActiveBundle = new WeakMap<LocaleBundle, WeakMap<LocaleBundle, Map<string, unknown>>>();
 
 let cachedActiveLanguage: SupportedLanguage | null = null;
+let cachedBundleRevision = -1;
 let cachedActiveBundle: LocaleBundle | undefined;
 let cachedDefaultBundle: LocaleBundle | undefined;
 let cachedResolutionCache: Map<string, unknown> | null = null;
@@ -127,23 +128,27 @@ function getResolutionCache(
 
 function resolveRawTranslationValue(key: string): unknown {
     const activeLanguage = getPreferredLanguage();
-    const activeBundle = readLocaleBundle(activeLanguage);
+    const bundleRevision = getLocaleBundleRevision();
     let cache = cachedResolutionCache;
+    let activeBundle: LocaleBundle | undefined;
     let defaultBundle: LocaleBundle | undefined;
     if (
         activeLanguage === cachedActiveLanguage
-        && activeBundle === cachedActiveBundle
+        && bundleRevision === cachedBundleRevision
         && cache !== null
     ) {
         const cached = cache.get(key);
         if (cached !== undefined) {
             return cached === MISSING_TRANSLATION ? undefined : cached;
         }
+        activeBundle = cachedActiveBundle;
         defaultBundle = cachedDefaultBundle;
     } else {
+        activeBundle = readLocaleBundle(activeLanguage);
         defaultBundle = activeLanguage === DEFAULT_LANGUAGE ? activeBundle : readLocaleBundle(DEFAULT_LANGUAGE);
         cache = getResolutionCache(activeBundle, defaultBundle);
         cachedActiveLanguage = activeLanguage;
+        cachedBundleRevision = getLocaleBundleRevision();
         cachedActiveBundle = activeBundle;
         cachedDefaultBundle = defaultBundle;
         cachedResolutionCache = cache;
@@ -300,9 +305,45 @@ export function t<K extends TranslationKey>(
     ...params: TranslationParams<K> extends never ? [] : [params: TranslationParams<K>]
 ): string;
 export function t(key: string, params?: unknown): string {
+    const cache = cachedResolutionCache;
+    if (
+        cache !== null
+        && getPreferredLanguage() === cachedActiveLanguage
+        && getLocaleBundleRevision() === cachedBundleRevision
+    ) {
+        const cached = cache.get(key);
+        if (cached !== undefined) {
+            if (typeof cached === 'string') return cached;
+            if (cached === MISSING_TRANSLATION) return key;
+            if (typeof cached === 'function') {
+                const text = (cached as TranslationFunction)(params as never);
+                if (
+                    params !== undefined
+                    && params !== null
+                    && typeof params === 'object'
+                    && text.length > 0
+                    && (cachedSentenceCommonNounFirstChar === -1 || text.charCodeAt(0) === cachedSentenceCommonNounFirstChar)
+                ) {
+                    return capitalizeLeadingCommonNoun(text, params);
+                }
+                return text;
+            }
+            return key;
+        }
+    }
     const value = resolveRawTranslationValue(key);
-    if (isTranslationFunction(value)) {
-        return capitalizeLeadingCommonNoun(value(params as never), params);
+    if (typeof value === 'function') {
+        const text = (value as TranslationFunction)(params as never);
+        if (
+            params !== undefined
+            && params !== null
+            && typeof params === 'object'
+            && text.length > 0
+            && (cachedSentenceCommonNounFirstChar === -1 || text.charCodeAt(0) === cachedSentenceCommonNounFirstChar)
+        ) {
+            return capitalizeLeadingCommonNoun(text, params);
+        }
+        return text;
     }
     return typeof value === 'string' ? value : key;
 }

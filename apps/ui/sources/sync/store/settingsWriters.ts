@@ -46,8 +46,11 @@ export function applyLocalSettingsFromDesktopMcpBridge(delta: Partial<LocalSetti
   applyLocalSettingsFromStore(delta, 'ui');
 }
 
-export function useAccountSettingsScope(): AccountSettingsScope | null {
-  return useStorage((state) => state.settingsScope);
+const selectSettingsScope = (state: { settingsScope: AccountSettingsScope | null }) => state.settingsScope;
+const selectNullSettingsScope = () => null;
+
+export function useAccountSettingsScope(enabled = true): AccountSettingsScope | null {
+  return useStorage(enabled ? selectSettingsScope : selectNullSettingsScope);
 }
 
 function useAccountSettingsMutationSnapshot(): Readonly<{

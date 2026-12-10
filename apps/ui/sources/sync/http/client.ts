@@ -33,7 +33,7 @@ import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime'
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { normalizeRequestBodyHeaders } from './requestBodyHeaders';
 import { bindAccountEncryptionObservation, bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
-import { bufferReadLifetimeResponse, createReadLifetimeResponse, type ResponseBodyChunk } from './readLifetimeResponse';
+import { createBufferedReadLifetimeResponse, createTrackedReadLifetimeResponse, type ResponseBodyChunk } from './readLifetimeResponse';
 
 export { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
@@ -301,14 +301,57 @@ export async function withServerReadLifetime<T = Response>(
         return await Promise.race([cancelled, request({ ...init, signal: controller.signal }, async response => {
             if (controller.signal.aborted) return await cancelled;
             clearTimeout(timer);
-            let ownedResponse = response;
             if (typeof response.body?.getReader === 'function') {
                 reader = response.body.getReader();
                 const bodyReader = reader;
-                ownedResponse = createReadLifetimeResponse(response, new ReadableStream<ResponseBodyChunk>({
+                if (!consumeResponse) {
+                    const chunks: ResponseBodyChunk[] = [];
+                    let totalLength = 0;
+                    try {
+                        while (true) {
+                            resetInactivity();
+                            let chunk: ReadableStreamReadResult<ResponseBodyChunk>;
+                            try {
+                                chunk = await bodyReader.read();
+                                while (!chunk.done && chunk.value.byteLength === 0) chunk = await bodyReader.read();
+                            } finally {
+                                clearTimeout(timer);
+                            }
+                            if (chunk.done) {
+                                reachedEof = true;
+                                break;
+                            }
+                            receivedBytes += chunk.value.byteLength;
+                            totalLength += chunk.value.byteLength;
+                            chunks.push(chunk.value);
+                        }
+                    } catch (error) {
+                        reportReadTermination('transport-read-throw', error);
+                        throw error;
+                    }
+                    if (controller.signal.aborted) return await cancelled;
+                    let bytes: Uint8Array<ArrayBuffer>;
+                    if (chunks.length === 0) {
+                        bytes = new Uint8Array(0);
+                    } else if (chunks.length === 1) {
+                        const only = chunks[0]!;
+                        bytes = only.buffer instanceof ArrayBuffer
+                            ? (only as Uint8Array<ArrayBuffer>)
+                            : new Uint8Array(only);
+                    } else {
+                        bytes = new Uint8Array(totalLength);
+                        let offset = 0;
+                        for (let i = 0; i < chunks.length; i += 1) {
+                            const part = chunks[i]!;
+                            bytes.set(part, offset);
+                            offset += part.byteLength;
+                        }
+                    }
+                    return createBufferedReadLifetimeResponse(response, bytes);
+                }
+                const ownedResponse = createTrackedReadLifetimeResponse(response, markUsed => ({
                     async pull(body) {
-                        // Time only a pending transport read. Buffered rows and
-                        // post-EOF folding belong to the consumer's lifetime.
+                        markUsed();
                         resetInactivity();
                         try {
                             let chunk = await bodyReader.read();
@@ -319,15 +362,16 @@ export async function withServerReadLifetime<T = Response>(
                         finally { clearTimeout(timer); }
                     },
                     cancel: reason => {
+                        markUsed();
                         if (!reachedEof) reportReadTermination('consumer-cancel-before-eof', reason);
                         return bodyReader.cancel(reason);
                     },
                 }));
+                const result = await consumeResponse(ownedResponse);
+                if (controller.signal.aborted) return await cancelled;
+                return result;
             }
-            // A raw Response borrower receives complete bytes before cancellation
-            // and carrier custody end. Later json()/clone() cannot strand a read.
-            const result = consumeResponse ? await consumeResponse(ownedResponse)
-                : reader ? await bufferReadLifetimeResponse(ownedResponse) : response;
+            const result = consumeResponse ? await consumeResponse(response) : response;
             if (controller.signal.aborted) return await cancelled;
             return result;
         })]);

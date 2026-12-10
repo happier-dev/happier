@@ -52,6 +52,7 @@ import { collectPluginUnionChanges, unionMemberKey } from './projectionUnionChan
 import { derivePluginUiExecutionOriginCandidateFacts, type PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
 export type { PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
 import { DECLARATION_MAP_KEYS, UNION_MAP_KEYS, pluginSliceKeys, prepareProjectionPluginIndex, prepareSinglePluginSlice,
+    publishOwnedProjectionPluginIndex,
     publishProjectionPluginIndex, publishProjectionWithInstalledPackages, readPublishedInstalledProjectionDeclaration, readPublishedProjectionPluginIndex,
     type PublishedProjectionPluginIndex, type UnionMapKey } from './projectionUnionIndex';
 import {
@@ -971,6 +972,30 @@ function replacePublishedPluginSlices(previous: PublishedProjectionPluginIndex,
     return Object.freeze({ slices: Object.freeze(slices) });
 }
 
+const UNION_MAP_KEY_SET: ReadonlySet<string> = new Set(UNION_MAP_KEYS);
+
+function areNonUnionModelFieldsUnchanged(
+    previous: PluginUiProjectionModel,
+    runtime: PluginUiProjectionModel,
+): boolean {
+    if ((previous.generation === null) !== (runtime.generation === null)) return false;
+    const oldRec = asRecord(previous)!;
+    const nextRec = asRecord(runtime)!;
+    let nextNonUnionCount = 0;
+    for (const key in nextRec) {
+        if (!Object.hasOwn(nextRec, key) || UNION_MAP_KEY_SET.has(key)) continue;
+        nextNonUnionCount += 1;
+        if (!Object.hasOwn(oldRec, key)) return false;
+        if (key !== 'generation' && oldRec[key] !== nextRec[key]) return false;
+    }
+    let oldNonUnionCount = 0;
+    for (const key in oldRec) {
+        if (!Object.hasOwn(oldRec, key) || UNION_MAP_KEY_SET.has(key)) continue;
+        oldNonUnionCount += 1;
+    }
+    return oldNonUnionCount === nextNonUnionCount;
+}
+
 /** The existing merge policy runs on changed plugin inputs, never sibling rows. */
 function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
     installed: readonly PluginUiProjectionModel[], installedIndexes: ReadonlyMap<PluginUiProjectionModel, PublishedProjectionPluginIndex>,
@@ -978,6 +1003,9 @@ function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
     materializations: Readonly<Record<string, PluginMachineMaterializationV1>> | undefined,
     selections: PluginUiProjectionUnionOriginSelections | undefined, changed: ReadonlySet<string>, comparisons: DeclarationComparisons,
     completeUiPluginIds?: ReadonlySet<string>): PluginUiProjectionModel {
+    if (changed.size === 0 && previous !== null && areNonUnionModelFieldsUnchanged(previous, runtime)) {
+        return previous;
+    }
     const replacements = new Map<UnionMapKey, Map<string, unknown>>();
     const removed = new Map<UnionMapKey, Set<string>>();
     const changedModels = new Map<string, PluginUiProjectionModel | null>();
@@ -1018,6 +1046,7 @@ function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
         }
     }
     const maps: Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>> = {};
+    let anyFamilyChanged = false;
     for (let i = 0; i < UNION_MAP_KEYS.length; i += 1) {
         const key = UNION_MAP_KEYS[i]!;
         const old = (previous?.[key] ?? EMPTY_PLUGIN_UI_PROJECTION[key] ?? EMPTY_UNION_FAMILY_FALLBACK) as Readonly<Record<string, unknown>>;
@@ -1039,15 +1068,13 @@ function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
             maps[key] = old;
             continue;
         }
+        anyFamilyChanged = true;
         const map: Record<string, unknown> = { ...old };
         for (const id of removals) delete map[id];
         if (updates) {
             for (const [id, value] of updates) assignOwnEntry(map, id, value);
         }
         if (key === 'atmospherePicturesById') {
-            // Installed declarations establish insertion slots; runtime overrides
-            // retain those slots, exactly as the canonical merge does. This one
-            // family feeds an unsorted, visible picture picker.
             const order = new Set<string>();
             for (let j = 0; j < installed.length; j += 1) {
                 for (const id in installed[j]!.atmospherePicturesById) {
@@ -1066,31 +1093,11 @@ function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
             maps[key] = Object.freeze(map);
         }
     }
-    const model = Object.freeze({ ...runtime, ...maps, generation: runtime.generation }) as PluginUiProjectionModel;
-    if (previous) {
-        const old = asRecord(previous)!;
-        const next = asRecord(model)!;
-        let same = true;
-        let nextCount = 0;
-        for (const key in next) {
-            if (!Object.hasOwn(next, key)) continue;
-            nextCount += 1;
-            if (!Object.hasOwn(old, key) || (key === 'generation'
-                ? (previous.generation === null) !== (model.generation === null)
-                : old[key] !== next[key])) {
-                same = false;
-                break;
-            }
-        }
-        if (same) {
-            let oldCount = 0;
-            for (const key in old) {
-                if (Object.hasOwn(old, key)) oldCount += 1;
-            }
-            if (oldCount === nextCount) return previous;
-        }
+    if (!anyFamilyChanged && previous !== null && areNonUnionModelFieldsUnchanged(previous, runtime)) {
+        return previous;
     }
-    return publishProjectionPluginIndex(model, replacePublishedPluginSlices(previousIndex, changedModels));
+    const model = { ...runtime, ...maps, generation: runtime.generation } as PluginUiProjectionModel;
+    return publishOwnedProjectionPluginIndex(model, replacePublishedPluginSlices(previousIndex, changedModels));
 }
 
 export type UnionSourceModelIndex = Readonly<{

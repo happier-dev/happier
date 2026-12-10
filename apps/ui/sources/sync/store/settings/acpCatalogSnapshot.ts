@@ -16,6 +16,7 @@ export type AcpCatalogSnapshot = Readonly<{ scope: ServerAccountScope; catalog: 
     brandMarks?: Readonly<Record<string, HostCatalogMark>> }>;
 const snapshots = new Map<string, AcpCatalogSnapshot>();
 const listeners = new Set<() => void>();
+const listenersByKey = new Map<string, Set<() => void>>();
 const loading: AcpCatalogSnapshotV1 = Object.freeze({ status: 'loading' });
 function projectBrandMarks(record: AcpCatalogRecordV1 | null, previous: AcpCatalogSnapshot | null) {
     if (!record) return undefined;
@@ -35,6 +36,21 @@ export function resolveAcpCatalogScope(scope: ServerAccountScope): ServerAccount
 }
 
 export function subscribeAcpCatalogSnapshots(listener: () => void): () => void { listeners.add(listener); return () => { listeners.delete(listener); }; }
+export function subscribeAcpCatalogSnapshotForKey(scope: ServerAccountScope, listener: () => void): () => void {
+    const key = serverAccountScopeKeySuffix(resolveAcpCatalogScope(scope));
+    let bucket = listenersByKey.get(key);
+    if (!bucket) {
+        bucket = new Set();
+        listenersByKey.set(key, bucket);
+    }
+    bucket.add(listener);
+    return () => {
+        const current = listenersByKey.get(key);
+        if (!current) return;
+        current.delete(listener);
+        if (current.size === 0) listenersByKey.delete(key);
+    };
+}
 export function getAcpCatalogSnapshot(scope: ServerAccountScope | null | undefined): AcpCatalogSnapshot | null {
     return scope ? snapshots.get(serverAccountScopeKeySuffix(resolveAcpCatalogScope(scope))) ?? null : null;
 }
@@ -84,10 +100,16 @@ export function applyAcpCatalogSnapshot(requestedScope: ServerAccountScope, cata
         brandMarks: projectBrandMarks(data, previous),
         revision,
         ...(retainedCleanup ? { cleanup: retainedCleanup } : {}) }));
-    for (const listener of [...listeners]) listener();
+    const scoped = listenersByKey.get(key);
+    if (scoped && scoped.size > 0) {
+        for (const listener of [...scoped]) listener();
+    }
+    if (listeners.size > 0) {
+        for (const listener of [...listeners]) listener();
+    }
 }
 export function beginAcpCatalogLoad(scope: ServerAccountScope): void { applyAcpCatalogSnapshot(scope, loading, true); }
 export function invalidateAcpCatalogsForServer(serverId: string): void {
     for (const snapshot of snapshots.values()) if (snapshot.scope.serverId === serverId) beginAcpCatalogLoad(snapshot.scope);
 }
-export function resetAcpCatalogSnapshotsForTests(): void { snapshots.clear(); listeners.clear(); }
+export function resetAcpCatalogSnapshotsForTests(): void { snapshots.clear(); listeners.clear(); listenersByKey.clear(); }

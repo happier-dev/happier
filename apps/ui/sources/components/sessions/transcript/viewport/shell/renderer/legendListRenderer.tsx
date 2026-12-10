@@ -26,6 +26,7 @@ import {
     resolveWebTranscriptScrollElement,
     resolveWebTranscriptScrollMetrics,
     withScopedWebTranscriptScrollMetrics,
+    withWebTranscriptScrollMetricsScope,
     type WebTranscriptScrollMetrics,
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import { useCommittedTranscriptRef } from '@/components/sessions/transcript/viewport/lifecycle/host/useCommittedTranscriptRef';
@@ -594,8 +595,15 @@ function LegendListTranscriptRendererInner<TItem>(
         lastEmittedContentHeightRef.current = height;
         // Width is not part of Legend's public state surface and no transcript consumer reads
         // it (the shell handler is `(_, h) => ...`), so the synthesized signal reports 0.
-        scrollActivity.onContentSizeChange?.(0, height);
-        onContentSizeChangeRef.current?.(0, height);
+        if (isWebFrame) {
+            withWebTranscriptScrollMetricsScope(() => {
+                scrollActivity.onContentSizeChange?.(0, height);
+                onContentSizeChangeRef.current?.(0, height);
+            });
+        } else {
+            scrollActivity.onContentSizeChange?.(0, height);
+            onContentSizeChangeRef.current?.(0, height);
+        }
     }, [isWebFrame, reportSettledOffset, scheduleWebSettledOffsetReport, scrollActivity]);
 
     const readWebScrollMetrics = React.useCallback((): WebTranscriptScrollMetrics | null => {
@@ -890,10 +898,14 @@ function LegendListTranscriptRendererInner<TItem>(
 
     const handleLegendLayout = React.useCallback((event: LayoutChangeEvent) => {
         invalidateNativePhysicalViewportCapture();
-        scrollActivity.onLayout(event);
-        props.onLayout?.(event);
-        recordViewportHeight(event.nativeEvent.layout.height);
-    }, [invalidateNativePhysicalViewportCapture, props.onLayout, recordViewportHeight, scrollActivity]);
+        const run = () => {
+            scrollActivity.onLayout(event);
+            props.onLayout?.(event);
+            recordViewportHeight(event.nativeEvent.layout.height);
+        };
+        if (isWebFrame) withWebTranscriptScrollMetricsScope(run);
+        else run();
+    }, [invalidateNativePhysicalViewportCapture, isWebFrame, props.onLayout, recordViewportHeight, scrollActivity]);
 
     const handleVisualBottomSlotLayout = React.useCallback((event: LayoutChangeEvent) => {
         recordVisualBottomSlotHeight(event.nativeEvent.layout.height);
@@ -1192,28 +1204,24 @@ function LegendListTranscriptRendererInner<TItem>(
         lastUserInteractionAtMsRef.current = Date.now();
         if (!isWebFrame) userScrollIntent.recordInput({ atMs: Date.now() });
         if (isWebFrame) {
-            pendingViewportCauseRef.current = 'user';
-            // A bottomward wheel while holding the tail is follow-affirming input, not a
-            // detach. At the bottom clamp it produces NO scroll event and NO at-end state
-            // change, so a release here would leave the tail permanently unowned (nothing
-            // re-latches) and the next giant streaming commit would exceed Legend's maintain
-            // threshold with no corrector (live S-K, 2026-07-11). Upward wheels and wheels
-            // over a keyed hold release exactly as before.
-            const deltaY = readWheelDeltaY(event);
-            const wheelDirection: -1 | 1 | null =
-                typeof deltaY !== 'number' || deltaY === 0 ? null : deltaY > 0 ? 1 : -1;
-            userScrollIntent.recordInput({ atMs: Date.now(), direction: wheelDirection });
-            props.webDomObservation.recordUserScrollInput({
-                direction: wheelDirection,
-                nowMs: Date.now(),
+            withWebTranscriptScrollMetricsScope(() => {
+                pendingViewportCauseRef.current = 'user';
+                const deltaY = readWheelDeltaY(event);
+                const wheelDirection: -1 | 1 | null =
+                    typeof deltaY !== 'number' || deltaY === 0 ? null : deltaY > 0 ? 1 : -1;
+                userScrollIntent.recordInput({ atMs: Date.now(), direction: wheelDirection });
+                props.webDomObservation.recordUserScrollInput({
+                    direction: wheelDirection,
+                    nowMs: Date.now(),
+                });
+                const followAffirming =
+                    typeof deltaY === 'number'
+                    && deltaY > 0
+                    && affirmWebHeldEndFromTowardEndInput();
+                if (!followAffirming) {
+                    releaseHeldScrollIntent();
+                }
             });
-            const followAffirming =
-                typeof deltaY === 'number'
-                && deltaY > 0
-                && affirmWebHeldEndFromTowardEndInput();
-            if (!followAffirming) {
-                releaseHeldScrollIntent();
-            }
         }
         props.platformInteractionProps?.onWheel?.(event);
     }, [affirmWebHeldEndFromTowardEndInput, invalidateNativePhysicalViewportCapture, isWebFrame, props.platformInteractionProps, props.webDomObservation, releaseHeldScrollIntent, userScrollIntent]);

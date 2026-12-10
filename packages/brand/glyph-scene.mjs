@@ -997,7 +997,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             dotColPxRound = new Int32Array(dotColCap);
         }
         for (let d = 0; d < dotColCount; d++) {
-            dotColPxRound[d] = Math.round((dotColBase + d + 0.5) * latticePitch * dpr);
+            dotColPxRound[d] = Math.round((dotColBase + d + 0.5) * latticePitch * dpr) & 0xffff;
         }
     }
 
@@ -1173,12 +1173,14 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                         }
                         if (IS_LITTLE_ENDIAN) {
                             const packedRgba = ((d0 & 255) | ((d1 & 255) << 8) | ((d2 & 255) << 16) | ((dAlpha & 255) << 24)) >>> 0;
+                            const dStart = dxStart - dotColBase;
+                            const dEnd = dxEnd - dotColBase;
                             if (amount > maxBayerThreshold) {
                                 for (let k = 0; k < limbDyCount; k++) {
                                     const pyShift = dotRowPyShift[k];
-                                    for (let dx = dxStart; dx < dxEnd; dx++) {
+                                    for (let d = dStart; d < dEnd; d++) {
                                         const rIdx = ramp++;
-                                        rampAt32[rIdx] = ((dotColPxRound[dx - dotColBase] & 0xffff) | pyShift) >>> 0;
+                                        rampAt32[rIdx] = (dotColPxRound[d] | pyShift) >>> 0;
                                         rampGlyph[rIdx] = glyphLatticeTile;
                                         rampRgba32[rIdx] = packedRgba;
                                     }
@@ -1187,10 +1189,10 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                                 for (let k = 0; k < limbDyCount; k++) {
                                     const bayerRow = dotRowBayer[k];
                                     const pyShift = dotRowPyShift[k];
-                                    for (let dx = dxStart; dx < dxEnd; dx++) {
-                                        if (amount <= bayerThreshold[bayerRow + (dx & 3)]) continue;
+                                    for (let d = dStart; d < dEnd; d++) {
+                                        if (amount <= bayerThreshold[bayerRow + ((dotColBase + d) & 3)]) continue;
                                         const rIdx = ramp++;
-                                        rampAt32[rIdx] = ((dotColPxRound[dx - dotColBase] & 0xffff) | pyShift) >>> 0;
+                                        rampAt32[rIdx] = (dotColPxRound[d] | pyShift) >>> 0;
                                         rampGlyph[rIdx] = glyphLatticeTile;
                                         rampRgba32[rIdx] = packedRgba;
                                     }

@@ -13,6 +13,7 @@ function isElementExplicitlyHidden(element: HTMLElement): boolean {
 }
 
 let scopedWebTranscriptScrollMetrics: WebTranscriptScrollMetrics | null = null;
+let lazyScopedWebTranscriptScrollMetricsDepth = 0;
 let elementOnlyWebTranscriptScrollLookupDepth = 0;
 
 /**
@@ -59,13 +60,38 @@ export function withScopedWebTranscriptScrollMetrics<T>(
     }
 }
 
+/**
+ * Opens a lazy scroll-metrics scope for one synchronous web event dispatch (scroll, wheel,
+ * layout, or content-size). Performs zero DOM reads if no consumer queries metrics; otherwise
+ * caches the first read for the remainder of the dispatch and clears immediately on any
+ * programmatic DOM write via `invalidateScopedWebTranscriptScrollMetrics`.
+ */
+export function withWebTranscriptScrollMetricsScope<T>(fn: () => T): T {
+    const previous = scopedWebTranscriptScrollMetrics;
+    lazyScopedWebTranscriptScrollMetricsDepth += 1;
+    try {
+        return fn();
+    } finally {
+        lazyScopedWebTranscriptScrollMetricsDepth -= 1;
+        scopedWebTranscriptScrollMetrics = previous;
+    }
+}
+
 function readWebTranscriptScrollMetrics(element: HTMLElement): WebTranscriptScrollMetrics {
-    return {
+    const metrics: WebTranscriptScrollMetrics = {
         element,
         scrollTop: element.scrollTop,
         scrollHeight: element.scrollHeight,
         clientHeight: element.clientHeight,
     };
+    if (
+        lazyScopedWebTranscriptScrollMetricsDepth > 0
+        && scopedWebTranscriptScrollMetrics === null
+        && element.isConnected
+    ) {
+        scopedWebTranscriptScrollMetrics = metrics;
+    }
+    return metrics;
 }
 
 function matchScopedMetrics(

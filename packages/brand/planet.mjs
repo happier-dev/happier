@@ -95,46 +95,68 @@ const smooth = (value) => { const t = clamp(value); return t * t * t * (t * (t *
 const mix = (a, b, t) => a + (b - a) * t;
 const mixRgb = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
 
-function gradient(stops, position, into) {
-  const t = position < 0 ? 0 : position > 1 ? 1 : position;
+const flatGradientCache = new WeakMap();
+function getFlatGradient(stops) {
+  let flat = flatGradientCache.get(stops);
+  if (flat !== undefined) return flat;
   const len = stops.length;
+  const pos = new Float64Array(len);
+  const r = new Float64Array(len);
+  const g = new Float64Array(len);
+  const b = new Float64Array(len);
+  for (let i = 0; i < len; i += 1) {
+    const stop = stops[i];
+    pos[i] = stop[0];
+    const rgb = stop[1];
+    r[i] = rgb[0];
+    g[i] = rgb[1];
+    b[i] = rgb[2];
+  }
+  flat = { len, pos, r, g, b };
+  flatGradientCache.set(stops, flat);
+  return flat;
+}
+
+function gradient(stops, position, into) {
+  const flat = getFlatGradient(stops);
+  const pos = flat.pos;
+  const len = flat.len;
+  const t = position < 0 ? 0 : position > 1 ? 1 : position;
   let index = 1;
   if (len > 4) {
     let lo = 1;
     let hi = len - 1;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (t <= stops[mid][0]) hi = mid;
+      if (t <= pos[mid]) hi = mid;
       else lo = mid + 1;
     }
     index = lo;
   } else {
-    while (index < len - 1 && t > stops[index][0]) index += 1;
+    while (index < len - 1 && t > pos[index]) index += 1;
   }
   if (index < len) {
-    const endStop = stops[index];
-    const end = endStop[0];
+    const end = pos[index];
     if (t <= end) {
-      const startStop = stops[index - 1];
-      const start = startStop[0];
-      const from = startStop[1];
-      const to = endStop[1];
+      const prev = index - 1;
+      const start = pos[prev];
       const progress = (t - start) / (end - start);
-      const r = from[0] + (to[0] - from[0]) * progress;
-      const g = from[1] + (to[1] - from[1]) * progress;
-      const b = from[2] + (to[2] - from[2]) * progress;
-      if (!into) return [r, g, b];
-      into[0] = r;
-      into[1] = g;
-      into[2] = b;
+      const r0 = flat.r[prev], g0 = flat.g[prev], b0 = flat.b[prev];
+      const rv = r0 + (flat.r[index] - r0) * progress;
+      const gv = g0 + (flat.g[index] - g0) * progress;
+      const bv = b0 + (flat.b[index] - b0) * progress;
+      if (!into) return [rv, gv, bv];
+      into[0] = rv;
+      into[1] = gv;
+      into[2] = bv;
       return into;
     }
   }
-  const last = stops[len - 1][1];
-  if (!into) return last;
-  into[0] = last[0];
-  into[1] = last[1];
-  into[2] = last[2];
+  const lastIdx = len - 1;
+  if (!into) return stops[lastIdx][1];
+  into[0] = flat.r[lastIdx];
+  into[1] = flat.g[lastIdx];
+  into[2] = flat.b[lastIdx];
   return into;
 }
 

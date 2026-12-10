@@ -3,7 +3,7 @@ import type { AcpCatalogRecordV1, AcpCatalogSnapshotV1 } from '@happier-dev/prot
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { invalidateAcpCatalogProjection, observeAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
-import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/store/settings/acpCatalogSnapshot';
+import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshotForKey } from '@/sync/store/settings/acpCatalogSnapshot';
 import { AcpCatalogOperationError, requireUpdatedAcpCatalogMutation, writeAcpCatalogRecord } from '@/sync/api/account/apiAcpCatalog';
 import { getStorage } from '@/sync/domains/state/storage';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -15,9 +15,12 @@ import { followSignal, useLayoutPresentationSignal } from '@/components/ui/prese
 
 type AcpCatalogDemand = Readonly<{ enabled?: boolean }>;
 
+const NOOP_SUBSCRIBE = () => () => {};
+const READ_NULL_SNAPSHOT = () => null;
+
 /** Resolve routed Homes through their credential owner; an omitted Home uses the active Account. */
 function useAcpCatalogScopeForServer(requestedServerId?: string | null, requestedScope?: ServerAccountScope | null) {
-    const activeScope = useAccountSettingsScope();
+    const activeScope = useAccountSettingsScope(requestedScope === undefined);
     const accountScope = requestedScope === undefined ? activeScope : requestedScope;
     const matchesAccount = !requestedServerId || Boolean(accountScope
         && areServerProfileIdentifiersEquivalent(requestedServerId, accountScope.serverId));
@@ -51,7 +54,7 @@ function useAcpCatalogSource(requestedScope?: ServerAccountScope | null, demand?
     const presentation = useLayoutPresentationSignal();
     const demanded = demand?.enabled !== false;
     const isEnabled = React.useCallback(() => demanded && presentation.get(), [demanded, presentation]);
-    const activeScope = useAccountSettingsScope();
+    const activeScope = useAccountSettingsScope(requestedScope === undefined);
     const scope = requestedScope === undefined ? activeScope : requestedScope;
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
@@ -80,22 +83,30 @@ function useAcpCatalogSource(requestedScope?: ServerAccountScope | null, demand?
             }
         });
     }, [captured, demanded, lifetime, presentation]);
-    const read = React.useCallback(() => getAcpCatalogSnapshot(captured), [captured]);
-    const subscribe = React.useCallback((listener: () => void) => demanded
-        ? followSignal(presentation, (presented) => {
-            if (!presented) return;
-            // Catch up with what changed while hidden, then follow the catalog.
-            listener();
-            return subscribeAcpCatalogSnapshots(listener);
-        })
-        : () => {}, [demanded, presentation]);
+    const read = React.useMemo(
+        () => (captured ? () => getAcpCatalogSnapshot(captured) : READ_NULL_SNAPSHOT),
+        [captured],
+    );
+    const subscribe = React.useMemo(
+        () => (demanded && captured
+            ? (listener: () => void) => followSignal(presentation, (presented) => {
+                if (!presented) return;
+                listener();
+                return subscribeAcpCatalogSnapshotForKey(captured, listener);
+            })
+            : NOOP_SUBSCRIBE),
+        [captured, demanded, presentation],
+    );
     return { captured, isEnabled, read, subscribe };
 }
 
 /** Display-only data retains continuity; it supplies no mutation or execution authority. */
 export function useAcpCatalogData(requestedScope?: ServerAccountScope | null, demand?: AcpCatalogDemand) {
-    const { read, subscribe } = useAcpCatalogSource(requestedScope, demand);
-    const readData = React.useCallback(() => read()?.data ?? null, [read]);
+    const { captured, read, subscribe } = useAcpCatalogSource(requestedScope, demand);
+    const readData = React.useMemo(
+        () => (captured ? () => read()?.data ?? null : READ_NULL_SNAPSHOT),
+        [captured, read],
+    );
     return React.useSyncExternalStore(subscribe, readData, readData);
 }
 
@@ -103,14 +114,19 @@ export function useAcpCatalogData(requestedScope?: ServerAccountScope | null, de
 export function useAcpCatalog(requestedScope?: ServerAccountScope | null, demand?: AcpCatalogDemand) {
     const { captured, isEnabled, read, subscribe } = useAcpCatalogSource(requestedScope, demand);
     const snapshot = React.useSyncExternalStore(subscribe, read, read);
+    const writeContextRef = React.useRef({ captured, isEnabled, snapshot });
+    writeContextRef.current = { captured, isEnabled, snapshot };
     const write = React.useCallback(async (record: AcpCatalogRecordV1) => {
-        if (!isEnabled() || !captured || snapshot?.catalog.status !== 'ready' || snapshot.stale) throw new AcpCatalogOperationError('catalog-unavailable');
-        const catalog = snapshot.catalog;
-        const result = await writeAcpCatalogRecord(captured, { record, expectedRevision: catalog.revision,
+        const { captured: currentCaptured, isEnabled: currentIsEnabled, snapshot: currentSnapshot } = writeContextRef.current;
+        if (!currentIsEnabled() || !currentCaptured || currentSnapshot?.catalog.status !== 'ready' || currentSnapshot.stale) {
+            throw new AcpCatalogOperationError('catalog-unavailable');
+        }
+        const catalog = currentSnapshot.catalog;
+        const result = await writeAcpCatalogRecord(currentCaptured, { record, expectedRevision: catalog.revision,
             ...(catalog.revision === 'absent' ? { sourceSettingsVersion: catalog.sourceSettingsVersion } : {}) });
         requireUpdatedAcpCatalogMutation(result);
-        if (!areAccountSettingsScopesEqual(captured, getStorage().getState().settingsScope)) throw new AcpCatalogOperationError('scope-retired');
+        if (!areAccountSettingsScopesEqual(currentCaptured, getStorage().getState().settingsScope)) throw new AcpCatalogOperationError('scope-retired');
         return result;
-    }, [captured, isEnabled, snapshot]);
+    }, []);
     return React.useMemo(() => ({ snapshot, write }), [snapshot, write]);
 }
