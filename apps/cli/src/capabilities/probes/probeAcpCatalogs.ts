@@ -41,6 +41,7 @@ type AcpPreflightSessionParams = Readonly<{
   signal: AbortSignal;
   authenticationMethodId?: string;
   modelConfigOptionId?: string;
+  readOnlyPermissionModeConfigOptionId?: string;
   configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
   resolveSessionModeIds?: AgentAcpRuntimeOptions['resolveSessionModeIds'];
   sessionModesWhenOmitted?: AgentAcpRuntimeOptions['sessionModesWhenOmitted'];
@@ -141,6 +142,7 @@ export async function probeAcpCatalogs(params: AcpPreflightSessionParams): Promi
 async function applyStandaloneConfigOptionOverrides(params: Readonly<{
   configOptions: ReadonlyArray<SessionConfigOption> | null;
   modelConfigOptionId?: string | null;
+  readOnlyPermissionModeConfigOptionId?: string;
   configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
   signal?: AbortSignal;
   setOption: (id: string, value: string) => Promise<unknown>;
@@ -177,6 +179,7 @@ async function applyStandaloneConfigOptionOverrides(params: Readonly<{
     // controls and choices; stale model-specific draft values are never replayed.
     const option = configOptions.find((candidate) => !attempted.has(candidate.id)
       && candidate.id !== selector?.id && !modelScopedIds.has(candidate.id)
+      && candidate.id !== params.readOnlyPermissionModeConfigOptionId
       && Object.hasOwn(overrides, candidate.id));
     if (!option) break;
     attempted.add(option.id);
@@ -349,7 +352,8 @@ export async function probeAcpSessionControls(params: AcpPreflightSessionParams)
       modes: allowedModeIds
         ? readSessionModeStateFromSessionResponse(session, allowedModeIds)?.availableModes ?? []
         : asRecord(session.modes)?.availableModes ?? fallback?.availableModes ?? (hideModeOptions ? [] : null),
-      configOptions,
+      configOptions: params.readOnlyPermissionModeConfigOptionId === undefined ? configOptions
+        : configOptions?.filter(option => option.id !== params.readOnlyPermissionModeConfigOptionId) ?? null,
       ...(typeof currentModelId === 'string' ? { currentModelId } : {}),
       ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
       ...(refreshError ? { refreshError } : {}),

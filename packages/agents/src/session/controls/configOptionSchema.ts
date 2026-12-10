@@ -7,6 +7,9 @@ import { optional } from 'zod/mini';
 
 const NonBlankStringSchema = z.string().check(z.refine((value) => value.trim().length > 0));
 
+/** Observed vendor permission preset. It is not a Happier-editable config option. */
+export const VENDOR_PERMISSION_MODE_CONFIG_CATEGORY = 'vendor-permission-mode';
+
 const SessionModelOptionChoiceSchema = z.object({
     value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
     name: NonBlankStringSchema,

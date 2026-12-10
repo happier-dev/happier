@@ -2212,9 +2212,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     onPublishedTerminalToolResult: observePublishedTerminalToolResult,
   };
   backend = createAcpBackend(backendOptions);
+  const readOnlyPermissionModeConfigOptionId = options.definition?.permissions?.readOnlyModeConfigOptionId;
   const catalogs = createPublicAcpSessionCatalogs({
     backend, models: dependencies.models, modes: dependencies.modes,
     modelConfigOptionId: options.definition?.modelConfigOptionId,
+    readOnlyPermissionModeConfigOptionId,
     catalogConfidence: options.definition?.models?.catalogConfidence,
     publish,
   });
@@ -2354,6 +2356,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const changedOptions = Object.entries(update.options).filter(([id, value]) => (
       configurationFieldChanged(previous?.options[id], value)
     ));
+    if (!applyOptions?.initial && changedOptions.some(([id]) => id === readOnlyPermissionModeConfigOptionId)) {
+      return { status: 'rejected', diagnostic: diagnostic('acp_config_option_read_only') };
+    }
 
     const nextConfiguration = mergeConfigurationSnapshot(previous, update);
     // Only a declared agent mode overrides the permission mapping; any other id resolves as Build.
@@ -2432,7 +2437,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       // so retain legacy pass-through behavior; an observed catalog is positive
       // authority and unknown ids must not reach session/set_config_option.
       const advertisedOptionIds = resolveAdvertisedSessionConfigOptionIds(configOptionsState, priorModelState);
-      const applicableOptions = changedOptions.filter(([id, value]) => value.value !== null
+      // Old selections must never overwrite the native policy when opening a retained Session.
+      const applicableOptions = changedOptions.filter(([id, value]) => id !== readOnlyPermissionModeConfigOptionId && value.value !== null
         && (advertisedOptionIds === null || advertisedOptionIds.has(id)));
       const scopedOptionIds = new Set(priorModelState?.availableModels
         .find(model => model.id === priorModelState.currentModelId)?.modelOptions?.map(option => option.id));

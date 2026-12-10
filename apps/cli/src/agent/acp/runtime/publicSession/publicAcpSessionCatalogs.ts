@@ -7,6 +7,7 @@ import type {
   AgentSessionModesSource,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { VENDOR_PERMISSION_MODE_CONFIG_CATEGORY } from '@happier-dev/agents';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
 import { isDeepStrictEqual } from 'node:util';
 import type { AcpBackend } from '@/agent/acp/AcpBackend';
@@ -23,6 +24,7 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
   models: AgentSessionHostServices['models'];
   modes: AgentSessionHostServices['modes'];
   modelConfigOptionId?: string;
+  readOnlyPermissionModeConfigOptionId?: string;
   catalogConfidence?: AgentAcpModelControls['catalogConfidence'];
   publish(event: CatalogEvent): void;
 }>) {
@@ -106,6 +108,11 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
         ...option,
         ...(option.options ? { options: [] } : {}),
         ...(option.groups ? { groups: [] } : {}),
+      });
+    }
+    if (params.readOnlyPermissionModeConfigOptionId !== undefined) {
+      publishedOptions = publishedOptions.map(option => option.id !== params.readOnlyPermissionModeConfigOptionId ? option : {
+        ...option, category: VENDOR_PERMISSION_MODE_CONFIG_CATEGORY,
       });
     }
     params.publish({ kind: 'config-options', configOptions: publishedOptions,

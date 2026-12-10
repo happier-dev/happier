@@ -3,6 +3,7 @@ import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/p
 import { projectCopilotPreflightModels } from './modelControls.js';
 import { prepareCopilotConnectedAccount } from '../runtime/connectedAccount.js';
 import { COPILOT_ACP_COMMAND } from './command.js';
+import { COPILOT_ACP_PERMISSION_MODE_CONFIG_ID } from './transport.js';
 
 export { COPILOT_ACP_COMMAND } from './command.js';
 
@@ -13,7 +14,9 @@ export const COPILOT_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     return { environment: prepared.request.launchEnvironment.values, unset: prepared.request.launchEnvironment.unset,
       catalogConfidence: prepared.models?.catalogConfidence, dispose: prepared.dispose };
   },
-  catalogs: Object.freeze({ kind: 'acp' as const, command: COPILOT_ACP_COMMAND }),
+  catalogs: Object.freeze({ kind: 'acp' as const, command: COPILOT_ACP_COMMAND,
+    readOnlyPermissionModeConfigOptionId: COPILOT_ACP_PERMISSION_MODE_CONFIG_ID,
+  }),
   jsonRpcCommands: [COPILOT_ACP_COMMAND],
   async probeModels(context) {
     const controls = await context.probeDeclaredAcpSessionControls?.(COPILOT_ACP_COMMAND);

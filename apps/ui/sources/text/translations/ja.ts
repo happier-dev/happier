@@ -11735,6 +11735,7 @@ localTailscale: {
     },
     permissionMode: {
       nativeModeOverrides: ({ mode }: { mode: string }) => `エージェントモード ${mode} は承認設定を上書きします。権限設定を使うにはモードの上書きを解除してください。`,
+      vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `${agent} の権限モードは ${mode} です（読み取り専用）。${agent} は名前付きルールを Happier に公開しません。`,
       nativeSandbox: "ネイティブサンドボックス",
       nativeSandboxOn: "ネイティブサンドボックスはオンです。承認の権限は引き続き適用されます。",
       nativeSandboxOff: "ネイティブサンドボックスはオフです。承認の権限は引き続き適用されます。",

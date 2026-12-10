@@ -11657,6 +11657,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     },
     permissionMode: {
       nativeModeOverrides: ({ mode }: { mode: string }) => `La modalità dell’agente ${mode} sostituisce la preimpostazione di approvazione. Rimuovi la sostituzione della modalità per usare il permesso selezionato.`,
+      vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `La modalità di autorizzazione di ${agent} è ${mode} (sola lettura). ${agent} non espone le regole con nome a Happier.`,
       nativeSandbox: "Sandbox nativa",
       nativeSandboxOn: "Sandbox nativa attiva. Le autorizzazioni continuano ad applicarsi.",
       nativeSandboxOff: "Sandbox nativa disattivata. Le autorizzazioni continuano ad applicarsi.",

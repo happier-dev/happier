@@ -9337,6 +9337,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         permissionMode: {
             nativeModeOverrides: ({ mode }: { mode: string }) => `代理程式模式 ${mode} 覆寫核准預設。清除模式覆寫後即可使用權限設定。`,
+            vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `${agent} 的權限模式為 ${mode}（唯讀）。${agent} 不向 Happier 提供具名規則。`,
             nativeSandbox: '原生沙箱',
             nativeSandboxOn: '原生沙箱已開啟。核准權限仍然適用。',
             nativeSandboxOff: '原生沙箱已關閉。核准權限仍然適用。',

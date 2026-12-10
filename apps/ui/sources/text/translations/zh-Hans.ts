@@ -11083,6 +11083,7 @@ export const zhHans: TranslationStructure = {
     },
     permissionMode: {
       nativeModeOverrides: ({ mode }: { mode: string }) => `代理模式 ${mode} 会覆盖审批预设。清除模式覆盖以使用权限设置。`,
+      vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `${agent} 的权限模式为 ${mode}（只读）。${agent} 不向 Happier 提供命名规则。`,
       nativeSandbox: "原生沙箱",
       nativeSandboxOn: "原生沙箱已开启。审批权限仍然适用。",
       nativeSandboxOff: "原生沙箱已关闭。审批权限仍然适用。",

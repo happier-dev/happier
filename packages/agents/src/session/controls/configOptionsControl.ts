@@ -13,6 +13,7 @@ import {
 
 import {
     SessionOptionOverrideRuleSchema,
+    VENDOR_PERMISSION_MODE_CONFIG_CATEGORY,
     parseSessionConfigOptionsState,
     parseSessionConfigOptionOverridesState,
     parseSessionModelsState,
@@ -380,6 +381,7 @@ function buildSessionConfigOptionControls(params: Readonly<{
         const type = entry.type.trim();
         if (!id || !name || !type || idCounts.get(id) !== 1) continue;
 
+        if (entry.category === VENDOR_PERMISSION_MODE_CONFIG_CATEGORY) continue;
         if (params.hideModeOption && id === 'mode') continue;
         if (params.hideModelOption && id === params.modelConfigOptionId) {
             selectorPassed = true;

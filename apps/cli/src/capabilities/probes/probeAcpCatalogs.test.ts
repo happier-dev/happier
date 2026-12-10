@@ -141,8 +141,12 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
               { modelId: 'selected-model', name: 'Selected native model' },
               { modelId: 'other-model', name: 'Other native model' },
             ] },
-            configOptions: [{ id: 'reasoning_effort', name: 'Effort', category: 'thought_level',
-              type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] }],
+            configOptions: [
+              { id: 'reasoning_effort', name: 'Effort', category: 'thought_level',
+                type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] },
+              { id: 'allow_all', name: 'Permissions', category: 'permissions', type: 'select', currentValue: 'off',
+                options: [{ value: 'off', name: 'Manual' }, { value: 'on', name: 'Allow All' }] },
+            ],
           } : scenario === 'controlsWithoutCatalog' ? {
             models: { currentModelId: 'selected-model', availableModels: [{ modelId: 'selected-model', name: 'Selected native model' }] },
             modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan', description: 'Native planning mode' }] },
@@ -435,7 +439,12 @@ describe('admitted declarative ACP catalog producer', () => {
         expect.objectContaining({ name: 'Other native model' }),
       ]));
       expect(Array.isArray(result) && result.find((model) => model.name === 'Other native model')).not.toHaveProperty('modelOptions');
-      expect(readFileSync(fixture.evidencePath, 'utf8')).toContain('"method":"session/close"');
+      const options = await adapter?.probeConfigOptionsRaw?.({ cwd: dir, timeoutMs: 10_000,
+        configOptionOverrides: { allow_all: 'on' } });
+      const evidence = readFileSync(fixture.evidencePath, 'utf8');
+      expect(evidence).toContain('"method":"session/close"');
+      expect(evidence).not.toContain('"method":"session/set_config_option"');
+      expect(options).toMatchObject({ configOptions: [expect.objectContaining({ id: 'reasoning_effort' })] });
     });
   });
 

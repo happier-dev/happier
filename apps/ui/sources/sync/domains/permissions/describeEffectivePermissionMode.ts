@@ -9,7 +9,14 @@ import {
     readSessionModelsState,
     readSessionModesState,
 } from '@/sync/domains/sessionControl/readSessionControlMetadata';
-import { getAgentSessionModeDescriptor, parsePermissionIntentAlias, resolveProviderNativePermissionModeForAgent, type AgentSessionModeDescriptor } from '@happier-dev/agents';
+import {
+    areSameAgentRoutingIdentity,
+    getAgentSessionModeDescriptor,
+    parsePermissionIntentAlias,
+    resolveProviderNativePermissionModeForAgent,
+    VENDOR_PERMISSION_MODE_CONFIG_CATEGORY,
+    type AgentSessionModeDescriptor,
+} from '@happier-dev/agents';
 import { computeSessionModePickerControl } from '@/sync/domains/sessionControl/sessionModeControl';
 import { t } from '@/text';
 
@@ -30,6 +37,7 @@ export type EffectivePermissionModeReasonCode =
     | 'mcp_sandbox_restrictions_apply_on_spawn'
     | 'native_mode_overrides_permissions'
     | 'native_mode_pending'
+    | 'vendor_permission_mode_read_only'
     | 'native_sandbox_on'
     | 'native_sandbox_off'
     | 'native_sandbox_unavailable'
@@ -66,6 +74,8 @@ function noteForReason(reason: EffectivePermissionModeReason): string {
             return reason.params?.from
                 ? t('agentInput.mode.pendingSwitching', { from: reason.params.from, to: reason.params.to ?? '' })
                 : t('agentInput.mode.badgePending', { name: reason.params?.to ?? '' });
+        case 'vendor_permission_mode_read_only':
+            return t('agentInput.permissionMode.vendorModeReadOnly', { agent: reason.params?.agent ?? '', mode: reason.params?.mode ?? '' });
         case 'plan_not_supported_for_provider':
             return 'Plan mode is not a permission for this provider; fallback to Read-only. Tip: use the separate “Mode” control when it is available.';
         case 'mode_mapped_for_provider':
@@ -95,10 +105,11 @@ export function describeEffectivePermissionMode(_params: {
 }): EffectivePermissionModeDescription {
     const agentId = resolveAgentIdFromFlavor(_params.agentType);
     const core = agentId ? getAgentCore(agentId) : null;
+    const configOptionsState = readSessionConfigOptionsState(_params.metadata);
     const hasAcpSessionMetadata = Boolean(
         readSessionModesState(_params.metadata) ||
         readSessionModelsState(_params.metadata) ||
-        readSessionConfigOptionsState(_params.metadata),
+        configOptionsState,
     );
 
     const selected = parsePermissionIntentAlias(_params.selectedMode) ?? 'default';
@@ -132,6 +143,15 @@ export function describeEffectivePermissionMode(_params: {
                 to: nativePolicy.requestedModeName ?? nativePolicy.requestedModeId,
             } });
         }
+    }
+
+    const vendorMode = configOptionsState && areSameAgentRoutingIdentity(configOptionsState.agentId, agentId)
+        ? configOptionsState.configOptions.find(option => option.category === VENDOR_PERMISSION_MODE_CONFIG_CATEGORY)
+        : undefined;
+    if (vendorMode?.currentValue != null) {
+        const mode = vendorMode.options?.find(choice => choice.value === vendorMode.currentValue)?.name
+            ?? String(vendorMode.currentValue);
+        reasons.push({ code: 'vendor_permission_mode_read_only', params: { agent: t(core.displayNameKey), mode } });
     }
 
     if (selected === 'plan' && normalized !== 'plan' && !permissionMapping?.[selected]) {

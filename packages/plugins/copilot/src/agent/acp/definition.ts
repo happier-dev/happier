@@ -4,12 +4,18 @@ import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/pr
 
 import { buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { COPILOT_ACP_STDERR_RULES, COPILOT_ACP_TIMEOUTS, COPILOT_ACP_TOOL_NAME_INFERENCE } from './transport.js';
+import {
+  COPILOT_ACP_PERMISSION_MODE_CONFIG_ID,
+  COPILOT_ACP_STDERR_RULES,
+  COPILOT_ACP_TIMEOUTS,
+  COPILOT_ACP_TOOL_NAME_INFERENCE,
+} from './transport.js';
 import { COPILOT_ACP_MODEL_CONTROLS } from './modelControls.js';
 import { COPILOT_ACP_MANAGED_HOOK_FILES } from './managedHookFiles.js';
 
 export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
   modelConfigOptionId: 'model',
+  permissions: { readOnlyModeConfigOptionId: COPILOT_ACP_PERMISSION_MODE_CONFIG_ID },
   models: COPILOT_ACP_MODEL_CONTROLS,
   managedHookFiles: COPILOT_ACP_MANAGED_HOOK_FILES,
   sessionUpdates: {

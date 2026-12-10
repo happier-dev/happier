@@ -89,6 +89,13 @@ This requires a Copilot CLI version with the [documented BYOK environment contro
 - Native-default Copilot login is machine-local. A selected Connected Account supplies its credential to the chosen machine at launch.
 - If you prefer token-based auth, Happier can detect that and show it as an environment-backed method.
 
+## View Copilot permissions
+
+In 0.3 development, open **Permissions** in a running Session to see the mode
+reported by Copilot, such as **Manual**, **Assisted**, or **Allow All**. This mode
+is read-only in Happier. Copilot doesn't expose its named tool rules to Happier.
+Use the native Copilot CLI to view or change the policy. [Copilot CLI permission controls](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
+
 ## Manage repository hooks
 
 In 0.3 development, the `session.hooks.manage` Action lists repository hook files in the managed Copilot Session's Git worktree. A row controls every hook in its file through Copilot's `disableAllHooks` setting. Start or restart Copilot to apply the change. Organization policy and repository-wide settings still determine whether Copilot runs those hooks. [Copilot CLI hook configuration](https://docs.github.com/en/copilot/reference/hooks-reference#disable-all-hooks)

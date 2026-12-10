@@ -11420,6 +11420,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         permissionMode: {
           nativeModeOverrides: ({ mode }: { mode: string }) => `Der Agentenmodus ${mode} überschreibt die Genehmigungsvorgabe. Entferne die Modusüberschreibung, um die Berechtigungseinstellung zu verwenden.`,
+          vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `Der Berechtigungsmodus von ${agent} ist ${mode} (schreibgeschützt). ${agent} stellt Happier keine benannten Regeln zur Verfügung.`,
           nativeSandbox: "Native Sandbox",
           nativeSandboxOn: "Native Sandbox an. Genehmigungsberechtigungen gelten weiterhin.",
           nativeSandboxOff: "Native Sandbox aus. Genehmigungsberechtigungen gelten weiterhin.",

@@ -11266,6 +11266,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
     permissionMode: {
       nativeModeOverrides: ({ mode }: { mode: string }) => `Tryb agenta ${mode} zastępuje ustawienie zatwierdzania. Usuń nadpisanie trybu, aby użyć ustawienia uprawnień.`,
+      vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `Tryb uprawnień agenta ${agent} to ${mode} (tylko do odczytu). ${agent} nie udostępnia nazwanych reguł aplikacji Happier.`,
       nativeSandbox: "Natywna piaskownica",
       nativeSandboxOn: "Natywna piaskownica włączona. Uprawnienia zatwierdzania nadal obowiązują.",
       nativeSandboxOff: "Natywna piaskownica wyłączona. Uprawnienia zatwierdzania nadal obowiązują.",

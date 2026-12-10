@@ -11432,6 +11432,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     },
     permissionMode: {
       nativeModeOverrides: ({ mode }: { mode: string }) => `El modo del agente ${mode} sustituye la configuración de aprobación. Borra la anulación del modo para usar el permiso seleccionado.`,
+      vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `El modo de permisos de ${agent} es ${mode} (solo lectura). ${agent} no comparte sus reglas con nombre con Happier.`,
       nativeSandbox: "Sandbox nativo",
       nativeSandboxOn: "Sandbox nativo activado. Los permisos de aprobación siguen vigentes.",
       nativeSandboxOff: "Sandbox nativo desactivado. Los permisos de aprobación siguen vigentes.",
