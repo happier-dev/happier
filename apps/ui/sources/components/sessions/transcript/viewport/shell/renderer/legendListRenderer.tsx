@@ -602,11 +602,17 @@ function LegendListTranscriptRendererInner<TItem>(
         if (!isWebFrame || typeof document === 'undefined' || typeof window === 'undefined') return null;
         const nativeID = props.frame.rendererOptions.identity.nativeID;
         const legendScrollNode = legendListRef.current?.getScrollableNode?.();
-        const root = nativeID
-            ? document.getElementById(nativeID)
-            : typeof HTMLElement !== 'undefined' && legendScrollNode instanceof HTMLElement
-                ? legendScrollNode
-                : null;
+        const hasConnectedLegendNode = typeof HTMLElement !== 'undefined'
+            && legendScrollNode instanceof HTMLElement
+            && legendScrollNode.isConnected;
+        const diagnosticsEnabled = isTranscriptViewportDiagnosticsEnabled();
+        const root = hasConnectedLegendNode && !diagnosticsEnabled
+            ? null
+            : nativeID
+                ? document.getElementById(nativeID)
+                : hasConnectedLegendNode
+                    ? legendScrollNode
+                    : null;
         const metrics = resolveWebTranscriptScrollMetrics({
             root,
             scrollElement: legendScrollNode,
@@ -624,7 +630,7 @@ function LegendListTranscriptRendererInner<TItem>(
         // Legend's own scrollable node is the earliest TRUE identity of the transcript scroller
         // — it is the element Legend writes to and it does not wait for transient overflow — so
         // the resolver reads it first, and the containment check keeps that preference honest.
-        if (isTranscriptViewportDiagnosticsEnabled()) {
+        if (diagnosticsEnabled) {
             ensureTranscriptViewportElementObservers({
                 element: metrics?.element ?? null,
                 transcriptRoot: root,
@@ -1498,11 +1504,23 @@ function LegendListTranscriptRendererInner<TItem>(
             const start = legendListRef.current?.getState().start ?? 0;
             return toSourceIndex(start, dataLength, projectChronologicalIndex);
         },
-        getScrollableNode: () => (
-            legendListRef.current?.getScrollableNode?.()
-            ?? readWebScrollMetrics()?.element
-            ?? null
-        ),
+        getScrollableNode: () => {
+            const direct = legendListRef.current?.getScrollableNode?.();
+            if (direct) return direct;
+            if (!isWebFrame || typeof document === 'undefined' || typeof window === 'undefined') return null;
+            const nativeID = props.frame.rendererOptions.identity.nativeID;
+            const root = nativeID ? document.getElementById(nativeID) : null;
+            const element = resolveWebTranscriptScrollElement({
+                root,
+                scrollElement: null,
+                cachedElement: webScrollableElementRef.current,
+                win: window,
+                minOverflowPx: 0,
+                allowRootFallback: true,
+            });
+            if (element) webScrollableElementRef.current = element;
+            return element;
+        },
         getLayout: (index) => {
             const state = legendListRef.current?.getState();
             const legendIndex = toLegendIndex(index, dataLength, projectChronologicalIndex);

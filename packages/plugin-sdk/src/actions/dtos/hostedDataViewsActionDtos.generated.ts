@@ -18,6 +18,13 @@ export type HostedDataViewsActionInputById = {
         consent: {
             cloudMayReadSource: boolean;
             cloudMayReadDatabaseLogin?: boolean | undefined;
+            deliveryBinding?: undefined | {
+                connectionId: string;
+                connectionRevision: number;
+                destinationDigest: string;
+                credentialResourceId: string;
+                credentialRevision: number;
+            };
         };
         expectedRevision?: number | undefined;
         visibleTeamId?: null | string | undefined;

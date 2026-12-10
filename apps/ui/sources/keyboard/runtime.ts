@@ -5,6 +5,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 import { getKeyboardCommand, resolveKeyboardCommands } from './commands';
 import { formatKeybindingLabel, getKeybindingMatchFailure, parseKeybindingRule } from './bindings';
+import type { ParsedKeybindingRule } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import type {
     KeyboardCommand,
     KeyboardCommandId,
@@ -76,10 +77,11 @@ export type NativeHardwareKeyboardEventLike = Readonly<{
     isEditableTarget?: boolean;
 }>;
 
-function isSingleKeyRule(rule: KeybindingRule): boolean {
-    const parsed = parseKeybindingRule(rule);
+const NON_SINGLE_KEY_RE = /^(?:F\d+|Arrow(?:Up|Down|Left|Right)|Enter|Escape)$/;
+
+function isSingleKeyParsedRule(parsed: ParsedKeybindingRule): boolean {
     // Navigation keys are independent of single-character shortcuts such as j/k.
-    if (/^(?:F\d+|Arrow(?:Up|Down|Left|Right)|Enter|Escape)$/.test(parsed.key ?? parsed.code ?? '')) return false;
+    if (NON_SINGLE_KEY_RE.test(parsed.key ?? parsed.code ?? '')) return false;
     return parsed.mod !== true
         && parsed.alt !== true
         && parsed.ctrl !== true
@@ -132,11 +134,11 @@ type KeybindingAvailabilityOptions = Readonly<{
     ownedCommandIds?: readonly KeyboardCommandId[];
 }>;
 
-function getKeybindingAvailabilityFailure(
-    rule: KeybindingRule,
+function getParsedKeybindingAvailabilityFailure(
+    parsed: ParsedKeybindingRule,
+    conflictScope: KeybindingRule['conflictScope'],
     options: KeybindingAvailabilityOptions,
 ): 'platform' | 'host' | 'single-key' | null {
-    const parsed = parseKeybindingRule(rule);
     if (
         parsed.platforms
         && !parsed.platforms.includes(options.platform)
@@ -150,20 +152,26 @@ function getKeybindingAvailabilityFailure(
     const focusedCommand = options.commandId !== undefined
         && (getKeyboardCommand(options.commandId)?.singleKeyScope === 'focused'
             || options.ownedCommandIds?.includes(options.commandId) === true);
-    if (!options.singleKeyShortcutsEnabled && !focusedCommand && isSingleKeyRule(parsed) && rule.conflictScope !== 'findInput') return 'single-key';
+    if (!options.singleKeyShortcutsEnabled && !focusedCommand && isSingleKeyParsedRule(parsed) && conflictScope !== 'findInput') return 'single-key';
     return null;
+}
+
+function getKeybindingAvailabilityFailure(
+    rule: KeybindingRule,
+    options: KeybindingAvailabilityOptions,
+): 'platform' | 'host' | 'single-key' | null {
+    return getParsedKeybindingAvailabilityFailure(parseKeybindingRule(rule), rule.conflictScope, options);
 }
 
 export function isKeybindingRuleAvailable(rule: KeybindingRule, options: KeybindingAvailabilityOptions): boolean {
     return getKeybindingAvailabilityFailure(rule, options) === null;
 }
 
-function resolveNativeConsumableKey(
-    rule: KeybindingRule,
-    nativeConsumable: boolean,
+const FUNCTION_KEY_RE = /^F\d+$/;
+
+function resolveNativeConsumableKeyFromParsed(
+    parsed: ParsedKeybindingRule,
 ): string | null {
-    if (!nativeConsumable) return null;
-    const parsed = parseKeybindingRule(rule);
     if (parsed.code === 'Enter' || parsed.key === 'Enter') return 'Enter';
     if (parsed.code === 'Escape' || parsed.key === 'Escape') return 'Escape';
     if (parsed.code === 'ArrowUp' || parsed.key === 'ArrowUp') return 'ArrowUp';
@@ -174,9 +182,21 @@ function resolveNativeConsumableKey(
     if (parsed.code === 'BracketLeft') return '[';
     if (parsed.code === 'BracketRight') return ']';
     if (parsed.code === 'Slash') return '/';
-    if (/^F\d+$/.test(parsed.key ?? parsed.code ?? '')) return parsed.key ?? parsed.code ?? null;
+    if (FUNCTION_KEY_RE.test(parsed.key ?? parsed.code ?? '')) return parsed.key ?? parsed.code ?? null;
     if (parsed.key?.length === 1) return parsed.key.toLowerCase();
     return null;
+}
+
+function buildNativeConsumableSignatureFromParsed(
+    parsed: ParsedKeybindingRule,
+    platform: KeyboardPlatform,
+    nativeConsumable: boolean,
+): string | null {
+    if (!nativeConsumable) return null;
+    const key = resolveNativeConsumableKeyFromParsed(parsed);
+    if (!key) return null;
+    const mod = parsed.mod ? resolveNativeConsumableMod(platform) : null;
+    return `${key}|shift=${parsed.shift === true}|ctrl=${parsed.ctrl === true || mod === 'ctrl'}|meta=${parsed.meta === true || mod === 'meta'}|alt=${parsed.alt === true}`;
 }
 
 export function buildNativeConsumableSignature(
@@ -184,17 +204,8 @@ export function buildNativeConsumableSignature(
     platform: KeyboardPlatform,
     nativeConsumable: boolean,
 ): string | null {
-    const key = resolveNativeConsumableKey(rule, nativeConsumable);
-    if (!key) return null;
-    const parsed = parseKeybindingRule(rule);
-    const mod = parsed.mod ? resolveNativeConsumableMod(platform) : null;
-    return [
-        key,
-        `shift=${parsed.shift === true}`,
-        `ctrl=${parsed.ctrl === true || mod === 'ctrl'}`,
-        `meta=${parsed.meta === true || mod === 'meta'}`,
-        `alt=${parsed.alt === true}`,
-    ].join('|');
+    if (!nativeConsumable) return null;
+    return buildNativeConsumableSignatureFromParsed(parseKeybindingRule(rule), platform, true);
 }
 
 function resolveNativeConsumableMod(platform: KeyboardPlatform): 'meta' | 'ctrl' {
@@ -272,18 +283,18 @@ export function resolveNativeHardwareKeyboardConsumableEventSignatures(
             if ((command.id === 'find.next' || command.id === 'find.previous')
                 && parsed.code === 'Enter' && !parsed.mod && !parsed.ctrl && !parsed.meta && !parsed.alt
                 && context.findInputFocused !== true) continue;
-            if (!isKeybindingRuleAvailable(rule, {
+            if (getParsedKeybindingAvailabilityFailure(parsed, rule.conflictScope, {
                 commandId: command.id,
                 ownedCommandIds: options.ownedCommandIds,
                 platform: options.platform,
                 surface,
                 webHost: options.webHost,
                 singleKeyShortcutsEnabled: options.singleKeyShortcutsEnabled,
-            })) {
+            }) !== null) {
                 continue;
             }
-            const signature = buildNativeConsumableSignature(
-                rule,
+            const signature = buildNativeConsumableSignatureFromParsed(
+                parsed,
                 options.platform,
                 rule.nativeConsumable === true || command.defaultBinding?.nativeConsumable === true,
             );
@@ -338,12 +349,14 @@ function* getKeyboardEventCandidates(
         const commandFailure = getCommandHandlerFailure(command, options, context);
         if (commandFailure && !includeRejected) continue;
         const bindings = getEffectiveKeyboardBindings(command.id, options.overrides);
-        for (const [ruleIndex, rule] of bindings.entries()) {
-            const matchFailure = getKeybindingMatchFailure(parseKeybindingRule(rule), event, {
+        for (let ruleIndex = 0; ruleIndex < bindings.length; ruleIndex += 1) {
+            const rule = bindings[ruleIndex]!;
+            const parsed = parseKeybindingRule(rule);
+            const matchFailure = getKeybindingMatchFailure(parsed, event, {
                 platform: options.platform, surface, context, allowRepeat: command.allowRepeat,
             });
             if (matchFailure === 'key' || matchFailure === 'modifiers') continue;
-            const reason = commandFailure ?? getKeybindingAvailabilityFailure(rule, {
+            const reason = commandFailure ?? getParsedKeybindingAvailabilityFailure(parsed, rule.conflictScope, {
                 ...options, commandId: command.id, surface,
             }) ?? matchFailure;
             yield { commandId: command.id, rule, ruleIndex, reason };

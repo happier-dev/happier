@@ -1073,6 +1073,153 @@ export function readContributedProviderCatalogParserIds(
   return Object.freeze([...contributed].sort());
 }
 
+const EMPTY_MANIFEST_ENTRIES: readonly unknown[] = Object.freeze([]);
+const DAEMON_REGISTRATION_TARGET: PluginContributionRegistrationTarget = Object.freeze({ realm: 'daemon' as const });
+const CONTRIBUTION_LOCAL_ID_RE = /^[a-z0-9]+(?:[-/][a-z0-9]+)*$/;
+
+function isValidLocalIdFast(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 256 && CONTRIBUTION_LOCAL_ID_RE.test(value);
+}
+
+function parseClientExecutionRefFast(value: unknown): Readonly<{ artifactId: string; exportName: string }> | null | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Readonly<Record<string, unknown>>;
+  let keyCount = 0;
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue;
+    keyCount += 1;
+    if (key !== 'artifactId' && key !== 'exportName') return null;
+  }
+  if (keyCount !== 2) return null;
+  const artifactId = record.artifactId;
+  const exportName = record.exportName;
+  if (!isValidLocalIdFast(artifactId) || typeof exportName !== 'string') return null;
+  const trimmed = exportName.trim();
+  if (trimmed.length < 1 || trimmed.length > 256) return null;
+  return { artifactId, exportName: trimmed };
+}
+
+function parseClientExecutionPlatformsFast(value: unknown): readonly PluginContributionClientPlatform[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 3) return null;
+  let mask = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const p = value[i];
+    const bit = p === 'web' ? 1 : p === 'ios' ? 2 : p === 'android' ? 4 : 0;
+    if (bit === 0 || (mask & bit) !== 0) return null;
+    mask |= bit;
+  }
+  return Object.freeze([...(value as readonly PluginContributionClientPlatform[])]);
+}
+
+function parseActionExecutionTargetFast(value: unknown): PluginContributionRegistrationTarget | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Readonly<Record<string, unknown>>;
+  const target = record.target;
+  if (target === 'daemon') {
+    let keyCount = 0;
+    for (const key in record) {
+      if (!Object.hasOwn(record, key)) continue;
+      keyCount += 1;
+      if (key !== 'target') return null;
+    }
+    return keyCount === 1 ? DAEMON_REGISTRATION_TARGET : null;
+  }
+  if (target === 'account') {
+    if (record.agentInvokingUi !== undefined) {
+      const parsed = PluginActionDeclaredExecutionV2Schema.safeParse(value);
+      return parsed.success && parsed.data.target === 'account'
+        ? Object.freeze({ realm: 'account' as const, ...parsed.data.account })
+        : null;
+    }
+    let hasAccount = false;
+    for (const key in record) {
+      if (!Object.hasOwn(record, key)) continue;
+      if (key === 'target') continue;
+      if (key === 'account') { hasAccount = true; continue; }
+      if (key === 'invokingUi') {
+        if (record.invokingUi !== true && record.invokingUi !== undefined) return null;
+        continue;
+      }
+      return null;
+    }
+    if (!hasAccount) return null;
+    const ref = parseClientExecutionRefFast(record.account);
+    return ref ? Object.freeze({ realm: 'account' as const, artifactId: ref.artifactId, exportName: ref.exportName }) : null;
+  }
+  if (target === 'client') {
+    let keyCount = 0;
+    for (const key in record) {
+      if (!Object.hasOwn(record, key)) continue;
+      keyCount += 1;
+      if (key !== 'target' && key !== 'client' && key !== 'platforms') return null;
+    }
+    if (keyCount !== 3) return null;
+    const ref = parseClientExecutionRefFast(record.client);
+    if (!ref) return null;
+    const platforms = parseClientExecutionPlatformsFast(record.platforms);
+    if (!platforms) return null;
+    return Object.freeze({ realm: 'client' as const, artifactId: ref.artifactId, exportName: ref.exportName, platforms });
+  }
+  return null;
+}
+
+function parseDynamicResourceExecutionTargetFast(value: unknown): PluginContributionRegistrationTarget | null {
+  if (value === undefined) return DAEMON_REGISTRATION_TARGET;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Readonly<Record<string, unknown>>;
+  const target = record.target;
+  if (target === 'daemon') {
+    let keyCount = 0;
+    for (const key in record) {
+      if (!Object.hasOwn(record, key)) continue;
+      keyCount += 1;
+      if (key !== 'target') return null;
+    }
+    return keyCount === 1 ? DAEMON_REGISTRATION_TARGET : null;
+  }
+  if (target === 'account') {
+    let keyCount = 0;
+    for (const key in record) {
+      if (!Object.hasOwn(record, key)) continue;
+      keyCount += 1;
+      if (key !== 'target' && key !== 'account') return null;
+    }
+    if (keyCount !== 2) return null;
+    const ref = parseClientExecutionRefFast(record.account);
+    return ref ? Object.freeze({ realm: 'account' as const, artifactId: ref.artifactId, exportName: ref.exportName }) : null;
+  }
+  return null;
+}
+
+function createManifestKeyReader(manifestKey: string): (contributes: Readonly<Record<string, unknown>>) => readonly unknown[] {
+  const segments = manifestKey.split('.');
+  if (segments.length === 1) {
+    const key = segments[0]!;
+    return (contributes) => {
+      const value = contributes[key];
+      return Array.isArray(value) ? value : EMPTY_MANIFEST_ENTRIES;
+    };
+  }
+  if (segments.length === 2) {
+    const seg0 = segments[0]!;
+    const seg1 = segments[1]!;
+    return (contributes) => {
+      const parent = contributes[seg0];
+      if (!parent || typeof parent !== 'object' || Array.isArray(parent)) return EMPTY_MANIFEST_ENTRIES;
+      const value = (parent as Readonly<Record<string, unknown>>)[seg1];
+      return Array.isArray(value) ? value : EMPTY_MANIFEST_ENTRIES;
+    };
+  }
+  return (contributes) => {
+    let current: unknown = contributes;
+    for (let i = 0; i < segments.length; i += 1) {
+      if (!current || typeof current !== 'object' || Array.isArray(current)) return EMPTY_MANIFEST_ENTRIES;
+      current = (current as Readonly<Record<string, unknown>>)[segments[i]!];
+    }
+    return Array.isArray(current) ? current : EMPTY_MANIFEST_ENTRIES;
+  };
+}
+
 function createCatalogAdapters(input: Readonly<{
   manifestKey: string;
   schema: z.ZodMiniType;
@@ -1084,7 +1231,7 @@ function createCatalogAdapters(input: Readonly<{
   projectPlatforms?(value: Readonly<Record<string, unknown>>): PluginContributionCatalogEntryV2['platforms'];
   readEntries?(contributes: Readonly<Record<string, unknown>>): readonly unknown[];
 }>): Pick<PluginContributionCatalogEntryV2, 'readEntries' | 'projectJsonSchema' | 'conflictKey' | 'merge' | 'projectIntrospection'> {
-  const readEntries = input.readEntries ?? ((contributes) => readManifestKeyEntries(contributes, input.manifestKey));
+  const readEntries = input.readEntries ?? createManifestKeyReader(input.manifestKey);
   const conflictKey = (value: Readonly<Record<string, unknown>>): string | null => {
     if (input.identityField === null) return null;
     const identity = value[input.identityField];
@@ -1134,7 +1281,7 @@ function defineCatalogEntry(input: PluginContributionCatalogEntryDefinitionV2): 
   const runtimeRegistrationTarget = input.runtimeRegistrationTarget ?? (() => (
     input.allowedRuntimeRegistration === null
       ? null
-      : Object.freeze({ realm: 'daemon' as const })
+      : DAEMON_REGISTRATION_TARGET
   ));
   return Object.freeze({
     ...input,
@@ -1168,20 +1315,9 @@ export const PLUGIN_CONTRIBUTION_CATALOG_V2: readonly PluginContributionCatalogE
       requiresRegistration(value) { return requiresFamilyRegistration(descriptor.family, value, policy.activationDemand); },
       ...(descriptor.family === 'actions' || descriptor.family === 'resources'
         ? {
-            runtimeRegistrationTarget: (value: Readonly<Record<string, unknown>>) => {
-              const parsed = descriptor.family === 'resources'
-                ? PluginDynamicResourceExecutionV1Schema.safeParse(value.execution ?? { target: 'daemon' })
-                : PluginActionDeclaredExecutionV2Schema.safeParse(value.execution);
-              if (!parsed.success) return null;
-              if (parsed.data.target === 'daemon') return Object.freeze({ realm: 'daemon' as const });
-              if (parsed.data.target === 'account') return Object.freeze({ realm: 'account' as const, ...parsed.data.account });
-              return Object.freeze({
-                realm: 'client' as const,
-                artifactId: parsed.data.client.artifactId,
-                exportName: parsed.data.client.exportName,
-                platforms: Object.freeze([...parsed.data.platforms]),
-              });
-            },
+            runtimeRegistrationTarget: descriptor.family === 'resources'
+              ? (value: Readonly<Record<string, unknown>>) => parseDynamicResourceExecutionTargetFast(value.execution)
+              : (value: Readonly<Record<string, unknown>>) => parseActionExecutionTargetFast(value.execution),
           }
         : descriptor.family === 'voiceProviders' || descriptor.family === 'dragSources' || descriptor.family === 'dropTargets' || descriptor.family === 'workItems'
         ? {
@@ -1218,11 +1354,19 @@ export const PLUGIN_CONTRIBUTION_CATALOG_V2: readonly PluginContributionCatalogE
     disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null,
     references: Object.freeze([]), extractReferences: () => [], requiresRegistration: () => false,
     consumer: 'settings-service', platforms: ALL_PLATFORMS, fixtureId: 'all-family:settings.fields',
-    readEntries: (contributes) => readManifestKeyEntries(contributes, 'settings').flatMap((settings) => (
-      settings && typeof settings === 'object' && Array.isArray((settings as Readonly<Record<string, unknown>>).fields)
-        ? (settings as Readonly<{ fields: readonly unknown[] }>).fields
-        : []
-    )),
+    readEntries: (contributes) => {
+      const settingsList = contributes.settings;
+      if (!Array.isArray(settingsList) || settingsList.length === 0) return EMPTY_MANIFEST_ENTRIES;
+      const fields: unknown[] = [];
+      for (let i = 0; i < settingsList.length; i += 1) {
+        const settings = settingsList[i];
+        if (!settings || typeof settings !== 'object') continue;
+        const entryFields = (settings as Readonly<Record<string, unknown>>).fields;
+        if (!Array.isArray(entryFields)) continue;
+        for (let j = 0; j < entryFields.length; j += 1) fields.push(entryFields[j]);
+      }
+      return fields.length === 0 ? EMPTY_MANIFEST_ENTRIES : fields;
+    },
   }),
   defineCatalogEntry({ manifestKey: 'ui.views', schema: PluginUiViewV2Schema, identityField: 'id', identityKind: 'localId', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, references: Object.freeze([{ field: 'renderer', targetFamily: 'ui.renderers' }, { field: 'fallbackRenderers', targetFamily: 'ui.renderers', many: true }]), extractReferences: (value: Readonly<Record<string, unknown>>) => Object.freeze([
     ...extractRuleReferences(value, [{ field: 'renderer', targetFamily: 'ui.renderers' }, { field: 'fallbackRenderers', targetFamily: 'ui.renderers', many: true }]),
@@ -1254,18 +1398,40 @@ export const PLUGIN_CONTRIBUTION_CATALOG_V2: readonly PluginContributionCatalogE
   }),
 ]);
 
+const CATALOG_ENTRY_BY_KEY = new Map<string, PluginContributionCatalogEntryV2>(
+  PLUGIN_CONTRIBUTION_CATALOG_V2.map((entry) => [entry.manifestKey, entry]),
+);
+
+// Static host partitions derived once from PLUGIN_CONTRIBUTION_CATALOG_V2 so host-specific queries
+// never scan unrelated manifest families (e.g. account queries scan 4 families instead of 73).
+const REGISTRATION_CATALOG_ALL: readonly PluginContributionCatalogEntryV2[] = Object.freeze(
+  PLUGIN_CONTRIBUTION_CATALOG_V2.filter((entry) => entry.allowedRuntimeRegistration !== null),
+);
+const REGISTRATION_CATALOG_BY_HOST: Readonly<Record<Exclude<PluginContributionCatalogEntryV2['registrationHost'], null>, readonly PluginContributionCatalogEntryV2[]>> = Object.freeze({
+  daemon: Object.freeze(REGISTRATION_CATALOG_ALL.filter((entry) => entry.registrationHost === 'daemon' || entry.registrationHost === 'discriminated')),
+  client: Object.freeze(REGISTRATION_CATALOG_ALL.filter((entry) => entry.registrationHost === 'client' || entry.registrationHost === 'discriminated')),
+  account: Object.freeze(REGISTRATION_CATALOG_ALL.filter((entry) => entry.registrationHost === 'account' || entry.registrationHost === 'discriminated' || entry.manifestKey === 'connectedAccountDescriptors')),
+  discriminated: Object.freeze(REGISTRATION_CATALOG_ALL.filter((entry) => entry.registrationHost === 'discriminated')),
+});
+const LOCAL_ID_CATALOG_ENTRIES: readonly PluginContributionCatalogEntryV2[] = Object.freeze(
+  PLUGIN_CONTRIBUTION_CATALOG_V2.filter((entry) => entry.identityField !== null && entry.identityKind === 'localId'),
+);
+
 export function getPluginContributionCatalogEntryV2(
   manifestKey: string,
 ): PluginContributionCatalogEntryV2 | null {
-  return PLUGIN_CONTRIBUTION_CATALOG_V2.find((entry) => entry.manifestKey === manifestKey) ?? null;
+  return CATALOG_ENTRY_BY_KEY.get(manifestKey) ?? null;
 }
 
 export function listPluginProjectionFamilyIdsV2(
   catalog: readonly PluginContributionCatalogEntryV2[] = PLUGIN_CONTRIBUTION_CATALOG_V2,
 ): readonly string[] {
-  return Object.freeze([
-    ...new Set(catalog.flatMap((entry) => entry.projectionFamily ? [entry.projectionFamily] : [])),
-  ]);
+  const families = new Set<string>();
+  for (let i = 0; i < catalog.length; i += 1) {
+    const family = catalog[i]!.projectionFamily;
+    if (family) families.add(family);
+  }
+  return Object.freeze([...families]);
 }
 
 export function assertPluginProjectionFamilyIdsV2(
@@ -1286,15 +1452,6 @@ export function assertPluginProjectionFamilyIdsV2(
   }
 }
 
-function readManifestKeyEntries(contributes: Readonly<Record<string, unknown>>, manifestKey: string): readonly unknown[] {
-  let current: unknown = contributes;
-  for (const segment of manifestKey.split('.')) {
-    if (!current || typeof current !== 'object' || Array.isArray(current)) return [];
-    current = (current as Readonly<Record<string, unknown>>)[segment];
-  }
-  return Array.isArray(current) ? current : [];
-}
-
 export function derivePluginContributionRegistrationRights(
   contributes: Readonly<Record<string, unknown>>,
 ): readonly PluginContributionRegistrationRight[] {
@@ -1305,14 +1462,99 @@ export function derivePluginContributionRegistrationRights(
 export function derivePluginAccountExecutionArtifactSlots(
   contributes: Readonly<Record<string, unknown>>,
 ): readonly PluginAccountExecutionArtifactSlot[] {
-  return Object.freeze(derivePluginContributionRegistrationRights(contributes)
-    .filter((right): right is PluginAccountExecutionArtifactSlot['registrationRight'] => right.target.realm === 'account')
-    .map((registrationRight) => ({
+  const accountRights = derivePluginContributionRegistrationRightsForHost(contributes, 'account');
+  if (accountRights.length === 0) return Object.freeze([]);
+  const slots: PluginAccountExecutionArtifactSlot[] = new Array(accountRights.length);
+  for (let i = 0; i < accountRights.length; i += 1) {
+    const registrationRight = accountRights[i] as PluginAccountExecutionArtifactSlot['registrationRight'];
+    slots[i] = {
       contributionId: registrationRight.family === 'actions'
         ? registrationRight.localId
         : `${registrationRight.family}/${registrationRight.localId}`,
       registrationRight,
-    })));
+    };
+  }
+  return Object.freeze(slots);
+}
+
+function appendRegistrationRight(
+  out: PluginContributionRegistrationRight[],
+  entry: PluginContributionCatalogEntryV2,
+  record: Readonly<Record<string, unknown>>,
+  target: PluginContributionRegistrationTarget | null,
+  host: Exclude<PluginContributionCatalogEntryV2['registrationHost'], null> | undefined,
+  clientTarget: Readonly<{ artifactId: string; exportName: string; platform: PluginContributionClientPlatform }> | undefined,
+  accountTarget: Readonly<{ artifactId: string; exportName: string }> | undefined,
+): void {
+  if (target === null || (host !== undefined && target.realm !== host)) return;
+  if (accountTarget !== undefined && (target.realm !== 'account'
+    || target.artifactId !== accountTarget.artifactId || target.exportName !== accountTarget.exportName)) return;
+  if (clientTarget !== undefined && (
+    target.realm !== 'client'
+    || target.artifactId !== clientTarget.artifactId
+    || target.exportName !== clientTarget.exportName
+    || !target.platforms.includes(clientTarget.platform)
+  )) return;
+  const localId = entry.identityField === null ? null : record[entry.identityField];
+  const family = entry.runtimeRegistrationFamily(record);
+  if (typeof localId !== 'string') return;
+  const manifestKey = entry.manifestKey;
+  if (manifestKey === 'projectNativeAdapters') {
+    out.push({ family, localId, target, projectNativeAdapterRoles: Object.freeze([...(record.roles as readonly ProjectNativeAdapterRoleV1[])]) });
+    return;
+  }
+  if (manifestKey === 'connectedAccountDescriptors') {
+    out.push({
+      family,
+      localId,
+      target,
+      connectedAccountDescriptorDeclaration: record as PluginConnectedAccountDescriptorContributionV2,
+    });
+    return;
+  }
+  if (manifestKey === 'voiceProviders') {
+    out.push({
+      family,
+      localId,
+      target,
+      voiceProviderDeclaration: record as VoiceProviderContribution,
+    });
+    return;
+  }
+  if (manifestKey === 'composerAttachments') {
+    const fields = readComposerAttachmentRuntimeRegistrationFieldsV1(record.runtime);
+    if (fields.length > 0) out.push({ family, localId, target, requiredFields: fields });
+    return;
+  }
+  if (manifestKey === 'providers') {
+    out.push({
+      family,
+      localId,
+      target,
+      providerArms: Object.freeze({
+        managedRuntime: declaresProviderManagedRuntimeV1(record),
+        catalogParserIds: readContributedProviderCatalogParserIds(record),
+        usageParserIds: readContributedProviderUsageParserIds(record),
+        requestCostParser: record.requestCost !== undefined,
+      }),
+    });
+    return;
+  }
+  if (manifestKey !== 'agents') {
+    out.push({ family, localId, target });
+    return;
+  }
+  assertExclusiveAgentPrimaryLifecycle(record);
+  const fields: ('factory' | 'sessionRunnerFactory' | 'cliAuth' | 'terminal' | 'externalSessions')[] = [];
+  if ((record.runtime as Readonly<{ kind?: unknown }> | undefined)?.kind === 'custom'
+    || declaresCloudRuntimeBesideAcp(record.runtime)) {
+    fields.push('factory');
+    if (declaresAgentSessions(record)) fields.push('sessionRunnerFactory');
+  }
+  if (declaresAgentCliAuth(record)) fields.push('cliAuth');
+  if (declaresContributedAgentTerminal(record)) fields.push('terminal');
+  if (requiresContributedAgentExternalSessions(record)) fields.push('externalSessions');
+  out.push({ family, localId, target, requiredFields: Object.freeze(fields) });
 }
 
 function derivePluginContributionRegistrationRightsForHost(
@@ -1325,81 +1567,31 @@ function derivePluginContributionRegistrationRightsForHost(
   }>,
   accountTarget?: Readonly<{ artifactId: string; exportName: string }>,
 ): readonly PluginContributionRegistrationRight[] {
-  return Object.freeze(PLUGIN_CONTRIBUTION_CATALOG_V2.flatMap((entry) => (
-    entry.readEntries(contributes).flatMap((value) => {
-      if (!value || typeof value !== 'object' || !entry.requiresRegistration(value as Readonly<Record<string, unknown>>)) return [];
+  const entries = host === undefined ? REGISTRATION_CATALOG_ALL : REGISTRATION_CATALOG_BY_HOST[host];
+  const rights: PluginContributionRegistrationRight[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const values = entry.readEntries(contributes);
+    if (values.length === 0) continue;
+    const isConnectedAccount = entry.manifestKey === 'connectedAccountDescriptors';
+    for (let j = 0; j < values.length; j += 1) {
+      const value = values[j];
+      if (!value || typeof value !== 'object' || !entry.requiresRegistration(value as Readonly<Record<string, unknown>>)) continue;
       const record = value as Readonly<Record<string, unknown>>;
       const primaryTarget = entry.runtimeRegistrationTarget(record);
-      const authentication = entry.manifestKey === 'connectedAccountDescriptors'
-        ? record.authentication as Readonly<{ account?: unknown }> | undefined : undefined;
-      const account = authentication?.account === undefined ? null : PluginClientExecutionReferenceV1Schema.safeParse(authentication.account);
-      const targets: readonly (PluginContributionRegistrationTarget | null)[] = account?.success
-        ? [primaryTarget, { realm: 'account', ...account.data }] : [primaryTarget];
-      return targets.flatMap((target): PluginContributionRegistrationRight[] => {
-        if (target === null || (host !== undefined && target.realm !== host)) return [];
-        if (accountTarget !== undefined && (target.realm !== 'account'
-          || target.artifactId !== accountTarget.artifactId || target.exportName !== accountTarget.exportName)) return [];
-        if (clientTarget !== undefined && (
-          target.realm !== 'client'
-          || target.artifactId !== clientTarget.artifactId
-          || target.exportName !== clientTarget.exportName
-          || !target.platforms.includes(clientTarget.platform)
-        )) return [];
-        const localId = entry.identityField === null ? null : (value as Readonly<Record<string, unknown>>)[entry.identityField];
-        const family = entry.runtimeRegistrationFamily(record);
-        if (typeof localId !== 'string') return [];
-        if (entry.manifestKey === 'projectNativeAdapters') {
-          return [{ family, localId, target, projectNativeAdapterRoles: Object.freeze([...(record.roles as readonly ProjectNativeAdapterRoleV1[])]) }];
+      appendRegistrationRight(rights, entry, record, primaryTarget, host, clientTarget, accountTarget);
+      if (isConnectedAccount) {
+        const authentication = record.authentication as Readonly<{ account?: unknown }> | undefined;
+        if (authentication?.account !== undefined) {
+          const ref = parseClientExecutionRefFast(authentication.account);
+          if (ref) {
+            appendRegistrationRight(rights, entry, record, { realm: 'account', artifactId: ref.artifactId, exportName: ref.exportName }, host, clientTarget, accountTarget);
+          }
         }
-        if (entry.manifestKey === 'connectedAccountDescriptors') {
-          return [{
-            family,
-            localId,
-            target,
-            connectedAccountDescriptorDeclaration:
-              record as PluginConnectedAccountDescriptorContributionV2,
-          }];
-        }
-        if (entry.manifestKey === 'voiceProviders') {
-          return [{
-            family,
-            localId,
-            target,
-            voiceProviderDeclaration: record as VoiceProviderContribution,
-          }];
-        }
-        if (entry.manifestKey === 'composerAttachments') {
-          const fields = readComposerAttachmentRuntimeRegistrationFieldsV1(record.runtime);
-          return fields.length === 0 ? [] : [{ family, localId, target, requiredFields: fields }];
-        }
-        if (entry.manifestKey === 'providers') {
-          return [{
-            family,
-            localId,
-            target,
-            providerArms: Object.freeze({
-              managedRuntime: declaresProviderManagedRuntimeV1(record),
-              catalogParserIds: readContributedProviderCatalogParserIds(record),
-              usageParserIds: readContributedProviderUsageParserIds(record),
-              requestCostParser: record.requestCost !== undefined,
-            }),
-          }];
-        }
-        if (entry.manifestKey !== 'agents') return [{ family, localId, target }];
-        assertExclusiveAgentPrimaryLifecycle(record);
-        const fields: ('factory' | 'sessionRunnerFactory' | 'cliAuth' | 'terminal' | 'externalSessions')[] = [];
-        if ((record.runtime as Readonly<{ kind?: unknown }> | undefined)?.kind === 'custom'
-          || declaresCloudRuntimeBesideAcp(record.runtime)) {
-          fields.push('factory');
-          if (declaresAgentSessions(record)) fields.push('sessionRunnerFactory');
-        }
-        if (declaresAgentCliAuth(record)) fields.push('cliAuth');
-        if (declaresContributedAgentTerminal(record)) fields.push('terminal');
-        if (requiresContributedAgentExternalSessions(record)) fields.push('externalSessions');
-        return [{ family, localId, target, requiredFields: Object.freeze(fields) }];
-      });
-    })
-  )));
+      }
+    }
+  }
+  return Object.freeze(rights);
 }
 
 /**
@@ -1441,19 +1633,29 @@ export function derivePluginAccountContributionRegistrationRights(
 export function listPluginContributionIdentities(
   contributes: Readonly<Record<string, unknown>>,
 ): readonly Readonly<{ family: string; localId: string }>[] {
-  return Object.freeze(PLUGIN_CONTRIBUTION_CATALOG_V2.flatMap((entry) => (
-    entry.identityField === null || entry.identityKind !== 'localId' ? [] : entry.readEntries(contributes).flatMap((value) => {
-      if (!value || typeof value !== 'object') return [];
-      const localId = (value as Readonly<Record<string, unknown>>)[entry.identityField!];
-      return typeof localId === 'string' ? [{ family: entry.manifestKey, localId }] : [];
-    })
-  )));
+  const identities: Readonly<{ family: string; localId: string }>[] = [];
+  for (let i = 0; i < LOCAL_ID_CATALOG_ENTRIES.length; i += 1) {
+    const entry = LOCAL_ID_CATALOG_ENTRIES[i]!;
+    const values = entry.readEntries(contributes);
+    if (values.length === 0) continue;
+    const identityField = entry.identityField!;
+    for (let j = 0; j < values.length; j += 1) {
+      const value = values[j];
+      if (!value || typeof value !== 'object') continue;
+      const localId = (value as Readonly<Record<string, unknown>>)[identityField];
+      if (typeof localId === 'string') identities.push({ family: entry.manifestKey, localId });
+    }
+  }
+  return Object.freeze(identities);
 }
 
 export function listDeclaredPluginContributionFamilies(
   contributes: Readonly<Record<string, unknown>>,
 ): readonly string[] {
-  return Object.freeze(PLUGIN_CONTRIBUTION_CATALOG_V2
-    .filter((entry) => entry.readEntries(contributes).length > 0)
-    .map((entry) => entry.manifestKey));
+  const declared: string[] = [];
+  for (let i = 0; i < PLUGIN_CONTRIBUTION_CATALOG_V2.length; i += 1) {
+    const entry = PLUGIN_CONTRIBUTION_CATALOG_V2[i]!;
+    if (entry.readEntries(contributes).length > 0) declared.push(entry.manifestKey);
+  }
+  return Object.freeze(declared);
 }

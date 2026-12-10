@@ -15,30 +15,21 @@ export const glyphFieldTrailLifeS = trailTau * Math.log(0.3 / trailFloor);
 export const glyphFieldRippleLifeS = rippleLifeS;
 export const glyphFieldDurationS = 5;
 export const glyphDotRadii = [0.62, 0.78, 0.92, 1.08];
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 export function fieldDotLayer(options) {
     return { kind: 'field', ...options };
 }
 
-const clamp = (value) => Math.min(1, Math.max(0, value));
+const clamp = (value) => (value < 0 ? 0 : value > 1 ? 1 : value);
 const mix = (a, b, k) => a + (b - a) * k;
-const smooth = (value) => { const k = clamp(value); return k * k * (3 - 2 * k); };
+const smooth = (value) => { const k = value < 0 ? 0 : value > 1 ? 1 : value; return k * k * (3 - 2 * k); };
 const empty = Object.freeze([]);
 const planetLight = lightForReveal(1);
 
 export function glyphFieldPhase(seconds) {
     const progress = clamp(seconds / glyphFieldDurationS);
     return 0.5 * glyphFieldDurationS * (progress - progress ** 3 + 0.5 * progress ** 4);
-}
-
-function noise3(x, y, z) {
-    const i = Math.floor(x), j = Math.floor(y), k = Math.floor(z);
-    const u = smooth(x - i), v = smooth(y - j), w = smooth(z - k);
-    return mix(
-        mix(mix(hash(i, j, k), hash(i + 1, j, k), u), mix(hash(i, j + 1, k), hash(i + 1, j + 1, k), u), v),
-        mix(mix(hash(i, j, k + 1), hash(i + 1, j, k + 1), u), mix(hash(i, j + 1, k + 1), hash(i + 1, j + 1, k + 1), u), v),
-        w,
-    );
 }
 
 // The light theme's deep ink: each pastel keeps its hue and is pulled down to a saturated ink.
@@ -59,30 +50,77 @@ function deepInk([r, g, b]) {
 const fieldInk = { light: [52, 44, 38], dark: [236, 230, 220] };
 const fieldHueTint = 0.3;
 
+// Grow-only column scratch for createField (eliminates rows * cols redundant x/round recomputation).
+let fieldColCap = 0;
+let fieldColXA = new Float64Array(0);
+let fieldColXB = new Float64Array(0);
+let fieldColPxRound = new Int32Array(0);
+
 function createField(width, height, step, palette, seed, theme, dpr) {
     const cols = Math.ceil(width / step), rows = Math.ceil(height / step);
     const count = cols * rows;
     const glyph = new Uint8Array(count), at = new Uint16Array(count * 2), rgba = new Uint8Array(count * 4);
+    const at32 = IS_LITTLE_ENDIAN ? new Uint32Array(at.buffer) : null;
+    const rgba32 = IS_LITTLE_ENDIAN ? new Uint32Array(rgba.buffer) : null;
     const dark = theme !== 'light';
     const ink = fieldInk[dark ? 'dark' : 'light'];
+    const ink0 = ink[0], ink1 = ink[1], ink2 = ink[2];
     const hues = Array.from({ length: 65 }, (_, k) => {
         const c = gradient(palette.body, 0.04 + (k / 64) * 0.82);
         return dark ? c.map((v) => v + (255 - v) * 0.34) : deepInk(c);
     });
+    if (cols > fieldColCap) {
+        fieldColCap = cols;
+        fieldColXA = new Float64Array(cols);
+        fieldColXB = new Float64Array(cols);
+        fieldColPxRound = new Int32Array(cols);
+    }
+    for (let i = 0; i < cols; i++) {
+        const x = (i + 0.5) * step / dpr;
+        fieldColXA[i] = x * 0.0021;
+        fieldColXB[i] = x * 0.0009;
+        fieldColPxRound[i] = Math.round((i + 0.5) * step);
+    }
+    const seedTerm = Math.imul(seed, 1274126177);
+    const dotRadiiLen = glyphDotRadii.length;
+    const tintScale = 0.72 * fieldHueTint;
     for (let j = 0; j < rows; j++) {
         const y = (j + 0.5) * step / dpr;
+        const yA = y * 0.0013;
+        const yB = y * 0.0017;
+        const pyRound = Math.round((j + 0.5) * step);
+        const pyShift = (pyRound & 0xffff) << 16;
+        const rowOff = j * cols;
+        const yHashSeed = (Math.imul(j, 668265263) + seedTerm) | 0;
         for (let i = 0; i < cols; i++) {
-            const index = j * cols + i;
-            const x = (i + 0.5) * step / dpr;
-            const drift = Math.sin(x * 0.0021 + y * 0.0013) + Math.sin(y * 0.0017 - x * 0.0009 + 1.7);
-            const tint = smooth((Math.abs(drift) - 0.1) / 1.05) * 0.72 * fieldHueTint;
-            let along = (0.5 + 0.3 * drift) % 1; if (along < 0) along += 1;
+            const index = rowOff + i;
+            const drift = Math.sin(fieldColXA[i] + yA) + Math.sin(yB - fieldColXB[i] + 1.7);
+            const absDrift = drift < 0 ? -drift : drift;
+            const tkRaw = (absDrift - 0.1) / 1.05;
+            const tk = tkRaw < 0 ? 0 : tkRaw > 1 ? 1 : tkRaw;
+            const tint = tk * tk * (3 - 2 * tk) * tintScale;
+            let along = (0.5 + 0.3 * drift) % 1;
+            if (along < 0) along += 1;
             const hue = hues[Math.round((along < 0.5 ? along * 2 : 2 - along * 2) * 64)];
-            at[index * 2] = Math.round((i + 0.5) * step);
-            at[index * 2 + 1] = Math.round((j + 0.5) * step);
-            glyph[index] = 21 + Math.floor(hash(i, j, seed) * glyphDotRadii.length);
-            for (let c = 0; c < 3; c++) rgba[index * 4 + c] = Math.round(ink[c] + (hue[c] - ink[c]) * tint);
-            rgba[index * 4 + 3] = 255;
+            let h = (Math.imul(i, 374761393) + yHashSeed) | 0;
+            h = Math.imul(h ^ (h >>> 13), 1274126177);
+            const hv = ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+            glyph[index] = 21 + Math.floor(hv * dotRadiiLen);
+            const r = Math.round(ink0 + (hue[0] - ink0) * tint);
+            const g = Math.round(ink1 + (hue[1] - ink1) * tint);
+            const b = Math.round(ink2 + (hue[2] - ink2) * tint);
+            if (IS_LITTLE_ENDIAN) {
+                at32[index] = ((fieldColPxRound[i] & 0xffff) | pyShift) >>> 0;
+                rgba32[index] = ((r & 255) | ((g & 255) << 8) | ((b & 255) << 16) | (255 << 24)) >>> 0;
+            } else {
+                at[index * 2] = fieldColPxRound[i];
+                at[index * 2 + 1] = pyRound;
+                const index4 = index * 4;
+                rgba[index4] = r;
+                rgba[index4 + 1] = g;
+                rgba[index4 + 2] = b;
+                rgba[index4 + 3] = 255;
+            }
         }
     }
     const maskCols = Math.ceil(cols / fieldStep), maskRows = Math.ceil(rows / fieldStep);
@@ -116,52 +154,133 @@ export function createGlyphFieldSampler() {
         field.frame.revision++;
         const cell = step * fieldStep / dpr;
         const maxAlpha = theme === 'dark' ? 0.56 : 0.42;
-        const light = planetLight;
-        for (let j = 0; j < mask.height; j++) {
+        const light0 = planetLight[0], light1 = planetLight[1];
+        const maskW = mask.width, maskH = mask.height, maskRgba = mask.rgba;
+        // Hoist frame-constant noise3 Z terms.
+        const z1 = phase * 0.18 + seed;
+        const k1 = Math.floor(z1), w1 = smooth(z1 - k1);
+        const z2 = phase * 0.35 + seed + 17;
+        const k2 = Math.floor(z2), w2 = smooth(z2 - k2);
+        const phaseX1 = phase * 0.1;
+        const phaseX2 = phase * 0.08;
+        const phaseY1 = phase * 0.06;
+        const phaseBand = phase * 1.3;
+        const hasPlanet = Boolean(planet);
+        const pcx = hasPlanet ? planet.cx : 0;
+        const pcy = hasPlanet ? planet.cy : 0;
+        const pR = hasPlanet ? planet.R : 1;
+        const quietLen = quiet.length;
+        // Hoist active stir/ripple decay constants once per frame when active.
+        let activeStirs = null;
+        let activeRipples = null;
+        if (active) {
+            if (stirs.length > 0) {
+                for (let s = 0; s < stirs.length; s++) {
+                    const stamp = stirs[s];
+                    const age = stampTime - stamp.at;
+                    const decay = 0.3 * Math.exp(-age / trailTau);
+                    if (age < 0 || decay < trailFloor) continue;
+                    (activeStirs ??= []).push(stamp.x, stamp.y, decay);
+                }
+            }
+            if (ripples.length > 0) {
+                for (let r = 0; r < ripples.length; r++) {
+                    const ripple = ripples[r];
+                    const age = stampTime - ripple.at;
+                    if (age < 0 || age >= rippleLifeS) continue;
+                    const fadeSq = (1 - age / rippleLifeS) ** 2;
+                    (activeRipples ??= []).push(ripple.x, ripple.y, rippleSpeed * age, fadeSq);
+                }
+            }
+        }
+        for (let j = 0; j < maskH; j++) {
             const y = (j + 0.5) * cell;
-            for (let i = 0; i < mask.width; i++) {
+            const y1 = y / 150 - phaseY1;
+            const j1 = Math.floor(y1), v1 = smooth(y1 - j1);
+            const y2 = y / 52;
+            const j2 = Math.floor(y2), v2 = smooth(y2 - j2);
+            const y06 = y * 0.6;
+            const pdy = hasPlanet ? y - pcy : 0;
+            const rowOff = j * maskW;
+            // Consecutive mask columns (~16 cols for scale 190, ~6 cols for scale 70) share the exact same integer noise cube;
+            // caching the 8 corner hashes per cube avoids ~90% of hash calls with 100% bit-exact IEEE-754 arithmetic.
+            let prevI1 = NaN;
+            let a000 = 0, a100 = 0, a010 = 0, a110 = 0, a001 = 0, a101 = 0, a011 = 0, a111 = 0;
+            let prevI2 = NaN;
+            let b000 = 0, b100 = 0, b010 = 0, b110 = 0, b001 = 0, b101 = 0, b011 = 0, b111 = 0;
+            for (let i = 0; i < maskW; i++) {
                 const x = (i + 0.5) * cell;
-                const noise = 0.68 * noise3(x / 190 + phase * 0.1, y / 150 - phase * 0.06, phase * 0.18 + seed)
-                    + 0.32 * noise3(x / 70 - phase * 0.08, y / 52, phase * 0.35 + seed + 17);
-                const band = 0.5 + 0.5 * Math.sin((x * 0.8 + y * 0.6) / 70 - phase * 1.3 + noise * 5);
+                const x1 = x / 190 + phaseX1;
+                const i1 = Math.floor(x1);
+                const u1 = smooth(x1 - i1);
+                if (i1 !== prevI1) {
+                    prevI1 = i1;
+                    a000 = hash(i1, j1, k1); a100 = hash(i1 + 1, j1, k1);
+                    a010 = hash(i1, j1 + 1, k1); a110 = hash(i1 + 1, j1 + 1, k1);
+                    a001 = hash(i1, j1, k1 + 1); a101 = hash(i1 + 1, j1, k1 + 1);
+                    a011 = hash(i1, j1 + 1, k1 + 1); a111 = hash(i1 + 1, j1 + 1, k1 + 1);
+                }
+                const n1 = mix(
+                    mix(mix(a000, a100, u1), mix(a010, a110, u1), v1),
+                    mix(mix(a001, a101, u1), mix(a011, a111, u1), v1),
+                    w1,
+                );
+                const x2 = x / 70 - phaseX2;
+                const i2 = Math.floor(x2);
+                const u2 = smooth(x2 - i2);
+                if (i2 !== prevI2) {
+                    prevI2 = i2;
+                    b000 = hash(i2, j2, k2); b100 = hash(i2 + 1, j2, k2);
+                    b010 = hash(i2, j2 + 1, k2); b110 = hash(i2 + 1, j2 + 1, k2);
+                    b001 = hash(i2, j2, k2 + 1); b101 = hash(i2 + 1, j2, k2 + 1);
+                    b011 = hash(i2, j2 + 1, k2 + 1); b111 = hash(i2 + 1, j2 + 1, k2 + 1);
+                }
+                const n2 = mix(
+                    mix(mix(b000, b100, u2), mix(b010, b110, u2), v2),
+                    mix(mix(b001, b101, u2), mix(b011, b111, u2), v2),
+                    w2,
+                );
+                const noise = 0.68 * n1 + 0.32 * n2;
+                const band = 0.5 + 0.5 * Math.sin((x * 0.8 + y06) / 70 - phaseBand + noise * 5);
                 const patch = smooth((noise + 0.1 * (band - 0.5) - 0.36) / 0.36);
                 // The planet's halo is already dots on its own lattice: the field gives way, so the two grids never beat.
                 let near = 0, beside = 1;
-                if (planet) {
-                    const dx = x - planet.cx, dy = y - planet.cy, d = Math.hypot(dx, dy) || 1, q = d / planet.R;
+                if (hasPlanet) {
+                    const dx = x - pcx, d = Math.hypot(dx, pdy) || 1, q = d / pR;
                     beside = smooth((q - 0.97) / 0.19);
                     if (q < 5) {
-                        const altitude = Math.max(0, q - 1);
-                        const facing = clamp(((dx * light[0] + dy * light[1]) / d) * 0.8 + 0.5);
+                        const altitude = q > 1 ? q - 1 : 0;
+                        const facing = clamp(((dx * light0 + pdy * light1) / d) * 0.8 + 0.5);
                         near = (0.62 * Math.exp(-altitude * 3.4) + 0.38 * Math.exp(-altitude * 1.05)) * (0.42 + 0.58 * facing);
                     }
                 }
                 let alpha = maxAlpha * patch * patch * (0.3 + 0.7 * (band + (1 - band) * near * 0.45)) * (1 - clamp(near * 2.4));
                 if (active) {
                     let trail = 0, ring = 0;
-                    for (const stamp of stirs) {
-                        const age = stampTime - stamp.at;
-                        const decay = 0.3 * Math.exp(-age / trailTau);
-                        if (age < 0 || decay < trailFloor) continue;
-                        trail += (1 - smooth(Math.hypot(x - stamp.x, y - stamp.y) / trailRadius)) * decay;
+                    if (activeStirs !== null) {
+                        for (let s = 0; s < activeStirs.length; s += 3) {
+                            trail += (1 - smooth(Math.hypot(x - activeStirs[s], y - activeStirs[s + 1]) / trailRadius)) * activeStirs[s + 2];
+                        }
                     }
-                    for (const ripple of ripples) {
-                        const age = stampTime - ripple.at;
-                        if (age < 0 || age >= rippleLifeS) continue;
-                        const distance = Math.abs(Math.hypot(x - ripple.x, y - ripple.y) - rippleSpeed * age);
-                        ring += (1 - smooth(distance / rippleBand)) * (1 - age / rippleLifeS) ** 2;
+                    if (activeRipples !== null) {
+                        for (let r = 0; r < activeRipples.length; r += 4) {
+                            const distance = Math.abs(Math.hypot(x - activeRipples[r], y - activeRipples[r + 1]) - activeRipples[r + 2]);
+                            ring += (1 - smooth(distance / rippleBand)) * activeRipples[r + 3];
+                        }
                     }
-                    alpha += maxAlpha * Math.min(0.6, trail) * (0.8 + 1.2 * patch) * 0.85 + Math.min(1, ring) * (0.5 + 0.5 * patch);
+                    alpha += maxAlpha * (trail < 0.6 ? trail : 0.6) * (0.8 + 1.2 * patch) * 0.85 + (ring < 1 ? ring : 1) * (0.5 + 0.5 * patch);
                 }
                 let dip = 1;
-                for (const zone of quiet) {
+                for (let q = 0; q < quietLen; q++) {
+                    const zone = quiet[q];
                     const dx = Math.max(zone.x - x, 0, x - zone.x - zone.width);
                     const dy = Math.max(zone.y - y, 0, y - zone.y - zone.height);
                     // Copy sits on a calm column whose edge falls off softly, never a visible box (lab dip, ~150 px).
                     const feather = zone.feather ?? 150;
-                    dip = Math.min(dip, mix(zone.level ?? 0.28, 1, smooth(Math.hypot(dx, dy) / feather)));
+                    const nextDip = mix(zone.level ?? 0.28, 1, smooth(Math.hypot(dx, dy) / feather));
+                    if (nextDip < dip) dip = nextDip;
                 }
-                mask.rgba[(j * mask.width + i) * 4 + 3] = Math.round(255 * clamp(alpha * beside * strength * dip));
+                maskRgba[(rowOff + i) * 4 + 3] = Math.round(255 * clamp(alpha * beside * strength * dip));
             }
         }
         return field.frame;

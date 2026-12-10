@@ -104,6 +104,22 @@ function collectDeclarationEntries(
     return entries;
 }
 
+function hasOwnEntries(map: Readonly<Record<string, unknown>> | undefined): boolean {
+    if (!map) return false;
+    for (const key in map) {
+        if (Object.hasOwn(map, key)) return true;
+    }
+    return false;
+}
+
+function countOwnKeys(map: Readonly<Record<string, unknown>>): number {
+    let count = 0;
+    for (const key in map) {
+        if (Object.hasOwn(map, key)) count += 1;
+    }
+    return count;
+}
+
 function areFamilyMapsEqual(
     key: UnionMapKey,
     previousMap: Readonly<Record<string, unknown>> | undefined,
@@ -132,6 +148,29 @@ function areFamilyMapsEqual(
     return oldCount === nextKeys.length;
 }
 
+function areFamilyMapsEqualDirect(
+    key: UnionMapKey,
+    previousMap: Readonly<Record<string, unknown>> | undefined,
+    nextMap: Readonly<Record<string, unknown>>,
+    nextCount: number,
+): boolean {
+    if (nextMap === previousMap) return true;
+    if (!previousMap) return false;
+    if (key === 'atmospherePicturesById') {
+        const nextKeys = Object.keys(nextMap);
+        return areFamilyMapsEqual(key, previousMap, nextMap, nextKeys);
+    }
+    let oldCount = 0;
+    for (const entryId in previousMap) {
+        if (!Object.hasOwn(previousMap, entryId)) continue;
+        oldCount += 1;
+        if (oldCount > nextCount || !Object.hasOwn(nextMap, entryId) || previousMap[entryId] !== nextMap[entryId]) {
+            return false;
+        }
+    }
+    return oldCount === nextCount;
+}
+
 /**
  * Prepare a single plugin's published slice directly from its scoped slice model without
  * scanning sibling plugins in `previous.slices` or allocating a throwaway full index.
@@ -141,6 +180,7 @@ export function prepareSinglePluginSlice(
     sliceModel: PluginUiProjectionModel,
     previousSlice?: PublishedPluginSlice,
 ): PublishedPluginSlice | undefined {
+    if (previousSlice && sliceModel === previousSlice.model) return previousSlice;
     const maps: Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>> = {};
     let changed = !previousSlice;
     let hasAnyEntry = false;
@@ -152,35 +192,55 @@ export function prepareSinglePluginSlice(
         const rawSource = sliceModel[key] as Readonly<Record<string, unknown>> | undefined;
         const previousMap = previousSlice?.model[key] as Readonly<Record<string, unknown>> | undefined;
 
-        let filtered: Record<string, unknown> | undefined;
-        let filteredKeys: string[] | undefined;
+        if (previousSlice && rawSource === previousMap) {
+            if (!isCanonicalEmptyFamily(key, rawSource) && hasOwnEntries(rawSource)) {
+                hasAnyEntry = true;
+            }
+            continue;
+        }
+
+        let matchedCount = 0;
+        let hasForeignEntry = false;
         if (!isCanonicalEmptyFamily(key, rawSource)) {
             for (const entryId in rawSource) {
                 if (!Object.hasOwn(rawSource, entryId)) continue;
                 const entry = rawSource[entryId];
-                if (entryPluginId(key, entryId, entry) !== pluginId) continue;
-                if (!filtered) {
-                    filtered = {};
-                    filteredKeys = [];
-                }
-                if (entryId === '__proto__') {
-                    Object.defineProperty(filtered, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
+                if (entryPluginId(key, entryId, entry) === pluginId) {
+                    matchedCount += 1;
                 } else {
-                    filtered[entryId] = entry;
+                    hasForeignEntry = true;
                 }
-                filteredKeys!.push(entryId);
             }
         }
 
-        if (filtered) {
+        if (matchedCount > 0) {
             hasAnyEntry = true;
-            if (!areFamilyMapsEqual(key, previousMap, filtered, filteredKeys!)) {
-                maps[key] = Object.freeze(filtered);
-                changed = true;
-                if (i < DECLARATION_MAP_KEYS.length) declarationChanged = true;
+            if (!hasForeignEntry && Object.isFrozen(rawSource)) {
+                if (!areFamilyMapsEqualDirect(key, previousMap, rawSource!, matchedCount)) {
+                    maps[key] = rawSource!;
+                    changed = true;
+                    if (i < DECLARATION_MAP_KEYS.length) declarationChanged = true;
+                }
+            } else {
+                const filtered: Record<string, unknown> = {};
+                for (const entryId in rawSource!) {
+                    if (!Object.hasOwn(rawSource!, entryId)) continue;
+                    const entry = rawSource![entryId];
+                    if (entryPluginId(key, entryId, entry) !== pluginId) continue;
+                    if (entryId === '__proto__') {
+                        Object.defineProperty(filtered, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
+                    } else {
+                        filtered[entryId] = entry;
+                    }
+                }
+                if (!areFamilyMapsEqualDirect(key, previousMap, filtered, matchedCount)) {
+                    maps[key] = Object.freeze(filtered);
+                    changed = true;
+                    if (i < DECLARATION_MAP_KEYS.length) declarationChanged = true;
+                }
             }
         } else if (previousSlice && previousMap !== canonicalEmpty) {
-            if (previousMap && Object.keys(previousMap).length > 0) {
+            if (hasOwnEntries(previousMap)) {
                 maps[key] = canonicalEmpty;
                 changed = true;
                 if (i < DECLARATION_MAP_KEYS.length) declarationChanged = true;
@@ -325,8 +385,7 @@ function areSlicesStructurallyEqual(previousSlice: PublishedPluginSlice, candida
         const prevMap = (prevModel[key] ?? EMPTY_UNION_FAMILY) as Readonly<Record<string, unknown>>;
         const nextMap = (nextModel[key] ?? EMPTY_UNION_FAMILY) as Readonly<Record<string, unknown>>;
         if (prevMap === nextMap) continue;
-        const nextKeys = Object.keys(nextMap);
-        if (!areFamilyMapsEqual(key, prevMap, nextMap, nextKeys)) return false;
+        if (!areFamilyMapsEqualDirect(key, prevMap, nextMap, countOwnKeys(nextMap))) return false;
     }
     return true;
 }
@@ -345,7 +404,7 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
         if (cached) {
             if (cached === previous) return previous;
             const cachedIds = Object.keys(cached.slices);
-            let allRetained = cachedIds.length === Object.keys(previous.slices).length;
+            let allRetained = cachedIds.length === countOwnKeys(previous.slices);
             const slices: Record<string, PublishedPluginSlice> = {};
             Object.setPrototypeOf(slices, null);
             for (let i = 0; i < cachedIds.length; i += 1) {
@@ -399,7 +458,7 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
     }
     const useScopedCollection = changedPluginIds !== null
         && previous !== null && previous !== undefined
-        && changedPluginIds.size * 2 < Object.keys(previous.slices).length;
+        && changedPluginIds.size * 2 < countOwnKeys(previous.slices);
     const groups = new Map<string, Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>>>();
     if (changedPluginIds) {
         for (const id of changedPluginIds) groups.set(id, {});

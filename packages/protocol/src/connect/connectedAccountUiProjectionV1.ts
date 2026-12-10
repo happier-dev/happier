@@ -62,15 +62,25 @@ export function projectConnectedAccountDescriptorV1(input: Readonly<{
   diagnostics: readonly string[];
   nativeLoginRequiredBy?: ConnectedAccountUiProjectionEntryV1['nativeLoginRequiredBy'];
 }>): ConnectedAccountUiProjectionEntryV1 {
-  const { descriptor, nativeLoginRequiredBy, ...facts } = input;
-  return { ...facts, id: descriptor.id, title: descriptor.title,
-    ...(nativeLoginRequiredBy?.length ? { nativeLoginRequiredBy } : {}),
-    ...(descriptor.description ? { description: descriptor.description } : {}),
-    ...(descriptor.ui ? { ui: descriptor.ui } : {}),
-    authentication: descriptor.authentication, capabilities: descriptor.capabilities ?? [],
-    ...(descriptor.usageIdentity ? { usageIdentity: descriptor.usageIdentity } : {}),
-    ...(descriptor.recoveryCredits ? { recoveryCredits: descriptor.recoveryCredits } : {}),
-    ...(descriptor.billingUrl ? { billingUrl: descriptor.billingUrl } : {}),
-    ...(descriptor.accountStatusConsent ? { accountStatusConsent: descriptor.accountStatusConsent } : {}), diagnostics: [...input.diagnostics],
+  const descriptor = input.descriptor;
+  const entry: Record<string, unknown> = {
+    serviceId: input.serviceId,
+    provenance: input.provenance,
+    sourceKind: input.sourceKind,
+    availability: input.availability,
+    id: descriptor.id,
+    title: descriptor.title,
+    authentication: descriptor.authentication,
+    capabilities: descriptor.capabilities ?? [],
+    diagnostics: input.diagnostics.length === 0 ? [] : [...input.diagnostics],
   };
+  if (input.pluginId !== undefined) entry.pluginId = input.pluginId;
+  if (input.nativeLoginRequiredBy && input.nativeLoginRequiredBy.length > 0) entry.nativeLoginRequiredBy = input.nativeLoginRequiredBy;
+  if (descriptor.description) entry.description = descriptor.description;
+  if (descriptor.ui) entry.ui = descriptor.ui;
+  if (descriptor.usageIdentity) entry.usageIdentity = descriptor.usageIdentity;
+  if (descriptor.recoveryCredits) entry.recoveryCredits = descriptor.recoveryCredits;
+  if (descriptor.billingUrl) entry.billingUrl = descriptor.billingUrl;
+  if (descriptor.accountStatusConsent) entry.accountStatusConsent = descriptor.accountStatusConsent;
+  return entry as ConnectedAccountUiProjectionEntryV1;
 }

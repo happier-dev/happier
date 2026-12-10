@@ -49,7 +49,14 @@ function recordTrackedKey(key: PropertyKey): void {
 
 const rootProxyHandler: ProxyHandler<StorageState> = {
     get(target, key) {
-        recordTrackedKey(key);
+        const first = activeFirstKey;
+        if (first !== TRACKING_INACTIVE && first !== key) {
+            if (first === NO_TRACKED_KEY) {
+                activeFirstKey = key;
+            } else {
+                recordTrackedKey(key);
+            }
+        }
         return (target as unknown as Record<PropertyKey, unknown>)[key];
     },
     has(target, key) {
@@ -237,20 +244,22 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                 const previousReader = selectorReader;
                 selectorReader = getTrackedStateProxy;
                 let value: T | StorageState;
-                let firstKey: PropertyKey | typeof NO_TRACKED_KEY = NO_TRACKED_KEY;
-                let extraKeys: PropertyKey[] | null = null;
-                let wholeState = false;
                 try {
                     value = select(view);
-                    firstKey = activeFirstKey as PropertyKey | typeof NO_TRACKED_KEY;
-                    extraKeys = activeExtraKeys;
-                    wholeState = activeWholeState;
-                } finally {
+                } catch (error) {
                     selectorReader = previousReader;
                     activeFirstKey = previousFirstKey;
                     activeExtraKeys = previousExtraKeys;
                     activeWholeState = previousWholeState;
+                    throw error;
                 }
+                const firstKey = activeFirstKey as PropertyKey | typeof NO_TRACKED_KEY;
+                const extraKeys = activeExtraKeys;
+                const wholeState = activeWholeState;
+                selectorReader = previousReader;
+                activeFirstKey = previousFirstKey;
+                activeExtraKeys = previousExtraKeys;
+                activeWholeState = previousWholeState;
                 const whole = value === view || wholeState;
                 // Steady-state fast path: single-key selectors check identity with zero array allocations.
                 if (scope === lastScope) {

@@ -18,7 +18,7 @@ type KeyboardShortcutResetDelta =
 type KeyboardShortcutSetDelta =
     Mutable<Pick<AccountSettings, 'keyboardShortcutDisabledCommandIdsV1' | 'keyboardShortcutOverridesV1'>>;
 
-const codeByDisplayKey: Readonly<Record<string, string>> = {
+const codeByDisplayKey: Readonly<Record<string, string | undefined>> = Object.assign(Object.create(null), {
     Enter: 'Enter',
     Escape: 'Escape',
     Tab: 'Tab',
@@ -45,17 +45,38 @@ const codeByDisplayKey: Readonly<Record<string, string>> = {
     '=': 'Equal',
     NumpadAdd: 'NumpadAdd',
     NumpadSubtract: 'NumpadSubtract',
-};
+});
+
+const UNICODE_WHITESPACE_RE = /\s/;
+
+function isAsciiWhitespace(cc: number): boolean {
+    return cc === 32 || (cc >= 9 && cc <= 13);
+}
+
+function hasWhitespaceFast(token: string): boolean {
+    for (let i = 0; i < token.length; i += 1) {
+        const cc = token.charCodeAt(i);
+        if (cc <= 32) {
+            if (isAsciiWhitespace(cc)) return true;
+        } else if (cc >= 128) {
+            return UNICODE_WHITESPACE_RE.test(token);
+        }
+    }
+    return false;
+}
 
 function codeForToken(token: string): string | undefined {
-    if (/^[A-Z]$/.test(token)) return `Key${token}`;
-    if (/^[0-9]$/.test(token)) return `Digit${token}`;
+    if (token.length === 1) {
+        const cc = token.charCodeAt(0);
+        if (cc >= 65 && cc <= 90) return `Key${token}`;
+        if (cc >= 48 && cc <= 57) return `Digit${token}`;
+    }
     return codeByDisplayKey[token];
 }
 
 export function parseKeybindingRule(bindingOrRule: string | KeybindingRule): ParsedKeybindingRule {
-    const rule = typeof bindingOrRule === 'string' ? { binding: bindingOrRule } : bindingOrRule;
-    const parts = rule.binding.split('+').map((part) => part.trim()).filter(Boolean);
+    const isString = typeof bindingOrRule === 'string';
+    const binding = isString ? bindingOrRule : bindingOrRule.binding;
     const parsed: {
         binding: string;
         platforms?: readonly KeyboardPlatform[];
@@ -68,12 +89,24 @@ export function parseKeybindingRule(bindingOrRule: string | KeybindingRule): Par
         ctrl?: boolean;
         meta?: boolean;
         shift?: boolean;
-    } = {
-        ...rule,
-        binding: rule.binding,
-    };
+    } = isString ? { binding } : { ...bindingOrRule, binding };
 
-    for (const part of parts) {
+    const len = binding.length;
+    let cursor = 0;
+    while (cursor < len) {
+        let sep = binding.indexOf('+', cursor);
+        if (sep === -1) sep = len;
+        let start = cursor;
+        let end = sep;
+        while (start < end && isAsciiWhitespace(binding.charCodeAt(start))) start += 1;
+        while (end > start && isAsciiWhitespace(binding.charCodeAt(end - 1))) end -= 1;
+        cursor = sep + 1;
+        if (start >= end) continue;
+        let part = start === 0 && end === len ? binding : binding.slice(start, end);
+        if (part.charCodeAt(0) >= 128 || part.charCodeAt(part.length - 1) >= 128) {
+            part = part.trim();
+            if (part.length === 0) continue;
+        }
         const lower = part.toLowerCase();
         if (lower === 'mod' || lower === 'cmdorctrl') parsed.mod = true;
         else if (lower === 'ctrl' || lower === 'control') parsed.ctrl = true;
@@ -82,10 +115,16 @@ export function parseKeybindingRule(bindingOrRule: string | KeybindingRule): Par
         else if (lower === 'alt' || lower === 'option') parsed.alt = true;
         else {
             // Only one stroke is supported. Never reinterpret a sequence as its last key.
-            if (parsed.key || /\s/.test(part) || (part.includes(',') && part !== ',')) return { ...rule };
-            const normalizedKey = part.length === 1 ? part.toUpperCase() : part;
-            parsed.key = part.length === 1 ? part.toLowerCase() : part;
-            parsed.code = codeForToken(normalizedKey);
+            if (parsed.key || hasWhitespaceFast(part) || (part.length > 1 && part.indexOf(',') !== -1)) {
+                return isString ? { binding } : { ...bindingOrRule };
+            }
+            if (part.length === 1) {
+                parsed.key = lower;
+                parsed.code = codeForToken(part.toUpperCase());
+            } else {
+                parsed.key = part;
+                parsed.code = codeForToken(part);
+            }
         }
     }
 

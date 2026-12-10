@@ -159,7 +159,11 @@ export function resolveWebTranscriptScrollMetrics(params: Readonly<{
             ? Math.max(0, Math.trunc(params.minOverflowPx))
             : 50;
 
-    const rootHidden = isElementExplicitlyHidden(root);
+    let rootHidden: boolean | undefined;
+    const isRootHidden = (): boolean => {
+        if (rootHidden === undefined) rootHidden = isElementExplicitlyHidden(root);
+        return rootHidden;
+    };
     const cachedElement = params.cachedElement ?? null;
     if (
         cachedElement
@@ -167,17 +171,33 @@ export function resolveWebTranscriptScrollMetrics(params: Readonly<{
         && typeof (root as any).contains === 'function'
         && (root as any).contains(cachedElement)
     ) {
-        // Hidden retained transcripts (display: none) report 0x0 scroll boxes; never fall through
-        // into an 1,800-node getComputedStyle descendant walk when the cached scroller is simply hidden.
-        if (rootHidden || isElementExplicitlyHidden(cachedElement)) {
-            return readWebTranscriptScrollMetrics(cachedElement);
-        }
-        if (isWebElementScrollable({ el: cachedElement, win: params.win, minOverflowPx })) {
-            return readWebTranscriptScrollMetrics(cachedElement);
+        // Read cachedElement scroll metrics once: a non-zero scroll box is guaranteed visible
+        // (display: none elements always report 0x0), avoiding forced checkVisibility() style
+        // recalculations and duplicate scrollHeight/clientHeight reads on warm scroll/resize paths.
+        const cachedMetrics = readWebTranscriptScrollMetrics(cachedElement);
+        if (cachedMetrics.scrollHeight === 0 && cachedMetrics.clientHeight === 0) {
+            if (isRootHidden() || isElementExplicitlyHidden(cachedElement)) {
+                return cachedMetrics;
+            }
+        } else if (cachedMetrics.scrollHeight > cachedMetrics.clientHeight + minOverflowPx) {
+            const inlineStyle = (cachedElement as { style?: CSSStyleDeclaration }).style;
+            const inlineY = inlineStyle?.overflowY || inlineStyle?.overflow;
+            if (inlineY === 'auto' || inlineY === 'scroll') {
+                return cachedMetrics;
+            }
+            const computed = typeof params.win?.getComputedStyle === 'function'
+                ? params.win.getComputedStyle(cachedElement)
+                : null;
+            const overflowY = computed?.overflowY ?? computed?.overflow;
+            if (overflowY === 'auto' || overflowY === 'scroll') {
+                return cachedMetrics;
+            }
+        } else if (isWebElementScrollable({ el: cachedElement, win: params.win, minOverflowPx })) {
+            return cachedMetrics;
         }
     }
 
-    if (rootHidden) {
+    if (isRootHidden()) {
         if (params.allowRootFallback !== true) return null;
         return readWebTranscriptScrollMetrics(root);
     }

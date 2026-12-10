@@ -554,6 +554,7 @@ const haloReach = 1.8;
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 const bayerThreshold = Float64Array.from(BAYER, (v) => v + 0.02);
 const minBayerThreshold = 0.5 / 16 + 0.02;
+const maxBayerThreshold = 15.5 / 16 + 0.02;
 const glyphFieldInk = { light: [140, 135, 143], dark: [107, 105, 120] };
 
 // Every glyph that flies or floats is one of the brand's ramp characters (owner, 2026-12-08), never a digit: the regular
@@ -690,6 +691,12 @@ let cellColSdf = new Int32Array(cellColCap);
 let cellColDx2 = new Float64Array(cellColCap);
 let cellColInSilX = new Uint8Array(cellColCap);
 let cellColAx4 = new Float64Array(cellColCap);
+let cellColDxStart = new Int32Array(cellColCap);
+let cellColDxEnd = new Int32Array(cellColCap);
+let dotRowCap = 8;
+let dotRowPyShift = new Int32Array(dotRowCap);
+let dotRowPyRound = new Int32Array(dotRowCap);
+let dotRowBayer = new Int32Array(dotRowCap);
 let dotColCap = 128;
 let dotColFx = new Float64Array(dotColCap);
 let dotColSdf = new Int32Array(dotColCap);
@@ -748,57 +755,6 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     key.palette = palette; key.fadeFrom = fadeFrom; key.fadeTo = fadeTo;
     key.dpr = dpr; key.height = out.height; key.theme = theme; key.soft = soft;
 
-    const size = cols * rows;
-    const reuse = previous?.body.rgba.length === size * 4;
-    const rgba = reuse ? previous.body.rgba : new Uint8Array(size * 4);
-    const perCell = 1 + Math.ceil(cw / dpr / latticePitch) * Math.ceil(ch / dpr / latticePitch);
-    const reuseCells = reuse && previous.cells.rampGlyph.length === size * perCell;
-    let cells;
-    if (reuseCells) {
-        cells = previous.cells;
-    } else {
-        const rampAtBuf = new Uint16Array(size * perCell * 2);
-        const rampRgbaBuf = new Uint8Array(size * perCell * 4);
-        cells = {
-            light: new Float32Array(size), ink: new Uint8Array(size * 3), base: new Float32Array(size), wash: new Float32Array(size),
-            rampAt: rampAtBuf, rampAt32: new Uint32Array(rampAtBuf.buffer),
-            rampGlyph: new Uint8Array(size * perCell),
-            rampRgba: rampRgbaBuf, rampRgba32: new Uint32Array(rampRgbaBuf.buffer),
-            glyphPos: new Int32Array(size), glyphCi: new Int16Array(size), glyphCj: new Int16Array(size),
-            cellEndIdx: new Int32Array(size), cellEndRamp: new Int32Array(size),
-            ramp: 0, glyphCount: 0, activeCells: 0, exactCellMap: false,
-            row0: 0, row1: 0, col0: 0, col1: 0,
-        };
-    }
-    const lightArr = cells.light, washArr = cells.wash, baseArr = cells.base, inkArr = cells.ink;
-    const rampAt = cells.rampAt, rampAt32 = cells.rampAt32, rampGlyph = cells.rampGlyph, rampRgba = cells.rampRgba, rampRgba32 = cells.rampRgba32;
-    // Clear only the previous frame's active bounding box when reusing buffers (newly allocated typed arrays are already 0).
-    if (reuse) {
-        if (previous.body.cols !== cols) {
-            rgba.fill(0);
-            if (reuseCells) {
-                lightArr.fill(0);
-                washArr.fill(0);
-            }
-        } else {
-            const pRow0 = previous.cells.row0, pRow1 = previous.cells.row1;
-            const pCol0 = previous.cells.col0, pCol1 = previous.cells.col1;
-            if (reuseCells) {
-                for (let j = pRow0; j < pRow1; j++) {
-                    const rowOff = j * cols;
-                    const s = rowOff + pCol0, e = rowOff + pCol1;
-                    rgba.fill(0, s * 4, e * 4);
-                    lightArr.fill(0, s, e);
-                    washArr.fill(0, s, e);
-                }
-            } else {
-                for (let j = pRow0; j < pRow1; j++) {
-                    const rowOff = j * cols;
-                    rgba.fill(0, (rowOff + pCol0) * 4, (rowOff + pCol1) * 4);
-                }
-            }
-        }
-    }
     let ramp = 0;
     const sine = Math.sin(-rotate), cosine = Math.cos(-rotate);
     const sample = { palette, light, reveal, spin, glow, breath: 0, reach: 7, bandStrength: 0.35, detail: 1.4 };
@@ -861,6 +817,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     const outerDiscSkipR2 = markIsZero && !look
         ? Math.max((1 + edge) * (1 + edge), maxHaloActiveDist * maxHaloActiveDist)
         : Infinity;
+    const rLimit2 = haloReach2 < outerDiscSkipR2 ? haloReach2 : outerDiscSkipR2;
     const span = maxMarkExtent * R;
     const pitchX = cw / dpr, pitchY = ch / dpr;
     const firstRow = Math.max(0, Math.floor((cy - span) / pitchY) - 1);
@@ -868,6 +825,65 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     const firstCol = Math.max(0, Math.floor((cx - span) / pitchX) - 1);
     const endCol = Math.min(cols, Math.ceil((cx + span) / pitchX) + 1);
     const rSqueeze = R * squeeze;
+    const colCount = Math.max(0, endCol - firstCol);
+    const rowCount = Math.max(0, lower - firstRow);
+    const boxCells = Math.max(1, colCount * rowCount);
+
+    const size = cols * rows;
+    const reuse = previous?.body.rgba.length === size * 4;
+    const rgba = reuse ? previous.body.rgba : new Uint8Array(size * 4);
+    const perCell = 1 + Math.ceil(cw / dpr / latticePitch) * Math.ceil(ch / dpr / latticePitch);
+    const neededRamp = boxCells * perCell;
+    const reuseCells = reuse
+        && previous.cells.light.length === size
+        && previous.cells.rampGlyph.length >= neededRamp
+        && previous.cells.glyphPos.length >= boxCells;
+    let cells;
+    if (reuseCells) {
+        cells = previous.cells;
+    } else {
+        const rampAtBuf = new Uint16Array(neededRamp * 2);
+        const rampRgbaBuf = new Uint8Array(neededRamp * 4);
+        cells = {
+            light: new Float32Array(size), ink: new Uint8Array(size * 3), base: new Float32Array(size), wash: new Float32Array(size),
+            rampAt: rampAtBuf, rampAt32: new Uint32Array(rampAtBuf.buffer),
+            rampGlyph: new Uint8Array(neededRamp),
+            rampRgba: rampRgbaBuf, rampRgba32: new Uint32Array(rampRgbaBuf.buffer),
+            glyphPos: new Int32Array(boxCells), glyphCi: new Int16Array(boxCells), glyphCj: new Int16Array(boxCells),
+            cellEndIdx: new Int32Array(boxCells), cellEndRamp: new Int32Array(boxCells),
+            ramp: 0, glyphCount: 0, activeCells: 0, exactCellMap: false,
+            row0: 0, row1: 0, col0: 0, col1: 0,
+        };
+    }
+    const lightArr = cells.light, washArr = cells.wash, baseArr = cells.base, inkArr = cells.ink;
+    const rampAt = cells.rampAt, rampAt32 = cells.rampAt32, rampGlyph = cells.rampGlyph, rampRgba = cells.rampRgba, rampRgba32 = cells.rampRgba32;
+    // Clear only the previous frame's active bounding box when reusing buffers (newly allocated typed arrays are already 0).
+    if (reuse) {
+        if (previous.body.cols !== cols) {
+            rgba.fill(0);
+            if (reuseCells) {
+                lightArr.fill(0);
+                washArr.fill(0);
+            }
+        } else {
+            const pRow0 = previous.cells.row0, pRow1 = previous.cells.row1;
+            const pCol0 = previous.cells.col0, pCol1 = previous.cells.col1;
+            if (reuseCells) {
+                for (let j = pRow0; j < pRow1; j++) {
+                    const rowOff = j * cols;
+                    const s = rowOff + pCol0, e = rowOff + pCol1;
+                    rgba.fill(0, s * 4, e * 4);
+                    lightArr.fill(0, s, e);
+                    washArr.fill(0, s, e);
+                }
+            } else {
+                for (let j = pRow0; j < pRow1; j++) {
+                    const rowOff = j * cols;
+                    rgba.fill(0, (rowOff + pCol0) * 4, (rowOff + pCol1) * 4);
+                }
+            }
+        }
+    }
     const at = shadeAtPt, ink = shadeInk, dot = shadeDot, background = shadeBackground;
     const glyphPos = cells.glyphPos, glyphCi = cells.glyphCi, glyphCj = cells.glyphCj;
     const cellEndIdx = cells.cellEndIdx, cellEndRamp = cells.cellEndRamp;
@@ -877,9 +893,8 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         && pitchX >= latticePitch && pitchY >= latticePitch
         && pitchX % latticePitch === 0 && pitchY % latticePitch === 0;
 
-    // Precompute column-constant mark SDF & silhouette X terms once per frame for `mark === 1`.
-    const colCount = endCol - firstCol;
-    if (markIsOne && colCount > 0) {
+    // Precompute column-constant coordinates, lattice X bounds, and mark SDF terms once per frame.
+    if (colCount > 0) {
         if (colCount > cellColCap) {
             cellColCap = colCount;
             cellColFx = new Float64Array(cellColCap);
@@ -887,23 +902,31 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             cellColDx2 = new Float64Array(cellColCap);
             cellColInSilX = new Uint8Array(cellColCap);
             cellColAx4 = new Float64Array(cellColCap);
+            cellColDxStart = new Int32Array(cellColCap);
+            cellColDxEnd = new Int32Array(cellColCap);
         }
         for (let c = 0; c < colCount; c++) {
-            const fx = ((firstCol + c + 0.5) * pitchX - cx) / rSqueeze;
+            const colIdx = firstCol + c;
+            const left = colIdx * pitchX;
+            cellColDxStart[c] = Math.ceil(left / latticePitch - 0.5);
+            cellColDxEnd[c] = Math.ceil((left + pitchX) / latticePitch - 0.5);
+            const fx = ((colIdx + 0.5) * pitchX - cx) / rSqueeze;
             cellColFx[c] = fx;
-            const mx = fx / markFit;
-            const bx = mx < -markReach ? -markReach : mx > markReach ? markReach : mx;
-            const dx = mx - bx;
-            cellColDx2[c] = dx * dx;
-            cellColSdf[c] = Math.round((bx + markTraceExtent) / markSdfSpan * markSdfMax);
-            const ax = fx / markFit / 0.93;
-            if (ax > -1 && ax < 1) {
-                cellColInSilX[c] = 1;
-                const ax2 = ax * ax;
-                cellColAx4[c] = ax2 * ax2;
-            } else {
-                cellColInSilX[c] = 0;
-                cellColAx4[c] = 1;
+            if (markIsOne) {
+                const mx = fx / markFit;
+                const bx = mx < -markReach ? -markReach : mx > markReach ? markReach : mx;
+                const dx = mx - bx;
+                cellColDx2[c] = dx * dx;
+                cellColSdf[c] = Math.round((bx + markTraceExtent) / markSdfSpan * markSdfMax);
+                const ax = fx / markFit / 0.93;
+                if (ax > -1 && ax < 1) {
+                    cellColInSilX[c] = 1;
+                    const ax2 = ax * ax;
+                    cellColAx4[c] = ax2 * ax2;
+                } else {
+                    cellColInSilX[c] = 0;
+                    cellColAx4[c] = 1;
+                }
             }
         }
     }
@@ -950,12 +973,37 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 rowAy4 = ay2 * ay2;
             }
         }
+        let rowFirstCol = firstCol;
+        let rowEndCol = endCol;
+        if (markIsZero) {
+            const maxFx2 = rLimit2 - fy2;
+            if (maxFx2 < 0) continue;
+            const maxXSpan = Math.sqrt(maxFx2) * rSqueeze;
+            const minI = Math.floor((cx - maxXSpan) / pitchX) - 1;
+            const maxI = Math.ceil((cx + maxXSpan) / pitchX) + 1;
+            if (minI > rowFirstCol) rowFirstCol = minI;
+            if (maxI < rowEndCol) rowEndCol = maxI;
+            if (rowFirstCol >= rowEndCol) continue;
+        }
         let limbRowReady = false;
         const limbDyCount = dyEnd - dyStart;
-        for (let i = firstCol; i < endCol; i++) {
+        if (limbDyCount > dotRowCap) {
+            dotRowCap = limbDyCount;
+            dotRowPyShift = new Int32Array(dotRowCap);
+            dotRowPyRound = new Int32Array(dotRowCap);
+            dotRowBayer = new Int32Array(dotRowCap);
+        }
+        for (let k = 0; k < limbDyCount; k++) {
+            const dy = dyStart + k;
+            const pyRound = Math.round((dy + 0.5) * latticePitch * dpr);
+            dotRowPyRound[k] = pyRound;
+            dotRowPyShift[k] = (pyRound & 0xffff) << 16;
+            dotRowBayer[k] = (dy & 3) * 4;
+        }
+        for (let i = rowFirstCol; i < rowEndCol; i++) {
             const ci = i - firstCol;
             const x = (i + 0.5) * pitchX;
-            const fx = markIsOne ? cellColFx[ci] : (x - cx) / rSqueeze;
+            const fx = cellColFx[ci];
             let depth, distance;
             if (markIsZero) {
                 const r2 = fx * fx + fy2;
@@ -1046,9 +1094,8 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             const dotAlpha = Math.round(255 * clamp(base * faint));
             const bodyDotAlpha = Math.round(255 * clamp(base * faint * bodyDotGain));
             if (dotAlpha > 0) {
-                const left = i * pitchX;
-                const dxStart = Math.ceil(left / latticePitch - 0.5);
-                const dxEnd = Math.ceil((left + pitchX) / latticePitch - 0.5);
+                const dxStart = cellColDxStart[ci];
+                const dxEnd = cellColDxEnd[ci];
                 if (!crossesLimb) {
                     if (amount > minBayerThreshold) {
                         const sRgb = shade.rgb;
@@ -1074,21 +1121,33 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                         }
                         if (IS_LITTLE_ENDIAN) {
                             const packedRgba = ((d0 & 255) | ((d1 & 255) << 8) | ((d2 & 255) << 16) | ((dAlpha & 255) << 24)) >>> 0;
-                            for (let dy = dyStart; dy < dyEnd; dy++) {
-                                const bayerRow = (dy & 3) * 4;
-                                const pyShift = (Math.round((dy + 0.5) * latticePitch * dpr) & 0xffff) << 16;
-                                for (let dx = dxStart; dx < dxEnd; dx++) {
-                                    if (amount <= bayerThreshold[bayerRow + (dx & 3)]) continue;
-                                    const rIdx = ramp++;
-                                    rampAt32[rIdx] = ((dotColPxRound[dx - dotColBase] & 0xffff) | pyShift) >>> 0;
-                                    rampGlyph[rIdx] = glyphLatticeTile;
-                                    rampRgba32[rIdx] = packedRgba;
+                            if (amount > maxBayerThreshold) {
+                                for (let k = 0; k < limbDyCount; k++) {
+                                    const pyShift = dotRowPyShift[k];
+                                    for (let dx = dxStart; dx < dxEnd; dx++) {
+                                        const rIdx = ramp++;
+                                        rampAt32[rIdx] = ((dotColPxRound[dx - dotColBase] & 0xffff) | pyShift) >>> 0;
+                                        rampGlyph[rIdx] = glyphLatticeTile;
+                                        rampRgba32[rIdx] = packedRgba;
+                                    }
+                                }
+                            } else {
+                                for (let k = 0; k < limbDyCount; k++) {
+                                    const bayerRow = dotRowBayer[k];
+                                    const pyShift = dotRowPyShift[k];
+                                    for (let dx = dxStart; dx < dxEnd; dx++) {
+                                        if (amount <= bayerThreshold[bayerRow + (dx & 3)]) continue;
+                                        const rIdx = ramp++;
+                                        rampAt32[rIdx] = ((dotColPxRound[dx - dotColBase] & 0xffff) | pyShift) >>> 0;
+                                        rampGlyph[rIdx] = glyphLatticeTile;
+                                        rampRgba32[rIdx] = packedRgba;
+                                    }
                                 }
                             }
                         } else {
-                            for (let dy = dyStart; dy < dyEnd; dy++) {
-                                const bayerRow = (dy & 3) * 4;
-                                const pyRound = Math.round((dy + 0.5) * latticePitch * dpr);
+                            for (let k = 0; k < limbDyCount; k++) {
+                                const bayerRow = dotRowBayer[k];
+                                const pyRound = dotRowPyRound[k];
                                 for (let dx = dxStart; dx < dxEnd; dx++) {
                                     if (amount <= bayerThreshold[bayerRow + (dx & 3)]) continue;
                                     const rIdx = ramp++;
@@ -1704,7 +1763,25 @@ export function createGlyphFrameSampler() {
                 needsRampCell = true;
                 capacity += layer.particles.length / 8 * (layer.small && layer.stepMorphProgress !== undefined ? 3 : 1);
             } else if (kind === 'planet') {
-                capacity += gridSize * ((layer.ring ? 3 : 2) + latticePerCell);
+                if (layer.ring) {
+                    capacity += gridSize * (3 + latticePerCell);
+                } else {
+                    const g = layer.geometry;
+                    const from = layer.fall?.from;
+                    const k = from ? smooth((time - (layer.fall.startS ?? 0)) / layer.fall.durationS) : 1;
+                    const pcx = from ? mix(from.cx, g.cx, k) : g.cx;
+                    const pcy = from ? mix(from.cy, g.cy, k) : g.cy;
+                    const pR = from ? mix(from.R, g.R, k) : g.R;
+                    const pMark = clamp(layer.mark ?? 0);
+                    const pSpan = reach(pMark) * pR;
+                    const px = cw / dpr, py = ch / dpr;
+                    const r0 = Math.max(0, Math.floor((pcy - pSpan) / py) - 1);
+                    const r1 = Math.min(rows, Math.ceil((layer.fade?.to ?? height / dpr) * dpr / ch), Math.ceil((pcy + pSpan) / py) + 1);
+                    const c0 = Math.max(0, Math.floor((pcx - pSpan) / px) - 1);
+                    const c1 = Math.min(cols, Math.ceil((pcx + pSpan) / px) + 1);
+                    const pBox = Math.max(0, r1 - r0) * Math.max(0, c1 - c0);
+                    capacity += pBox * ((layer.digits ? 2 : 1) + latticePerCell);
+                }
             } else {
                 if (kind === 'front' && layer.mode === 'decode') needsRampCell = true;
                 capacity += gridSize * (kind === 'front' && (layer.cover || layer.climbProgress !== undefined) ? 2 : 1);

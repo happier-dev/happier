@@ -990,7 +990,9 @@ function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
         const runtimeSlice = runtimeIndex.slices[id]?.model ?? null;
         const derived = deriveInstalledPluginUiProjection(installedSlices, runtimeSlice,
             materializations?.[id] ? { [id]: materializations[id]! } : undefined, selections, comparisons, completeUiPluginIds);
-        const keys = pluginSliceKeys([previousIndex.slices[id]?.model, runtimeSlice, ...installedSlices]);
+        const sliceInputs: (PluginUiProjectionModel | null | undefined)[] = [previousIndex.slices[id]?.model, runtimeSlice];
+        for (let i = 0; i < installedSlices.length; i += 1) sliceInputs.push(installedSlices[i]);
+        const keys = pluginSliceKeys(sliceInputs);
         const retained = retainPluginUnionSlice(previous, derived, keys);
         if (derived) {
             if (retained.size === 0) {
@@ -1068,9 +1070,25 @@ function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
     if (previous) {
         const old = asRecord(previous)!;
         const next = asRecord(model)!;
-        const keys = Object.keys(model);
-        if (keys.length === Object.keys(previous).length && keys.every(key => Object.hasOwn(old, key)
-            && (key === 'generation' ? (previous.generation === null) === (model.generation === null) : old[key] === next[key]))) return previous;
+        let same = true;
+        let nextCount = 0;
+        for (const key in next) {
+            if (!Object.hasOwn(next, key)) continue;
+            nextCount += 1;
+            if (!Object.hasOwn(old, key) || (key === 'generation'
+                ? (previous.generation === null) !== (model.generation === null)
+                : old[key] !== next[key])) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            let oldCount = 0;
+            for (const key in old) {
+                if (Object.hasOwn(old, key)) oldCount += 1;
+            }
+            if (oldCount === nextCount) return previous;
+        }
     }
     return publishProjectionPluginIndex(model, replacePublishedPluginSlices(previousIndex, changedModels));
 }
