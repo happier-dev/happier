@@ -79,8 +79,9 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
     let releaseFirstRead: () => void = () => {};
     if (holdFirstRead) holdReads = new Promise<void>(resolve => { releaseFirstRead = () => { holdReads = null; resolve(); }; });
     fixture = await createPlainArtifactHomeFixture(`https://inline-folders-${++homeCount}.test`, { handleRequest: async (path, init) => {
-        if (path === '/v2/account/settings' && askFirst) return Response.json({ version: 0, content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, actions: { 'artifact.folders.create': { approvalRequiredSurfaces: ['ui'] } } },
+        if (path === '/v2/account/settings' && (askFirst || browser)) return Response.json({ version: 0, content: { t: 'plain', v: {
+            ...(askFirst ? { actionsSettingsV1: { v: 1, actions: { 'artifact.folders.create': { approvalRequiredSurfaces: ['ui'] } } } } : {}),
+            ...(browser ? { collectionDisplayPreferencesV1: { artifact: { presentation: 'folders' } } } : {}),
         } } });
         if (path === '/v1/account/entity-rows/prompt-library') {
             catalogReads++;
@@ -95,7 +96,7 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
         }
         return boundary.handle(path, init);
     } });
-    if (askFirst) await fixture.hydrateAccountSettings();
+    if (askFirst || browser) await fixture.hydrateAccountSettings();
     const testID = browser ? 'artifacts:folders' : 'folders';
     const treeRef = React.createRef<ArtifactFolderTreeHandle>();
     const screen = await renderScreen(<ModalProvider>{browser ? <AppPaneProvider><ArtifactsBrowser artifacts={[{
@@ -104,7 +105,6 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
     }]} loaded loadFailed={false} onRetry={() => {}} usage={null} /></AppPaneProvider>
         : <CoreCollectionScope><FolderCreateControl tree={treeRef} /><ArtifactFolderTree ref={treeRef} testID={testID} accessibilityLabel="Folders"
             filter={{ query: '', kind, sort: 'title_asc' }} onOpenArtifact={() => {}} /></CoreCollectionScope>}</ModalProvider>);
-    if (browser) await screen.pressByTestIdAsync('artifacts:view:folders');
     const createControl = browser ? 'artifacts:folders:new' : 'folders:create';
     if (!holdFirstRead) await vi.waitFor(() => expect(initial.length ? screen.findByTestId(`${testID}:row:folder:${initial[0]!.id}`)
         : screen.findAll(node => node.props.testID === createControl && node.props.disabled === false).length).toBeTruthy());
@@ -267,7 +267,7 @@ it('keeps a draft while stale and refuses submission until the canonical refresh
     const release = state.holdCatalogReads();
     let refresh!: Promise<void>;
     try {
-        await act(async () => { refresh = refreshPromptLibraryCatalog(scope); });
+        await act(async () => { refresh = invalidatePromptLibraryCatalogProjection(scope); });
         expect(state.screen.findByTestId('folders:edit:save')!.props.disabled).toBe(true);
         expect(state.screen.findByTestId('folders:unavailable-action')).toBeTruthy();
         // The folders on screen are the last-known ones: said as one quiet line, not as an unavailable failure.
