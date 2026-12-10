@@ -1614,6 +1614,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const parsed = DeploymentTargetCheckResultV1Schema.safeParse(response.data);
         return parsed.success ? parsed.data : executionRunActionFailure('deployment_target_role_unavailable');
       }
+      const authorization = context.externalActionExecutionAuthorization;
+      if (authorization && 'credentialId' in authorization.binding
+        && authorization.binding.accountEncryptionMode === 'e2ee'
+        && !readRequesterDeploymentArtifactStore(authorization)) {
+        return apiTokenEncryptionAccessRequired();
+      }
       const { checkDeploymentTargetV1, readDeploymentTargetV1 } = await import('@happier-dev/deployments');
       return checkDeploymentTargetV1(input, {
         accountId, inspect, assertCurrent: () => assertDeploymentCredentialCurrent(context),
@@ -1747,7 +1753,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
             });
           }
           const { readDeploymentReceiptActionFactsV1 } = await import('@happier-dev/deployments/contracts/v1');
-          return await readDeploymentReceiptActionFactsV1(receipt, { ...address, projection }, deployment =>
+          return await readDeploymentReceiptActionFactsV1(receipt, { ...address, ...(projection === undefined ? {} : { projection }) }, deployment =>
             openDeploymentReceiptForHost(deployment, context, { open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent }));
         } catch (error) {
           return projectDeploymentException(error, context);
@@ -1966,6 +1972,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         }
         // Signed Source HTTP authority carries no foreign Home Artifact reader;
         // it cannot borrow the custodian's saved-profile credentials.
+        if (ref.kind !== 'doc' && ref.kind !== 'bundle') return null;
         if (context.externalActionCredential || context.externalActionExecutionAuthorization) return null;
         return withCliPromptLibraryArtifactReader(async reader => {
           const artifact = await reader.readArtifact(ref);

@@ -285,6 +285,166 @@ it.each(['exact tag', 'script name'] as const)('checks an owned Cloudflare Worke
   } } });
 });
 
+it('admits a same-Account PAT deployments.targets.check for Cloudflare Pages through executeExternalAction and refuses unprojected E2EE PATs with api_token_encryption_access', async () => {
+  const { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+  const { projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+  const { executeExternalAction } = await import('@/daemon/externalActions/executeExternalAction');
+  const { createDeploymentTargetRoleAdmissionHost } = await import('@/deployments/targets/createDeploymentTargetRoleAdmissionHost');
+  const { admitDeploymentTargetRoleForHost } = await import('@/deployments/targets/admitDeploymentTargetRoleForHost');
+  const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
+  const { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } = await import(
+    '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations'
+  );
+  const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+
+  const serverId = `srv_${'e'.repeat(32)}`;
+  const serverHttpBaseUrl = 'https://deployment-home.test';
+  const accountId = 'deployment-account';
+  const machineId = 'owned-controller';
+  const installationId = 'owned-installation';
+  const credentialId = '00000000-0000-4000-8000-000000000099';
+  const principalId = 'principal-pat';
+  const target = { pluginId: 'happier.deploy.cloudflare', localId: 'pages' };
+  const credentialRef = { service: { pluginId: target.pluginId, localId: 'cloudflare' }, accountId: 'saved-cf' };
+  const owner = { kind: 'account', accountId } as const;
+  const registry = readCurrentContributionRegistry();
+  const daemonPurposes = { owner: { id: 'daemon-purposes' } } as unknown as NonNullable<
+    Awaited<ReturnType<NonNullable<NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>['readConnectedAccountPurposes']>>>
+  >;
+
+  vi.spyOn(axios, 'request').mockImplementation(async request => {
+    const url = new URL(request.url!);
+    if (url.pathname === '/v1/projects/sources/source-matching') {
+      return { status: 200, data: { ok: true, canManage: true, source: {
+        id: 'source-matching', revision: 1, name: 'Matching Repo', owner, audience: [], createdByAccountId: accountId,
+        repository: {
+          provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+          repository: { nameWithOwner: 'octo/installed-repo' },
+          protocol: 'https',
+        },
+      } } };
+    }
+    if (url.pathname === '/v1/projects/sources/source-mismatched') {
+      return { status: 200, data: { ok: true, canManage: true, source: {
+        id: 'source-mismatched', revision: 1, name: 'Mismatched Repo', owner, audience: [], createdByAccountId: accountId,
+        repository: {
+          provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+          repository: { nameWithOwner: 'octo/other-repo' },
+          protocol: 'https',
+        },
+      } } };
+    }
+    if (url.pathname === '/v1/deployments/targets/list') {
+      return { status: 200, data: { ok: true, items: [], coverage: 'complete', nextCursor: null } };
+    }
+    throw new Error(`Unexpected Home request ${url.pathname}`);
+  });
+
+  const deps = createCliActionDeps({
+    token, credentials: { token, encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null,
+    serverId, serverIdentityId: serverId, serverHttpBaseUrl,
+  });
+  const executor = createActionExecutor({
+    ...deps,
+    routeHostChildAction: async request => {
+      if (request.actionId !== 'action.invoke') return null;
+      const invokeInput = request.input as { action: { pluginId: string; localId: string }; input: Record<string, unknown> };
+      const host = await createDeploymentTargetRoleAdmissionHost(request.context, {
+        resolveRequesterIdentity: async () => ({ serverId, accountId, machineId, installationId }) as never,
+        readCurrentMachineId: () => machineId,
+        connectedAccountRuntimeRegistry: {} as never,
+        accountExecution: {
+          credentials: { token, encryption: null },
+          serverUrl: serverHttpBaseUrl,
+          serverIdentityId: serverId,
+          connectedAccountPurposes: daemonPurposes,
+          isCurrent: async () => true,
+        },
+      });
+      if (!host) return { ok: false, errorCode: 'deployment_target_role_unavailable', error: 'deployment_target_role_unavailable' };
+      const inspectPurpose = resolveRegistryConnectedAccountActionCredentialPurposeAuthorization({
+        registry,
+        qualifiedActionId: buildQualifiedPluginContributionKey(invokeInput.action),
+        fieldPath: 'credentialRef',
+        requireSelect: false,
+      });
+      await admitDeploymentTargetRoleForHost({
+        pluginId: invokeInput.action.pluginId,
+        localId: invokeInput.action.localId,
+        bindings: [{ targetLocalId: target.localId, targetKind: 'cloudflare-pages', role: 'inspect' }],
+        executionTarget: 'account',
+        input: invokeInput.input,
+        context: request.context,
+        purposeAuthorization: inspectPurpose,
+      }, host);
+      expect(await host.readConnectedAccountPurposes?.()).toBe(daemonPurposes);
+      const repo = invokeInput.input.repository as { kind: string; deployment: string; repository: string };
+      const provider = {
+        credentialPrincipal: invokeInput.input.credentialPrincipal,
+        providerIdentity: { providerAccountId: 'cf-acc', providerResourceId: 'pages-proj', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native', selection: { projectName: 'pages-proj' } },
+        repositoryAccess: repo.repository === 'octo/installed-repo'
+          ? { status: 'ready', repository: repo }
+          : { status: 'needsGitAccess', repository: repo, grantUrl: 'https://dash.cloudflare.com/git' },
+      };
+      return { ok: true, result: provider };
+    },
+  });
+
+  const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+
+  const runPatCheck = async (mode: 'plain' | 'e2ee', projectSourceId: 'source-matching' | 'source-mismatched') => {
+    const input = {
+      serverId, projectSourceId, target, credentialRef, controllerMachineId: machineId,
+      fields: { sourceMethod: 'gitIntegration', providerEnvironment: { kind: 'native', selection: { projectName: 'pages-proj' } } },
+    };
+    const envelope = { v: 1 as const, requestId: `req-${mode}-${projectSourceId}`, target: { kind: 'machine' as const, machineId }, input };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1,
+      token: `pat-auth-${mode}-${projectSourceId}`,
+      binding: {
+        serverIdentityId: serverId, accountId, principalId, credentialId, grant: API_TOKEN_FULL_GRANT_V1,
+        accountEncryptionMode: mode, machineId, installationId, custodianAccountId: accountId,
+        actionId: DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, requestId: envelope.requestId,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({
+          actionId: DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
+          envelope,
+        }),
+        target: envelope.target,
+      },
+    });
+    return executeExternalAction({
+      actionId: DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
+      envelope,
+      executionAuthorization: authorization,
+      principal: { accountId, principalId, credentialId, grant: API_TOKEN_FULL_GRANT_V1 } as Parameters<typeof executeExternalAction>[0]['principal'],
+      currentMachineId: machineId,
+      currentServerId: serverId,
+      currentAccountId: accountId,
+      currentInstallationId: installationId,
+      currentServerHttpBaseUrl: serverHttpBaseUrl,
+      externalActionMachineRequestPrivateKey: installationKey.secretKey,
+      verifyExecutionAuthorization: async () => true,
+      resolveTarget: async ({ target: requestedTarget }) => requestedTarget ?? null,
+      executor,
+    });
+  };
+
+  const matched = await runPatCheck('plain', 'source-matching');
+  expect(matched, JSON.stringify(matched)).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: { kind: 'ready' } } } });
+
+  const mismatched = await runPatCheck('plain', 'source-mismatched');
+  expect(mismatched, JSON.stringify(mismatched)).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: { kind: 'needsGitAccess' } } } });
+
+  const unprojectedE2ee = await runPatCheck('e2ee', 'source-matching');
+  expect(unprojectedE2ee, JSON.stringify(unprojectedE2ee)).toMatchObject({
+    kind: 'response',
+    response: { execution: { ok: false, errorCode: 'client_required', details: { requiredFact: 'api_token_encryption_access' } } },
+  });
+});
+
 describe('GitHub native Preview through the SDK and CLI deployment reader', () => {
   it.each(['refused', 'partial'] as const)('preserves the %s Home list outcome after the GitHub read succeeds', async outcome => {
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'preview-child',
@@ -415,8 +575,10 @@ it.each([['plain', 'session'], ['e2ee', 'session'], ['plain', 'daemon'], ['e2ee'
         getBoundSessionId: () => 'deployment-session', isCurrent: async () => true } });
     if (!authorization) throw new Error('Missing admitted Session Account projection');
   }
-  const result = await actions.execute('deployments.environments.list', { serverId: 'deployment-home', projectSourceId: 'source' },
-    { surface: 'mcp', authority: 'account_automation', ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}) });
+  const result = await actions.execute('deployments.environments.list', {
+    serverId: authorization ? 'srv_deployment_home' : 'deployment-home', projectSourceId: 'source' },
+    { surface: 'mcp', authority: 'account_automation', serverId: 'deployment-home',
+      ...(authorization ? { serverIdentityId: 'srv_deployment_home', externalActionExecutionAuthorization: authorization } : {}) });
   expect(result).toMatchObject({ ok: true, result: { ok: true, coverage: 'partial', items: [
     { id: items[0]!.id, name: names[0] }, { id: items[1]!.id, name: names[1] }, { id: items[2]!.id },
   ] } });

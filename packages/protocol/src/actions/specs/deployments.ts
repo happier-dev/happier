@@ -639,6 +639,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('targetCheck'),
+    requesterAccountContentDemandForInput: (input: unknown) => !('hostedCredential' in readRecord(input)),
     inputSchema: DeploymentTargetCheckInputV1Schema, outputSchema: DeploymentTargetCheckResultV1Schema,
     inputHints: {
       fields: [

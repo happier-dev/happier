@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, listActionSpecsForSurface, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, listActionSpecMcpToolBindings, listActionSpecsForSurface, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { describeApprovalActionFields, projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import { bindHomeDomainHttpRequestV1 } from '../homeDomainHttpBinding.js';
@@ -20,6 +20,7 @@ import { getActionDefinitionForCatalogSurface } from '../actionCatalog.js';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_SUGGESTION_ACTION_IDS_V1,
   DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentTransportActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
 import { getActionRequiredServerFeatureId } from '../actionRequiredServerFeature.js';
+import { ActionIdSchema } from '../actionIds.js';
 
 const DEPLOYMENT_DISCOVERY_ACTION_IDS = [
   ...DEPLOYMENT_ACTION_IDS_V1,
@@ -27,6 +28,23 @@ const DEPLOYMENT_DISCOVERY_ACTION_IDS = [
 ] as const;
 
 describe('Deployment Action discovery', () => {
+  it('projects Hosted Analytics queries through the exact Environment route without admitting deletion', () => {
+    const id = ActionIdSchema.parse('deployments.environments.analytics.query');
+    const query = { operation: 'trend', input: {
+      serverId: 'srv_B9Y0FjUw17MU4Rqng6KUK6mB5JYXri0G', environmentId: 'env-one',
+      since: 0, until: 60_000, bucketMs: 60_000,
+    } };
+    const spec = getActionSpec(id);
+    for (const surface of ['ui', 'agent', 'mcp', 'cli', 'plugin', 'api'] as const) {
+      expect(getActionDefinitionForCatalogSurface({ id, surface })).toMatchObject({ id, sideEffectClass: 'read' });
+    }
+    expect(listActionSpecMcpToolBindings()).toContainEqual(['deployments_environments_analytics_query', id]);
+    expect(bindHomeDomainHttpRequestV1({ transport: spec.serverTransport!, inputSchema: spec.inputSchema, input: query }))
+      .toEqual({ method: 'POST', path: '/v1/hosted/analytics/query', body: query });
+    expect(spec.inputSchema.safeParse({ ...query, operation: 'deleteActor' }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ ...query, input: { ...query.input, environmentId: undefined } }).success).toBe(false);
+  });
+
   it.each(DEPLOYMENT_DISCOVERY_ACTION_IDS)('advertises the effect, input and approval for %s to agents', id => {
     const action = getActionDefinitionForCatalogSurface({ surface: 'agent', id });
     expect(action).not.toBeNull();
@@ -960,6 +978,29 @@ describe('Deployment Action front door', () => {
     expect(hintPaths).toEqual(expect.arrayContaining([
       'serverId', 'projectSourceId', 'environmentId', 'target', 'fields', 'controllerMachineId', 'credentialRef', 'hostedCredential',
     ]));
+    expect(doesExternalActionConsumeRequesterAccountContentV1({
+      actionId: DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
+      input: {
+        serverId: 'srv_home',
+        projectSourceId: 'source-1',
+        controllerMachineId: 'machine-1',
+        target: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' },
+        fields: { projectName: 'my-pages' },
+        credentialRef: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'cf-1' },
+      },
+      target: { kind: 'machine', machineId: 'machine-1' },
+    })).toBe(true);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({
+      actionId: DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
+      input: {
+        serverId: 'srv_home',
+        projectSourceId: 'source-1',
+        controllerMachineId: null,
+        target: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' },
+        fields: { projectName: 'my-pages' },
+        hostedCredential: { kind: 'account', accountId: 'acc-1', service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, connectedAccountId: 'cf-1' },
+      },
+    })).toBe(false);
   });
 
   it('surfaces permission-changing update fields and rollout deploy fields on approval review cards', () => {
