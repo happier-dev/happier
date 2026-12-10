@@ -7229,6 +7229,7 @@ const homeAddTranslations = { ru: {
         mixedContent: 'Этот браузер не может подключиться к Home по HTTP со страницы HTTPS. Откройте Happier по HTTP или используйте HTTPS-адрес Home.',
         connectedToHome: ({ home }) => `${home} подключён к этому устройству.`,
         keptAddressNote: ({ address }) => `Другие устройства используют этот адрес. Это устройство подключается через ${address}.`,
+        sharedAddressLabel: 'Адрес для других устройств',
         openHome: ({ home }) => `Открыть ${home}`,
         showAllHomes: 'Показать все Home',
         otherSignInService: 'Другая служба входа',

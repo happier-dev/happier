@@ -27,6 +27,24 @@ export function resolveHomeDisplayAddress(profile: HomeDisplayProfile): string {
 }
 
 /**
+ * The address this device connects through when it is not the one shared with other devices (the
+ * canonical address), else null.
+ */
+export function resolveHomeDeviceOnlyAddress(profile: HomeDisplayProfile): string | null {
+    const device = resolveHomeDisplayAddress(profile);
+    return device !== toServerUrlDisplay(profile.canonicalServerUrl ?? profile.serverUrl) ? device : null;
+}
+
+/**
+ * The address naming a Home known only by its canonical URL (an error that names the Home a sign-in
+ * reached): the address this device uses for it when it is saved here.
+ */
+export function resolveHomeDisplayAddressForUrl(canonicalServerUrl: string): string {
+    const saved = resolveUniqueServerProfileByUrl(canonicalServerUrl, { includeCanonicalServerUrl: true });
+    return saved ? resolveHomeDisplayAddress(saved) : toServerUrlDisplay(canonicalServerUrl);
+}
+
+/**
  * The address for a Home listed by the Account directory: the one this device connects at when the
  * Home is saved here, else the address the directory advertises.
  */

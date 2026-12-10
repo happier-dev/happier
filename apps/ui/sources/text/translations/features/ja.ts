@@ -7154,6 +7154,7 @@ const homeAddTranslations = { ja: {
         mixedContent: 'このブラウザーでは、HTTPSページからHTTPのHomeに接続できません。HappierをHTTPで開くか、HomeのHTTPSアドレスを使用してください。',
         connectedToHome: ({ home }) => `${home}がこのデバイスに接続されました。`,
         keptAddressNote: ({ address }) => `他のデバイスはこのアドレスを使います。このデバイスは${address}経由で接続します。`,
+        sharedAddressLabel: '他のデバイス用のアドレス',
         openHome: ({ home }) => `${home}を開く`,
         showAllHomes: 'すべてのHomeを表示',
         otherSignInService: '別のサインインサービス',

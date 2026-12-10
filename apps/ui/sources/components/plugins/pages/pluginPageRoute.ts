@@ -5,6 +5,7 @@ import { readTriageEntryRouteSegmentV1, TRIAGE_APP_PAGE_DESTINATION_V1 } from '@
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
+import { getSavedHomeConnectionAddress, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
 import {
     APP_PAGE_MACHINE_SEGMENT,
@@ -28,6 +29,14 @@ export function buildPluginPageWebRecoveryUrl(routePath: string, serverUrl: stri
     if (url.origin !== webapp.origin || url.hash) return null;
     url.searchParams.set('server', home);
     return url.href;
+}
+
+/** The browser recovery link for a saved Home: it reaches the Home at the address this device connects through. */
+export function buildPluginPageWebRecoveryUrlForHome(routePath: string, home: ServerProfile): string | null {
+    return buildPluginPageWebRecoveryUrl(routePath, getSavedHomeConnectionAddress({
+        canonicalServerUrl: home.canonicalServerUrl ?? home.serverUrl,
+        serverIdentityId: home.serverIdentityId,
+    }));
 }
 
 /** Read the raw path before URL can erase traversal segments. */

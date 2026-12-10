@@ -43,4 +43,19 @@ describe('Bug report selected Session recording privacy', () => {
         expect(screen.findByTestId('bug-report-remove-session')).toBeNull();
         expect(screen.getTextContent()).not.toContain(sessionId.slice(0, 12));
     });
+
+    it('seeds the Server URL with the address this device uses for a Home kept at the address entered', async () => {
+        const { serverId } = await account.restore({ serverIdentityId: 'srv_bug_kept', machines: [] });
+        const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const advertised = getServerProfileById(serverId)!.serverUrl;
+        const kept = 'http://127.0.0.1:53288';
+        await adoptHomeProfile({
+            descriptor: { serverUrl: advertised, canonicalServerUrl: advertised, homeServerIdentityId: 'srv_bug_kept' },
+            source: 'url',
+            addressSelection: { serverIdentityId: 'srv_bug_kept', enteredUrl: kept, canonicalServerUrl: advertised, useCanonical: false },
+        });
+        const screen = await renderScreen(<BugReportComposerView initialSessionTarget={{ serverId, sessionId: 'kept-address-session' }} />);
+        expect(screen.getTextContent()).toContain(kept);
+        expect(screen.getTextContent()).not.toContain(advertised);
+    });
 });

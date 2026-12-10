@@ -209,4 +209,19 @@ describe('resolveDirectoryHomeDisplayAddress', () => {
         });
         expect(resolveDirectoryHomeDisplayAddress(identity, advertised)).toBe(kept);
     });
+
+    it('names a Home known by its canonical URL, and reports the device-only address, by the kept address', async () => {
+        const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const { resolveHomeDisplayAddressForUrl, resolveHomeDeviceOnlyAddress } = await import('./homeDisplayName');
+        expect(resolveHomeDisplayAddressForUrl(advertised)).toBe(advertised);
+        const saved = await adoptHomeProfile({
+            descriptor: { serverUrl: advertised, canonicalServerUrl: advertised, homeServerIdentityId: identity },
+            source: 'url',
+            addressSelection: { serverIdentityId: identity, enteredUrl: kept, canonicalServerUrl: advertised, useCanonical: false },
+        });
+        expect(resolveHomeDisplayAddressForUrl(advertised)).toBe(kept);
+        expect(resolveHomeDeviceOnlyAddress(getServerProfileById(saved.id)!)).toBe(kept);
+        const plain = await adoptHomeProfile({ descriptor: { serverUrl: 'https://plain.example.test', homeServerIdentityId: 'srv_plain_device' }, source: 'url' });
+        expect(resolveHomeDeviceOnlyAddress(getServerProfileById(plain.id)!)).toBeNull();
+    });
 });

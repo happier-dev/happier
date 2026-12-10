@@ -7093,6 +7093,7 @@ const homeAddTranslations = { es: {
         mixedContent: 'Este navegador no puede conectarse a un Home HTTP desde una página HTTPS. Abre Happier mediante HTTP o utiliza una dirección HTTPS para el Home.',
         connectedToHome: ({ home }) => `${home} está conectado a este dispositivo.`,
         keptAddressNote: ({ address }) => `Los demás dispositivos usan esta dirección. Este dispositivo se conecta a través de ${address}.`,
+        sharedAddressLabel: 'Dirección para otros dispositivos',
         openHome: ({ home }) => `Abrir ${home}`,
         showAllHomes: 'Mostrar todos los Homes',
         otherSignInService: 'Otro servicio de inicio de sesión',

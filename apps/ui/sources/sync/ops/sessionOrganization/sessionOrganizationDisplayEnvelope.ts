@@ -15,6 +15,7 @@ import {
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type {
     SessionOrganizationDisplayState,
     UiSessionOrganizationFolder,
@@ -99,7 +100,12 @@ export async function prepareSessionOrganizationDisplayEnvelope(params: Readonly
     request?: (path: string, init?: RequestInit) => Promise<Response>;
 }>): Promise<SessionOrganizationContentEnvelope> {
     const request = params.request ?? (params.serverUrl
-        ? createServerFetchAtEndpoint({ endpointUrl: params.serverUrl, credentials: params.credentials })
+        ? createServerFetchAtEndpoint({
+            endpointUrl: params.serverUrl,
+            // The saved Home's selected address, so a Keep survives the Account-mode read.
+            runtimeOrigin: resolveSavedHomeRuntimeOrigin(params.serverUrl) ?? undefined,
+            credentials: params.credentials,
+        })
         : undefined);
     const accountMode = params.accountMode
         ?? (await fetchAccountEncryptionMode(params.credentials, { request, usage: 'fresh-authority' })).mode;

@@ -7198,6 +7198,7 @@ const homeAddTranslations = { ca: {
         mixedContent: 'Aquest navegador no pot connectar-se a un Home HTTP des d’una pàgina HTTPS. Obre Happier amb HTTP o fes servir una adreça HTTPS per al Home.',
         connectedToHome: ({ home }) => `${home} està connectat a aquest dispositiu.`,
         keptAddressNote: ({ address }) => `Els altres dispositius fan servir aquesta adreça. Aquest dispositiu es connecta mitjançant ${address}.`,
+        sharedAddressLabel: 'Adreça per a altres dispositius',
         openHome: ({ home }) => `Obre ${home}`,
         showAllHomes: 'Mostra tots els Homes',
         otherSignInService: 'Un altre servei d’inici de sessió',

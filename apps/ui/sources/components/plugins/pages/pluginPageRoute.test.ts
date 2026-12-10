@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { appendPluginPageRouteSubPath, buildPluginPageRoutePath, buildPluginAppPageRoutePath, buildPluginPageWebRecoveryUrl, parsePluginAppPageRoutePath, buildPluginMachinePageRoutePath, buildPluginProjectPageRoutePath, pluginPageTargetKey } from './pluginPageRoute';
+import { afterEach, describe, expect, it } from 'vitest';
+import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
+import { appendPluginPageRouteSubPath, buildPluginPageRoutePath, buildPluginAppPageRoutePath, buildPluginPageWebRecoveryUrl, buildPluginPageWebRecoveryUrlForHome, parsePluginAppPageRoutePath, buildPluginMachinePageRoutePath, buildPluginProjectPageRoutePath, pluginPageTargetKey } from './pluginPageRoute';
 
 describe('host plugin page route generation', () => {
     it('reopens the same Project and Design Artifact in an independently authenticated browser', () => {
@@ -16,6 +17,24 @@ describe('host plugin page route generation', () => {
         expect(url.hash).toBe('');
         expect(href).not.toContain('secret');
         expect(buildPluginPageWebRecoveryUrl('//unrelated.example.test/plugins/notes', 'https://home.example.test')).toBeNull();
+    });
+
+    describe('for a saved Home', () => {
+        afterEach(() => resetServerProfilesRuntimeForTests());
+
+        it('opens the browser at the address this device uses for a Home kept at the address entered', async () => {
+            const advertised = 'https://home.tailnet.example.ts.net:53443';
+            const kept = 'http://127.0.0.1:53288';
+            const profile = await adoptHomeProfile({
+                descriptor: { serverUrl: advertised, canonicalServerUrl: advertised, homeServerIdentityId: 'srv_kept_plugin' },
+                source: 'url',
+                addressSelection: { serverIdentityId: 'srv_kept_plugin', enteredUrl: kept, canonicalServerUrl: advertised, useCanonical: false },
+            });
+            const url = new URL(buildPluginPageWebRecoveryUrlForHome('/plugins/acme.notes', profile)!);
+
+            expect(url.origin).toBe(new URL(kept).origin);
+            expect(url.searchParams.get('server')).toBe(kept);
+        });
     });
 
     it('keeps a contextual plugin page inside its opened Review and separates launch custody', () => {

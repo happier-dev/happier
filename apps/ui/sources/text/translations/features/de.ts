@@ -7209,6 +7209,7 @@ const homeAddTranslations = { de: {
         mixedContent: 'Dieser Browser kann von einer HTTPS-Seite aus keine Verbindung zu einem HTTP-Home herstellen. Öffne Happier über HTTP oder verwende eine HTTPS-Adresse für das Home.',
         connectedToHome: ({ home }) => `${home} ist mit diesem Gerät verbunden.`,
         keptAddressNote: ({ address }) => `Andere Geräte verwenden diese Adresse. Dieses Gerät verbindet sich über ${address}.`,
+        sharedAddressLabel: 'Adresse für andere Geräte',
         openHome: ({ home }) => `${home} öffnen`,
         showAllHomes: 'Alle Homes anzeigen',
         otherSignInService: 'Anderer Anmeldedienst',

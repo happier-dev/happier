@@ -216,12 +216,15 @@ describe('Add a Home as a flow sheet', () => {
     const address = screen.findAllByTestId('add-home.address').find((node) => typeof node.props.value === 'string');
     expect(address?.props.value).toContain('kept.tailnet.example.ts.net');
     expect(screen.getTextContent()).toContain('This device connects through http://127.0.0.1:53288.');
+    expect(address?.props.accessibilityLabel).toBe('Address for other devices');
     await screen.unmount();
   });
 
   it('adds no note when the person did not keep another address', async () => {
     const { screen } = await renderResult({ id: 'plain-home', name: 'Studio', serverUrl: 'https://plain.example.test:53443' });
     expect(screen.findAllByTestId('add-home.kept-address-note')).toHaveLength(0);
+    const address = screen.findAllByTestId('add-home.address').find((node) => typeof node.props.value === 'string');
+    expect(address?.props.accessibilityLabel).toBe('Your Home’s address');
     await screen.unmount();
   });
 

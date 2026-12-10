@@ -140,7 +140,10 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
         if (!accepted) useCanonical = false;
     }
 
-    const canonicalServerUrl = advertisedUrl || existing?.canonicalServerUrl || existing?.serverUrl || enteredUrl;
+    // A Keep can only persist as a selection against a portable identity; without one the entered
+    // address is the Home's address on this device, so the choice offered above is the one saved.
+    const keepsEnteredAddress = !useCanonical && !learnedIdentity;
+    const canonicalServerUrl = keepsEnteredAddress ? enteredUrl : advertisedUrl || existing?.canonicalServerUrl || existing?.serverUrl || enteredUrl;
     const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl && advertisedUrl !== enteredUrl
         ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
         : undefined;

@@ -7114,6 +7114,7 @@ const homeAddTranslations = { 'zh-Hant': {
         mixedContent: '此瀏覽器無法從 HTTPS 頁面連線至 HTTP Home。請透過 HTTP 開啟 Happier，或使用 Home 的 HTTPS 位址。',
         connectedToHome: ({ home }) => `${home} 已連線至此裝置。`,
         keptAddressNote: ({ address }) => `其他裝置使用此位址。此裝置透過 ${address} 連線。`,
+        sharedAddressLabel: '其他裝置使用的位址',
         openHome: ({ home }) => `開啟 ${home}`,
         showAllHomes: '顯示所有 Home',
         otherSignInService: '其他登入服務',

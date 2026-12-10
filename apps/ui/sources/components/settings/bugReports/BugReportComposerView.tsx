@@ -6,6 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeDisplayAddress } from '@/components/settings/server/homeDisplayName';
 import { openReportSessionSelectionModal } from '@/components/sessions/selection/openReportSessionSelectionModal';
 import type { BugReportSessionTarget } from './bugReportDiagnostics';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -52,7 +53,8 @@ export const BugReportComposerView = React.memo(function BugReportComposerView(p
   const [sessionTarget, setSessionTarget] = React.useState(props.initialSessionTarget ?? null);
   const isSessionVisible = useSessionRecordingVisibility(sessionTarget !== null);
   const selectedServer = sessionTarget ? getServerProfileById(sessionTarget.serverId) : null;
-  const serverUrlDefault = sessionTarget ? selectedServer?.serverUrl ?? '' : activeServer.serverUrl;
+  const draftServer = sessionTarget ? selectedServer : getServerProfileById(activeServer.serverId);
+  const serverUrlDefault = draftServer ? resolveHomeDisplayAddress(draftServer) : sessionTarget ? '' : activeServer.serverUrl;
   const reportScope = React.useMemo(() => ({ scopeKind: 'spawn' as const,
     serverId: sessionTarget?.accountId ? sessionTarget.serverId : activeServer.serverId,
   }), [sessionTarget?.accountId, sessionTarget?.serverId, activeServer.serverId]);

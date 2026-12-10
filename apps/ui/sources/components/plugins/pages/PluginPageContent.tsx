@@ -49,7 +49,7 @@ import {
     usePluginPageLaunch,
 } from '@/components/plugins/pages/pluginPageNavigation';
 import { createPluginPageLocationOwner, type PluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
-import { buildPluginPageWebRecoveryUrl, pluginPageTargetKey } from './pluginPageRoute';
+import { buildPluginPageWebRecoveryUrlForHome, pluginPageTargetKey } from './pluginPageRoute';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
@@ -368,7 +368,7 @@ export function PluginPageContent(props: Readonly<{
     const home = projection.platform === 'desktop' && accountLifetime
         ? getServerProfileById(accountLifetime.scope.serverId) : null;
     const browserHref = props.subPath !== null && home
-        ? buildPluginPageWebRecoveryUrl(props.routePathFor(props.subPath, selectedView), home.canonicalServerUrl ?? home.serverUrl)
+        ? buildPluginPageWebRecoveryUrlForHome(props.routePathFor(props.subPath, selectedView), home)
         : null;
     const webRecoveryAction = browserHref && accountLifetime ? {
         label: t('machineProcesses.portMenu.openInBrowser'),

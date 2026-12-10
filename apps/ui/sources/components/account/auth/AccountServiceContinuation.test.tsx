@@ -677,6 +677,24 @@ describe('exact invoking-surface continuation', () => {
         expect(text).toContain('Preferred');
     });
 
+    it('names a choosable Home by the address this device uses after Keep', async () => {
+        const advertised = 'https://kept.tailnet.example.ts.net:53443';
+        const kept = 'http://127.0.0.1:53288';
+        await adoptHomeProfile({
+            descriptor: { serverUrl: advertised, canonicalServerUrl: advertised, homeServerIdentityId: 'srv_kept_choice' },
+            source: 'url',
+            addressSelection: { serverIdentityId: 'srv_kept_choice', enteredUrl: kept, canonicalServerUrl: advertised, useCanonical: false },
+        });
+        const input = { service: fixture.service, session: new AccountDirectorySession({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId }, { capability: fixture.service.capability }),
+            credentialTokenDigest: accountCredentialTokenDigest,
+            intent: { kind: 'enter' as const, target: { kind: 'automatic' as const } } };
+        const keptHome = { ...fixture.home, homeServerIdentityId: 'srv_kept_choice', label: 'Kept Home', canonicalServerUrl: advertised, preferred: false };
+        screen = await renderScreen(<AccountServiceContinuation input={input}
+            result={{ kind: 'choose_home', homes: [keptHome] }} onResult={() => {}} onBack={() => {}} />);
+        expect(screen.getTextContent()).toContain(kept);
+        expect(screen.getTextContent()).not.toContain(advertised);
+    });
+
     it('reports an unlinked Home as a status with direct sign-in first and scan-or-paste second', async () => {
         const input = { service: fixture.service, signInProvider: { id: 'github' },
             credentialTokenDigest: accountCredentialTokenDigest,

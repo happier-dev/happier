@@ -523,6 +523,18 @@ describe('connectHomeAtAddress', () => {
         expect(reloaded.profiles.resolveSavedServerProfileByUrl(enteredUrl)).toMatchObject({ kind: 'resolved', profile: { id: existing.id } });
     });
 
+    it('honours Keep for a Home that publishes no portable identity by saving the address the person entered', async () => {
+        advertisedFeatures = createRootLayoutFeaturesResponse({ capabilities: { server: { canonicalServerUrl: canonicalUrl } } });
+        const { operation } = await owner();
+        const confirmCanonicalUrl = vi.fn(async () => false);
+        const result = await operation.connectHomeAtAddress(input({ confirmCanonicalUrl }));
+        expect(confirmCanonicalUrl).toHaveBeenCalledTimes(1);
+        expect(result.kind).toBe('connected');
+        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        expect(result.kind === 'connected' && result.profile.serverIdentityId).toBeFalsy();
+        expect(result.kind === 'connected' && resolveHomeConnectionAddress(result.profile)).toBe(enteredUrl);
+    });
+
     it('asks the Keep/Use question with the address entered and the address the Home advertises', async () => {
         const { operation } = await owner();
         const confirmCanonicalUrl = vi.fn(async () => true);

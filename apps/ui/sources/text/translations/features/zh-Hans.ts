@@ -7094,6 +7094,7 @@ const homeAddTranslations = { 'zh-Hans': {
         mixedContent: '此浏览器无法从 HTTPS 页面连接到 HTTP Home。请通过 HTTP 打开 Happier，或使用 Home 的 HTTPS 地址。',
         connectedToHome: ({ home }) => `${home} 已连接到此设备。`,
         keptAddressNote: ({ address }) => `其他设备使用此地址。此设备通过 ${address} 连接。`,
+        sharedAddressLabel: '其他设备使用的地址',
         openHome: ({ home }) => `打开 ${home}`,
         showAllHomes: '显示所有 Home',
         otherSignInService: '其他登录服务',

@@ -27,7 +27,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { WelcomeActionAdmissionContext } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { describeAccountPostAuthResultReason, describeAccountServiceFailure } from './accountServiceFailurePresentation';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveDirectoryHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useOptionalCurrentUiContextReader, usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -323,8 +323,8 @@ export function AccountServiceContinuation(props: Readonly<{
                 testID: `account-service-choose-home-${home.homeServerIdentityId}`,
                 label: home.label,
                 subtitle: home.preferred
-                    ? `${home.canonicalServerUrl} · ${t('settingsAccount.accountServicePreferredHome')}`
-                    : home.canonicalServerUrl,
+                    ? `${resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl)} · ${t('settingsAccount.accountServicePreferredHome')}`
+                    : resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl),
                 disabled: busy || admission.pendingActionId !== null || (hasAuthenticatedHomeAccount && !mountedAction.ready),
                 onPress: () => requestStep({ operation: 'choose', homeServerIdentityId: home.homeServerIdentityId }),
             }))} />
