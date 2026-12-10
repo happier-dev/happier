@@ -11,3 +11,264 @@ index 70db7bd..d76647f 100644
      }
      return asset;
  }
+
+--- a/build/serializer/chunking/computeBitSetChunks.js
++++ b/build/serializer/chunking/computeBitSetChunks.js
+@@ -60,7 +60,7 @@
+     const rawAtoms = groupModulesByOwners(dependentEntriesByModule);
+     const syncDependencyAtomsByEntry = getSyncDependencyAtomsByEntry(entryPoints, rawAtoms);
+     const guaranteedLoadedAtomsByEntry = computeGuaranteedLoadedAtoms(entryPoints, dynamicImportsByEntry, syncDependencyAtomsByEntry, rawAtoms.length);
+-    const chunks = normalizeAtomOwners(rawAtoms, guaranteedLoadedAtomsByEntry);
++    const chunks = coalesceSharedChunks(normalizeAtomOwners(rawAtoms, guaranteedLoadedAtomsByEntry), entryPoints.length);
+     const requiredChunksByEntryPath = getRequiredChunksByEntryPath(entryPoints, chunks, dependentEntriesByModule);
+     return {
+         ...analysis,
+@@ -265,4 +265,162 @@
+     };
+ }
+ 
++
++// W67 tuned these limits on the Expo 58 web route graph at 62c2c9aebd4f.
++// The 3,000,000 extraBytes/savedRequests budget divides code loaded by
++// each side's exclusive owners by the requests saved for shared owners.
++// The selected pair of thresholds yielded 33 shared chunks and 15 for Home.
++// The 14 MB combined code cap prevents merges from recreating the 78 MiB
++// legacy __common. The 200 KB tail pass folds remaining small chunks into
++// the cheapest target under that cap, leaving no chunks below 50 KB in W67.
++const MAX_MERGED_SHARED_BYTES = 14_000_000;
++const MAX_BYTES_PER_SAVED_REQUEST = 3_000_000;
++const MIN_SHARED_CHUNK_BYTES = 200_000;
++
++function popcount32(x) {
++    x = x - ((x >>> 1) & 0x55555555);
++    x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
++    return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
++}
++function moduleCodeBytes(module1) {
++    let bytes = 0;
++    for (const output of module1.output) {
++        bytes += output.data?.code?.length ?? 0;
++    }
++    return bytes;
++}
++function bigIntToWords(bits, wordCount) {
++    const words = new Uint32Array(wordCount);
++    let b = bits;
++    for (let w = 0; w < wordCount && b !== 0n; w++) {
++        words[w] = Number(b & 0xffffffffn);
++        b >>= 32n;
++    }
++    return words;
++}
++function popcountWords(words) {
++    let total = 0;
++    for (let w = 0; w < words.length; w++) {
++        if (words[w]) total += popcount32(words[w]);
++    }
++    return total;
++}
++function popcountIntersection(a, b) {
++    let total = 0;
++    for (let w = 0; w < a.length; w++) {
++        const v = a[w] & b[w];
++        if (v) total += popcount32(v);
++    }
++    return total;
++}
++function coalesceSharedChunks(chunks, entryCount) {
++    const singleOwner = [];
++    const shared = [];
++    const wordCount = Math.max(1, Math.ceil(entryCount / 32));
++    for (const chunk of chunks) {
++        const ownerWords = bigIntToWords(chunk.ownerEntries, wordCount);
++        const ownerCount = popcountWords(ownerWords);
++        if (ownerCount <= 1) {
++            singleOwner.push(chunk);
++        } else {
++            let bytes = 0;
++            for (const module1 of chunk.modules) bytes += moduleCodeBytes(module1);
++            shared.push({
++                ownerEntries: chunk.ownerEntries,
++                ownerWords,
++                ownerCount,
++                bytes,
++                modules: [...chunk.modules],
++            });
++        }
++    }
++    if (shared.length <= 1) return chunks;
++
++    function mergePair(targetIdx, srcIdx) {
++        const target = shared[targetIdx];
++        const src = shared[srcIdx];
++        target.ownerEntries |= src.ownerEntries;
++        for (let w = 0; w < wordCount; w++) target.ownerWords[w] |= src.ownerWords[w];
++        target.ownerCount = popcountWords(target.ownerWords);
++        target.bytes += src.bytes;
++        for (const module1 of src.modules) target.modules.push(module1);
++        shared.splice(srcIdx, 1);
++        return target;
++    }
++
++    // Pass 1: Economic cost-benefit merge — coalesce overlapping shared chunks when
++    // extra bytes per saved HTTP request stay within MAX_BYTES_PER_SAVED_REQUEST.
++    const skipped = new Set();
++    while (shared.length > 1) {
++        let smallestIdx = -1;
++        for (let i = 0; i < shared.length; i++) {
++            const g = shared[i];
++            if (skipped.has(g)) continue;
++            if (smallestIdx === -1 || g.bytes < shared[smallestIdx].bytes) smallestIdx = i;
++        }
++        if (smallestIdx === -1) break;
++        const a = shared[smallestIdx];
++        let bestIdx = -1;
++        let bestCost = MAX_BYTES_PER_SAVED_REQUEST;
++        for (let j = 0; j < shared.length; j++) {
++            if (j === smallestIdx) continue;
++            const b = shared[j];
++            if (a.bytes + b.bytes > MAX_MERGED_SHARED_BYTES) continue;
++            const inter = popcountIntersection(a.ownerWords, b.ownerWords);
++            if (inter === 0) continue;
++            const cost = (a.bytes * (b.ownerCount - inter) + b.bytes * (a.ownerCount - inter)) / inter;
++            if (cost <= bestCost) {
++                bestCost = cost;
++                bestIdx = j;
++            }
++        }
++        if (bestIdx === -1) {
++            skipped.add(a);
++            continue;
++        }
++        const merged = mergePair(bestIdx, smallestIdx);
++        skipped.delete(merged);
++    }
++
++    // Pass 2: Micro-chunk tail cleanup — fold remaining shared fragments under MIN_SHARED_CHUNK_BYTES.
++    const frozen = new Set();
++    while (shared.length > 1) {
++        let smallestIdx = -1;
++        for (let i = 0; i < shared.length; i++) {
++            const g = shared[i];
++            if (frozen.has(g) || g.bytes >= MIN_SHARED_CHUNK_BYTES) continue;
++            if (smallestIdx === -1 || g.bytes < shared[smallestIdx].bytes) smallestIdx = i;
++        }
++        if (smallestIdx === -1) break;
++        const a = shared[smallestIdx];
++        let bestIdx = -1;
++        let bestCost = Infinity;
++        for (let j = 0; j < shared.length; j++) {
++            if (j === smallestIdx) continue;
++            const b = shared[j];
++            if (a.bytes + b.bytes > MAX_MERGED_SHARED_BYTES) continue;
++            const inter = popcountIntersection(a.ownerWords, b.ownerWords);
++            const cost = (a.bytes * (b.ownerCount - inter) + b.bytes * (a.ownerCount - inter)) / Math.max(inter, 0.5);
++            if (cost < bestCost) {
++                bestCost = cost;
++                bestIdx = j;
++            }
++        }
++        if (bestIdx === -1) {
++            frozen.add(a);
++            continue;
++        }
++        mergePair(bestIdx, smallestIdx);
++    }
++
++    const mergedShared = shared.map((group) => ({
++        ownerEntries: group.ownerEntries,
++        modules: new Set(group.modules.sort(compareModules)),
++    }));
++    return [
++        ...singleOwner,
++        ...mergedShared,
++    ].sort((a, b) => (a.ownerEntries < b.ownerEntries ? -1 : a.ownerEntries > b.ownerEntries ? 1 : 0));
++}
++
+ //# sourceMappingURL=computeBitSetChunks.js.map
+--- a/build/serializer/chunking/createGranularChunkingStrategy.js
++++ b/build/serializer/chunking/createGranularChunkingStrategy.js
+@@ -183,6 +183,7 @@
+     const entryChunk = facadesByEntryPath.get(entryFile);
+     entryChunk.preModules = new Set(preModules);
+     const chunksByAtom = new Map();
++    const usedSharedNames = new Set();
+     for (const atom of plan.chunks){
+         const entryIndices = [
+             ...(0, _computeBitSetChunks.bitIndices)(atom.ownerEntries)
+@@ -193,7 +194,12 @@
+         } else {
+             // Owner paths remain stable when unrelated entries shift the planner's bit positions.
+             const ownerPaths = entryIndices.map((index)=>(0, _filePath.toPosixPath)(_path().default.relative(options.serverRoot ?? options.projectRoot, plan.entryPoints[index].module.path))).sort();
+-            const hash = (0, _crypto().createHash)('sha256').update(JSON.stringify(ownerPaths)).digest('hex').slice(0, 16);
++            let hash = (0, _crypto().createHash)('sha256').update(JSON.stringify(ownerPaths)).digest('hex').slice(0, 16);
++            if (usedSharedNames.has(hash)) {
++                const firstMod = [...atom.modules][0]?.path ?? "";
++                hash = (0, _crypto().createHash)('sha256').update(JSON.stringify([ownerPaths, (0, _filePath.toPosixPath)(_path().default.relative(options.serverRoot ?? options.projectRoot, firstMod))])).digest('hex').slice(0, 16);
++            }
++            usedSharedNames.add(hash);
+             ownerChunk = new _Chunk.Chunk(`/__shared-${hash}.js`, new Set(), graph, options, strategy, true);
+             chunks.add(ownerChunk);
+         }
+--- a/build/serializer/fork/js.js
++++ b/build/serializer/fork/js.js
+@@ -91,7 +91,7 @@
+         };
+     }
+     const { params, paths } = getModuleParams(module1, options);
+-    const src = (0, _metrotransformplugins().addParamsToDefineCall)(output.data.code, ...params);
++    const src = addDefineParamsWithInternedPaths(output.data.code, params, paths);
+     return {
+         src,
+         paths
+@@ -189,4 +189,50 @@
+     return output.type.startsWith('js/');
+ }
+ 
++
++function serializeDependencyMapWithInternedPaths(depMap, paths) {
++    const counts = new Map();
++    for (const value of Object.values(paths)) {
++        if (typeof value === "string") {
++            counts.set(value, (counts.get(value) ?? 0) + 1);
++        } else if (Array.isArray(value)) {
++            for (const url of value) counts.set(url, (counts.get(url) ?? 0) + 1);
++        }
++    }
++    const table = [];
++    const indexByUrl = new Map();
++    for (const [url, count] of counts) {
++        if (count >= 2 && url.length * (count - 1) > 12 * count + 8) {
++            indexByUrl.set(url, table.length);
++            table.push(url);
++        }
++    }
++    if (table.length === 0) return null;
++    const { paths: _ignored, ...numericDeps } = depMap;
++    const numericJson = JSON.stringify(numericDeps);
++    const encode = (url) => {
++        const idx = indexByUrl.get(url);
++        return idx !== undefined ? `u[${idx}]` : JSON.stringify(url);
++    };
++    const pathEntries = Object.entries(paths).map(([id, value]) => {
++        const rhs = Array.isArray(value) ? `[${value.map(encode).join(",")}]` : encode(value);
++        return `${JSON.stringify(id)}:${rhs}`;
++    });
++    const body = numericJson.slice(0, -1) + (numericJson.length > 2 ? "," : "") + `"paths":{${pathEntries.join(",")}}}`;
++    return `(function(u){return ${body};})(${JSON.stringify(table)})`;
++}
++function addDefineParamsWithInternedPaths(code, params, paths) {
++    if (params.length >= 2 && params[1] && typeof params[1] === "object" && !Array.isArray(params[1]) && Object.keys(paths).length > 0) {
++        const internedDepMap = serializeDependencyMapWithInternedPaths(params[1], paths);
++        if (internedDepMap !== null) {
++            const index = code.lastIndexOf(")");
++            const serialized = params.map((param, idx) =>
++                idx === 1 ? internedDepMap : param !== undefined ? JSON.stringify(param) : "undefined"
++            );
++            return code.slice(0, index) + "," + serialized.join(",") + code.slice(index);
++        }
++    }
++    return (0, _metrotransformplugins().addParamsToDefineCall)(code, ...params);
++}
++
+ //# sourceMappingURL=js.js.map
