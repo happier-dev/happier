@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { SessionCapabilitiesGetOutputV1Schema, type SessionCapabilitiesGetOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { createSharedSubscriptionStore } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readServerAccountScopeOwnerLifetime, serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { applySessionSelectionV1, type SessionCapabilityOverrideV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 
@@ -9,11 +9,19 @@ type Preview = Extract<SessionCapabilitiesGetOutputV1, { ok: true }>;
 type Query = Readonly<{ preview: Preview | null; status: 'idle' | 'loading' | 'ready' | 'unavailable'; error: string | null }>;
 type Input = Readonly<{ sessionId: string; lifetime: ServerAccountScopeLifetime }>;
 const empty: Query = { preview: null, status: 'idle', error: null };
-const execute = createFrontDoorActionExecute();
+type FrontDoorExecute = ReturnType<typeof createFrontDoorActionExecute>;
+let cachedExecute: FrontDoorExecute | null = null;
+const execute = (async (...args: Parameters<FrontDoorExecute>) => {
+    if (cachedExecute === null) {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        cachedExecute ??= createFrontDoorActionExecute();
+    }
+    return cachedExecute(...args);
+}) as FrontDoorExecute;
 
 // Info and the Skills pane demand the same Session read. Closing either surface
 // leaves its result/in-flight read with the Account owner, until credential retirement.
-const store = createSharedSubscriptionStore<Input, Query, Query, typeof execute>({
+const store = createSharedSubscriptionStore<Input, Query, Query, FrontDoorExecute>({
     emptyState: empty, createState: () => empty, normalizeInput: input => input,
     storeKey: input => serverAccountScopedResourceKey(input.lifetime.scope, input.sessionId),
     defaultSnapshotClient: execute, retainState: true,

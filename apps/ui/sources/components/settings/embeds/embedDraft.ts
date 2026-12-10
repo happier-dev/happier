@@ -8,6 +8,7 @@ import type {
 import type {
     ProviderBoundModelRef,
 } from '@happier-dev/protocol/providers/selection/v1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     buildEmbedParentGrantV1,
     deriveEmbedAccessFromGrantV1,
@@ -117,7 +118,7 @@ export function buildEmbedGrant(draft: EmbedDraft): ApiTokenGrantV1 {
 }
 
 function sameJson(left: unknown, right: unknown): boolean {
-    return JSON.stringify(left) === JSON.stringify(right);
+    return left === right || sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 }
 
 /** Whether saving the draft rebuilds the grant, which signs out open chats (they reconnect). */

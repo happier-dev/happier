@@ -1,7 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { FriendsMutationResponseSchema } from '@happier-dev/protocol/social/friends';
 import type { UserProfile } from '@/sync/domains/social/friendTypes';
-import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 
 /** Retain the incumbent Friends UI's missing-profile result after Action admission. */
 export function readFriendMutationProfile(result: ActionExecuteResult): UserProfile | null {

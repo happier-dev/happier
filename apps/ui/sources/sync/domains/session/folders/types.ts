@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionOrganizationOpenedDisplayStateV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import {
     SessionFolderV1Schema,
@@ -47,7 +48,7 @@ export function areSessionFolderDefinitionsEqual(left: SessionFolderV1, right: S
     return left.name === right.name
         && left.parentId === right.parentId
         && (left.sortKey ?? null) === (right.sortKey ?? null)
-        && JSON.stringify(left.workspace) === JSON.stringify(right.workspace);
+        && (left.workspace === right.workspace || sameStrictJsonValue(left.workspace, right.workspace, { omitUndefinedObjectMembers: true }));
 }
 
 export function selectAvailableSessionFolders(

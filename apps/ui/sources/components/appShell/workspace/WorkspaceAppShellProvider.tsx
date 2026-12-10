@@ -25,6 +25,8 @@ import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 const workspacePresentationStyle = { flex: 1 } as const;
 
 /** Above the palette and rail so every workspace launcher reaches the same owner. */
+const EMPTY_RETAINED_ROWS_SCOPE = Object.freeze({ sessionListRowsByServerId: Object.freeze([]) });
+
 export function WorkspaceAppShellProvider(props: Readonly<{ children: React.ReactNode; browserWindow?: AppWindowRecord | null }>) {
     const { destinations: catalog, ready, accountLifetime } = useCompactAppDestinationCatalog();
     const requestedPresentation = useWorkspacePresentation();
@@ -99,6 +101,16 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         && window.location.pathname === '/' && !window.location.search && !window.location.hash
         && ready && accountScope !== null && accountLifetime !== null && accountLifetime.isCurrent()
         && areServerAccountScopesEqual(accountScope, accountLifetime.scope);
+    const retainedRowsScope = React.useMemo(
+        () => (mayRestoreWarmHome && accountScope
+            ? {
+                settingsScope: true as const,
+                sessionListRowsByServerId: [accountScope.serverId] as readonly string[],
+                ordinarySessionListMembershipByServerId: [accountScope.serverId] as readonly string[],
+            }
+            : EMPTY_RETAINED_ROWS_SCOPE),
+        [mayRestoreWarmHome, accountScope?.serverId],
+    );
     const hasRetainedRows = useStorage(state => {
         if (!mayRestoreWarmHome || !accountScope || !areServerAccountScopesEqual(accountScope, state.settingsScope)) return false;
         const rows = state.sessionListRowsByServerId[accountScope.serverId];
@@ -106,7 +118,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
             const row = rows[id];
             return row?.metadata != null && isUserFacingSession(row);
         }));
-    });
+    }, retainedRowsScope);
     const restoreRetainedHome = !dataReady && accountLifetime !== null && accountLifetime.isCurrent()
         && (hasRetainedRows || warmHomeLifetime.current === accountLifetime);
     React.useLayoutEffect(() => {

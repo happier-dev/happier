@@ -47,8 +47,8 @@ export function ActionControl(props: ActionControlProps): ReactNode {
   const title = resolveAuthorText(translate, props.title, props.titleKey)
     ?? translate('happier.plugin-ui.action.execute', 'Run');
   const { accessibilityLabel, disabled, variant, icon, description, disclosure, signal } = props;
-  const actionKey = typeof props.action === 'string' ? JSON.stringify(props.action)
-    : JSON.stringify([props.action.pluginId, props.action.localId]);
+  const actionKey = typeof props.action === 'string' ? `b:${props.action}`
+    : `p:${props.action.pluginId.length}:${props.action.pluginId}:${props.action.localId}`;
   const nextPresentation: PluginUiActionControlPresentation = {
     title,
     ...(accessibilityLabel === undefined ? {} : { accessibilityLabel }),

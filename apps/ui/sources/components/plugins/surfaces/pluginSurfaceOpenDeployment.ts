@@ -3,7 +3,7 @@ import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/de
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import {
   createPluginSurfaceHostApiError,
@@ -46,7 +46,14 @@ export function createPluginSurfaceOpenDeploymentHandler(
     }
     if (options?.signal?.aborted)
       return createPluginSurfaceHostApiError('aborted');
-    const execute = input.execute ?? createFrontDoorActionExecute();
+    let execute = input.execute;
+    if (!execute) {
+      const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+      if (!isCurrent()) return createPluginSurfaceHostApiError('stale_surface');
+      if (options?.signal?.aborted)
+        return createPluginSurfaceHostApiError('aborted');
+      execute = createFrontDoorActionExecute();
+    }
     const read = await execute(
       'deployments.environments.get',
       { serverId, environmentId: payload.data.environmentId },

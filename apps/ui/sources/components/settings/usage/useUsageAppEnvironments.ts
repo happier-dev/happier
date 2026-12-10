@@ -3,7 +3,6 @@ import {
   listUsageAppEnvironments,
   type UsageAppEnvironment,
 } from '@/sync/api/account/usageAppCallsAccounting';
-import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /**
@@ -24,22 +23,24 @@ export function useUsageAppEnvironments(
     const controller = new AbortController();
     const retired = authority.onRetire(() => controller.abort());
     const { serverId, accountId } = authority.scope;
-    void listUsageAppEnvironments(
-      createFrontDoorUiActionExecutor(undefined, {
-        serverId,
-        expectedAccountId: accountId,
-      }),
-      serverId,
-      controller.signal,
-    ).then(
-      (environments) => {
+    void (async () => {
+      try {
+        const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        if (controller.signal.aborted || !authority.isCurrent()) return;
+        const environments = await listUsageAppEnvironments(
+          createFrontDoorUiActionExecutor(undefined, {
+            serverId,
+            expectedAccountId: accountId,
+          }),
+          serverId,
+          controller.signal,
+        );
         if (!controller.signal.aborted && authority.isCurrent())
           setRead({ authority, environments });
-      },
-      () => {
+      } catch {
         /* Not offering Your apps is this read's only failure presentation. */
-      },
-    );
+      }
+    })();
     return () => {
       retired.dispose();
       controller.abort();

@@ -118,21 +118,32 @@ function resolveArrival(
     return arrived;
 }
 
+const EMPTY_PRESENCE_SCOPE = Object.freeze({ machinePresenceByServerId: Object.freeze([]) });
+
 export function useAwaitedMachineArrival(input: AwaitedMachineArrivalInput = {}): AwaitedMachineArrivalSnapshot {
     const enabled = input.enabled !== false;
-    const allMachines = useActiveMachineFacts(enabled);
-    const machineListByServerId = useMachineListByServerId(true, 'facts', enabled);
     const serverUrl = normalizeServerScope(input.serverUrl);
-    // The wait starts from the loaded list: a snapshot of a list still loading would make every
-    // existing computer look new the moment it loads.
-    const activeMachineListKnown = useHasMachineForGettingStartedGuidance(enabled) !== null;
     const explicitId = normalizeServerScope(input.serverId);
     const serverId = React.useMemo(() => explicitId || resolveServerProfileIdForUrl(serverUrl), [explicitId, serverUrl]);
+    const readsActiveServer = enabled && serverId === null && !serverUrl;
+    const allMachines = useActiveMachineFacts(readsActiveServer);
+    const machineListByServerId = useMachineListByServerId(true, 'facts', enabled && serverId !== null);
+    // The wait starts from the loaded list: a snapshot of a list still loading would make every
+    // existing computer look new the moment it loads.
+    const activeMachineListKnown = useHasMachineForGettingStartedGuidance(readsActiveServer) !== null;
     const presenceScopeId = serverId ? resolveServerProfileScopeIdForIdentifier(serverId) : null;
+    const presenceScope = React.useMemo(
+        () => (!enabled
+            ? EMPTY_PRESENCE_SCOPE
+            : presenceScopeId
+                ? { machinePresenceByServerId: [presenceScopeId] as readonly string[] }
+                : undefined),
+        [enabled, presenceScopeId],
+    );
     // Retained presence rows read current activity through the Machine activity owner.
     const presenceById = useStorage(state => !enabled ? undefined : presenceScopeId
         ? state.machinePresenceByServerId[presenceScopeId]
-        : !serverUrl ? state.machinePresenceById : undefined);
+        : !serverUrl ? state.machinePresenceById : undefined, presenceScope);
     const machineListKnown = serverId !== null ? Array.isArray(machineListByServerId[serverId]) : !serverUrl && activeMachineListKnown;
     // A named but unresolved/loading Home never borrows the active Home's computers.
     const machines = serverId || !serverUrl ? selectMachinesForScope({ allMachines, machineListByServerId, serverId }) : EMPTY_MACHINES;

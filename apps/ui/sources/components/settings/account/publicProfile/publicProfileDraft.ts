@@ -97,7 +97,7 @@ function samePolicy(a: PublicProfilePolicyV1, b: PublicProfilePolicyV1): boolean
 export function resolvePublicProfileDraftChanges(record: PublicProfileOwnerRecordV1 | null, draft: PublicProfileDraft): PublicProfileDraftChanges {
   return {
     policy: !record?.policy || !samePolicy(record.policy, draft.policy),
-    layout: !record?.layout || JSON.stringify(record.layout) !== JSON.stringify(draft.layout),
+    layout: !record?.layout || (record.layout !== draft.layout && !sameStrictJsonValue(record.layout, draft.layout, { omitUndefinedObjectMembers: true })),
     appearance: draft.appearance.kind === 'candidate' || !sameStrictJsonValue(
       { ...draft.appearance.value, theme: draftVisitorTheme(draft) }, record?.appearance ?? null),
     metadata: !sameStrictJsonValue(recordMetadata(record), draft.metadata),

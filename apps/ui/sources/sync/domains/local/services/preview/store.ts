@@ -6,6 +6,7 @@ import type {
     LocalServicePreviewResourceV1,
 } from '@happier-dev/protocol/local/services/preview/v1';
 import type { LocalServicePreviewNativeDirectDescriptorV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readLocalServicePreviewDiagnostics } from './diagnostics';
 
@@ -38,12 +39,8 @@ export type LocalServicePreviewState = Readonly<{
     diagnostics: readonly LocalServicePreviewDiagnosticV1[];
 }>;
 
-function rowKey(row: LocalServicePreviewRow): string {
-    return JSON.stringify(row);
-}
-
 function areRowsEquivalent(a: LocalServicePreviewRow | undefined, b: LocalServicePreviewRow): boolean {
-    return Boolean(a) && rowKey(a as LocalServicePreviewRow) === rowKey(b);
+    return a !== undefined && (a === b || sameStrictJsonValue(a, b, { omitUndefinedObjectMembers: true }));
 }
 
 export function createLocalServicePreviewState(): LocalServicePreviewState {
@@ -114,7 +111,8 @@ export function applyLocalServicePreviewSnapshot(
         && previewIds.every((id, index) => id === state.previewIds[index]);
     const sameRows = sameIds && previewIds.every(id => previewsById.get(id) === state.previewsById.get(id));
     const normalizedDiagnostics = readLocalServicePreviewDiagnostics(snapshot.diagnostics);
-    const diagnostics = JSON.stringify(state.diagnostics) === JSON.stringify(normalizedDiagnostics)
+    const diagnostics = state.diagnostics === normalizedDiagnostics
+        || sameStrictJsonValue(state.diagnostics, normalizedDiagnostics, { omitUndefinedObjectMembers: true })
         ? state.diagnostics : normalizedDiagnostics;
     if (state.generatedAt === snapshot.generatedAt && state.refreshState === snapshot.refreshState
         && sameRows && diagnostics === state.diagnostics) return state;

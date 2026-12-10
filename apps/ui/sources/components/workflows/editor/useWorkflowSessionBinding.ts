@@ -5,7 +5,7 @@ import { resolveWorkflowSessionBinding, type WorkflowSessionBindingContext } fro
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { registerMountedWorkflowDraftOwner, type WorkflowMountedDraftActions } from '@/sync/ops/actions/workflowAuthoringAction';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 
 export type WorkflowSessionDrop = Readonly<{
@@ -36,7 +36,7 @@ export function useWorkflowSessionBinding(input: Readonly<{
 }>): WorkflowSessionDrop | undefined {
     const latest = React.useRef(input);
     latest.current = input;
-    const executeAction = React.useMemo(() => createFrontDoorActionExecute(), []);
+    const executeActionRef = React.useRef<ReturnType<typeof createFrontDoorActionExecute> | null>(null);
     React.useLayoutEffect(() => registerMountedWorkflowDraftOwner({
         kind: 'workflow',
         getContext: () => latest.current.context,
@@ -67,9 +67,13 @@ export function useWorkflowSessionBinding(input: Readonly<{
         const execute = async (effect: EntityDropEffectV1): Promise<EntityDropOutcomeV1> => {
             const request = WorkflowConversationBindInputV1Schema.safeParse(effect.input);
             if (!request.success) return { status: 'refused', reason: { code: 'invalid_parameters', message: t('entityDragDrop.reasons.generic') } };
-            let result: Awaited<ReturnType<typeof executeAction>>;
+            let result: Awaited<ReturnType<ReturnType<typeof createFrontDoorActionExecute>>>;
             try {
-                result = await executeAction('workflow.authoring.conversation.bind', request.data, {
+                if (executeActionRef.current === null) {
+                    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+                    executeActionRef.current ??= createFrontDoorActionExecute();
+                }
+                result = await executeActionRef.current('workflow.authoring.conversation.bind', request.data, {
                     surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
                 });
             } catch {
@@ -87,5 +91,5 @@ export function useWorkflowSessionBinding(input: Readonly<{
             const admission = resolve(stepId, { kind: 'session', scope, address: { serverId: scope.serverId, sessionId } });
             return admission.status === 'allowed' ? execute(admission.effect) : admission;
         } };
-    }, [executeAction, scope?.serverId, scope?.accountId]);
+    }, [scope?.serverId, scope?.accountId]);
 }

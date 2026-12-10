@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import type { ReviewCommentUiActionExecutor } from '@/sync/domains/reviews/comments/api';
 
@@ -110,6 +111,9 @@ export function useReviewCommentsWindow(params: Readonly<{
  * The durable comments of a review's runs (one per reviewer), shared with every other surface.
  * The run pane reloads on open; transcript cards reuse the loaded windows.
  */
+const EMPTY_COMMENT_IDS_BY_RUN_ID: Readonly<Record<string, readonly string[]>> = Object.freeze({});
+const EMPTY_REVIEW_IDS_BY_RUN_ID: Readonly<Record<string, string | undefined>> = Object.freeze({});
+
 export function useReviewRunsComments(params: Readonly<{
     scope: ServerAccountScope | null;
     sessionId: string;
@@ -125,10 +129,18 @@ export function useReviewRunsComments(params: Readonly<{
     const scope = React.useMemo(() => (serverId && accountId ? { serverId, accountId } : null), [accountId, serverId]);
     const runKey = params.runIds.join('\u0000');
     const runIds = React.useMemo(() => (runKey && scope ? runKey.split('\u0000') : []), [runKey, scope]);
-    const referenceKey = JSON.stringify(params.commentIdsByRunId ?? {});
-    const references = React.useMemo(() => JSON.parse(referenceKey) as Readonly<Record<string, readonly string[]>>, [referenceKey]);
-    const reviewKey = JSON.stringify(params.reviewIdsByRunId ?? {});
-    const reviewIds = React.useMemo(() => JSON.parse(reviewKey) as Readonly<Record<string, string>>, [reviewKey]);
+    const nextReferences = params.commentIdsByRunId ?? EMPTY_COMMENT_IDS_BY_RUN_ID;
+    const referencesRef = React.useRef<Readonly<Record<string, readonly string[]>>>(nextReferences);
+    if (referencesRef.current !== nextReferences && !sameStrictJsonValue(referencesRef.current, nextReferences, { omitUndefinedObjectMembers: true })) {
+        referencesRef.current = nextReferences;
+    }
+    const references = referencesRef.current;
+    const nextReviewIds = params.reviewIdsByRunId ?? EMPTY_REVIEW_IDS_BY_RUN_ID;
+    const reviewIdsRef = React.useRef<Readonly<Record<string, string | undefined>>>(nextReviewIds);
+    if (reviewIdsRef.current !== nextReviewIds && !sameStrictJsonValue(reviewIdsRef.current, nextReviewIds, { omitUndefinedObjectMembers: true })) {
+        reviewIdsRef.current = nextReviewIds;
+    }
+    const reviewIds = reviewIdsRef.current;
     const targets = React.useMemo(() => scope ? runIds.map(runId => ({ scope, sessionId, runId,
         ...(reviewIds[runId] ? { reviewId: reviewIds[runId] } : {}) })) : [], [runIds, scope, sessionId, reviewIds]);
     return useReviewCommentTargets({ targets, references, enabled, refresh });

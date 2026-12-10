@@ -446,8 +446,20 @@ function projectFlatChildren(children: React.ReactNode, ids: readonly string[], 
         if (row === null || row === undefined || typeof row === 'boolean') return;
         rowIds.push(React.isValidElement(row) && typeof row.key === 'string' ? row.key : null);
     });
-    if (ids.some(id => !next.includes(id)) || rowIds.some(id => id === null || !ids.includes(id))) return rows;
-    return rows.map((row, index) => ({ row, position: next.indexOf(rowIds[index]!) }))
+    const nextPositions = new Map<string, number>();
+    for (let i = 0; i < next.length; i += 1) {
+        const id = next[i]!;
+        if (!nextPositions.has(id)) nextPositions.set(id, i);
+    }
+    const idSet = new Set<string>(ids);
+    for (let i = 0; i < ids.length; i += 1) {
+        if (!nextPositions.has(ids[i]!)) return rows;
+    }
+    for (let i = 0; i < rowIds.length; i += 1) {
+        const id = rowIds[i];
+        if (id === null || !idSet.has(id)) return rows;
+    }
+    return rows.map((row, index) => ({ row, position: nextPositions.get(rowIds[index]!) ?? -1 }))
         .sort((a, b) => a.position - b.position).map(({ row }) => row);
 }
 

@@ -16,6 +16,8 @@ export type PetReferencePackageResult =
         spriteVersionNumber: 1 | 2; hasNeutralLookCell: boolean }>;
 
 /** Faces consume feature decisions and library readiness, independent of companion preferences. */
+const EMPTY_ACCOUNT_PET_SCOPE = Object.freeze({ accountPetsById: Object.freeze([]) });
+
 export function usePetReferencePackage(
     ref: PetAccountReferenceV1 | null | undefined,
     options: Readonly<{ enabled?: boolean }> = {},
@@ -41,7 +43,15 @@ export function usePetReferencePackage(
             return matched;
         };
     }, [accountPetId, sourceId, itemId]);
-    const accountPet = useStorage(selectAccountPet);
+    const accountPetScope = React.useMemo(
+        () => (!accountPetId
+            ? EMPTY_ACCOUNT_PET_SCOPE
+            : (!sourceId || !itemId)
+                ? { accountPetsById: [accountPetId] as readonly string[] }
+                : undefined),
+        [accountPetId, sourceId, itemId],
+    );
+    const accountPet = useStorage(selectAccountPet, accountPetScope);
     const accountPetsStatus = useStorage(state => accountPetId ? state.accountPetsStatus : 'pending');
     usePeripheralFeedDemand('accountPets', Boolean(accountPetId) && companionDecision?.state === 'enabled' && syncDecision?.state === 'enabled');
     const kind = ref?.kind;

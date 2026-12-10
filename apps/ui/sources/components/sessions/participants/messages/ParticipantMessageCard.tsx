@@ -45,6 +45,8 @@ function participantMessageBlocks(messageText: string, recipientLabel: string): 
     ];
 }
 
+const EMPTY_PARTICIPANT_STORAGE_SCOPE = Object.freeze({ sessionMessages: Object.freeze([]), sessions: Object.freeze([]) });
+
 function useParticipantRecipientLabel(payload: ParticipantMessageV1): string {
     const source = useOptionalSessionTranscriptSource();
     const activeServerId = useActiveServerSnapshot(source?.kind === 'app').serverId;
@@ -68,7 +70,14 @@ function useParticipantRecipientLabel(payload: ParticipantMessageV1): string {
             return label;
         };
     }, [source, payload, activeServerId, language]);
-    const label = useStorage(selector);
+    const needsLiveLookup = source?.kind === 'app' && payload.recipient.kind === 'execution_run' && !payload.recipient.label;
+    const storageScope = React.useMemo(
+        () => (needsLiveLookup && source?.kind === 'app'
+            ? { sessionMessages: [source.sessionId] as readonly string[], sessions: [source.sessionId] as readonly string[] }
+            : EMPTY_PARTICIPANT_STORAGE_SCOPE),
+        [needsLiveLookup, source?.kind, source?.kind === 'app' ? source.sessionId : null],
+    );
+    const label = useStorage(selector, storageScope);
     if (source?.kind !== 'readOnly') return label;
     const messages = source.useMessagesById({ textUpdates: false });
     return describeParticipantRecipient(payload, Object.values(messages));

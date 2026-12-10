@@ -1,4 +1,4 @@
-import { useMemo, type ReactElement, type ReactNode } from 'react';
+import { useMemo, useRef, type ReactElement, type ReactNode } from 'react';
 
 import { useOptionalPluginUiPresentationHost, type PluginUiPaneHeaderLineSegment } from '../presentationHost/context.js';
 import { usePluginUiSurfaceBridge } from './surfaceBridge.js';
@@ -56,16 +56,31 @@ export type PaneHeaderContentLineSegment = PluginUiPaneHeaderLineSegment;
  * <PaneHeaderContent line={needsYou > 0 ? [{ text: `${needsYou} needs you`, attention: true }] : []} actions={<LinkMenu />} />
  * ```
  */
+function samePaneHeaderLine(
+  left: readonly PaneHeaderContentLineSegment[] | null,
+  right: readonly PaneHeaderContentLineSegment[] | undefined,
+): boolean {
+  if (right === undefined || right.length === 0) return left === null;
+  if (left === null || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (a === b) continue;
+    if (typeof a === 'string' || typeof b === 'string') return false;
+    if (a.text !== b.text || a.attention !== b.attention) return false;
+  }
+  return true;
+}
+
 export function PaneHeaderContent(props: PaneHeaderContentProps): ReactElement | null {
   const binding = useOptionalPluginUiPresentationHost()?.paneHeader ?? null;
   const bridge = usePluginUiSurfaceBridge();
-  const lineKey = JSON.stringify(props.line?.map((part) => typeof part === 'string' ? part : [part.text, part.attention]) ?? []);
   // The line is compared by value, so a tab that re-renders with the same facts does not republish.
-  const line = useMemo(
-    () => (props.line === undefined || props.line.length === 0 ? null : Object.freeze([...props.line])),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lineKey],
-  );
+  const lineRef = useRef<readonly PaneHeaderContentLineSegment[] | null>(null);
+  if (!samePaneHeaderLine(lineRef.current, props.line)) {
+    lineRef.current = props.line === undefined || props.line.length === 0 ? null : Object.freeze([...props.line]);
+  }
+  const line = lineRef.current;
   const actions = useMemo(
     () => (props.actions === undefined || props.actions === null ? null : bridge(props.actions)),
     [bridge, props.actions],

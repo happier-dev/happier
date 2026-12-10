@@ -7,7 +7,7 @@ import type { HappierSeries } from '@happier-dev/plugin-ui/presentation';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readUsageAppCallsPriceOverrides } from '@/sync/api/account/usageAppCallsAccounting';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createFrontDoorUiActionExecutor, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorUiActionExecutor, UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 /**
  * Read a saved telemetry Check's selected history from its collector on demand. The caller owns the shown
@@ -17,9 +17,13 @@ import { createFrontDoorUiActionExecutor, type UiActionOperation } from '@/sync/
 export async function readTelemetryCheckHistory(
   input: Readonly<{ scope: ServerAccountScope; collectorMachineId: string; config: TelemetryKeyFlowConfigV1;
     since: number; until: number }>,
-  execute = createFrontDoorUiActionExecutor(undefined, { serverId: input.scope.serverId, expectedAccountId: input.scope.accountId }),
+  executeArg?: ReturnType<typeof createFrontDoorUiActionExecutor>,
   operation?: UiActionOperation,
 ): Promise<TelemetryMetricsReadResultV1 | Pick<TelemetryMetricsReadResultV1, 'routes' | 'trend'>> {
+  const execute = executeArg ?? (await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')).createFrontDoorUiActionExecutor(
+    undefined,
+    { serverId: input.scope.serverId, expectedAccountId: input.scope.accountId },
+  );
   const { environmentId, serviceName, serviceVersion, measure } = input.config;
   if (measure.kind === 'spend') {
     const raw = await readAppCallsOperandsV1(execute, input.collectorMachineId, {
@@ -45,7 +49,7 @@ export async function readTelemetryCheckHistory(
     action: parseQualifiedPluginActionId(TELEMETRY_METRICS_READ_ACTION_ID_V1)!,
     input: { serverId: input.scope.serverId, environmentId, serviceName,
       ...(serviceVersion === undefined ? {} : { serviceVersion }), measure: historyMeasure, since: input.since, until: input.until },
-  }, { ...operation, externalActionTarget: { kind: 'machine', machineId: input.collectorMachineId } });
+  }, { ...operation, externalActionTarget: { kind: 'machine' as const, machineId: input.collectorMachineId } });
   return TelemetryMetricsReadResultV1Schema.parse(read);
 }
 
@@ -59,7 +63,7 @@ export function readTelemetryMetricSeries(
 }> {
   return {
     series: { id: identity.id, label: identity.label, points: read.trend.map(interval => ({
-      id: JSON.stringify([interval.since, interval.until]), x: interval.until, y: interval.value ?? null,
+      id: `[${interval.since},${interval.until}]`, x: interval.until, y: interval.value ?? null,
     })) },
     measurements: read.result.measurements,
   };

@@ -3,7 +3,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { areSessionBotFaceFactsEqual } from '@/components/sessions/bots/face/sessionBotFaceFacts';
@@ -19,6 +19,8 @@ function sameMaker(left: SkillMaker | undefined, right: SkillMaker): boolean {
         && left.filterValues.length === right.filterValues.length
         && left.filterValues.every((value, index) => value === right.filterValues[index]));
 }
+
+const EMPTY_SKILL_MAKER_SERVER_KEYS: readonly string[] = Object.freeze([]);
 
 /** A batch subscription to held identities only. Maker filters never load Sessions or skill bodies. */
 export function useSkillMakers(items: readonly SkillMakerInput[], scope: ServerAccountScope | null) {
@@ -48,7 +50,16 @@ export function useSkillMakers(items: readonly SkillMakerInput[], scope: ServerA
             return selected;
         };
     }, [creators, scope?.accountId, scope?.serverId, resolveScopeId]);
-    const rows = useStorage(selector);
+    const hasCreators = creators.size > 0;
+    const subscriptionScope = React.useMemo(
+        () => ({
+            sessionListRowsByServerId: scope?.serverId && hasCreators
+                ? resolveSessionListHomeSubscriptionKeys(scope.serverId)
+                : EMPTY_SKILL_MAKER_SERVER_KEYS,
+        }),
+        [scope?.serverId, hasCreators],
+    );
+    const rows = useStorage(selector, subscriptionScope);
     return React.useCallback((item: SkillMakerInput) => {
         const id = item.creator?.kind === 'agent' ? item.creator.sessionId : undefined;
         const maker = presentSkillMaker(item, scope, id ? rows.get(id)?.row : undefined);

@@ -7,6 +7,7 @@ import type {
 } from '@happier-dev/protocol/local/services/preview/diagnostics/v1';
 
 import { readLocalServicePreviewDiagnostics } from '../preview/diagnostics';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 export type LocalServiceTemporaryAddressOffer = NonNullable<LocalServicePublicPreviewSnapshotV1['temporaryOffers']>[number];
@@ -26,15 +27,11 @@ export type LocalServicePublicPreviewState = Readonly<{
     diagnostics: readonly LocalServicePreviewDiagnosticV1[];
 }>;
 
-function exposureKey(exposure: LocalServicePublicExposureV1): string {
-    return JSON.stringify(exposure);
-}
-
 function areExposuresEquivalent(
     previous: LocalServicePublicExposureV1 | undefined,
     next: LocalServicePublicExposureV1,
 ): boolean {
-    return Boolean(previous) && exposureKey(previous as LocalServicePublicExposureV1) === exposureKey(next);
+    return previous !== undefined && (previous === next || sameStrictJsonValue(previous, next, { omitUndefinedObjectMembers: true }));
 }
 
 export function createLocalServicePublicPreviewState(): LocalServicePublicPreviewState {
@@ -108,9 +105,12 @@ export function applyLocalServicePublicPreviewSnapshot(
         && exposureIds.every((id, index) => id === state.exposureIds[index]);
     const sameRows = sameIds && exposureIds.every(id => exposuresById.get(id) === state.exposuresById.get(id));
     const normalizedDiagnostics = readLocalServicePreviewDiagnostics(snapshot.diagnostics);
-    const diagnostics = JSON.stringify(state.diagnostics) === JSON.stringify(normalizedDiagnostics)
+    const diagnostics = state.diagnostics === normalizedDiagnostics
+        || sameStrictJsonValue(state.diagnostics, normalizedDiagnostics, { omitUndefinedObjectMembers: true })
         ? state.diagnostics : normalizedDiagnostics;
-    const policy = JSON.stringify(state.policy) === JSON.stringify(snapshot.policy) ? state.policy : snapshot.policy;
+    const policy = state.policy === snapshot.policy
+        || sameStrictJsonValue(state.policy, snapshot.policy, { omitUndefinedObjectMembers: true })
+        ? state.policy : snapshot.policy;
     const temporaryOffers = retainDeep(state.temporaryOffers, snapshot.temporaryOffers ?? NO_TEMPORARY_OFFERS);
     const sessionId = snapshot.sessionId ?? null;
     const previewId = snapshot.previewId ?? null;

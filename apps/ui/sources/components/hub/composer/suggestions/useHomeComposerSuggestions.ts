@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
-import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 
@@ -58,5 +58,9 @@ export function useHomeComposerSuggestions(): readonly HomeComposerSuggestion[] 
             return previous;
         };
     }, [activeServerId, automationsEnabled]);
-    return useStorage(selector);
+    const subscriptionScope = React.useMemo(
+        () => ({ isDataReady: true as const, sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(activeServerId) }),
+        [activeServerId],
+    );
+    return useStorage(selector, subscriptionScope);
 }

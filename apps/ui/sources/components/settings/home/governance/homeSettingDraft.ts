@@ -1,4 +1,5 @@
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { isHomeSettingWritable, parseHomeSettingText } from './homeSettingDeclaration';
 
@@ -61,5 +62,5 @@ export function buildHomeSettingWrite(
 function sameValue(left: unknown, right: unknown): boolean {
     if (left === right) return true;
     if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false;
-    return JSON.stringify(left) === JSON.stringify(right);
+    return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 }

@@ -1,6 +1,6 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 /**
  * Puts a Session under a lead, or back at the top (`managerSessionId: null`) — the canonical
@@ -9,7 +9,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
  */
 let execute: ReturnType<typeof createFrontDoorActionExecute> | null = null;
 
-export function setSessionManager(input: Readonly<{
+export async function setSessionManager(input: Readonly<{
     sessionId: string;
     managerSessionId: string | null;
     expectedManagerSessionId: string | null;
@@ -17,7 +17,10 @@ export function setSessionManager(input: Readonly<{
     signal?: AbortSignal;
     expectedAccountId?: string;
 }>): Promise<ActionExecuteResult> {
-    execute ??= createFrontDoorActionExecute();
+    if (execute === null) {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        execute ??= createFrontDoorActionExecute();
+    }
     return execute('session.manager.set', {
         sessionId: input.sessionId,
         managerSessionId: input.managerSessionId,

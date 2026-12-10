@@ -1,5 +1,4 @@
 import type { SessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 /** An inverse is valid only while this exact Home still exposes the accepted marker. */
@@ -16,6 +15,7 @@ export async function undoSessionBotChange(params: Readonly<{
         || session.access?.role !== 'owner' || session.access.capabilities.renameSession !== true) {
         return { ok: false as const, errorCode: 'session_not_current', error: 'Session is unavailable' };
     }
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const executeInverse = createFrontDoorActionExecute();
     return executeInverse('session.bot.set', { sessionId: params.address.sessionId, bot: params.previous, expectedBot: params.accepted },
         { surface: 'ui', serverId: params.address.serverId });

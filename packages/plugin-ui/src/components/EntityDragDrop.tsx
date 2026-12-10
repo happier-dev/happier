@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { EntityDropOutcomeV1, JsonValue } from '@happier-dev/plugin-sdk';
 import { Platform, View } from 'react-native';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
@@ -60,10 +61,14 @@ function HostedDragSource(props: DragSourceProps): ReactElement {
   const translate = usePluginTranslation();
   const mountId = useId();
   const reference = useRef(props.reference);
+  const referenceRevision = useRef(0);
   const onDropOutcome = useRef(props.onDropOutcome);
   onDropOutcome.current = props.onDropOutcome;
+  if (reference.current !== props.reference && !sameStrictJsonValue(reference.current, props.reference, { omitUndefinedObjectMembers: true })) {
+    referenceRevision.current += 1;
+  }
   reference.current = props.reference;
-  const referenceKey = JSON.stringify(props.reference);
+  const referenceKey = referenceRevision.current;
   useEffect(() => {
     if (!element.current || props.disabled) return;
     let settled = false;
@@ -184,8 +189,14 @@ function HostedDropTarget(props: DropTargetProps): ReactElement {
   const mountId = useId();
   const parentId = useContext(HostedDropParent);
   const targetInput = useRef(props.input);
+  const inputRevision = useRef(0);
+  const prevInput = targetInput.current ?? null;
+  const nextInput = props.input ?? null;
+  if (prevInput !== nextInput && !sameStrictJsonValue(prevInput, nextInput, { omitUndefinedObjectMembers: true })) {
+    inputRevision.current += 1;
+  }
   targetInput.current = props.input;
-  const inputKey = JSON.stringify(props.input ?? null);
+  const inputKey = inputRevision.current;
   useEffect(() => {
     if (!element.current || props.disabled) return;
     const mount = bindHostedEntityDropTarget({ hostApi, element: element.current, mountId, targetId: props.targetId,

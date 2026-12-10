@@ -1,11 +1,15 @@
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-const execute = createFrontDoorActionExecute();
+let execute: ReturnType<typeof createFrontDoorActionExecute> | null = null;
 type ExternalUrlOptions = Readonly<{ signal?: AbortSignal; serverId?: string; expectedAccountId?: string }>;
 
 /** Keep the Action's refusal when the calling surface presents its own outcome. */
-export function requestOpenExternalUrlResult(url: string, options?: ExternalUrlOptions): Promise<ActionExecuteResult> {
+export async function requestOpenExternalUrlResult(url: string, options?: ExternalUrlOptions): Promise<ActionExecuteResult> {
+  if (execute === null) {
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    execute ??= createFrontDoorActionExecute();
+  }
   return execute('links.openExternal', { url: url.trim() }, {
     surface: 'ui', actionCaller: { kind: 'host' },
     ...(options?.signal ? { signal: options.signal } : {}),

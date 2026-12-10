@@ -1,8 +1,9 @@
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PROMPT_DOCUMENT_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/prompts';
+import { SessionInstructionsSetInputV1Schema } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PromptDocArtifactRefV1Schema, type PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
@@ -21,14 +22,28 @@ export type SessionInstructionsAuthoringResult = Readonly<{
     draft: SessionInstructionsAuthoringDraft;
 }>;
 
-function execute(
+let cachedPromptDocCreateOutputSchema: (typeof PROMPT_DOCUMENT_ACTION_SPECS)[number]['outputSchema'] | undefined;
+function readPromptDocCreateOutputSchema() {
+    if (cachedPromptDocCreateOutputSchema === undefined) {
+        cachedPromptDocCreateOutputSchema = PROMPT_DOCUMENT_ACTION_SPECS.find(spec => spec.id === 'prompt_doc.create')?.outputSchema;
+    }
+    return cachedPromptDocCreateOutputSchema;
+}
+
+let frontDoorExecute: ReturnType<typeof createFrontDoorActionExecute> | null = null;
+
+async function execute(
     actionId: ActionId,
     input: unknown,
     context: UiActionExecutorContext,
     executeAction?: MountedAuthoringActionExecute,
 ): Promise<ActionExecuteResult> {
-    return executeAction ? executeAction(actionId, input, { signal: context.signal })
-        : createFrontDoorActionExecute()(actionId, input, context);
+    if (executeAction) return executeAction(actionId, input, { signal: context.signal });
+    if (frontDoorExecute === null) {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        frontDoorExecute ??= createFrontDoorActionExecute();
+    }
+    return frontDoorExecute(actionId, input, context);
 }
 
 async function createWithExecutor(
@@ -39,7 +54,7 @@ async function createWithExecutor(
     const created = await execute('prompt_doc.create', draft, context, executeAction);
     if (!created.ok || ActionApprovalRequestCreatedResultSchema.safeParse(created.result).success)
         return { result: created, createdRef: null, draft };
-    const output: unknown = getActionSpec('prompt_doc.create').outputSchema?.parse(created.result);
+    const output: unknown = readPromptDocCreateOutputSchema()?.parse(created.result);
     const ref = PromptDocArtifactRefV1Schema.parse({ kind: 'doc', serverId: context.serverId,
         artifactId: output && typeof output === 'object' && 'artifactId' in output ? output.artifactId : undefined });
     return { result: created, createdRef: ref, draft };
@@ -64,7 +79,7 @@ async function set(target: SessionInstructionsTarget, ref: PromptDocArtifactRefV
 async function createAndAttach(target: SessionInstructionsTarget, draft: SessionInstructionsAuthoringDraft,
     signal?: AbortSignal, executeAction?: MountedAuthoringActionExecute): Promise<SessionInstructionsAuthoringResult> {
     // Validate the exact reviewed Session target before creating a reusable document.
-    getActionSpec('session.instructions.set').inputSchema.parse({ ...target, ref: null });
+    SessionInstructionsSetInputV1Schema.parse({ ...target, ref: null });
     const context = { serverId: target.serverId, surface: 'ui', authority: 'present_user', ...(signal ? { signal } : {}) } as const;
     const created = await createWithExecutor(context, draft, executeAction);
     if (!created.createdRef) return created;

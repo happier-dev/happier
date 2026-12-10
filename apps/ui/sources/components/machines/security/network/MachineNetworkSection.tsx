@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierRadioMark } from '@happier-dev/plugin-ui/presentation';
@@ -1340,8 +1341,8 @@ function describePostureChanges(
     });
   }
   if (
-    saved && JSON.stringify(saved.defaultServiceIngress) !==
-    JSON.stringify(next.defaultServiceIngress)
+    saved && saved.defaultServiceIngress !== next.defaultServiceIngress
+    && !sameStrictJsonValue(saved.defaultServiceIngress, next.defaultServiceIngress, { omitUndefinedObjectMembers: true })
   ) {
     changes.push({
       key: 'ingress',
@@ -1353,7 +1354,7 @@ function describePostureChanges(
     });
   }
   const recovery = next.management.independentRecovery;
-  if (saved && recovery && JSON.stringify(saved.management.independentRecovery) !== JSON.stringify(recovery)) {
+  if (saved && recovery && saved.management.independentRecovery !== recovery && !sameStrictJsonValue(saved.management.independentRecovery, recovery, { omitUndefinedObjectMembers: true })) {
     changes.push({
       key: 'recovery',
       title: t('machineDetailPage.network.recoveryTitle'),
@@ -1412,7 +1413,7 @@ function postureEquals(
   a: MachineReachabilityPostureV1,
   b: MachineReachabilityPostureV1,
 ): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return a === b || sameStrictJsonValue(a, b, { omitUndefinedObjectMembers: true });
 }
 
 /** Every address on the internet, IPv4 and IPv6. */

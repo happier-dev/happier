@@ -4,6 +4,7 @@ import type {
     BrowserViewTargetV1,
 } from '@happier-dev/protocol/browser/target/v1';
 
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
 
@@ -72,7 +73,8 @@ export function refreshBrowserNativeViewCaptureCapabilities(state: BrowserContro
         }).automationActions;
         if (!automationActions) continue;
         const recording = automationActions.recording;
-        if (JSON.stringify(recording) === JSON.stringify(view.adapterCapabilities.automationActions?.recording)) continue;
+        const previousRecording = view.adapterCapabilities.automationActions?.recording;
+        if (recording === previousRecording || sameStrictJsonValue(recording, previousRecording, { omitUndefinedObjectMembers: true })) continue;
         viewsById = { ...viewsById, [view.viewId]: { ...view, adapterCapabilities: {
             ...view.adapterCapabilities, automationActions: { ...(view.adapterCapabilities.automationActions ?? automationActions), recording },
         } } };

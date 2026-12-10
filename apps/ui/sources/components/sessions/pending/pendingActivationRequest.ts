@@ -2,7 +2,7 @@ import { resumeActionExecutionResult, type ActionApprovalContinuation } from '@/
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 
 /**
  * Re-arms (Process when online) or keeps queued the exact held input through the existing
