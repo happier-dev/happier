@@ -251,6 +251,27 @@ test('public compiler entry refuses malformed partition selection instead of loa
   }
 });
 
+test('root typecheck entry preserves unavailable compiler results', (t) => {
+  const directory = mkdtempSync(resolve(tmpdir(), 'happier-root-typecheck-status-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const pnpm = resolve(directory, 'pnpm.cjs');
+  writeFileSync(pnpm, `
+    if (process.argv.includes('turbo')) {
+      process.stderr.write('[typecheck-failure] project-input-admission:EWORKSPACEBUNDLELOCKBUSY\\n');
+      process.exit(75);
+    }
+    if (process.argv.includes('tsc')) process.exit(2);
+  `);
+  const result = spawnSync(process.execPath, ['--experimental-strip-types', 'scripts/testing/runTypecheck.ts'], {
+    encoding: 'utf8',
+    env: { ...process.env, npm_execpath: pnpm },
+  });
+  assert.ifError(result.error);
+  assert.match(result.stderr, /project-input-admission:EWORKSPACEBUNDLELOCKBUSY/u);
+  assert.match(result.stderr, /type-tests: exited with status 2/u);
+  assert.equal(result.status, 75, result.stderr);
+});
+
 function compilerBaselineFixture(t: test.TestContext) {
   const rootDir = mkdtempSync(resolve(tmpdir(), 'happier-compiler-baseline-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));

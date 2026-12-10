@@ -8,6 +8,9 @@ import { typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
 import { readTypecheckProject } from './deriveTypecheckProjects.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 
+// EX_TEMPFAIL distinguishes an unavailable check from compiler diagnostics.
+export const typecheckUnavailableStatus = 75;
+
 const execute = promisify(execFile);
 const portable = value => value.replaceAll('\\', '/');
 const location = row => `${row.line}:${row.code}`;

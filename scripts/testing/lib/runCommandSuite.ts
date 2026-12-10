@@ -42,11 +42,10 @@ export async function runCommandSuite<TCommand extends CommandSuiteEntry>(
   ));
 
   if (failures.length > 0) {
-    throw new Error([
+    failures.sort((left, right) => left.index - right.index);
+    throw new AggregateError(failures.map(({ error }) => error), [
       `${options.suiteName ?? 'Command suite'} failures:`,
-      ...failures
-        .sort((left, right) => left.index - right.index)
-        .map(({ command, error }) => `- ${command.id}: ${error instanceof Error ? error.message : String(error)}`),
+      ...failures.map(({ command, error }) => `- ${command.id}: ${error instanceof Error ? error.message : String(error)}`),
     ].join('\n'));
   }
 

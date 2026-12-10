@@ -8,6 +8,7 @@ import { runCommandSuite, type CommandSuiteEntry } from './lib/runCommandSuite.t
 import { runPnpmCommand } from './lib/runPnpmCommand.ts';
 import { assertCompilerBaselineDoesNotIncrease, compareCompilerBaseline, compilerReportPackage, diagnosticsFromCompilerReport, mapUnchangedLine, parseCompilerBaseline } from './lib/compilerBaseline.mjs';
 import { writeJsonAtomic } from '../../apps/stack/scripts/utils/fs/json.mjs';
+import { typecheckUnavailableStatus } from '../workspaces/typecheckDiagnostics.mjs';
 
 const DEFAULT_BASELINE_PATH = 'scripts/testing/compiler-baseline.json';
 
@@ -251,6 +252,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     });
   })().catch((error: unknown) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = 1;
+    const unavailable = error instanceof AggregateError && error.errors.some((cause: unknown) =>
+      cause instanceof Error && 'exitCode' in cause && cause.exitCode === typecheckUnavailableStatus);
+    process.exitCode = unavailable ? typecheckUnavailableStatus : 1;
   });
 }

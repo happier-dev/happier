@@ -13,7 +13,7 @@ import { writeJsonAtomic } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { prepareReferencedTypecheckDeclarations, orderTypecheckProjects } from './prepareReferencedTypecheckDeclarations.mjs';
 import { ensureWorkspacePackagesBuiltForComponents } from './ensureWorkspacePackagesBuilt.mjs';
 import { planWorkspaceSourceTypecheckProjects, publishWorkspaceSourceTypecheckProjects, withFiniteTypecheckProjectInputs } from './workspaceSourceTypecheck.mjs';
-import { createTypecheckDiagnosticRun, createTypecheckInputObservation, isCompleteTypecheckDiagnosticResult, typecheckDiagnosticFailureIdentifier, typecheckFailureDetail, typecheckPartitionFailure } from './typecheckDiagnostics.mjs';
+import { createTypecheckDiagnosticRun, createTypecheckInputObservation, isCompleteTypecheckDiagnosticResult, typecheckDiagnosticFailureIdentifier, typecheckFailureDetail, typecheckPartitionFailure, typecheckUnavailableStatus } from './typecheckDiagnostics.mjs';
 import {
   assertTypeScriptCompilationAllowed,
   resolveTypeScriptCliInvocation,
@@ -24,8 +24,6 @@ import {
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, '..', '..');
 const args = process.argv.slice(2);
-// EX_TEMPFAIL distinguishes an unavailable check from compiler diagnostics.
-const typecheckUnavailableStatus = 75;
 const projectBatchWorkerArg = '--prepare-typecheck-project-batch';
 const projectBatchPath = args.length === 2 && args[0] === projectBatchWorkerArg ? args[1] : undefined;
 // Executor options belong to its existing placement/admission policy, never
