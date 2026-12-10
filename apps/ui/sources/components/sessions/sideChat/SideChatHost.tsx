@@ -38,7 +38,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { TreeDropOutline, useEntityDragDropRuntime, useEntityDropDomBinding, useEntityDropTarget, useEntityDropTargetState,
     type WindowBounds } from '@/components/ui/treeDragDrop';
 import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
 import { SideChatDockedContext, SideChatLauncherReserveContext } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
@@ -47,17 +47,24 @@ import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
-import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOverlayPresented, type SideChat, type SideChatOpenResult, type SideChatPresentation } from './sideChatPresentation';
+import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOverlayPresented, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
 
-const NO_CHATS: readonly SideChat[] = [];
+const EMPTY_ADDRESSES: readonly SideChatTarget[] = Object.freeze([]);
+type FrontDoorActionExecute = ReturnType<typeof createFrontDoorActionExecute>;
+let cachedFrontDoorActionExecute: FrontDoorActionExecute | null = null;
+async function loadFrontDoorActionExecute(): Promise<FrontDoorActionExecute> {
+    if (cachedFrontDoorActionExecute) return cachedFrontDoorActionExecute;
+    const mod = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    cachedFrontDoorActionExecute = mod.createFrontDoorActionExecute();
+    return cachedFrontDoorActionExecute;
+}
 const EMPTY_SESSION_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_HOST_LAYOUT = Object.freeze({
     expandedDockSessionId: null as string | null,
     overlaySessionIds: EMPTY_SESSION_IDS,
 });
 const noChanges = () => () => {};
-const readNoChats = () => NO_CHATS;
 const noRecord = () => null;
 
 function sameStringList(a: readonly string[], b: readonly string[]): boolean {
@@ -210,6 +217,15 @@ function useSideChatViewport(): FrameRect {
         width: Math.max(0, width - insets.left - insets.right),
         height: Math.max(0, height - insets.top - insets.bottom),
     }), [height, insets.bottom, insets.left, insets.right, insets.top, width]);
+}
+
+function useSideChatDockedViewport(): FrameRect {
+    const { width } = useWindowDimensions();
+    const insets = useChromeSafeAreaInsets();
+    const availableWidth = Math.max(0, width - insets.left - insets.right);
+    return React.useMemo<FrameRect>(() => ({
+        x: 0, y: 0, width: availableWidth, height: 0,
+    }), [availableWidth]);
 }
 
 function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
@@ -453,7 +469,13 @@ const SideChatLauncherDropTarget = React.memo(function SideChatLauncherDropTarge
     measure: () => Promise<void>;
 }>): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
-    const executeAction = React.useMemo(() => createFrontDoorActionExecute(), []);
+    const executeAction = React.useCallback<(...args: Parameters<FrontDoorActionExecute>) => ReturnType<FrontDoorActionExecute>>(
+        async (...args) => {
+            const execute = await loadFrontDoorActionExecute();
+            return execute(...args);
+        },
+        [],
+    );
     const target = React.useMemo(() => createSideChatLauncherDropTarget({
         id: props.targetId, scope: props.scope, getBounds: props.bounds, measureBounds: props.measure,
         isCurrent: props.isScopeCurrent, executeAction,
@@ -511,7 +533,7 @@ const SideChatDockedWindow = React.memo(function SideChatDockedWindow(props: Rea
     closeChat: (sessionId: string) => void;
     reclaim: (chat: SideChat) => Promise<void> | undefined;
 }>) {
-    const viewport = useSideChatViewport();
+    const viewport = useSideChatDockedViewport();
     return <SideChatWindow
         sessionId={props.sessionId} presentation={props.presentation} viewport={viewport}
         desktop={props.desktop} docked toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
@@ -544,6 +566,24 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
     </>;
 });
 
+type SwitcherSnapshot = Readonly<{
+    active: readonly SideChatTarget[];
+    recents: readonly SideChatTarget[];
+}>;
+const EMPTY_SWITCHER_SNAPSHOT: SwitcherSnapshot = Object.freeze({
+    active: EMPTY_ADDRESSES,
+    recents: EMPTY_ADDRESSES,
+});
+const readEmptySwitcherSnapshot = () => EMPTY_SWITCHER_SNAPSHOT;
+
+function sameAddressOrder(prev: readonly SideChatTarget[], chats: readonly SideChat[]): boolean {
+    if (prev.length !== chats.length) return false;
+    for (let i = 0; i < prev.length; i += 1) {
+        if (prev[i] !== chats[i]!.address) return false;
+    }
+    return true;
+}
+
 function OpenSideChatSwitcher(props: Readonly<{
     anchor: SwitcherAnchor;
     close: () => void;
@@ -552,20 +592,70 @@ function OpenSideChatSwitcher(props: Readonly<{
     open: (target: SideChatTarget, recordRef?: CurrentUiContextRecordRef) => Promise<SideChatOpenResult>;
     onNew: (recordRef?: CurrentUiContextRecordRef) => void;
 }>) {
-    const chats = React.useSyncExternalStore(props.presentation.subscribe, props.presentation.read, readNoChats);
+    const { presentation } = props;
+    const snapshotCache = React.useRef<SwitcherSnapshot>(EMPTY_SWITCHER_SNAPSHOT);
+    const readSwitcherSnapshot = React.useCallback((): SwitcherSnapshot => {
+        const chats = presentation.read();
+        const recents = presentation.readDevice().recents;
+        const previous = snapshotCache.current;
+        if (previous.recents === recents && sameAddressOrder(previous.active, chats)) {
+            return previous;
+        }
+        const active = sameAddressOrder(previous.active, chats)
+            ? previous.active
+            : (chats.length === 0 ? EMPTY_ADDRESSES : chats.map(chat => chat.address));
+        const next: SwitcherSnapshot = { active, recents };
+        snapshotCache.current = next;
+        return next;
+    }, [presentation]);
+    const switcherState = React.useSyncExternalStore(
+        presentation.subscribe,
+        readSwitcherSnapshot,
+        readEmptySwitcherSnapshot,
+    );
     const reader = useOptionalCurrentUiContextReader();
     const readScopedRecord = React.useCallback(
         () => reader?.readCurrentRecordRef?.(props.scope) ?? null,
         [props.scope, reader],
     );
     const record = React.useSyncExternalStore(reader?.subscribe ?? noChanges, readScopedRecord, noRecord);
-    const active = React.useMemo(() => chats.map(chat => chat.address), [chats]);
     return <React.Suspense fallback={null}>
         <SideChatSwitcher anchorRef={props.anchor} onClose={props.close}
-            active={active} recents={props.presentation.readDevice().recents} serverId={props.scope.serverId} open={props.open} onNew={props.onNew}
+            active={switcherState.active} recents={switcherState.recents} serverId={props.scope.serverId} open={props.open} onNew={props.onNew}
             recordRef={record} recordScope={props.scope} />
     </React.Suspense>;
 }
+
+const SideChatWindowHeader = React.memo(function SideChatWindowHeader(props: Readonly<{
+    headerRef: React.RefObject<React.ComponentRef<typeof View> | null>;
+    headerHeight: number;
+    floating: boolean;
+    address: SideChatTarget;
+    pageTookSeat: boolean;
+    collapsed: boolean;
+    desktop: boolean;
+    placement: SideChatPlacement;
+    openWindowSwitcher: (event: Parameters<typeof readPressFocusReturnTarget>[0]) => void;
+    changePlacement: () => void;
+    restore: () => void;
+    collapse: () => void;
+    reclaim: () => void | Promise<void>;
+    close: () => void;
+}>) {
+    return <View ref={props.headerRef} style={[styles.header, { height: props.headerHeight }, props.floating ? GRAB_CURSOR_STYLE : null]}>
+        <SideChatWindowTitle address={props.address} note={props.pageTookSeat ? t('sideChat.composerOnPage') : null} />
+        {!props.collapsed ? <IconButton iconName="caret-down" variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
+            hasPopup="dialog" testID="side-chat-window-switcher"
+            onPress={props.openWindowSwitcher} /> : null}
+        {props.desktop && !props.collapsed ? <IconButton iconName={props.placement === 'floating' ? 'sidebar-right-open' : 'arrow-square-out'}
+            variant="plain" accessibilityLabel={t(props.placement === 'floating' ? 'sideChat.dock' : 'sideChat.float')}
+            onPress={props.changePlacement} /> : null}
+        {!props.pageTookSeat ? <IconButton iconName={props.collapsed ? 'caret-up' : 'minus'} variant="plain"
+            accessibilityLabel={t(props.collapsed ? 'sideChat.restore' : 'sideChat.minimize')} onPress={props.collapsed ? props.restore : props.collapse} /> : null}
+        {!props.collapsed ? <SideChatReclaimButton address={props.address} reclaim={props.reclaim} /> : null}
+        <IconButton iconName="x" variant="plain" accessibilityLabel={t('common.close')} onPress={props.close} />
+    </View>;
+});
 
 const SideChatWindowBody = React.memo(function SideChatWindowBody(props: Readonly<{
     sessionId: string;
@@ -609,7 +699,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     const serverId = chat?.address.serverId ?? '';
     const pageTookSeat = useSideChatBodyTakenOver(chat?.address ?? null);
     const collapsed = chat ? !isSideChatBodyVisible(chat, pageTookSeat) : true;
-    const anchor = React.useRef<View>(null);
+    const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
     const headerHeight = HAPPIER_ICON_BUTTON_SIZE + theme.space.s16;
     const focus = React.useCallback(() => presentation.focus(sessionId), [presentation, sessionId]);
     const collapse = React.useCallback(() => {
@@ -654,19 +744,22 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     if (!chat) return null;
     const floating = desktop && chat.placement === 'floating';
 
-    const header = <View ref={anchor} style={[styles.header, { height: headerHeight }, floating ? GRAB_CURSOR_STYLE : null]}>
-        <SideChatWindowTitle address={chat.address} note={pageTookSeat ? t('sideChat.composerOnPage') : null} />
-        {!collapsed ? <IconButton iconName="caret-down" variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
-            hasPopup="dialog" testID="side-chat-window-switcher"
-            onPress={openWindowSwitcher} /> : null}
-        {desktop && !collapsed ? <IconButton iconName={chat.placement === 'floating' ? 'sidebar-right-open' : 'arrow-square-out'}
-            variant="plain" accessibilityLabel={t(chat.placement === 'floating' ? 'sideChat.dock' : 'sideChat.float')}
-            onPress={changePlacement} /> : null}
-        {!pageTookSeat ? <IconButton iconName={collapsed ? 'caret-up' : 'minus'} variant="plain"
-            accessibilityLabel={t(collapsed ? 'sideChat.restore' : 'sideChat.minimize')} onPress={collapsed ? restore : collapse} /> : null}
-        {!collapsed ? <SideChatReclaimButton address={chat.address} reclaim={reclaim} /> : null}
-        <IconButton iconName="x" variant="plain" accessibilityLabel={t('common.close')} onPress={close} />
-    </View>;
+    const header = <SideChatWindowHeader
+        headerRef={anchor}
+        headerHeight={headerHeight}
+        floating={floating}
+        address={chat.address}
+        pageTookSeat={pageTookSeat}
+        collapsed={collapsed}
+        desktop={desktop}
+        placement={chat.placement}
+        openWindowSwitcher={openWindowSwitcher}
+        changePlacement={changePlacement}
+        restore={restore}
+        collapse={collapse}
+        reclaim={reclaim}
+        close={close}
+    />;
 
     const body = collapsed ? null : <SideChatWindowBody
         sessionId={sessionId} serverId={serverId} focused={focused}

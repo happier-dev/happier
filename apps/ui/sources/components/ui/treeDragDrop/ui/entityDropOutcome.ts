@@ -1,3 +1,4 @@
+import * as React from 'react';
 import {
     describeHappierDropOutcome,
     describeHappierSettledDrop,
@@ -25,6 +26,8 @@ import { WIDGET_MOVE_PENDING_CODE, WIDGET_MOVE_SILENT_CODES } from '../widgetLay
  */
 
 const isRelation = (effect: HappierDropEffect) => effect.actionId === 'session.manager.set';
+const SILENT_CODES: ReadonlySet<string> = new Set([SESSION_LIST_NO_TARGET_CODE, ...WIDGET_MOVE_SILENT_CODES]);
+const EMPTY_SERVER_IDS: readonly string[] = Object.freeze([]);
 
 function vocabulary(verdict?: HappierDropVerdict): HappierDropOutcomeVocabulary {
     return {
@@ -64,7 +67,7 @@ function vocabulary(verdict?: HappierDropVerdict): HappierDropOutcomeVocabulary 
         unchangedCodes: ENTITY_DROP_UNCHANGED_CODES,
         unchangedTitle: t('entityDragDrop.pane.alreadyHere'),
         unchangedDetail: t('entityDragDrop.pane.leaveIt'),
-        silentCodes: new Set([SESSION_LIST_NO_TARGET_CODE, ...WIDGET_MOVE_SILENT_CODES]),
+        silentCodes: SILENT_CODES,
     };
 }
 
@@ -88,7 +91,12 @@ export function describeEntityDropOutcome(verdict: HappierDropVerdict, itemTitle
 
 /** Reachability changes presentation only; the effect owner retains the dispatched result. */
 export function useEntityDropOutcome(verdict: EntityDragDropSnapshot | null, itemTitle: string | null = null): HappierReleaseOutcome | null {
-    const unavailable = useFailureExplainedByUnreachableHome(verdict?.phase === 'pending' && verdict.item ? [verdict.item.scope.serverId] : []);
+    const pendingServerId = verdict?.phase === 'pending' ? verdict.item?.scope.serverId ?? null : null;
+    const serverIds = React.useMemo(
+        () => (pendingServerId ? [pendingServerId] : EMPTY_SERVER_IDS),
+        [pendingServerId],
+    );
+    const unavailable = useFailureExplainedByUnreachableHome(serverIds);
     const outcome = verdict ? describeEntityDropOutcome(verdict, itemTitle) : null;
     return outcome?.tone === 'pending' && unavailable ? { ...outcome, tone: 'quiet',
         title: t('settingsPlugins.targetSelection.unreachableThisHome'), detail: t('entityDragDrop.preview.unknownDetail') } : outcome;

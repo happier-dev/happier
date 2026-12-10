@@ -712,7 +712,7 @@ function AccountWorkflowHomeRow(props: Readonly<{ row: AccountWorkflowLibraryRow
 /** The saved row now being carried. Reads only that row's key, so pointer frames and other drags publish nothing here. */
 function useCarriedWorkflowRowKey(rows: readonly LibraryRow[]): string | null {
     const runtime = useEntityDragDropRuntime();
-    const workflowId = React.useSyncExternalStore(runtime.subscribe, () => {
+    const workflowId = React.useSyncExternalStore(runtime.subscribePhase ?? runtime.subscribe, () => {
         const { phase, item } = runtime.getSnapshot();
         return (phase === 'carrying' || phase === 'pending') && item?.kind === 'workflow' ? item.workflowId : null;
     }, () => null);

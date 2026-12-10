@@ -77,7 +77,7 @@ function createSettledNoticeStore(runtime: EntityDragDropRuntime): SettledNotice
         if (next && next.sourceId !== previous?.sourceId) notifySource(next.sourceId);
         for (const listener of [...wildcardListeners]) listener();
     };
-    const subscribeRuntime = runtime.subscribeSnapshot ?? runtime.subscribe;
+    const subscribeRuntime = runtime.subscribePhase ?? runtime.subscribeSnapshot ?? runtime.subscribe;
     subscribeRuntime(() => {
         const snapshot = runtime.getSnapshot();
         if ((snapshot.phase === 'carrying' || snapshot.phase === 'pending') && snapshot.sourceId) {

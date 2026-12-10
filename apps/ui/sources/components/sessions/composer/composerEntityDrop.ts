@@ -39,6 +39,7 @@ export type ComposerEntityDropContext = Readonly<{
     /** Account-scoped currency check when composerAttachments resolve without a daemon referenceHost (e.g. Discussions). */
     isDragSourcesCurrent?: () => boolean;
     resolveDestinationFile?: (href: string) => Extract<EntityDragItemV1, { kind: 'repository-file' }> | null;
+    resolveWorkspaceTab?: (tabId: string) => Readonly<{ item: EntityDragItemV1; label?: string }> | null;
     preview: EntityDropPreviewV1;
     at?: Parameters<typeof planComposerReferenceInsertion>[0]['at'];
     itemLabel?: string;
@@ -54,19 +55,43 @@ export function buildFileReferenceOperation(path: string, snapshot: ComposerSnap
     return planComposerReferenceInsertion({ snapshot, reference: { label: selection.label, ref: selection.ref, kind: selection.payload.kind, payload: selection.payload }, at });
 }
 
-/** A Board or Discussion page carried as a destination names its entity through the route owner. */
-function readMentionableDestination(href: string, scope: EntityDragScopeV1): Readonly<{ kind: 'board' | 'discussion'; id: string }> | null {
+function readDestinationServerId(href: string): string | null | undefined {
+    try { return new URL(href, 'https://happier.invalid').searchParams.get('serverId'); }
+    catch { return undefined; }
+}
+
+/** A Board, Discussion or Artifact/Review page carried as a destination names its entity through the route owner. */
+function readMentionableDestination(href: string, scope: EntityDragScopeV1): Readonly<{ kind: 'board' | 'discussion' | 'artifact'; id: string }> | null {
     const route = matchWorkspaceDestinationRoute(href);
     const kind = route?.routeKey === 'boards/[boardId]' ? 'board' as const
-        : route?.routeKey === 'discussions/[discussionId]' ? 'discussion' as const : null;
-    const id = kind === 'board' ? route?.params.boardId : route?.params.discussionId;
+        : route?.routeKey === 'discussions/[discussionId]' ? 'discussion' as const
+        : route?.routeKey === 'artifacts/[id]' ? 'artifact' as const : null;
+    const id = kind === 'board' ? route?.params.boardId
+        : kind === 'discussion' ? route?.params.discussionId
+        : kind === 'artifact' ? route?.params.id : undefined;
     if (!kind || !id) return null;
-    let serverId: string | null;
-    try { serverId = new URL(href, 'https://happier.invalid').searchParams.get('serverId'); } catch { return null; }
+    const serverId = readDestinationServerId(href);
+    if (serverId === undefined) return null;
     // A Discussion address always names its Home; a reference must never cross to another one.
     if (kind === 'discussion' ? !serverId || !areServerProfileIdentifiersEquivalent(serverId, scope.serverId)
         : serverId !== null && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId)) return null;
     return { kind, id };
+}
+
+/** A Workflow or Session route carried as a destination delegates to the canonical entity admission branch. */
+function readDelegatedDestinationItem(href: string, scope: EntityDragScopeV1): EntityDragItemV1 | null {
+    const route = matchWorkspaceDestinationRoute(href);
+    if (!route) return null;
+    const serverId = readDestinationServerId(href);
+    if (serverId === undefined) return null;
+    if (serverId !== null && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId)) return null;
+    if (route.routeKey === 'workflows/[id]' && route.params.id) {
+        return { kind: 'workflow', scope, workflowId: route.params.id };
+    }
+    if (route.routeKey === 'session/[id]' && route.params.id) {
+        return { kind: 'session', scope, address: { serverId: scope.serverId, sessionId: route.params.id } };
+    }
+    return null;
 }
 
 export function resolveComposerEntityDrop(item: EntityDragItemV1, context: ComposerEntityDropContext): EntityDropAdmissionV1 {
@@ -76,6 +101,14 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
     const snapshot = context.snapshot;
     if (!snapshot || !composerRefsV1Equal(snapshot.ref, context.ref)) return refuse('composerUnavailable');
     if (!snapshot.state.editable || snapshot.state.inputLock?.mode === 'editAndSubmit') return refuse('notEditable');
+    if (item.kind === 'workspace-tab') {
+        const resolved = context.resolveWorkspaceTab?.(item.tabId);
+        if (!resolved || resolved.item.kind === 'workspace-tab') return refuse('referenceUnavailable');
+        return resolveComposerEntityDrop(resolved.item, {
+            ...context,
+            itemLabel: resolved.label ?? context.itemLabel,
+        });
+    }
     if (item.kind === 'plugin') {
         const host = context.referenceHost;
         const hostCurrent = Boolean(host && host.serverId === context.scope.serverId && host.isCurrent());
@@ -117,6 +150,8 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
     if (item.kind === 'destination') {
         const file = context.resolveDestinationFile?.(item.href);
         if (file) return resolveComposerEntityDrop(file, context);
+        const delegated = readDelegatedDestinationItem(item.href, context.scope);
+        if (delegated) return resolveComposerEntityDrop(delegated, context);
         entity = readMentionableDestination(item.href, context.scope);
         if (!entity) return refuse('referenceUnavailable');
     } else if (item.kind === 'artifact') entity = { kind: 'artifact', id: item.artifactId };

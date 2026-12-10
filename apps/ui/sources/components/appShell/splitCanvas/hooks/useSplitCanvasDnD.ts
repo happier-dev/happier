@@ -70,7 +70,8 @@ export function useSplitCanvasDnD(input: Readonly<{
         const rect = hosts.current.get(leafId)?.getBoundingClientRect?.() ?? nativeBounds.current.get(leafId);
         if (!rect || typeof rect.left !== 'number' || typeof rect.top !== 'number'
             || typeof rect.width !== 'number' || typeof rect.height !== 'number'
-            || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)
+            || !Number.isFinite(rect.left) || !Number.isFinite(rect.top)
+            || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)
             || rect.width <= 0 || rect.height <= 0) return null;
         return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
     }, []);

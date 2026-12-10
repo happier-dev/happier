@@ -223,8 +223,24 @@ export function EntityFlatReorderList(props: Readonly<{
     const hasInternalViewport = typeof props.children === 'function';
     const readInternalScrollOffset = React.useCallback(() => latest.current.scrollMetrics?.offsetY.value
         ?? latest.current.scrollOffsetY ?? 0, []);
-    const readViewportBounds = React.useCallback(() => readWindowBounds(webScrollNode(scrollRef?.current))
-        ?? viewportBounds.current, [scrollRef]);
+    const viewportBoundsCache = React.useRef<{ epoch: number; node: unknown; bounds: WindowBounds | null } | null>(null);
+    const listBoundsCache = React.useRef<{ epoch: number; node: unknown; bounds: WindowBounds | null } | null>(null);
+    const readViewportBounds = React.useCallback(() => {
+        const dom = webScrollNode(scrollRef?.current);
+        if (!dom) return viewportBounds.current;
+        const epoch = readBoundsEpoch();
+        if (epoch !== null) {
+            const cached = viewportBoundsCache.current;
+            if (cached && cached.epoch === epoch && cached.node === dom) {
+                return cached.bounds ?? viewportBounds.current;
+            }
+            const live = readWindowBounds(dom);
+            viewportBoundsCache.current = { epoch, node: dom, bounds: live };
+            return live ?? viewportBounds.current;
+        }
+        viewportBoundsCache.current = null;
+        return readWindowBounds(dom) ?? viewportBounds.current;
+    }, [readBoundsEpoch, scrollRef]);
     const pendingMeasure = React.useRef<Promise<void> | null>(null);
     const measure = React.useCallback(() => {
         if (pendingMeasure.current) return pendingMeasure.current;
@@ -240,6 +256,8 @@ export function EntityFlatReorderList(props: Readonly<{
             if (typeof dom?.scrollHeight === 'number') contentHeight.value = dom.scrollHeight;
             else if (latest.current.scrollMetrics) contentHeight.value = latest.current.scrollMetrics.contentHeight.value;
             else if (typeof latest.current.contentHeightPx === 'number') contentHeight.value = latest.current.contentHeightPx;
+            viewportBoundsCache.current = null;
+            listBoundsCache.current = null;
             invalidateRowBounds();
             if (runtime.getSnapshot().phase !== 'idle') runtime.refresh();
         })().finally(() => {
@@ -247,8 +265,23 @@ export function EntityFlatReorderList(props: Readonly<{
         });
         pendingMeasure.current = task;
         return task;
-    }, [runtime, scrollRef, viewportTopY, viewportHeight, scrollOffsetY, contentHeight]);
-    const getBounds = React.useCallback(() => readWindowBounds(node.current) ?? nativeBounds.current, []);
+    }, [invalidateRowBounds, runtime, scrollRef, viewportTopY, viewportHeight, scrollOffsetY, contentHeight]);
+    const getBounds = React.useCallback(() => {
+        const currentNode = node.current;
+        if (!currentNode) return nativeBounds.current;
+        const epoch = readBoundsEpoch();
+        if (epoch !== null) {
+            const cached = listBoundsCache.current;
+            if (cached && cached.epoch === epoch && cached.node === currentNode) {
+                return cached.bounds ?? nativeBounds.current;
+            }
+            const live = readWindowBounds(currentNode);
+            listBoundsCache.current = { epoch, node: currentNode, bounds: live };
+            return live ?? nativeBounds.current;
+        }
+        listBoundsCache.current = null;
+        return readWindowBounds(currentNode) ?? nativeBounds.current;
+    }, [readBoundsEpoch]);
     React.useEffect(() => { void measure(); }, [measure, props.scrollOffsetY, props.viewportHeightPx, props.contentHeightPx]);
     const scrollMetrics = props.scrollMetrics;
     useAnimatedReaction(

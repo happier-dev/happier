@@ -9,6 +9,7 @@ import { t } from '@/text';
 import { resolveBoardPruneMembership, type BoardMembership } from './boardMembership';
 import { BOARD_CANVAS_METRICS, resolveBoardCardDrop, type BoardCanvasPoint, type BoardCanvasRect } from './boardCanvasGeometry';
 import type { WorkBoardSaveQueue } from './workBoardSaveQueue';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { widgetEntitySourceRef } from '@/sync/ops/actions/widgetEntityMovement';
 
 export type WorkBoardEntityContext = Readonly<{
@@ -165,6 +166,18 @@ export function createWorkBoardUiActionPort(
 
 export function workBoardDragItem(scope: EntityDragScopeV1, boardId: string, item: BoardItemRefV1): EntityDragItemV1 {
     return { kind: 'work-board-item', scope, boardId, item };
+}
+
+/** Underlying canonical entity for a same-Home Board work card when dropped onto Split Canvas, Composer, or Side Chat. */
+export function workBoardEnclosingEntityItem(scope: EntityDragScopeV1, ref: BoardItemRefV1): EntityDragItemV1 | null {
+    if (!areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, scope.serverId)) return null;
+    if (ref.kind === 'session') {
+        return { kind: 'session', scope, address: { serverId: scope.serverId, sessionId: ref.qualifiedId.id } };
+    }
+    if (ref.kind === 'workflow') {
+        return { kind: 'workflow', scope, workflowId: ref.qualifiedId.id };
+    }
+    return null;
 }
 
 export function workBoardWidgetDragItem(scope: EntityDragScopeV1, boardId: string, instanceId: string): EntityDragItemV1 {

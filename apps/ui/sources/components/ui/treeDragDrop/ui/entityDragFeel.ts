@@ -46,16 +46,26 @@ export function useEntityDragFeel(runtime: EntityDragDropRuntime): void {
             }
         };
         let unsubscribePointer: (() => void) | null = null;
+        let lastHasPointer = runtime.getPointer() !== null;
         const syncPointerSubscription = (phase: EntityDragDropSnapshot['phase']) => {
             if (Platform.OS !== 'web') return;
             if (phase === 'carrying' && !unsubscribePointer) {
-                unsubscribePointer = runtime.subscribePointer(() => setGrabbing(runtime.getSnapshot().phase === 'carrying' && runtime.getPointer() !== null));
+                lastHasPointer = runtime.getPointer() !== null;
+                unsubscribePointer = runtime.subscribePointer(() => {
+                    const hasPointer = runtime.getPointer() !== null;
+                    if (hasPointer === lastHasPointer) return;
+                    lastHasPointer = hasPointer;
+                    setGrabbing(runtime.getSnapshot().phase === 'carrying' && hasPointer);
+                });
             } else if (phase !== 'carrying' && unsubscribePointer) {
                 unsubscribePointer();
                 unsubscribePointer = null;
             }
         };
-        const unsubscribe = (runtime.subscribeSnapshot ?? runtime.subscribe)(() => {
+        const subscribeSemantic = Platform.OS === 'web'
+            ? (runtime.subscribePhase ?? runtime.subscribeSnapshot ?? runtime.subscribe)
+            : (runtime.subscribeSnapshot ?? runtime.subscribe);
+        const unsubscribe = subscribeSemantic(() => {
             onChange();
             syncPointerSubscription(runtime.getSnapshot().phase);
         });

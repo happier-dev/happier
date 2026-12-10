@@ -22,6 +22,44 @@ export function createEntityDragDropRuntime(options: Readonly<{
 }> = {}): EntityDragDropRuntime {
     const sources = new Map<string, EntityDragSource>();
     const targets = new Map<string, EntityDropTarget>();
+    const staticTargetsByKind = new Map<string, Set<EntityDropTarget>>();
+    const dynamicTargets = new Set<EntityDropTarget>();
+    const targetKindIndex = new Map<EntityDropTarget, readonly string[] | null>();
+    const indexTarget = (target: EntityDropTarget) => {
+        const descriptor = Object.getOwnPropertyDescriptor(target, 'acceptedKinds');
+        if (!descriptor || descriptor.get !== undefined) {
+            dynamicTargets.add(target);
+            targetKindIndex.set(target, null);
+            return;
+        }
+        const kinds = Array.from(target.acceptedKinds);
+        targetKindIndex.set(target, kinds);
+        for (let i = 0; i < kinds.length; i += 1) {
+            const kind = kinds[i]!;
+            let bucket = staticTargetsByKind.get(kind);
+            if (!bucket) {
+                bucket = new Set();
+                staticTargetsByKind.set(kind, bucket);
+            }
+            bucket.add(target);
+        }
+    };
+    const unindexTarget = (target: EntityDropTarget) => {
+        const kinds = targetKindIndex.get(target);
+        if (kinds === undefined) return;
+        targetKindIndex.delete(target);
+        if (kinds === null) {
+            dynamicTargets.delete(target);
+            return;
+        }
+        for (let i = 0; i < kinds.length; i += 1) {
+            const kind = kinds[i]!;
+            const bucket = staticTargetsByKind.get(kind);
+            if (!bucket) continue;
+            bucket.delete(target);
+            if (bucket.size === 0) staticTargetsByKind.delete(kind);
+        }
+    };
     const listeners = new Set<() => void>();
     const snapshotListeners = new Set<() => void>();
     const phaseListeners = new Set<() => void>();
@@ -215,9 +253,27 @@ export function createEntityDragDropRuntime(options: Readonly<{
     };
     const accepts = (target: EntityDropTarget, item: EntityDragItemV1) => target.acceptedKinds.includes(entityDragKindV1(item));
     /** The identity this target is offered: the carried item, else the enclosing row when only that is accepted. */
-    const itemFor = (active: Carry, target: EntityDropTarget): EntityDragItemV1 | null =>
-        target.acceptedKinds.includes(active.itemKind) ? active.item
-            : active.enclosing && target.acceptedKinds.includes(active.enclosing.kind) ? active.enclosing.item : null;
+    const itemFor = (active: Carry, target: EntityDropTarget): EntityDragItemV1 | null => {
+        const kinds = target.acceptedKinds;
+        if (kinds.includes(active.itemKind)) return active.item;
+        return active.enclosing && kinds.includes(active.enclosing.kind) ? active.enclosing.item : null;
+    };
+    const forEachCandidateTarget = (active: Carry, visit: (target: EntityDropTarget) => void) => {
+        const primary = staticTargetsByKind.get(active.itemKind);
+        if (primary) {
+            for (const target of primary) visit(target);
+        }
+        if (active.enclosing) {
+            const enclosing = staticTargetsByKind.get(active.enclosing.kind);
+            if (enclosing) {
+                for (const target of enclosing) {
+                    if (primary?.has(target)) continue;
+                    visit(target);
+                }
+            }
+        }
+        for (const target of dynamicTargets) visit(target);
+    };
     const matchesScope = (target: EntityDropTarget, item: EntityDragItemV1) => target.scopeMode === 'source'
         || entityDragScopesEqualV1(item.scope, target.scope);
     const resolve = (active: Carry, target: EntityDropTarget, hitBounds?: WindowBounds, resolvedItem?: EntityDragItemV1 | null, preverified = false): EntityDropAdmissionV1 => {
@@ -250,20 +306,21 @@ export function createEntityDragDropRuntime(options: Readonly<{
         }
         return value;
     };
-    const hitTarget = (active: Carry) => {
-        if (!pointer) return null;
+    const hitTarget = (active: Carry): { target: EntityDropTarget; bounds: WindowBounds; item: EntityDragItemV1 } | null => {
+        const currentPointer = pointer;
+        if (!currentPointer) return null;
         let selected: { target: EntityDropTarget; bounds: WindowBounds; item: EntityDragItemV1 } | null = null;
         let selectedDepth = -1;
         let selectedArea = Infinity;
         let selectedCapturesKind = false;
-        for (const target of targets.values()) {
+        forEachCandidateTarget(active, target => {
             let item: EntityDragItemV1 | null = null;
             try {
                 // Check accepted kind before calling target.isCurrent() so unrelated targets stay O(1).
                 item = itemFor(active, target);
                 if (item && target.isCurrent?.() === false) item = null;
             } catch { item = null; }
-            if (!item) continue;
+            if (!item) return;
             const itemKind = item === active.item ? active.itemKind : active.enclosing!.kind;
             // A target whose geometry cannot be read is not under the pointer; it cannot wedge the carry.
             let inside = false;
@@ -271,11 +328,11 @@ export function createEntityDragDropRuntime(options: Readonly<{
             try {
                 bounds = target.getBounds();
                 inside = !!bounds && isFiniteRect(bounds) && bounds.width > 0 && bounds.height > 0
-                    && pointer.x >= bounds.x && pointer.x <= bounds.x + bounds.width
-                    && pointer.y >= bounds.y && pointer.y <= bounds.y + bounds.height
-                    && target.containsPointer?.(pointer, bounds) !== false;
+                    && currentPointer.x >= bounds.x && currentPointer.x <= bounds.x + bounds.width
+                    && currentPointer.y >= bounds.y && currentPointer.y <= bounds.y + bounds.height
+                    && target.containsPointer?.(currentPointer, bounds) !== false;
             } catch { inside = false; }
-            if (!inside || !bounds) continue;
+            if (!inside || !bounds) return;
             const targetDepth = target.parentId === undefined ? 0 : depth(target);
             const area = bounds.width * bounds.height;
             const capturesKind = target.captureKinds?.includes(itemKind) === true;
@@ -289,8 +346,8 @@ export function createEntityDragDropRuntime(options: Readonly<{
                 selectedArea = area;
                 selectedCapturesKind = capturesKind;
             }
-        }
-        return selected;
+        });
+        return selected as { target: EntityDropTarget; bounds: WindowBounds; item: EntityDragItemV1 } | null;
     };
     const refresh = (notifyDestinations = false) => {
         const active = carry;
@@ -329,11 +386,16 @@ export function createEntityDragDropRuntime(options: Readonly<{
         if (carry?.input === 'pointer' && !carry.dispatched) refresh();
         else retireFeedback();
     };
-    const matchingMeasurementTargets = (active: Carry) => active.input === 'pointer' ? [...targets.values()].filter(target => {
-        if (!targetCurrent(target) || !target.measureBounds) return false;
-        const item = itemFor(active, target);
-        return item !== null && matchesScope(target, item);
-    }) : [];
+    const matchingMeasurementTargets = (active: Carry) => {
+        if (active.input !== 'pointer') return [];
+        const matched: EntityDropTarget[] = [];
+        forEachCandidateTarget(active, target => {
+            if (!targetCurrent(target) || !target.measureBounds) return;
+            const item = itemFor(active, target);
+            if (item !== null && matchesScope(target, item)) matched.push(target);
+        });
+        return matched;
+    };
     const refreshMeasurements = async () => {
         const active = carry;
         if (!active || active.input !== 'pointer' || active.dispatched || active.releasePromise) return;
@@ -485,7 +547,10 @@ export function createEntityDragDropRuntime(options: Readonly<{
         registerTarget: target => {
             const snapshotBefore = snapshot;
             const wasSelected = snapshot.targetId === target.id;
+            const previousTarget = targets.get(target.id);
+            if (previousTarget) unindexTarget(previousTarget);
             targets.set(target.id, target);
+            indexTarget(target);
             if (wasSelected) retireTargetFeedback();
             else refresh();
             if (snapshot === snapshotBefore) notifyKeyed(targetListeners, target.id);
@@ -495,6 +560,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
                 if (targets.get(target.id) !== target) return;
                 const retiredKinds = readTargetKinds(target);
                 targets.delete(target.id);
+                unindexTarget(target);
                 const beforeRetire = snapshot;
                 if (snapshot.targetId === target.id) retireTargetFeedback();
                 if (snapshot === beforeRetire) notifyKeyed(targetListeners, target.id);
@@ -513,7 +579,11 @@ export function createEntityDragDropRuntime(options: Readonly<{
             const item = source && readItem(source);
             if (!source || !item) return [];
             const active = startCarry(source, item, 'chooser');
-            return [...targets.values()].filter(target => targetCurrent(target) && itemFor(active, target) !== null)
+            const candidates: EntityDropTarget[] = [];
+            forEachCandidateTarget(active, target => {
+                if (targetCurrent(target) && itemFor(active, target) !== null) candidates.push(target);
+            });
+            return candidates
                 .flatMap((target): EntityDropDestination[] => {
                     const offered = itemFor(active, target)!;
                     if (!target.listDestinations || !matchesScope(target, offered)) {

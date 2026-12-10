@@ -30,7 +30,7 @@ import { BoardCardView } from '../cards/BoardCardView';
 import type { BoardCard } from '../model/boardCards';
 import type { BoardCardAction } from '../model/boardCardOpenTarget';
 import { BOARD_CANVAS_METRICS, ceilToBoardCanvasGrid, moveBoardCardByKeyboard, resolveBoardCanvasColumnCount, resolveBoardCanvasPositions, type BoardCanvasDirection, type BoardCanvasPoint, type BoardCanvasRect } from '../model/boardCanvasGeometry';
-import { readWorkBoardCanvasKeys, workBoardCanvasKey, workBoardDragItem, workBoardWidgetDragItem } from '../model/workBoardEntityDrop';
+import { readWorkBoardCanvasKeys, workBoardCanvasKey, workBoardDragItem, workBoardEnclosingEntityItem, workBoardWidgetDragItem } from '../model/workBoardEntityDrop';
 import type { WorkBoardEntityBinding } from '../model/workBoardEntityBinding';
 import { useBoardCanvasEntityDrop } from './useBoardCanvasEntityDrop';
 import { useEntityDragChooser } from '@/components/ui/treeDragDrop/useEntityDragChooser';
@@ -317,6 +317,12 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
             const boardId = latest.current.binding.getContext().board.id;
             return current.kind === 'work' ? workBoardDragItem(scope, boardId, current.card.ref)
                 : workBoardWidgetDragItem(scope, boardId, current.widget.placement.instance.id);
+        },
+        getEnclosingItem: () => {
+            const current = latest.current.member;
+            return current.kind === 'work'
+                ? workBoardEnclosingEntityItem(latest.current.binding.scope, current.card.ref)
+                : null;
         },
         describe: () => ({ title: latest.current.member.title,
             subtitle: latest.current.member.kind === 'work' ? latest.current.member.card.status.word : t('boards.widgets.kind') }),

@@ -21,9 +21,10 @@ import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '
 import { t } from '@/text';
 import { resolveComposerEntityDrop } from './composerEntityDrop';
 import { describeComposerEntityDropReason } from './composerEntityDropReason';
-import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
-import { resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { buildRepositoryFileDragItem } from '@/components/appShell/workspace/workspaceEntitySource';
+import { useOptionalWorkspaceNavigation, useWorkspaceRouterFacts, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { hrefForDestinationRef, resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { buildRepositoryFileDragItem, resolveWorkspaceDestinationEntityItem } from '@/components/appShell/workspace/workspaceEntitySource';
+import { readWorkspaceTabTitle } from '@/components/appShell/workspace/workspaceDropScene';
 import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
@@ -66,7 +67,9 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
     kinds: readonly import('@/components/autocomplete/composerSuggestionKinds').ComposerSuggestionKindId[];
 }>): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
-    const catalog = useOptionalWorkspaceNavigation(selectWorkspaceCatalog);
+    const routerFacts = useWorkspaceRouterFacts();
+    const optionalCatalog = useOptionalWorkspaceNavigation(selectWorkspaceCatalog);
+    const catalog = routerFacts?.catalog ?? optionalCatalog;
     const executorRef = React.useRef<ReturnType<typeof createDefaultActionExecutor> | null>(null);
     const platform = resolvePluginUiClientExecutablePlatform();
     // Carry frames reuse the canonical normalized map; they do not normalize
@@ -99,6 +102,7 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         referenceHost: ComposerReferenceSearchHost | null | undefined;
         dragSources: typeof dragSources;
         catalog: typeof catalog;
+        workspaceTabTarget: unknown;
         itemLabel: string | undefined;
         admission: EntityDropAdmissionV1;
     }>;
@@ -185,8 +189,10 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
     }, [runtime, props.id, props.externalFilesActive, props.editable, props.presented]);
     const contributions = props.referenceHost?.projection.contributionIntrospection?.contributions;
     const acceptedKinds = React.useMemo<readonly EntityDragKindV1[]>(() => {
-        // A destination row carries Board and Discussion pages as well as Session files.
+        // A destination row carries Board, Discussion and Artifact pages as well as Session files;
+        // an open Workspace tab resolves through the same canonical destination owner.
         const kinds = new Set<EntityDragKindV1>(['workflow', 'work-board-widget', 'widget-area-instance', 'artifact', 'destination']);
+        if (routerFacts) kinds.add('workspace-tab');
         if (props.kinds.includes('session')) kinds.add('session');
         if (props.kinds.includes('file')) kinds.add('repository-file');
         if (props.kinds.includes('composerReference') && contributions) {
@@ -202,7 +208,7 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
             if (source.definition.composerAttachment) kinds.add(`plugin:${source.pluginId}/${source.definition.id}`);
         }
         return [...kinds];
-    }, [contributions, dragSources, props.kinds]);
+    }, [contributions, dragSources, props.kinds, routerFacts]);
     const cachedBounds = useDragSessionCachedRead(runtime, props.bounds);
     const readClearBounds = React.useCallback(() => current.current.clearBounds?.() ?? null, []);
     const cachedClearBounds = useDragSessionCachedRead(runtime, readClearBounds);
@@ -213,8 +219,10 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         consequence: t('entityDragDrop.composer.consequence'),
     }), []);
     const isCurrent = () => {
-        const current = getActiveServerAccountScope();
-        return props.presented && current?.serverId === props.scope.serverId && current.accountId === props.scope.accountId;
+        const activeScope = getActiveServerAccountScope();
+        return props.presented && activeScope !== null
+            && activeScope.serverId === props.scope.serverId
+            && activeScope.accountId === props.scope.accountId;
     };
     useEntityDropTarget(runtime, {
         id: props.id, scope: props.scope, acceptedKinds, getBounds: cachedBounds.read,
@@ -232,18 +240,25 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         listDestinations: () => [{ destination: null, label: t('entityDragDrop.composer.mentionInComposer') }],
         resolve: ({ item, pointer }) => {
             const sessionId = props.refValue.kind === 'session' ? props.refValue.sessionId : null;
-            const needsItemLabel = item.kind !== 'session' && item.kind !== 'repository-file' && item.kind !== 'plugin';
-            const needsWorkspace = item.kind === 'repository-file' || item.kind === 'destination';
+            const needsItemLabel = item.kind !== 'session' && item.kind !== 'repository-file' && item.kind !== 'plugin' && item.kind !== 'workspace-tab';
+            const needsWorkspace = item.kind === 'repository-file' || item.kind === 'destination' || item.kind === 'workspace-tab';
+            const workspaceTabTarget = item.kind === 'workspace-tab'
+                ? routerFacts?.read().state.tabs[item.tabId]?.target ?? null
+                : null;
             const atOffset = pointer && dropPosition.current?.pointer.x === pointer.x && dropPosition.current.pointer.y === pointer.y
                 ? dropPosition.current.offset : null;
             const rawSnapshot = readMountedComposerPresentationSnapshot({ scope: props.scope, ref: props.refValue });
             const attachmentComposition = item.kind === 'plugin'
                 ? readMountedComposerAttachmentComposition({ scope: props.scope, ref: props.refValue })
                 : null;
-            const sessionRow = item.kind === 'session'
-                ? storage.getState().sessionListRowsByServerId?.[props.scope.serverId]?.[item.address.sessionId] ?? null
+            const resolvedSessionId = item.kind === 'session' ? item.address.sessionId
+                : item.kind === 'workspace-tab' && workspaceTabTarget && workspaceTabTarget.kind === 'session'
+                    ? workspaceTabTarget.params.id ?? null
+                    : null;
+            const sessionRow = resolvedSessionId
+                ? storage.getState().sessionListRowsByServerId?.[props.scope.serverId]?.[resolvedSessionId] ?? null
                 : null;
-            const recordingVisibility = item.kind === 'session' ? readSessionRecordingVisibility() : null;
+            const recordingVisibility = resolvedSessionId ? readSessionRecordingVisibility() : null;
             const workspace = needsWorkspace
                 ? (props.fileScope ?? (sessionId ? resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId }) : null))
                 : null;
@@ -270,6 +285,7 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 && cached.referenceHost === props.referenceHost
                 && cached.dragSources === dragSources
                 && cached.catalog === catalog
+                && cached.workspaceTabTarget === workspaceTabTarget
                 && cached.itemLabel === itemLabel
             ) {
                 return cached.admission;
@@ -279,8 +295,8 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 at: atOffset !== null ? { kind: 'offset', offset: atOffset } : { kind: 'caret' },
                 itemLabel,
                 snapshot: rawSnapshot && !props.editable ? { ...rawSnapshot, state: { ...rawSnapshot.state, editable: false } } : rawSnapshot,
-                sessions: item.kind === 'session' ? readComposerSessionSuggestionItems({
-                    serverId: props.scope.serverId, currentSessionId: sessionId, candidateSessionId: item.address.sessionId,
+                sessions: resolvedSessionId ? readComposerSessionSuggestionItems({
+                    serverId: props.scope.serverId, currentSessionId: sessionId, candidateSessionId: resolvedSessionId,
                 }, recordingVisibility!) : [],
                 workspace,
                 readWorkspaceRefs: () => workspaceRefs ?? readProjectWorkspaceRefs(storage.getState()),
@@ -289,6 +305,19 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 dragSources,
                 isDragSourcesCurrent: isCurrent,
                 attachmentComposition,
+                resolveWorkspaceTab: tabId => {
+                    const workspaceNav = routerFacts?.read();
+                    if (!workspaceNav || !catalog) return null;
+                    const tab = workspaceNav.state.tabs[tabId];
+                    if (!tab) return null;
+                    const href = hrefForDestinationRef(catalog, tab.target);
+                    const resolvedItem = resolveWorkspaceDestinationEntityItem({
+                        href, scope: props.scope, catalog, resolvedRef: tab.target,
+                    });
+                    if (!resolvedItem) return null;
+                    const label = readWorkspaceTabTitle(workspaceNav.state, catalog, tabId, workspaceNav.readDestinationTitles?.()) ?? undefined;
+                    return { item: resolvedItem, ...(label ? { label } : {}) };
+                },
                 resolveDestinationFile: href => {
                     if (!catalog) return null;
                     const destination = resolveDestinationRefFromHref(catalog, href);
@@ -322,6 +351,7 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 referenceHost: props.referenceHost,
                 dragSources,
                 catalog,
+                workspaceTabTarget,
                 itemLabel,
                 admission,
             } : null;

@@ -80,6 +80,27 @@ export function createSideChatPresentation(
         return undefined;
     }
 
+    function samePinnedRecordOrder(prev: readonly SideChat[], next: readonly SideChat[]): boolean {
+        let pi = 0;
+        let ni = 0;
+        while (true) {
+            while (pi < prev.length && !prev[pi]!.recordRef) pi += 1;
+            while (ni < next.length && !next[ni]!.recordRef) ni += 1;
+            const pDone = pi >= prev.length;
+            const nDone = ni >= next.length;
+            if (pDone || nDone) return pDone && nDone;
+            const p = prev[pi]!;
+            const n = next[ni]!;
+            if (p.address !== n.address
+                || p.recordRef!.kind !== n.recordRef!.kind
+                || p.recordRef!.id !== n.recordRef!.id) {
+                return false;
+            }
+            pi += 1;
+            ni += 1;
+        }
+    }
+
     function dockedStackIndex(list: readonly SideChat[], sessionId: string): number {
         let count = 0;
         for (let i = 0; i < list.length; i += 1) {
@@ -114,7 +135,11 @@ export function createSideChatPresentation(
         const previous = chats;
         chats = next;
         if (scope === 'layout' || scope === 'collapse') notifySet(layoutListeners);
-        if (scope === 'layout' || scope === 'focus') notifySet(recordListeners);
+        if ((scope === 'layout' || scope === 'focus')
+            && recordListeners.size > 0
+            && !samePinnedRecordOrder(previous, next)) {
+            notifySet(recordListeners);
+        }
         if (directWindowId !== undefined) {
             notifyWindow(directWindowId);
             if (secondWindowId !== undefined && secondWindowId !== directWindowId) notifyWindow(secondWindowId);
