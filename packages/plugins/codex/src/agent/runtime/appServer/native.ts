@@ -24,6 +24,7 @@ import { createSessionTaskSnapshotPublisher } from '@happier-dev/plugin-sdk/sess
 import {
   createAgentSessionPreAdmissionBuffer,
   createAgentSessionPreAdmissionOutput,
+  createCloudTurnRuntime,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -1011,7 +1012,9 @@ export async function openCodexNativeAppServerSession(
   const runtimeDescriptor = request.runtimeDescriptorV1
     ? readCanonicalCodexAgentRuntimeDescriptorV1(request.runtimeDescriptorV1)
     : null;
-  const cloud = runtimeDescriptor?.appServerTransport === 'cloud';
+  const cloud = runtimeDescriptor?.appServerTransport === 'cloud'
+    ? { descriptor: runtimeDescriptor, turn: createCloudTurnRuntime(request, context.signal) }
+    : null;
   const appServerTransport = request.kind === 'resume'
     && runtimeDescriptor?.backendMode === 'appServer'
     && runtimeDescriptor.providerSessionId === request.providerSessionId
@@ -1019,8 +1022,7 @@ export async function openCodexNativeAppServerSession(
     ? 'daemonProxy' as const
     : null;
   const configuration = request.configuration;
-  if (((cloud || appServerTransport === 'daemonProxy') && configuration?.unlistedTools === 'deny')
-    || (cloud && (configuration?.workspaceWrites === 'deny' || (configuration?.permissionIntent.value ?? 'default') !== 'default'))) {
+  if (appServerTransport === 'daemonProxy' && configuration?.unlistedTools === 'deny') {
     throw createSanitizedNativeStartupError(new PluginError({
       code: 'codex_tool_restriction_unsupported_transport',
     }), 'client_start');
@@ -1032,19 +1034,19 @@ export async function openCodexNativeAppServerSession(
       throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
         message: 'Codex Cloud requires the native Cloud login.' });
     }
-    if (request.kind === 'create' && !runtimeDescriptor.providerSessionId) {
-      const savedEnvironmentId = runtimeDescriptor.savedEnvironmentId;
+    if (request.kind === 'create' && !cloud.descriptor.providerSessionId) {
+      const savedEnvironmentId = cloud.descriptor.savedEnvironmentId;
       if (savedEnvironmentId === undefined) {
         await requireCodexCloudGitHubOrigin(request, context, processEnv);
       }
-      return createCodexCloudSession(request, context, processEnv, {
+      return createCodexCloudSession(request, context, processEnv, cloud.turn, {
         kind: 'new', ...(savedEnvironmentId === undefined ? {} : { savedEnvironmentId }),
       });
     }
     if (request.kind === 'resume') {
       const id = readCodexCloudThreadId(request.providerSessionId);
-      if (id && (!runtimeDescriptor.providerSessionId || runtimeDescriptor.providerSessionId === id)) {
-        return createCodexCloudSession(request, context, processEnv, { kind: 'retained', providerSessionId: id });
+      if (id && (!cloud.descriptor.providerSessionId || cloud.descriptor.providerSessionId === id)) {
+        return createCodexCloudSession(request, context, processEnv, cloud.turn, { kind: 'retained', providerSessionId: id });
       }
     }
     throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,

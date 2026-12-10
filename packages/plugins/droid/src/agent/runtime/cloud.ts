@@ -77,6 +77,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   if (request.kind === 'fork' || request.sessionDirectoryKind !== 'managed' || (!identifier(retained) && !workspace)) {
     throw new PluginError({ code: 'factory_cloud_invalid_target', message: 'Choose a saved Factory environment or computer.' });
   }
+  const cloudTurn = createCloudTurnRuntime(request, context.signal);
   const selection = request.connectedAccounts?.find(row => row.purpose === FACTORY_CLOUD_PURPOSE);
   if (!selection) {
     throw new PluginError({ code: 'connected_account_required', message: 'Select a Factory Cloud Connected Account.' });
@@ -88,7 +89,6 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   if (!authorization) throw new PluginError({ code: 'connected_account_materialization_missing', message: 'The selected Factory Cloud key is unavailable.' });
   const headers = { authorization, Accept: 'application/json' };
 
-  const cloudTurn = createCloudTurnRuntime(request, context.signal);
   const { emit, stamp, signalFor } = cloudTurn;
   let sessionId = identifier(retained) ? retained : null;
   let computerId: string | null = null;

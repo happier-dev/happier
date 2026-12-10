@@ -124,6 +124,44 @@ describe('Factory hosted Droid Session', () => {
     }
   });
 
+  it.each([
+    { workspaceWrites: 'deny' },
+    { unlistedTools: 'deny' },
+    { unlistedTools: 'ask' },
+  ] as const)('refuses unenforceable Cloud configuration %j before a Factory request', async restriction => {
+    const factory = fixture();
+    const descriptor = factory.runtime.sessions.resolveRetainedSourceDescriptor?.({
+      kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'environment:env-one',
+    });
+    const configuration = {
+      mode: { value: null, updatedAtMs: 0 },
+      model: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: 'yolo' as const, updatedAtMs: 0 },
+      options: {},
+    };
+    const request = {
+      kind: 'create' as const, sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed' as const,
+      runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }],
+    };
+
+    await expect(factory.runtime.sessions.open({
+      ...request, configuration: { ...configuration, ...restriction },
+    }, factory.context)).rejects.toMatchObject({
+      code: 'cloud_permission_policy_unsupported', data: { effectAttempted: false }, retryable: false,
+    });
+    expect(factory.request).not.toHaveBeenCalled();
+
+    const unrestricted = await factory.runtime.sessions.open({
+      ...request, configuration: { ...configuration, workspaceWrites: 'allow' },
+    }, factory.context);
+    try {
+      await expect(unrestricted.send(input)).resolves.toEqual({ status: 'admitted' });
+      expect(factory.request).toHaveBeenCalledTimes(1);
+    } finally {
+      await unrestricted.dispose();
+    }
+  });
+
   it('resumes the retained Factory ID and declines to resubmit an unacknowledged turn', async () => {
     const factory = fixture();
     const { purpose } = FACTORY_CLOUD_QUALIFIED_PURPOSE;

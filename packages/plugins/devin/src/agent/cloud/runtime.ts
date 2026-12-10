@@ -58,6 +58,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
             if (!environment || request.kind === 'fork') {
                 throw new PluginError({ code: 'devin_cloud_environment_required', message: 'Choose a Devin organization and repository.' });
             }
+            const turn = createCloudTurnRuntime(request, context.signal);
             const account = request.connectedAccounts?.find(selection => selection.purpose === DEVIN_REST_PURPOSE)?.account;
             if (!account) throw new PluginError({ code: 'credential_unavailable', message: 'Connect a Devin Cloud service-user key for this Session.' });
             const material = await context.services.connectedAccounts.materialize(DEVIN_REST_PURPOSE, {
@@ -71,7 +72,6 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
             }
 
             const client = createDevinRestSessionClient({ orgId: environment.organizationId, http: context.services.http, headers: material.headers });
-            const turn = createCloudTurnRuntime(request, context.signal);
             const { emit } = turn;
             let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
             let activeTurnId: string | null = null;

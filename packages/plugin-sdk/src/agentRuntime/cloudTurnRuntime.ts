@@ -1,4 +1,5 @@
 import type { PluginDiagnosticData } from '../diagnostics.js';
+import { PluginError } from '../errors.js';
 import { publishAgentSessionInputCustody } from './projections.js';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from './session.js';
 
@@ -6,11 +7,29 @@ type CloudEvent<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRu
   ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'>
   : never;
 
+const unsupportedCloudPermissionPolicy: PluginDiagnosticData = {
+  code: 'cloud_permission_policy_unsupported',
+  message: 'This Cloud runtime cannot enforce the requested permission policy.',
+  severity: 'error',
+};
+
 export function createCloudTurnRuntime(
   request: AgentSessionOpenRequest,
   contextSignal: AbortSignal,
   usageReporting: 'supported' | 'unsupported' = 'unsupported',
 ) {
+  const configuration = request.configuration;
+  const permissionIntent = configuration?.permissionIntent.value;
+  if (configuration?.workspaceWrites === 'deny' || configuration?.unlistedTools !== undefined
+    || (permissionIntent && permissionIntent !== 'default' && permissionIntent !== 'yolo')) {
+    throw new PluginError({
+      code: unsupportedCloudPermissionPolicy.code,
+      message: unsupportedCloudPermissionPolicy.message,
+      effectAttempted: false,
+      retryable: false,
+    });
+  }
+
   const lifetime = new AbortController();
   const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
   let sequence = 0;
@@ -42,15 +61,9 @@ export function createCloudTurnRuntime(
     // The vendor retains its own policy. These adapters cannot enforce a caller's
     // narrower ceiling or a mediated source's approval restrictions.
     const authority = input.causalPermissionAuthority;
-    const configured = request.configuration?.permissionIntent.value;
     if (authority?.sourceAuthority || (authority && authority.admittedPermissionCeiling !== 'yolo')
-      || (configured && configured !== 'default' && configured !== 'yolo')
       || (request.machineAllowedPermissionIntents && !request.machineAllowedPermissionIntents.includes('yolo'))) {
-      return {
-        code: 'cloud_permission_policy_unsupported',
-        message: 'This Cloud runtime cannot enforce the requested permission policy.',
-        severity: 'error',
-      };
+      return unsupportedCloudPermissionPolicy;
     }
   }
 

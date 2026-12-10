@@ -1,6 +1,6 @@
 import { isPluginError, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
-  createCloudTurnRuntime,
+  type createCloudTurnRuntime,
   publishAgentSessionInputCustody,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
@@ -90,10 +90,10 @@ export function createCodexCloudSession(
   request: AgentSessionOpenRequest,
   context: AgentSessionRuntimeContext,
   env: Readonly<Record<string, string>>,
+  turn: ReturnType<typeof createCloudTurnRuntime>,
   initialTarget: CloudSessionTarget,
 ): AgentSessionRuntime {
   let target = initialTarget;
-  const turn = createCloudTurnRuntime(request, context.signal);
   const { emit } = turn;
 
   return {

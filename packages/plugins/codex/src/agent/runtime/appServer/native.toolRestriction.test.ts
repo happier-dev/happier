@@ -44,7 +44,7 @@ describe('Codex tool restriction launch boundaries', () => {
   });
 
   it('refuses Restricted Cloud resume before accessing the vendor CLI or credentials', async () => {
-    const context = {} as AgentSessionRuntimeContext;
+    const context = { signal: new AbortController().signal } as AgentSessionRuntimeContext;
     await expect(openCodexNativeAppServerSession({
       kind: 'resume', sessionId: 'restricted-cloud', cwd: '/workspace',
       providerSessionId: '5db9d20b-19f9-41b8-a786-0f42369fd81d',
@@ -53,8 +53,7 @@ describe('Codex tool restriction launch boundaries', () => {
         v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' },
       },
     }, context)).rejects.toMatchObject({
-      code: 'codex_tool_restriction_unsupported_transport',
-      diagnostic: { code: 'codex_tool_restriction_unsupported_transport', severity: 'error' },
+      code: 'cloud_permission_policy_unsupported', data: { effectAttempted: false }, retryable: false,
     });
   });
 
