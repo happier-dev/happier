@@ -4,9 +4,8 @@ import {
     readBackendTargetEnabled,
 } from '@/agents/backendCatalog/backendTargetEnablement';
 import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
-import { isBundledAgentId } from '@happier-dev/agents';
 import { listSelectableBundledAgentExecutionTargets } from '@happier-dev/agents/definitions';
-import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
 export function isAgentEnabled(params: {

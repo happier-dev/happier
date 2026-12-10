@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { HappierDataMetric, UsageSourceCoverageBody } from '@happier-dev/plugin-ui/presentation';
 import type { UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';

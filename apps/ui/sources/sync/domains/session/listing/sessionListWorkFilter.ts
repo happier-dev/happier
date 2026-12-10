@@ -17,7 +17,7 @@ import { readSessionOwnerMetadataView } from '../readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
-import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readExternalSessionLink } from '../external/readExternalSessionLink';
 import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';

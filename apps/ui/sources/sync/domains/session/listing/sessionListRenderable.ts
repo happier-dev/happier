@@ -66,7 +66,7 @@ import {
 import { resolveSessionProjectGroupingKeyParts } from './sessionListProjectGroupingKeys';
 import { readSessionPresentationCompletedRequests } from '../presentation/readSessionPresentationCompletedRequests';
 import { readSessionPresentationAgentId } from '../presentation/readSessionPresentationAgentId';
-import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readSessionRequestCoverage } from '../pending/readSessionRequestCoverage';
 import { buildBackendTargetKeyV2, type BackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {

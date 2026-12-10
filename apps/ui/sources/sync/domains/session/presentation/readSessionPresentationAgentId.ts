@@ -1,7 +1,5 @@
-import {
-    resolveAgentIdFromSessionMetadata,
-    resolveAgentIdFromFlavor,
-} from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveAgentIdFromFlavor } from '@happier-dev/agents/resolveAgentIdFromFlavor';
 import {
     SESSION_METADATA_LAYOUT_VERSION_V1,
     StoredSessionSharedMetadataV1Schema,

@@ -31,10 +31,41 @@ export function getUsageAnalyticsPopulationKey(query: UsageAnalyticsQueryRequest
     return JSON.stringify([query.dateRange, query.population ?? 'all_personal_history', query.filters, query.costMode ?? 'auto']);
 }
 
-export function getUsageAnalyticsProjectionKey(query: UsageAnalyticsQueryRequest): string {
-    return JSON.stringify([getUsageAnalyticsPopulationKey(query), query.granularity, query.timeZoneOffsetMinutes,
+function buildUsageAnalyticsProjectionKey(
+    query: UsageAnalyticsQueryRequest,
+    populationKey: string,
+    requestKey: string,
+): string {
+    return JSON.stringify([populationKey, query.granularity, query.timeZoneOffsetMinutes,
         // Public population facts also consume the requested activity fields.
-        query.population === 'public_eligible_personal' ? getUsageAnalyticsQueryRequestKey(query) : undefined]);
+        query.population === 'public_eligible_personal' ? requestKey : undefined]);
+}
+
+export function getUsageAnalyticsProjectionKey(query: UsageAnalyticsQueryRequest): string {
+    return buildUsageAnalyticsProjectionKey(
+        query,
+        getUsageAnalyticsPopulationKey(query),
+        query.population === 'public_eligible_personal' ? getUsageAnalyticsQueryRequestKey(query) : "",
+    );
+}
+
+type UsageBatchQueryKeys = Readonly<{
+    requestKey: string;
+    populationKey: string;
+    projectionKey: string;
+}>;
+
+/** Per-invocation key table so canonical JSON serialization runs once per query object per batch call. */
+function indexUsageBatchQueryKeys(queries: readonly UsageAnalyticsQueryRequest[]): Map<UsageAnalyticsQueryRequest, UsageBatchQueryKeys> {
+    const keysByQuery = new Map<UsageAnalyticsQueryRequest, UsageBatchQueryKeys>();
+    for (const query of queries) {
+        if (keysByQuery.has(query)) continue;
+        const requestKey = getUsageAnalyticsQueryRequestKey(query);
+        const populationKey = getUsageAnalyticsPopulationKey(query);
+        const projectionKey = buildUsageAnalyticsProjectionKey(query, populationKey, requestKey);
+        keysByQuery.set(query, { requestKey, populationKey, projectionKey });
+    }
+    return keysByQuery;
 }
 
 /** Keep folded contribution facts and grouped coverage, releasing normalized history before pricing. */
@@ -156,14 +187,18 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
             evidenceRows.push(evidence);
         }
         const selectedEventIds = new Set<string>();
-        const populations = new Map(queries.map(query => [getUsageAnalyticsPopulationKey(query), query]));
+        const populations = new Map<string, UsageAnalyticsQueryRequest>();
+        for (const query of queries) {
+            const populationKey = getUsageAnalyticsPopulationKey(query);
+            if (!populations.has(populationKey)) populations.set(populationKey, query);
+        }
         // The existing replay owner discovers in-window subjects and selects their
         // complete histories, including native competitors without a Session id.
         const prepareHistory = createUsageAnalyticsReplayPreparation();
-        for (const query of populations.values()) {
+        for (const [populationKey, query] of populations) {
             const prepared = prepareUsageAnalyticsSnapshot({ rows: [], evidenceRows, legacyReports,
                 priceCatalog, messageCountsBySession: undefined }, query, prepareHistory);
-            preparedPopulations.set(getUsageAnalyticsPopulationKey(query), prepared);
+            preparedPopulations.set(populationKey, prepared);
             for (const id of prepared.replayContext!.selectedEventIds) selectedEventIds.add(id);
         }
         if (isReaderClosed?.()) throw new Error('Usage reader closed');
@@ -182,13 +217,14 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     }
     const snapshots = new Map<string, UsageAnalyticsSnapshot>();
     for (const query of queries) {
-        const prepared = preparedPopulations.get(getUsageAnalyticsPopulationKey(query));
+        const prepared = preparedPopulations.size > 0 ? preparedPopulations.get(getUsageAnalyticsPopulationKey(query)) : undefined;
         const messageCountsBySession = hasUsageMessageCountDemand(query)
             ? counts.get(getUsageMessageCountRangeKey(query)) : undefined;
-        snapshots.set(getUsageAnalyticsQueryRequestKey(query), {
+        const requestKey = getUsageAnalyticsQueryRequestKey(query);
+        snapshots.set(requestKey, {
             ...(prepared ?? { evidenceRows, legacyReports }),
             rows: prepared?.rows ?? rows,
-            preparedQueryKey: prepared ? getUsageAnalyticsQueryRequestKey(query) : undefined,
+            preparedQueryKey: prepared ? requestKey : undefined,
             priceCatalog, messageCountsBySession });
     }
     return { snapshots, priceCatalog };
@@ -196,7 +232,8 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
 
 /** Admit each captured body before range fan-out, preserving the raw capture for its caller. */
 async function admitUsageBatchMetadata(snapshot: Awaited<ReturnType<typeof captureUsageAnalyticsBatchInTx>>,
-    queries: readonly UsageAnalyticsQueryRequest[], timing?: UsageQueryTiming, isReaderClosed?: () => boolean) {
+    queries: readonly UsageAnalyticsQueryRequest[], keysByQuery: ReadonlyMap<UsageAnalyticsQueryRequest, UsageBatchQueryKeys>,
+    timing?: UsageQueryTiming, isReaderClosed?: () => boolean) {
     assertUsageReaderOpen(isReaderClosed);
     const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
     let sliceStartedAt = performance.now();
@@ -205,7 +242,7 @@ async function admitUsageBatchMetadata(snapshot: Awaited<ReturnType<typeof captu
         & Pick<ScopedUsageEvidenceRow, 'metadata' | 'accountingEvidence'>>();
     const inputs = new Map<UsageAnalyticsSnapshot['rows'], string[]>();
     for (const query of queries) {
-        const key = getUsageAnalyticsQueryRequestKey(query);
+        const key = keysByQuery.get(query)?.requestKey ?? getUsageAnalyticsQueryRequestKey(query);
         const captured = snapshot.snapshots.get(key);
         if (!captured) continue;
         const keys = inputs.get(captured.rows) ?? [];
@@ -267,13 +304,16 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
     deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>,
     isReaderClosed?: () => boolean, onProgress?: (batch: UsageAnalyticsQueryBatchResponse) => void): Promise<UsageAnalyticsQueryBatchResponse> {
     const startedAt = performance.now();
-    await admitUsageBatchMetadata(snapshot, queries, timing, isReaderClosed);
+    const keysByQuery = indexUsageBatchQueryKeys(queries);
+    const requestKeyOf = (query: UsageAnalyticsQueryRequest) =>
+        keysByQuery.get(query)?.requestKey ?? getUsageAnalyticsQueryRequestKey(query);
+    await admitUsageBatchMetadata(snapshot, queries, keysByQuery, timing, isReaderClosed);
     const priceCatalog = resolveCapturedUsageModelPriceCatalog(snapshot.priceCatalog);
     const contributionQueries = deliveryDemand?.contributionQueries;
-    const pricedDetail = contributionQueries && new Set(contributionQueries.map(getUsageAnalyticsQueryRequestKey));
+    const pricedDetail = contributionQueries && new Set(contributionQueries.map(requestKeyOf));
     const projectCompactResult = deliveryDemand && prepareUsageAnalyticsBatchResultDelivery(deliveryDemand);
     const canGroupPrices = (group: readonly UsageAnalyticsQueryRequest[]) => prepareSummary && pricedDetail !== undefined
-        && !group.some(query => pricedDetail.has(getUsageAnalyticsQueryRequestKey(query)));
+        && !group.some(query => pricedDetail.has(requestKeyOf(query)));
     // Output flags do not change the admitted accounting population. Share its
     // normalization/reconciliation/prices only within this committed batch.
     const populations = new Map<string, UsageAnalyticsPopulation>();
@@ -281,14 +321,12 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
     const projectionContexts = new Map<string, UsageAnalyticsProjectionContext>();
     const captureKeysByPopulation = new Map<string, string[]>();
     for (const query of queries) {
-        const requestKey = getUsageAnalyticsQueryRequestKey(query);
+        const { requestKey, populationKey, projectionKey: key } = keysByQuery.get(query)!;
         const captured = snapshot.snapshots.get(requestKey);
         if (captured) projectionContexts.set(requestKey, { messageCountsBySession: captured.messageCountsBySession });
-        const populationKey = getUsageAnalyticsPopulationKey(query);
         const captureKeys = captureKeysByPopulation.get(populationKey) ?? [];
         captureKeys.push(requestKey);
         captureKeysByPopulation.set(populationKey, captureKeys);
-        const key = getUsageAnalyticsProjectionKey(query);
         const group = demands.get(key) ?? [];
         group.push(query);
         demands.set(key, group);
@@ -303,9 +341,8 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
     for (const query of queries) {
         try {
             assertUsageReaderOpen(isReaderClosed);
-            const requestKey = getUsageAnalyticsQueryRequestKey(query);
+            const { requestKey, populationKey: key, projectionKey: coordinate } = keysByQuery.get(query)!;
             const captured = projectionContexts.get(requestKey)!;
-            const key = getUsageAnalyticsPopulationKey(query);
             let population = populations.get(key);
             if (!population) {
                 population = await completeUsageAnalyticsProjection(prepareUsageBatchPopulation(snapshot.snapshots.get(requestKey)!, query, prepareHistory, timing), isReaderClosed);
@@ -320,7 +357,6 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
                 await setImmediate();
                 assertUsageReaderOpen(isReaderClosed);
             }
-            const coordinate = getUsageAnalyticsProjectionKey(query);
             const admitted = population;
             const scalar = async (demand: UsageAnalyticsQueryRequest, owned: UsageAnalyticsProjectionContext) => {
                 const { value, pricingPartitions } = await completeUsageAnalyticsProjection(prepareUsageAnalyticsProjectionSteps(owned, demand, priceCatalog, admitted, timing, canGroupPrices([demand]), includeContributions || prepareSummary), isReaderClosed);
@@ -331,7 +367,7 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
             let project = projections.get(coordinate);
             if (!project) {
                 const group = demands.get(coordinate)!;
-                const shared = group.map(demand => projectionContexts.get(getUsageAnalyticsQueryRequestKey(demand))!)
+                const shared = group.map(demand => projectionContexts.get(requestKeyOf(demand))!)
                     .find(candidate => candidate.messageCountsBySession !== undefined) ?? captured;
                 try {
                     const union = await projectUsageAnalyticsDemands(shared, group, priceCatalog, admitted, prepareSummary, timing, canGroupPrices(group), isReaderClosed, includeContributions || prepareSummary);

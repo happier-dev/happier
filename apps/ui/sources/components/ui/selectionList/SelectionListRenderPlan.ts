@@ -146,24 +146,56 @@ export function synthesizeSelectionListRenderPlan(
         }
     }
 
-    // First filter the static sections through the existing filter (preserves
-    // virtualization hint via the discriminated union). Bypass filtering
-    // entirely when a sibling dynamic section reported notFound.
-    const staticDescriptors = sections.filter(
-        (s): s is SelectionListSectionDescriptor & { kind: 'static' } => s.kind === 'static',
-    );
-    const filteredStatic = anyVisibleNotFound
-        ? staticDescriptors
-        : filterSelectionListSections(staticDescriptors, filterQuery);
-    const staticByOriginalId = new Map<string, SelectionListSectionDescriptor & { kind: 'static' }>();
-    for (const s of filteredStatic) {
-        if (s.kind === 'static') staticByOriginalId.set(s.id, s);
+    const trimmedQuery = filterQuery.trim();
+    const mergeAcrossSections = args.searchAcrossSections === true && trimmedQuery.length > 0;
+    // When searchAcrossSections merges all result sections into one global rank pass below,
+    // defer per-section ranking for standard sections so options are ranked once instead of twice.
+    const deferPerSectionRanking = mergeAcrossSections && !anyVisibleNotFound;
+    const normalizedQuery = deferPerSectionRanking ? trimmedQuery.toLowerCase() : "";
+
+    let staticByOriginalId: Map<string, SelectionListSectionDescriptor & { kind: 'static' }> | null = null;
+    if (!anyVisibleNotFound && trimmedQuery.length > 0 && !deferPerSectionRanking) {
+        const staticDescriptors: Array<SelectionListSectionDescriptor & { kind: 'static' }> = [];
+        for (const s of sections) {
+            if (s.kind === 'static') staticDescriptors.push(s);
+        }
+        if (staticDescriptors.length > 0) {
+            const filteredStatic = filterSelectionListSections(staticDescriptors, filterQuery);
+            staticByOriginalId = new Map<string, SelectionListSectionDescriptor & { kind: 'static' }>();
+            for (const s of filteredStatic) {
+                if (s.kind === 'static') staticByOriginalId.set(s.id, s);
+            }
+        }
     }
 
     const plan: SectionRenderPlan[] = [];
     for (const descriptor of sections) {
         if (descriptor.kind === 'static') {
-            const filtered = staticByOriginalId.get(descriptor.id);
+            let filtered: (SelectionListSectionDescriptor & { kind: 'static' }) | undefined;
+            if (anyVisibleNotFound || trimmedQuery.length === 0) {
+                filtered = descriptor;
+            } else if (deferPerSectionRanking) {
+                if (descriptor.whileSearching === 'hide') continue;
+                if (descriptor.whileSearching === 'keep') {
+                    filtered = descriptor;
+                } else if (descriptor.filterOptions || descriptor.disableSubtitleRanking === true) {
+                    const matchedOptions = descriptor.filterOptions?.(normalizedQuery) ?? rankOptionsByQuery(
+                        descriptor.options,
+                        normalizedQuery,
+                        true,
+                    );
+                    if (matchedOptions.length === 0 && !descriptor.resultHint) continue;
+                    filtered = {
+                        ...descriptor,
+                        options: matchedOptions,
+                        ...(descriptor.count === undefined ? {} : { count: descriptor.countMatches?.(matchedOptions) ?? matchedOptions.length }),
+                    };
+                } else {
+                    filtered = descriptor;
+                }
+            } else {
+                filtered = staticByOriginalId?.get(descriptor.id);
+            }
             if (!filtered) continue;
             // RUX-9.1: drop static sections with neither rows nor a truthful
             // status hint. A hint is itself visible section content (for
@@ -311,7 +343,11 @@ export function synthesizeSelectionListRenderPlan(
                 // and ranked by their canonical executor; host matching would
                 // drop relevant rows (a transcript excerpt need not repeat the
                 // query in its title) and reorder provider relevance.
-                const filteredOptions = descriptor.resultFiltering === 'provider'
+                const deferDynamicRank = deferPerSectionRanking
+                    && descriptor.resultFiltering !== 'provider'
+                    && descriptor.disableSubtitleRanking !== true
+                    && (state.emptyHint === undefined || state.emptyHint.length === 0);
+                const filteredOptions = descriptor.resultFiltering === 'provider' || deferDynamicRank
                     ? options
                     : rankOptionsByQuery(
                         options,
@@ -346,13 +382,25 @@ export function synthesizeSelectionListRenderPlan(
         }
     }
     const sayEachCauseOnce = sayEachFailureCauseOnce(plan);
-    if (args.searchAcrossSections === true && filterQuery.trim().length > 0) {
+    if (mergeAcrossSections) {
         // Authored groups remain useful when browsing, but cannot put a
         // description-only match ahead of a title match while searching.
         // Keep pending/error/stale rows in their original status sections.
         const resultSections = sayEachCauseOnce.filter(section => section.dynamicState === undefined && !section.isStale);
-        const options = rankOptionsByQuery(resultSections.flatMap(section => section.options), filterQuery);
-        const firstResultSection = resultSections.find(section => section.options.length > 0);
+        const combinedOptions: SelectionListOption[] = [];
+        for (const section of resultSections) {
+            for (const option of section.options) combinedOptions.push(option);
+        }
+        const options = rankOptionsByQuery(combinedOptions, filterQuery);
+        let firstResultSection: SectionRenderPlan | undefined;
+        if (options.length > 0) {
+            if (deferPerSectionRanking) {
+                const matchedSet = new Set(options);
+                firstResultSection = resultSections.find(section => section.options.some(option => matchedSet.has(option)));
+            } else {
+                firstResultSection = resultSections.find(section => section.options.length > 0);
+            }
+        }
         return sayEachCauseOnce.flatMap(section => {
             if (section.dynamicState !== undefined || section.isStale) return [section];
             if (section === firstResultSection) return [{ ...section, title: undefined, count: undefined, options }];
@@ -368,6 +416,14 @@ export function synthesizeSelectionListRenderPlan(
  * stands for.
  */
 function sayEachFailureCauseOnce(plan: ReadonlyArray<SectionRenderPlan>): ReadonlyArray<SectionRenderPlan> {
+    let errorCauseCount = 0;
+    for (const entry of plan) {
+        if (entry.dynamicState === 'error' && entry.failureCauseKey !== undefined) {
+            errorCauseCount += 1;
+            if (errorCauseCount >= 2) break;
+        }
+    }
+    if (errorCauseCount < 2) return plan;
     const keptByCause = new Map<string, SectionRenderPlan>();
     const retriesByCause = new Map<string, Array<() => void>>();
     const collapsed = new Set<SectionRenderPlan>();

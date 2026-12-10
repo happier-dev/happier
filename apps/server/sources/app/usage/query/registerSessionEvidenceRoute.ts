@@ -37,7 +37,17 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
     }, async (request, reply) => {
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         const compatibility = readAccountStoredContentCompatibilityForHttpRequest(request);
-        const selected = await inReadSnapshot(async tx => {
+        const readExplicitIds = (demand: UsageSessionEvidenceRequest['requests'][number]) =>
+            demand.sessionIds ?? (demand.query.session === null ? undefined
+                : typeof demand.query.session === 'string' ? [demand.query.session] : demand.query.session);
+        const needsCandidateSelection = request.body.requests.some(demand =>
+            readExplicitIds(demand) === undefined && usageQueryNeedsSessionCandidates(demand.query));
+        const selected = !needsCandidateSelection
+            ? request.body.requests.map(demand => {
+                const explicit = readExplicitIds(demand);
+                return { query: demand.query, sessionIds: explicit !== undefined ? [...new Set(explicit)] : [] };
+            })
+            : await inReadSnapshot(async tx => {
             const selectWindowSubjects = createSessionEvidenceWindowSelectorInTx(tx, {
                 accountId: request.userId, authentication, nowMs: request.body.nowMs,
             });
@@ -45,8 +55,7 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             // memoize candidate window selections across identical (window, candidates) demands.
             const candidatePool = new Set<string>();
             for (const demand of request.body.requests) {
-                const explicit = demand.sessionIds ?? (demand.query.session === null ? undefined
-                    : typeof demand.query.session === 'string' ? [demand.query.session] : demand.query.session);
+                const explicit = readExplicitIds(demand);
                 if (explicit === undefined && usageQueryNeedsSessionCandidates(demand.query) && demand.candidateSessionIds !== undefined) {
                     for (const candidateId of demand.candidateSessionIds) candidatePool.add(candidateId);
                 }
@@ -62,8 +71,7 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             const result: UsageSessionEvidenceResponse['requests'] = [];
             for (const demand of request.body.requests) {
                 if (reply.raw.destroyed) break;
-                const explicit = demand.sessionIds ?? (demand.query.session === null ? undefined
-                    : typeof demand.query.session === 'string' ? [demand.query.session] : demand.query.session);
+                const explicit = readExplicitIds(demand);
                 // A named wake asks only whether those Sessions join the window.
                 let sessionIds: string[];
                 if (explicit !== undefined) {
@@ -126,6 +134,7 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             }
             return reply.send({ requests: selected, results });
         };
+        if (ids.length === 0) return sendEvidence([]);
         const unavailable = (reason: unknown) => ({ status: 503 as const,
             body: { error: readDatabaseErrorCode(reason) ?? 'session_read_unavailable' } });
         if (request.body.readWorkFacts) {
@@ -148,8 +157,10 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
                     transcriptAccess.set(id, { row: record.session, decision: record.transcriptDecision });
                 }
             }
-            const turns = await readSessionTurnsBatch({ userId: request.userId, authentication,
-                sessionIds: [...transcriptAccess.keys()], transcriptAccess });
+            const turns = transcriptAccess.size > 0
+                ? await readSessionTurnsBatch({ userId: request.userId, authentication,
+                    sessionIds: [...transcriptAccess.keys()], transcriptAccess })
+                : new Map<string, Awaited<ReturnType<typeof readSessionTurnsBatch>> extends Map<string, infer V> ? V : never>();
             const results: UsageSessionEvidenceResponse['results'] = ids.map(sessionId => {
                 const record = records.get(sessionId);
                 if (!record) return { sessionId, detail: unavailable(undefined) };
@@ -240,13 +251,22 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             }
             return { rows, admitted, denied };
         };
+        const turnIds = readableIds.filter(id => evidenceIds.has(id));
         const [turns, stateCapture, opaque, plainCapture] = await Promise.all([
-            readSessionTurnsBatch({ userId: request.userId, authentication, transcriptAccess,
-                sessionIds: readableIds.filter(id => evidenceIds.has(id)) }),
-            readState(),
-            readSessionMessagePages({ userId: request.userId, authentication,
-                sessionIds: opaqueIds, previewRequest: request, includeAccountActors: false }, { transcriptAccess }),
-            readPlain(),
+            turnIds.length > 0
+                ? readSessionTurnsBatch({ userId: request.userId, authentication, transcriptAccess, sessionIds: turnIds })
+                : Promise.resolve(new Map<string, Awaited<ReturnType<typeof readSessionTurnsBatch>> extends Map<string, infer V> ? V : never>()),
+            stateIds.length > 0
+                ? readState()
+                : Promise.resolve({ rows: new Map<string, UsageStateEvidenceStorageRow>(), failures: new Map<string, ReturnType<typeof unavailable>>() }),
+            opaqueIds.length > 0
+                ? readSessionMessagePages({ userId: request.userId, authentication,
+                    sessionIds: opaqueIds, previewRequest: request, includeAccountActors: false }, { transcriptAccess })
+                : Promise.resolve(new Map<string, Awaited<ReturnType<typeof readSessionMessagePages>> extends Map<string, infer V> ? V : never>()),
+            plainIds.length > 0
+                ? readPlain()
+                : Promise.resolve({ rows: [] as UsageMessageEvidenceStorageRow[], admitted: new Set<string>(),
+                    denied: new Map<string, ReturnType<typeof sessionTranscriptReadDenial> | ReturnType<typeof unavailable>>() }),
         ]);
         if (reply.raw.destroyed) { reply.hijack(); return; }
         const messages = new Map<string, UsageSessionMessageProjection[]>();

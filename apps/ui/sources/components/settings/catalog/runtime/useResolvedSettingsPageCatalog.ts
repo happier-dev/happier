@@ -1,7 +1,8 @@
 import * as React from 'react';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 
-import { useGlobalSearchParams, usePathname } from '@/components/appShell/workspace/destinationRoute';
+import { usePathname } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
@@ -197,8 +198,8 @@ function buildSearchDocs(
 }
 
 function areRouteParamsEqualIgnoringQuery(
-    left: Record<string, unknown> | null,
-    right: Record<string, unknown>,
+    left: Readonly<Record<string, string | string[] | undefined>> | null,
+    right: Readonly<Record<string, string | string[] | undefined>>,
 ): boolean {
     if (!left) return false;
     if (left === right) return true;
@@ -220,6 +221,18 @@ function areRouteParamsEqualIgnoringQuery(
 
 const EMPTY_SEARCH_FEATURE_IDS: readonly FeatureId[] = [];
 const EMPTY_DECLARATIONS: readonly SettingsPageDeclaration[] = [];
+const EMPTY_SEARCH_RESULTS: readonly SettingsPageSearchResult[] = Object.freeze([]);
+
+function selectRouteParamsIgnoringQuery(
+    params: Readonly<Record<string, string | string[] | undefined>>,
+): Readonly<Record<string, string | string[] | undefined>> {
+    if (!Object.hasOwn(params, 'q')) return params;
+    const filtered: Record<string, string | string[] | undefined> = {};
+    for (const key of Object.keys(params)) {
+        if (key !== 'q') filtered[key] = params[key];
+    }
+    return filtered;
+}
 
 export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & Readonly<{ searchRevision: number; presentationStatus: 'loading' | 'ready' | 'error' }> {
     const [presentation, setPresentation] = React.useState(readSettingsPagePresentation);
@@ -239,10 +252,10 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
     // Only the search index reads route params (route-function hrefs), so only its consumers follow them.
     // Stabilize params ignoring search query `q` so typing in `/search` never rebuilds routeContext.
     const pathname = usePathname();
-    const rawRouteParams = useGlobalSearchParams();
-    const prevRouteParamsRef = React.useRef<Record<string, unknown> | null>(null);
+    const rawRouteParams = useDestinationGlobalParamsSelector(selectRouteParamsIgnoringQuery);
+    const prevRouteParamsRef = React.useRef<Readonly<Record<string, string | string[] | undefined>> | null>(null);
     const routeParams = React.useMemo(() => {
-        const record = rawRouteParams as Record<string, unknown>;
+        const record = rawRouteParams;
         if (areRouteParamsEqualIgnoringQuery(prevRouteParamsRef.current, record)) {
             return prevRouteParamsRef.current!;
         }
@@ -305,20 +318,27 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
         return next;
     }, [declarations, routeContext]);
 
-    const searchDocs = React.useMemo(() => buildSearchDocs(tree, featureSnapshot, host, resolvedDynamicSubpageRoutes, {
-        teams: teamRouteAdmitted,
-        homeAdministration: homeRouteAdmitted,
-    }, declarations), [declarations, featureSnapshot, homeRouteAdmitted, host, resolvedDynamicSubpageRoutes, teamRouteAdmitted, tree]);
-
+    // Build settings search docs and index lazily on the first non-empty search query so
+    // mounting settings or loading presentation never allocates the full search index when unused.
     const search = React.useMemo(() => {
-        const find = createSettingsCatalogSearch(searchDocs, doc => Boolean(doc.setting));
-        return (query: string): readonly SettingsPageSearchResult[] => find(query).map(({ item, matchText }) => ({
-            id: item.id,
-            route: item.route,
-            ...(item.setting ? { setting: item.setting } : {}),
-            ...(matchText ? { matchText } : {}),
-        }));
-    }, [searchDocs]);
+        let find: ReturnType<typeof createSettingsCatalogSearch<SettingsPageSearchDoc>> | null = null;
+        return (query: string): readonly SettingsPageSearchResult[] => {
+            if (query.trim().length === 0) return EMPTY_SEARCH_RESULTS;
+            if (!find) {
+                const searchDocs = buildSearchDocs(tree, featureSnapshot, host, resolvedDynamicSubpageRoutes, {
+                    teams: teamRouteAdmitted,
+                    homeAdministration: homeRouteAdmitted,
+                }, declarations);
+                find = createSettingsCatalogSearch(searchDocs, doc => Boolean(doc.setting));
+            }
+            return find(query).map(({ item, matchText }) => ({
+                id: item.id,
+                route: item.route,
+                ...(item.setting ? { setting: item.setting } : {}),
+                ...(matchText ? { matchText } : {}),
+            }));
+        };
+    }, [declarations, featureSnapshot, homeRouteAdmitted, host, resolvedDynamicSubpageRoutes, teamRouteAdmitted, tree]);
 
     // Query dispatchers invalidate only when the catalog's actual search inputs change,
     // not when this hook's result object is recreated by an unrelated render.

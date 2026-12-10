@@ -6,21 +6,25 @@ import type { PluginAgentAcpDefinitionV2 } from '@happier-dev/protocol';
 
 import {
     AGENT_IDS as SHARED_AGENT_IDS,
-    DEFAULT_AGENT_ID,
     isBundledAgentId,
-    resolveAgentIdFromFlavor,
-    resolveAgentIdFromSessionMetadata,
-    resolveBundledAgentIdFromContributionIdentity,
-    type AgentCore as SharedAgentCore,
     type AgentId,
-    type AgentModelConfig,
-    type AgentSessionStorage,
-    type AgentToolsDelivery,
-    type AgentToolsSupportLevel,
     type BundledAgentId,
+} from '@happier-dev/agents/agent-ids';
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
+import { resolveAgentIdFromFlavor } from '@happier-dev/agents/resolveAgentIdFromFlavor';
+import {
+    resolveAgentIdFromSessionMetadata,
     type SessionMetadataAgentId,
-    type VendorResumeIdField,
-} from '@happier-dev/agents';
+} from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import type { AgentModelConfig } from '@happier-dev/agents/models';
+import type {
+    AgentCore as SharedAgentCore,
+    AgentSessionStorage,
+    AgentToolsDelivery,
+    AgentToolsSupportLevel,
+    VendorResumeIdField,
+} from '@happier-dev/agents/types';
 export { formatAgentLikeIdForDisplay } from '@happier-dev/agents/presentation';
 
 import { BUNDLED_CANONICAL_AGENTS_CORE, BUNDLED_CANONICAL_AGENT_DECLARATIONS, type BundledAgentDeclaration } from './generatedBundledPluginEntries';

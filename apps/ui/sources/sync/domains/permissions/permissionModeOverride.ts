@@ -2,7 +2,7 @@ import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes'
 import type { Session } from '../state/storageTypes';
 
 import { readSessionPermissionModeField } from '@/sync/state/selectors';
-import { parsePermissionIntentAlias } from '@happier-dev/agents';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 export type PermissionModeOverrideForSpawn = {

@@ -81,6 +81,7 @@ import { SelectionListActivationCommandContext, SelectionListCommandHost, type S
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 const EMPTY_FILTERS: ReadonlyArray<SelectionListFilter> = Object.freeze([]);
+const EMPTY_AUTOCOMPLETE_MAP: ReadonlyMap<string, string> = new Map();
 
 const stylesheet = StyleSheet.create((theme) => ({
     // Filter chips, then the consumer's own trailing controls, inside the search field's suffix slot.
@@ -533,8 +534,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             // A search that matched nothing still says so above the sections it keeps whole (an actions group), never
             // a list of actions alone that reads as if they were the results.
             const query = stepQuery.trim();
-            const keptIds = query ? new Set(currentStep.sections.flatMap(section =>
-                section.kind === 'static' && section.whileSearching === 'keep' ? [section.id] : [])) : null;
+            let keptIds: Set<string> | null = null;
+            if (query) {
+                for (const section of currentStep.sections) {
+                    if (section.kind === 'static' && section.whileSearching === 'keep') {
+                        if (!keptIds) keptIds = new Set();
+                        keptIds.add(section.id);
+                    }
+                }
+            }
             const base = keptIds && keptIds.size > 0 && synthesized.some(entry => keptIds.has(entry.id))
                 && synthesized.every(entry => keptIds.has(entry.id) || (entry.options.length === 0 && entry.dynamicState === undefined))
                 ? [{ id: SELECTION_LIST_NO_MATCH_SECTION_ID, options: [],
@@ -561,10 +569,13 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     ) {
         throw new Error('SelectionList multiple selection cannot be combined with expandedContent');
     }
-    const statusAnnouncement = buildSelectionListStatusAnnouncement(
-        currentStep.sections,
-        dynamicSectionStates,
-        renderPlan,
+    const statusAnnouncement = React.useMemo(
+        () => buildSelectionListStatusAnnouncement(
+            currentStep.sections,
+            dynamicSectionStates,
+            renderPlan,
+        ),
+        [currentStep.sections, dynamicSectionStates, renderPlan],
     );
 
     // FR4-2 — see `isFocusableSectionPlan` above for why stale option-bearing
@@ -741,10 +752,10 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     // (in the Machine picker with every Machine offline, the trailing "New machine" actions). Until the
     // user moves the focus or types, the list opens on the selection, not on that seeded row.
     const selectedOptionRendersDisabled = React.useMemo(() => (
-        virtualizedOptionSource === undefined && selectedOptionId !== null && renderPlan.some((sectionPlan) => (
-            sectionPlan.options.some((option: SelectionListOption) => option.id === selectedOptionId && option.disabled === true)
-        ))
-    ), [renderPlan, selectedOptionId, virtualizedOptionSource]);
+        virtualizedOptionSource === undefined
+        && selectedOptionId !== null
+        && optionIndex.optionById.get(selectedOptionId)?.disabled === true
+    ), [optionIndex, selectedOptionId, virtualizedOptionSource]);
     const bodyScrollTargetOptionId = props.activeScrollOptionId
         ?? (selectedOptionRendersDisabled && !focus.hasExplicitRowFocus && inputValue === '' ? selectedOptionId : null)
         ?? scrollFollowOptionIdRef.current
@@ -788,7 +799,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         isComposing,
     });
 
-    const autocompleteValueByOptionId = React.useMemo(() => {
+    const autocompleteValueByOptionId = React.useMemo<ReadonlyMap<string, string>>(() => {
+        if (dynamicSectionIds.size === 0) return EMPTY_AUTOCOMPLETE_MAP;
         const values = new Map<string, string>();
         for (const sectionPlan of renderPlan) {
             if (!isFocusableSectionPlan(sectionPlan)) continue;

@@ -30,8 +30,9 @@ function createProgressDeferred() {
 export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalyticsQueryBatchRequest,
     admittedQueries: readonly UsageAnalyticsQueryRequest[], isReaderClosed: () => boolean) {
     assertUsageReaderOpen(isReaderClosed);
+    const admittedQueryKeys = admittedQueries.map(getUsageAnalyticsQueryRequestKey);
     const key = createCanonicalJsonSigningInput(projectNativeJsonValueForTransport({ accountId, body,
-        admittedQueries: admittedQueries.map(getUsageAnalyticsQueryRequestKey) }));
+        admittedQueries: admittedQueryKeys }));
     let running = runningBatches.get(key);
     // A new reader must not revive work whose last reader has already closed.
     if (running?.isReaderClosed()) running = undefined;
@@ -72,8 +73,9 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
             const detail = new Set(body.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
             const aggregateQueries: UsageAnalyticsQueryRequest[] = [];
             const detailQueries: UsageAnalyticsQueryRequest[] = [];
-            for (const query of admittedQueries) {
-                (detail.has(getUsageAnalyticsQueryRequestKey(query)) ? detailQueries : aggregateQueries).push(query);
+            for (let index = 0; index < admittedQueries.length; index += 1) {
+                const query = admittedQueries[index]!;
+                (detail.has(admittedQueryKeys[index]!) ? detailQueries : aggregateQueries).push(query);
             }
             // One capture and the same union projections serve both deliveries;
             // independent aggregate populations get the first projection slots.

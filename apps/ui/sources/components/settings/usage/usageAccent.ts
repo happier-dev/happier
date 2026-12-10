@@ -22,7 +22,7 @@
 
 import { createContext, useContext, useMemo } from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { readUsageScopeOptions } from '@happier-dev/protocol/usage/usageFilterOptions';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { mixHappierColorOverPaper, resolveHappierSeriesRampColor, type UsageChartPaint } from '@happier-dev/plugin-ui/presentation';

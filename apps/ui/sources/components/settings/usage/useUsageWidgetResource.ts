@@ -63,7 +63,7 @@ type UsageWidgetBodySnapshot = Readonly<Pick<PluginUiResourceSnapshot, 'freshnes
     retained: UsageWidgetPrior | null;
     periodContinuity: Readonly<{ sameMeaning: boolean; changed: boolean }>;
 }>;
-type UsageWidgetPrior = Readonly<{ instanceId: string; identity: UsageWidgetQueryIdentity;
+type UsageWidgetPrior = Readonly<{ instanceId: string; key: string; identity: UsageWidgetQueryIdentity;
     slice: UsageQueryResultSlice; lifetime: ServerAccountScopeLifetime }>;
 type UsageWidgetQueryRow = Readonly<{ query?: UsageQuery; key?: string }>;
 const NO_QUERY_ROWS: readonly UsageWidgetQueryRow[] = Object.freeze([]);
@@ -194,6 +194,14 @@ function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry'
         let lastInput: Readonly<{ snapshot: PluginUiResourceSnapshot; presentationReady: boolean;
             scopeCurrent: boolean; allowancePending: boolean }> | undefined;
         const readsAllowance = rows.some(row => row.query?.includeAccounting === false);
+        const singleRow = rows.length === 1 ? rows[0] : undefined;
+        let rowByKey: Map<string, UsageWidgetQueryRow> | undefined;
+        if (rows.length > 1) {
+            rowByKey = new Map();
+            for (const candidate of rows) {
+                if (candidate.key !== undefined && !rowByKey.has(candidate.key)) rowByKey.set(candidate.key, candidate);
+            }
+        }
         return (): UsageWidgetBodySnapshot => {
             const snapshot = entry?.getSnapshot() ?? EMPTY_SNAPSHOT;
             const presentationReady = entry?.isPresentationReady() !== false;
@@ -205,12 +213,22 @@ function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry'
             const authorityLost = isUsageQueryResourceAuthorityLost(snapshot);
             const slices = presentationReady && scopeCurrent && !authorityLost && snapshot.value
                 ? decodeUsageQueryResource(snapshot.value).results : [];
-            const matchedSlice = slices.find(value => acceptsSlice(value) && rows.some(row => row.key === value.key));
+            const matchedSlice = slices.find(value => acceptsSlice(value)
+                && (singleRow !== undefined ? singleRow.key === value.key : rowByKey?.has(value.key) === true));
             const projectedSlice = matchedSlice && projectSlice(matchedSlice, previous?.slice);
             // Available facts pick their own query. While acquiring a period, only
             // a still-present query with the same meaning may retain its facts.
-            const priorQuery = prior.current?.instanceId === instanceId ? prior.current.identity.query : undefined;
-            const row = rows.find(candidate => candidate.key === projectedSlice?.key)
+            const priorForInstance = prior.current?.instanceId === instanceId ? prior.current : undefined;
+            const priorQuery = priorForInstance?.identity.query;
+            const projectedKey = projectedSlice?.key;
+            const row = (projectedKey !== undefined
+                ? (singleRow !== undefined ? (singleRow.key === projectedKey ? singleRow : undefined) : rowByKey?.get(projectedKey))
+                : undefined)
+                ?? (priorForInstance !== undefined
+                    ? (singleRow !== undefined
+                        ? (singleRow.key === priorForInstance.key ? singleRow : undefined)
+                        : rowByKey?.get(priorForInstance.key))
+                    : undefined)
                 ?? rows.find(candidate => priorQuery && candidate.query
                     && getPeriodAdjustedUsageQueryKey(priorQuery, candidate.query) === candidate.key)
                 ?? rows[0];
@@ -252,23 +270,24 @@ function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry'
                 queryIdentity.current = { key, lifetime, value: { query, authority: lifetime.scope } };
             const identity = current ? queryIdentity.current?.value ?? null : null;
             const priorValue = prior.current;
-            const sameMeaning = query !== undefined && priorValue?.instanceId === instanceId
-                && getPeriodAdjustedUsageQueryKey(priorValue.identity.query, query) === key;
-            const periodContinuity = { sameMeaning,
-                changed: sameMeaning && getUsageQueryKey(priorValue!.identity.query) !== key };
+            const sameKey = priorValue?.instanceId === instanceId && key !== undefined && priorValue.key === key;
+            const sameMeaning = sameKey || (query !== undefined && priorValue?.instanceId === instanceId
+                && getPeriodAdjustedUsageQueryKey(priorValue.identity.query, query) === key);
+            const periodContinuity = { sameMeaning, changed: sameMeaning && !sameKey };
             const retained = current && !authorityLost && priorValue?.lifetime === lifetime && sameMeaning ? priorValue : null;
             previous = { row, slice, current, authorityLost, presentationReady, pending, readActivity, freshness, error: snapshot.error,
                 identity, retained, periodContinuity };
             return previous;
         };
     }, [entry, lifetime, rows, acceptsSlice, projectSlice, instanceId, hasSettledRead]);
-    const { current, authorityLost, slice, identity, periodContinuity } = getSnapshot();
+    const { current, authorityLost, slice, identity, periodContinuity, row } = getSnapshot();
+    const priorKey = row?.key;
     // This is a mounted presentation continuity ref, not a second query cache or source of facts.
     React.useEffect(() => {
         if (!current || authorityLost) { prior.current = null; return; }
-        if (slice && identity && lifetime) prior.current = { instanceId, identity, slice, lifetime };
+        if (slice && identity && lifetime && priorKey !== undefined) prior.current = { instanceId, key: priorKey, identity, slice, lifetime };
         else if (!periodContinuity.sameMeaning) prior.current = null;
-    }, [current, authorityLost, slice, identity, lifetime, instanceId, periodContinuity.sameMeaning]);
+    }, [current, authorityLost, slice, identity, lifetime, instanceId, priorKey, periodContinuity.sameMeaning]);
     return getSnapshot;
 }
 

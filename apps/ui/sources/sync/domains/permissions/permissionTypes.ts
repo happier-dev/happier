@@ -1,6 +1,6 @@
 import type { PermissionMode } from '@happier-dev/agents/permissions';
 import { PERMISSION_MODES } from '@happier-dev/agents/permissions';
-import { PERMISSION_INTENTS } from '@happier-dev/agents';
+import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
 
 export type { PermissionMode } from '@happier-dev/agents/permissions';
 
