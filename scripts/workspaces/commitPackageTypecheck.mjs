@@ -62,7 +62,7 @@ const TYPECHECK_ATTRIBUTION_DEFERRED_EXIT = 3;
 const ATTRIBUTION_LANE = 'attribution';
 const ROLLING_VERDICT_SCOPES = ['apps/ui', 'apps/cli', 'apps/server', 'packages'];
 const ROLLING_WORKERS = Object.freeze({
-  'apps/ui': 'nl1', 'apps/cli': 'mac3-linux', 'apps/server': 'nl3', packages: 'mac-host',
+  'apps/ui': 'nl1', 'apps/cli': 'linux1', 'apps/server': 'nl3', packages: 'mac-host',
 });
 const ROLLING_INFO_AGE_MS = 30 * 60 * 1000;
 const ROLLING_STALE_MS = 2 * 60 * 60 * 1000;
