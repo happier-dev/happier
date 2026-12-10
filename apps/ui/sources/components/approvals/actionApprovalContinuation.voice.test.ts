@@ -4,7 +4,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { resolveApprovalExecutor, StoredApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -41,9 +41,9 @@ describe('Voice approval continuation', () => {
         const boundary = createActionExecutorBoundaryFixture({
             approvalsCreate: async ({ request }) => { persist(request); return { artifactId: 'approval-1' }; },
             approvalsGet: async () => stored,
-            approvalsUpdate: async ({ request }) => {
+            approvalsUpdate: async ({ request, expectedStatus }) => {
                 if (!stored) throw new Error('Missing approval');
-                const transition = decideApprovalRequestTransition(stored, request);
+                const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
                 if (!transition.ok) return transition;
                 persist(request);
                 return { ok: true };
@@ -55,8 +55,10 @@ describe('Voice approval continuation', () => {
         });
         const daemon = createActionExecutor(boundary);
         const decider = createActionExecutor({ ...boundary,
-            approvalRequestApprovedReplay: ({ artifactId, context }) =>
-                daemon.replayApprovedApprovalRequest({ artifactId, callerAuthority: context.authority }),
+            admitOpenApprovalDecision: ({ request }) => resolveApprovalExecutor(request).kind === 'app' ? { kind: 'local' } : null,
+            approvalRequestApprovedReplay: ({ artifactId, decision, context }) => decision
+                ? daemon.execute('approval.request.decide', { artifactId, decision }, context)
+                : daemon.replayApprovedApprovalRequest({ artifactId, callerAuthority: context.authority }),
         });
         const scope = { serverId: 'home-1', accountId: 'account-1' };
         const context = { serverId: scope.serverId, runtimeAccountId: scope.accountId, actionCaller: { kind: 'host' },
@@ -76,7 +78,7 @@ describe('Voice approval continuation', () => {
                 onApprovalPending: registration => observer.requestApproval(registration) });
             const decision = await decider.execute('approval.request.decide', { artifactId: 'approval-1', decision: 'approve' },
                 { ...context, surface: 'ui', authority: 'present_user' });
-            expect(decision).toMatchObject({ ok: true, result: { status: 'executed',
+            expect(decision, decision.ok ? undefined : decision.errorCode).toMatchObject({ ok: true, result: { status: 'executed',
                 ...(projected ? { liveExecution: { ok: true, result: output } } : {}),
             } });
             expect(calls).toHaveLength(1);
