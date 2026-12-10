@@ -87,9 +87,10 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         : monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
     const { balance: packRemainingSeconds, nextExpiry } = await readVoicePackBalanceInTx(tx, accountId, now,
         unsettled.map(lease => ({ seconds: lease.packSeconds, admittedAt: lease.createdAt })));
+    const hasExtraAllowance = packRemainingSeconds > 0 || (monthlyGrantSeconds > 0 && monthlyRemainingSeconds > 0);
     const maxConcurrentSessions = Math.max(
         entitlement.limits.voiceConcurrentSessions ?? 1,
-        packRemainingSeconds > 0 ? 1 : 0,
+        hasExtraAllowance ? 1 : 0,
     );
     // Preserve unspent pack credit while billing blocks new sessions.
     const remainingSeconds = entitlement.voiceBillingBlocked ? 0 : monthlyRemainingSeconds + packRemainingSeconds;

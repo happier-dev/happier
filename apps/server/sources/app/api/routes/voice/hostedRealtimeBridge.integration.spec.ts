@@ -12,6 +12,7 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createPolarClient } from "@/app/billing/polarClient";
 import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
+import { applyUsageGrantInTx } from "@/app/plans/usageGrants";
 import { resolveVoiceQuotaWindow } from "@/app/voice/voiceQuotaWindow";
 import { readVoicePackBalanceInTx, reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 import { db } from "@/storage/db";
@@ -28,6 +29,46 @@ const paidVoicePlan = {
         pinnedSessions: null, artifactStorageBytes: null, voiceMinutesPerMonth: 2 },
     prices: [{ interval: "month", amountMinor: 2400, currency: "usd" }],
 };
+
+it("admits a Voice session against a monthly grant on Cloud plans with no included minutes", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-grant-admission-", env: {
+        HAPPIER_PLANS__CONFIG: "cloud",
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "test-signing",
+        VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
+        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
+        VOICE_PROVIDER_USD_PER_MINUTE: "0.1",
+        VOICE_MAX_SESSION_SECONDS: "120",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    try {
+        for (const plan of [null, "lite", "plus"]) {
+            const account = await db.account.create({ data: {
+                encryptionMode: "plain", plan, ...(plan ? { planSource: "manual" } : {}),
+            } });
+            const headers = { "x-test-user-id": account.id };
+            const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
+            expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+            await inTx(tx => applyUsageGrantInTx(tx, {
+                ownerKind: "account", ownerId: account.id, meter: "voice_seconds", amount: 240, now: new Date(),
+            }));
+            const balance = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
+            expect(balance.json()).toMatchObject({ remainingSeconds: 240, monthlyIncludedSeconds: 240 });
+            const admitted = await mint();
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.json()).toMatchObject({ reservedSeconds: 120 });
+            const concurrent = await mint();
+            expect(concurrent.statusCode).toBe(429);
+            expect(concurrent.json()).toEqual({ allowed: false, reason: "too_many_sessions" });
+        }
+    } finally {
+        await app.close();
+        await harness.close();
+    }
+});
 
 it("projects the authenticated account balance and admits only known personas and purposes", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-balance-", env: {
