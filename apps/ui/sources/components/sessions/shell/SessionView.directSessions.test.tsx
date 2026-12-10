@@ -1,6 +1,4 @@
-import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -69,43 +67,26 @@ import type { SessionModelProjectionGroup } from '@/components/sessions/modelPic
 import type { sendVoiceSessionComposerText } from '@/voice/binding/sendVoiceSessionComposerText';
 import type { Socket } from 'socket.io-client';
 
-import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture,
-  createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
-import { createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { ComposerContentClaimRequestV1Schema, ComposerContentHandleV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import type { SessionViewPresentation } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
-import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
-import { answerTeamCredentialDiscoveryForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 
 // Static Sync-client imports reach Socket.IO before the Account harness loads.
 // Hoist the same external boundary for every persistent and scoped connection.
 vi.mock('socket.io-client', async (importOriginal) =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture,
-  installProviderConnectionsCatalogHttpBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { SessionArmedAgentContinuation } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
@@ -114,11 +95,9 @@ import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/
 import { SessionAttachmentUploadInitRequestV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentUploadInitRequestV1';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { BUNDLED_CANONICAL_AGENT_DECLARATIONS, type BundledAgentDeclaration } from '@/agents/registry/generatedBundledPluginEntries';
-import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import type { BundledAgentDeclaration } from '@/agents/registry/generatedBundledPluginEntries';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
-import { readComposerText } from '@/dev/testkit/readComposerText';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 (globalThis as any).__DEV__ = false;
@@ -162,32 +141,6 @@ function requireModelRestartAtSocketBoundary() {
     requestedSelection: request.selection,
   });
 }
-const readyAgentInventory = createReadyMachineAgentInventoryFixture([
-  { agentId: 'claude', title: 'Claude' },
-  { agentId: 'codex', title: 'Codex' },
-  { agentId: 'opencode', title: 'OpenCode' },
-  { agentId: 'gemini', title: 'Gemini' },
-]);
-// Match the admitted Machine producer, including c108's declaration facts.
-const bundledAgentDeclarations: Readonly<Record<string, BundledAgentDeclaration | undefined>> = BUNDLED_CANONICAL_AGENT_DECLARATIONS;
-readyAgentInventory.projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
-  protocolVersion: 1,
-  projection: { ...readyAgentInventory.projection,
-    agentsById: Object.fromEntries(Object.entries(readyAgentInventory.projection.agentsById).map(([id, agent]) => [id, {
-      ...agent,
-      identity: bundledAgentDeclarations[id]?.identity,
-      providerRequirements: bundledAgentDeclarations[id]?.providerRequirements ?? undefined,
-    }])),
-    familiesById: { providers: { family: 'providers', entriesById: Object.fromEntries(
-      readAccountProviderDeclarations({ kind: 'account' }).map(declaration => {
-        const identity = parseQualifiedPluginContributionKey(declaration.contributionKey);
-        if (!identity) throw new Error('Expected a qualified Provider declaration');
-        return [declaration.contributionKey, { id: declaration.contributionKey, pluginId: identity.pluginId,
-          definition: declaration.definition, provenance: declaration.provenance, sourceKind: 'bundled' }];
-      }),
-    ) } },
-  },
-}).projection;
 let goalRpcFailure: Readonly<{ ok: false; error: string; errorCode?: string }> | null = null;
 let pendingGoalReceipt: ReturnType<typeof createDeferred<unknown>> | null = null;
 let pendingRestartReceipt: ReturnType<typeof createDeferred<unknown>> | null = null;
@@ -457,8 +410,12 @@ installSessionShellCommonModuleMocks({
   },
   text: async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { tLoose } = await import('@/text/i18n');
+    const defaults = createTextModuleMock();
     return createTextModuleMock({
-      translate: (key: string) => key === 'agentInput.agent.codex' ? 'Codex' : key,
+      translate: (key: string, params) => key === 'agentInput.agent.codex' ? 'Codex'
+        : key.startsWith('session.usageLimitRecovery.operationErrors.') ? tLoose(key)
+        : key.startsWith('session.pendingMessages.') ? defaults.t(key, params) : key,
     });
   },
   modal: async () => {
@@ -469,6 +426,56 @@ installSessionShellCommonModuleMocks({
     return modalMock.module;
   },
 });
+
+// These runtime harnesses import native consumers; configure the shared SDK boundary first.
+const { readActionFailureDetails } = await import('@/dev/testkit/fixtures/actionFailureDetails');
+const { flushHookEffects } = await import('@/dev/testkit/hooks/flushHookEffects');
+const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+const { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture,
+  createSessionOwnerViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createSessionListSourceFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+const { createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+const { createSessionMessagesFixture, createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
+const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
+const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+const { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture,
+  installProviderConnectionsCatalogHttpBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
+const { teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamSummaryFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+const { readComposerText } = await import('@/dev/testkit/readComposerText');
+const readyAgentInventory = createReadyMachineAgentInventoryFixture([
+  { agentId: 'claude', title: 'Claude' },
+  { agentId: 'codex', title: 'Codex' },
+  { agentId: 'opencode', title: 'OpenCode' },
+  { agentId: 'gemini', title: 'Gemini' },
+]);
+// Match the admitted Machine producer, including c108's declaration facts.
+const bundledAgentDeclarations: Readonly<Record<string, BundledAgentDeclaration | undefined>> = BUNDLED_CANONICAL_AGENT_DECLARATIONS;
+readyAgentInventory.projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+  protocolVersion: 1,
+  projection: { ...readyAgentInventory.projection,
+    agentsById: Object.fromEntries(Object.entries(readyAgentInventory.projection.agentsById).map(([id, agent]) => [id, {
+      ...agent,
+      identity: bundledAgentDeclarations[id]?.identity,
+      providerRequirements: bundledAgentDeclarations[id]?.providerRequirements ?? undefined,
+    }])),
+    familiesById: { providers: { family: 'providers', entriesById: Object.fromEntries(
+      readAccountProviderDeclarations({ kind: 'account' }).map(declaration => {
+        const identity = parseQualifiedPluginContributionKey(declaration.contributionKey);
+        if (!identity) throw new Error('Expected a qualified Provider declaration');
+        return [declaration.contributionKey, { id: declaration.contributionKey, pluginId: identity.pluginId,
+          definition: declaration.definition, provenance: declaration.provenance, sourceKind: 'bundled' }];
+      }),
+    ) } },
+  },
+}).projection;
+const { pressTestInstanceAsync, renderScreen } = await import('@/dev/testkit/render/renderScreen');
+const { answerTeamCredentialDiscoveryForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+const { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 
 // Composer admission and restoration now share the synchronized draft repository.
 // Exercise that canonical owner instead of the shell testkit's lightweight draft stub.
@@ -689,16 +696,6 @@ vi.mock('@/components/sessions/agentInput', () => {
     ),
   };
 });
-vi.mock('@/components/sessions/keyboardAvoidance', () => ({
-  useComposerAvailablePanelHeight: () => keyboardAvoidanceState.availablePanelHeight,
-  useComposerKeyboardLayoutContext: () => ({
-    getKeyboardHeight: () => keyboardAvoidanceState.keyboardHeight,
-    subscribeKeyboardHeight: (listener: (height: number) => void) => {
-      listener(keyboardAvoidanceState.keyboardHeight);
-      return () => {};
-    },
-  }),
-}));
 vi.mock('@/components/sessions/external/takeover/showExternalSessionTakeoverDialog', () => ({
   showExternalSessionTakeoverDialog: showDirectSessionTakeoverDialogSpy,
 }));
@@ -1014,6 +1011,8 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
     return { v: 1, ok: true, admittedSessionIds: [] };
   });
 });
+const { ComposerKeyboardProvider } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardContext');
+const { makeMutable } = await import('react-native-reanimated');
 await loadSyncSingletonForTests();
 // Load live UI/catalog dependencies only after the shared UI and transport
 // boundaries are configured, so every consumer sees the same text module.
@@ -1043,6 +1042,25 @@ describe('SessionView (direct sessions)', () => {
     serverId: 'server-route-1',
     accountId: 'account-route-1',
   };
+
+  // Reanimated values are the scaffold's native boundary; the caps read its real context and hooks.
+  function KeyboardScaffoldFixture({ children }: React.PropsWithChildren) {
+    const [layout] = React.useState(() => {
+      const height = keyboardAvoidanceState.keyboardHeight;
+      const availablePanelHeight = keyboardAvoidanceState.availablePanelHeight;
+      if (availablePanelHeight === undefined) throw new Error('Keyboard scaffold fixture requires its panel height');
+      return {
+        availablePanelHeight: makeMutable(availablePanelHeight),
+        bottomInset: makeMutable(0), composerHeight: makeMutable(0),
+        isKeyboardLiftSuppressed: makeMutable(false),
+        keyboardHeightForInset: makeMutable(height), keyboardHeightLive: makeMutable(height),
+        keyboardProgress: makeMutable(height > 0 ? 1 : 0), listBottomInset: makeMutable(0),
+        getKeyboardHeight: () => height,
+        setComposerMeasuredHeight: () => {},
+      };
+    });
+    return <ComposerKeyboardProvider layout={layout}>{children}</ComposerKeyboardProvider>;
+  }
 
   function readCurrentSessionDraftDocument() {
     const document = getSessionDraftSnapshot(canonicalDraftScope, { kind: 'session', sessionId: 's1' })?.document;
@@ -1620,7 +1638,7 @@ describe('SessionView (direct sessions)', () => {
     });
   }
 
-  function applyDirectSessionFixtures() {
+  function applyDirectSessionFixtures(pendingRowsBySessionId: Readonly<Record<string, readonly unknown[]>> = {}) {
     const state = storage.getState();
     const fixtureProfile = AccountProfileSchema.parse({ ...state.profile, ...storageState.profile });
     // Bootstrap and later profile refreshes must read the same Account facts as
@@ -1741,7 +1759,7 @@ describe('SessionView (direct sessions)', () => {
         } });
       }
       for (const path of [`/v2/sessions/${session.id}/pending`, `/v2/sessions/${session.id}/pending?includeDiscarded=1`]) {
-        homes.answer(serverId, path, { body: { pending: [] } });
+        homes.answer(serverId, path, { body: { pending: pendingRowsBySessionId[session.id] ?? [] } });
       }
       for (const path of [`/v1/sessions/${session.id}/messages`, `/v1/sessions/${session.id}/messages?scope=main`]) {
         homes.answer(serverId, path, { body: { messages: [], hasMore: false, nextBeforeSeq: null } });
@@ -1816,6 +1834,7 @@ describe('SessionView (direct sessions)', () => {
     renderComposer?: import('@/components/sessions/composer/sessionComposerModel').SessionComposerRenderer;
     surfaceFocusedOverride?: boolean;
     surfaceVisibleOverride?: boolean;
+    pendingRowsBySessionId?: Readonly<Record<string, readonly unknown[]>>;
     wrapper?: React.ComponentType<React.PropsWithChildren>;
   } = {}) {
     const sessionId = props.sessionId ?? 's1';
@@ -1827,7 +1846,7 @@ describe('SessionView (direct sessions)', () => {
         serverId: routeServerId,
       };
     }
-    applyDirectSessionFixtures();
+    applyDirectSessionFixtures(props.pendingRowsBySessionId);
     return renderScreen(
       <InjectedAuthProvider credentials={accountConnection!.credentials}>
       <AppPaneProvider>
@@ -2450,7 +2469,8 @@ describe('SessionView (direct sessions)', () => {
       expect(router.replace).not.toHaveBeenCalled();
     }
     await act(async () => { dispatchEscapeToLayerStack({ key: 'Escape' }); });
-    expect(router.replace).toHaveBeenCalledExactlyOnceWith('/');
+    expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(router.replace).mock.calls[0]?.[0]).toBe('/');
     await screen.unmount();
     vi.mocked(router.replace).mockClear();
     await act(async () => { dispatchEscapeToLayerStack({ key: 'Escape' }); });
@@ -3674,8 +3694,10 @@ describe('SessionView (direct sessions)', () => {
   it('updates AgentInput runtime status from fresh heartbeat fields without replacing the shell session', async () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     try {
+      const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
       storageState.sessions.s1 = {
         ...storageState.sessions.s1,
+        metadata,
         active: true,
         activeAt: 1_000_000,
         thinking: true,
@@ -3708,8 +3730,10 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('shows background Activity in AgentInput status without exposing foreground Stop', async () => {
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
+      metadata,
       active: true,
       activeAt: Date.now(),
       presence: 'online',
@@ -4675,7 +4699,7 @@ describe('SessionView (direct sessions)', () => {
   it('passes scaffold available panel height to AgentInput when already below the session composer cap', async () => {
     keyboardAvoidanceState.availablePanelHeight = 300;
 
-    const screen = await renderSessionViewAndSettle();
+    const screen = await renderSessionViewAndSettle({ wrapper: KeyboardScaffoldFixture });
 
     expect(findAgentInput(screen).props.maxPanelHeight).toBe(300);
   });
@@ -4683,7 +4707,7 @@ describe('SessionView (direct sessions)', () => {
   it('gives the input only the room the cards stacked above it leave (owner 2026-11-11)', async () => {
     keyboardAvoidanceState.availablePanelHeight = 300;
 
-    const screen = await renderSessionViewAndSettle();
+    const screen = await renderSessionViewAndSettle({ wrapper: KeyboardScaffoldFixture });
     const cards = screen.findByTestId('session-composer-cards') as any;
     await act(async () => {
       cards.props.onContentSizeChange(390, 120);
@@ -4699,7 +4723,7 @@ describe('SessionView (direct sessions)', () => {
     restoreViewportBoundary = () => viewport.mockRestore();
     keyboardAvoidanceState.availablePanelHeight = 900;
 
-    const screen = await renderSessionViewAndSettle();
+    const screen = await renderSessionViewAndSettle({ wrapper: KeyboardScaffoldFixture });
 
     const agentInput = findAgentInput(screen);
     expect(agentInput.props.maxPanelHeight).toBe(900);
@@ -4712,7 +4736,7 @@ describe('SessionView (direct sessions)', () => {
     keyboardAvoidanceState.availablePanelHeight = 900;
     keyboardAvoidanceState.keyboardHeight = 320;
 
-    const screen = await renderSessionViewAndSettle();
+    const screen = await renderSessionViewAndSettle({ wrapper: KeyboardScaffoldFixture });
 
     const agentInput = findAgentInput(screen);
     expect(agentInput.props.maxPanelHeight).toBe(900);
@@ -6417,8 +6441,15 @@ describe('SessionView (direct sessions)', () => {
 
   it.each(['failed', 'in_progress'] as const)('offers Provider binding recovery after blocked input only when the turn is settled (%s)', async latestTurnStatus => {
     const connectionId = installBlockedProviderBindingFixture(latestTurnStatus);
+    storageState.sessionPending.s1 = { messages: [], discarded: [] };
     providerBindingStatusReply = { status: 'changed', nextBindingSecurityFingerprint: 'binding-security:v1:next' };
-    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1', pendingRowsBySessionId: { s1: [{
+      localId: 'blocked-input', messageRole: 'user',
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Blocked input' } } },
+      status: 'queued', deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance' },
+      position: 0, createdAt: 1, updatedAt: 2,
+    }] } });
+    await act(async () => { await sync.fetchPendingMessages('s1'); });
     await waitForHomeGovernance(() => expect(externalRpcRequests.some(request => request.method === 'daemon.providers.binding.status')).toBe(true));
     await settleDirectSessionView();
     if (latestTurnStatus === 'in_progress') {
@@ -6446,13 +6477,17 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('counts only the messages still waiting in the queue, not the one being delivered', async () => {
-    storageState.sessionPending.s1 = { messages: [
-      { id: 'delivering-input', localId: 'delivering-input', text: 'First', createdAt: 1, updatedAt: 2,
-        source: 'server_pending', pendingDeliveryStatus: 'server_delivering', rawRecord: {} },
-      { id: 'queued-input', localId: 'queued-input', text: 'Second', createdAt: 3, updatedAt: 4,
-        source: 'server_pending', pendingDeliveryStatus: 'server_queued', rawRecord: {} },
-    ], discarded: [] };
-    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = { ...storageState.sessions.s1, metadata };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1', pendingRowsBySessionId: { s1: [
+      { localId: 'delivering-input', messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'First' } } },
+        status: 'queued', deliveryStatus: { status: 'delivering' }, position: 0, createdAt: 1, updatedAt: 2 },
+      { localId: 'queued-input', messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Second' } } },
+        status: 'queued', deliveryStatus: { status: 'queued' }, position: 1, createdAt: 3, updatedAt: 4 },
+    ] } });
+    await act(async () => { await sync.fetchPendingMessages('s1'); });
     await settleDirectSessionView();
     const { t } = await import('@/text');
     const text: string = findAgentInput(screen).props.connectionStatus?.text ?? '';
@@ -8768,14 +8803,31 @@ describe('SessionView (direct sessions)', () => {
     expect(typeof reviewCommentsChip?.collapsedAction).toBe('function');
   });
 
-  it.each([false, true])('removes only sent workspace review drafts when the phone Ask host freezes after Send: %s', async phoneAsk => {
+  it.each([
+    { label: false, phoneAsk: false, refuseAck: false },
+    { label: true, phoneAsk: true, refuseAck: false },
+    { label: 'refused acknowledgement', phoneAsk: true, refuseAck: true },
+  ])('removes only sent workspace review drafts when the phone Ask host freezes after Send: $label', async ({ phoneAsk, refuseAck }) => {
     installRunnerActiveDirectSubmitStatus();
     featureEnabledState['files.reviewComments'] = true;
     const receipt = createDeferred<void>();
-    syncSubmitMessageSpy.mockImplementationOnce(async (...args: unknown[]) => {
-      const payload = args[0] as { localId: string };
-      await receipt.promise;
-      return { ok: true, id: 'review-message', seq: 2, localId: payload.localId, didWrite: true };
+    const { PENDING_INPUT_PROTOCOL_VERSION_V5 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+    const features = createRootLayoutFeaturesResponse();
+    features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+    homes.answer(canonicalDraftScope.serverId, '/v1/features', { body: features });
+    homes.answer(canonicalDraftScope.serverId, '/v1/features/authenticated', { body: features });
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    await getServerFeaturesSnapshot({ serverId: canonicalDraftScope.serverId, force: true });
+    const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+    const pending = createSessionPendingHttpBoundary('s1');
+    homes.answer(canonicalDraftScope.serverId, 'POST /v2/sessions/s1/pending', {
+      select: async (_input, request) => {
+        const response = pending.handle(request.url, request.init);
+        if (!response) throw new Error('Expected the Session Pending enqueue request');
+        return refuseAck
+          ? { status: 503, body: { error: 'Injected Pending acknowledgement refusal' }, respondAfter: receipt.promise }
+          : { body: await response.json(), respondAfter: receipt.promise };
+      },
     });
     reviewCommentDraftsState.current = [
       {
@@ -8821,21 +8873,20 @@ describe('SessionView (direct sessions)', () => {
       React.useEffect(() => { sheet.open(); }, [sheet.open]);
       return <PhoneAskSheetProvider value={sheet}><Freeze freeze={sheet.phase === 'working'}>{children}</Freeze></PhoneAskSheetProvider>;
     }
-    const screen = await renderSessionView(phoneAsk ? {
+    const screen = await renderSessionViewAndSettle(phoneAsk ? {
       wrapper: PhoneHost, renderComposer: composer => <PhoneAskSheet composer={composer} />,
     } : {});
 
     const agentInput = findAgentInput(screen);
     let sending: Promise<void> | undefined;
     await act(async () => { sending = agentInput.props.onSend(); });
-    await vi.waitFor(() => expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(pending.enqueued.size).toBe(1));
     await flushHookEffects({ cycles: 3 });
     await act(async () => { receipt.resolve(); await sending; });
 
-    expect(syncSubmitMessageSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sid: 's1',
-        message: { t: 'plain', v: expect.objectContaining({
+    expect(homes.requests.filter(request => request.method === 'POST' && request.path === '/v2/sessions/s1/pending')).toHaveLength(1);
+    const sent = [...pending.enqueued.values()][0];
+    expect(sent.content).toEqual({ t: 'plain', v: expect.objectContaining({
           content: { type: 'text', text: expect.stringContaining('Send this comment.') },
           meta: expect.objectContaining({
             happier: expect.objectContaining({
@@ -8843,13 +8894,15 @@ describe('SessionView (direct sessions)', () => {
               payload: expect.objectContaining({ comments: [expect.objectContaining({ id: 'included-draft' })] }),
             }),
           }),
-        }) },
-      }),
-    );
-    const payload = syncSubmitMessageSpy.mock.calls[0]?.[0] as { message: { v: { content: { text: string } } } };
-    expect(payload.message.v.content.text).not.toContain('Keep this comment for later.');
+        }) });
+    expect(JSON.stringify(sent.content)).not.toContain('Keep this comment for later.');
+    const submission = actionExecutions.find(request => request.actionId === 'session.message.send');
+    expect(submission).toBeDefined();
+    await expect(submission!.result).resolves.toMatchObject(refuseAck
+      ? { ok: false, errorCode: 'action_failed', error: 'session_input_pending' }
+      : { ok: true });
     const remaining = Object.values(storage.getState().reviewCommentsDraftsByWorkspaceCacheKey).flat();
-    expect(remaining.map((draft) => draft.id)).toEqual(['detached-draft']);
+    expect(remaining.map((draft) => draft.id)).toEqual(refuseAck ? ['included-draft', 'detached-draft'] : ['detached-draft']);
   });
 
 	  it('promotes project file link into canonical extra control metadata', async () => {
@@ -8981,7 +9034,8 @@ describe('SessionView (direct sessions)', () => {
     </InjectedAuthProvider>);
     expect(header.findByTestId('session-header-external-agent-status-working')?.props.accessibilityLabel)
       .toBe('status.workingExternally');
-    expect(machineDirectSessionStatusGetSpy).not.toHaveBeenCalled();
+    // Focus loads writer eligibility once; pushed observation owns the displayed status thereafter.
+    expect(machineDirectSessionStatusGetSpy).toHaveBeenCalledTimes(1);
     expect(homes.requests.filter(({ path }) => path.startsWith('/v1/sessions/s1/messages'))).toEqual([]);
     expect(externalRpcRequests.filter(({ method }) => method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER)).toEqual([]);
 
@@ -8990,7 +9044,7 @@ describe('SessionView (direct sessions)', () => {
     });
     await flushHookEffects({ cycles: 1, turns: 2 });
 
-    expect(machineDirectSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineDirectSessionStatusGetSpy).toHaveBeenCalledTimes(1);
     expect(homes.requests.filter(({ path }) => path.startsWith('/v1/sessions/s1/messages'))).toEqual([]);
     expect(externalRpcRequests.filter(({ method }) => method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER)).toEqual([]);
   });
