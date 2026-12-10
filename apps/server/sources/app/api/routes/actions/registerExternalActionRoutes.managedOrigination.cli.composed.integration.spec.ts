@@ -487,6 +487,19 @@ describe('ordinary Account managed Action origination', () => {
         } finally { await instance.close(); }
     });
 
+    async function issueActionToken(selected: Awaited<ReturnType<typeof fixture>>, kind: 'account' | 'terminal') {
+        if (kind === 'account') {
+            return auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" },
+                kind, authority: 'present_user',
+            });
+        }
+        const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: selected.account.id, kind: 'terminal' }));
+        await db.machine.update({ where: { id: selected.controller.machineId }, data: { signInId } });
+        return auth.createToken(selected.account.id, undefined, { signIn: { existing: signInId },
+            kind: 'terminal', authority: 'account_automation',
+        });
+    }
+
     it.each([
         { kind: 'account', mode: 'plain' }, { kind: 'terminal', mode: 'plain' }, { kind: 'terminal', mode: 'e2ee' },
     ] as const)('routes $kind/$mode Session input through committed custody during a publisher gap', async ({ kind, mode }) => {
@@ -501,9 +514,7 @@ describe('ordinary Account managed Action origination', () => {
         const binding = (actionId: string, requestId: string) => ({ serverIdentityId: homeId,
             accountId: selected.account.id, authentication: { kind, tokenEpoch: selected.account.tokenEpoch },
             actionId, requestId, target });
-        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" },
-            kind, authority: kind === 'account' ? 'present_user' : 'account_automation',
-        });
+        const token = await issueActionToken(selected, kind);
         expect((await source.presence.closePublisher({ socket: source.publisher })).status).toBe('closed');
         source.discovery.visible = false;
         expect(await externalActionDispatcher.resolveCurrentSessionMachineFromServer({
@@ -706,9 +717,7 @@ describe('ordinary Account managed Action origination', () => {
         'admits the original %s session fork root without inventing Session requester provenance', async kind => {
         const selected = await fixture(true);
         const { session, presence, io } = await sourceFixture(selected);
-        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" },
-            kind, authority: kind === 'terminal' ? 'account_automation' : 'present_user',
-        });
+        const token = await issueActionToken(selected, kind);
         const actionId = 'session.fork';
         const envelope = { v: 1 as const, requestId: selected.requestId,
             target: { kind: 'session' as const, sessionId: session.id },
@@ -769,9 +778,7 @@ describe('ordinary Account managed Action origination', () => {
         const selected = await fixture(true);
         const foreign = await fixture(true);
         const { session, presence, io } = await sourceFixture(foreign);
-        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" },
-            kind, authority: kind === 'terminal' ? 'account_automation' : 'present_user',
-        });
+        const token = await issueActionToken(selected, kind);
         const envelope = { v: 1 as const, requestId: selected.requestId,
             target: { kind: 'session' as const, sessionId: session.id },
             input: { sessionId: session.id, strategy: 'replay', forkPoint: { type: 'latest' } } };
