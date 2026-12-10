@@ -86,16 +86,19 @@ export function createCliWidgetActionDeps(
   const resolveWidgetSessionTransport = async (sessionRef: Readonly<{ serverId: string; sessionId: string }>, signal?: AbortSignal) => {
     signal?.throwIfAborted();
     if (!isSameActionHomeId(sessionRef.serverId)) {
-      throw Object.assign(new Error('server_scope_mismatch'), { code: 'server_scope_mismatch' });
+      throw new RpcError('server_scope_mismatch', 'server_scope_mismatch');
     }
     const transport = await resolveTransportForSession(sessionRef.sessionId, signal);
-    if (!transport.ok || transport.sessionId !== sessionRef.sessionId) {
-      throw Object.assign(new Error('widget_catalog_unavailable'), { code: 'widget_catalog_unavailable' });
+    if (!transport.ok) {
+      throw new RpcError(`widget_catalog_unavailable: the selected Session is unavailable (${transport.code}).`, 'widget_catalog_unavailable');
+    }
+    if (transport.sessionId !== sessionRef.sessionId) {
+      throw new RpcError('widget_catalog_unavailable: the selected Session resolved to a different Session.', 'widget_catalog_unavailable');
     }
     // The Home's current Account projection owns Session read authority.
     // Machine metadata alone does not admit a widget's hosting or selected Session.
     if (transport.rawSession.effectiveAccess?.capabilities.readTranscript !== true) {
-      throw Object.assign(new Error('widget_read_denied'), { code: 'widget_read_denied' });
+      throw new RpcError('widget_read_denied', 'widget_read_denied');
     }
     return transport;
   };
@@ -106,7 +109,9 @@ export function createCliWidgetActionDeps(
       request: { machineId }, ...(signal ? { signal } : {}),
     }));
     signal?.throwIfAborted();
-    if (!result.success) throw Object.assign(new Error('widget_catalog_unavailable'), { code: 'widget_catalog_unavailable' });
+    if (!result.success) {
+      throw new RpcError(`widget_catalog_unavailable: the Machine projection reply is unreadable at ${result.error.issues[0]?.path.join('.') || 'root'}.`, 'widget_catalog_unavailable');
+    }
     return result.data.projection;
   };
   // Home, Project and plugin-area widgets belong to the Account, not to a Session or this process's
