@@ -21,7 +21,6 @@ vi.mock('@/components/ui/forms/dropdown/ContextMenu', () => ({
 vi.mock('@/components/ui/avatar/Avatar', () => ({ Avatar: 'Avatar' }));
 vi.mock('@/agents/registry/AgentIcon', () => ({ AgentIcon: 'AgentIcon' }));
 vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => vi.fn() }));
-vi.mock('@/utils/platform/responsive', () => ({ useIsTablet: () => false }));
 vi.mock('@/hooks/ui/useHappyAction', () => ({ useHappyAction: (fn: unknown) => [false, fn] }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => undefined) }));
 

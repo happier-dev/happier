@@ -262,7 +262,10 @@ describe('Workspace foreground Session acquisition', () => {
                 await Promise.all(backgroundReads);
             }
             phase = 'background-resumed';
-            if (!exactFailure) expect(observed.filter(path => path === '/v2/sessions/opened')).toHaveLength(1);
+            // One acquisition reads the Session once. The owner's display maintenance for this legacy-layout
+            // row is a PATCH on the same path, and it consumes that read's tuple instead of reading again.
+            if (!exactFailure) expect(network.httpRequests.filter(request => request.method === 'GET'
+                && new URL(request.url).pathname === '/v2/sessions/opened')).toHaveLength(1);
             if (mode === 'plain') {
                 await vi.waitFor(() => expect(storage.getState().sessionListRowsByServerId[home.id]?.['offscreen-active']).toBeTruthy());
                 const { retainVisibleSessionListSurfaces, getVisibleSessionSurfaces, markSessionSurfaceVisible,

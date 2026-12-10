@@ -1269,8 +1269,10 @@ describe('SessionItem activity time', () => {
     });
 
     it('uses list-row pending approval flags when the scoped store renderable is stale', async () => {
+        // A list row carries pending flags and no Agent State ledger; a held ledger would own the answer instead.
+        const { agentState: _agentState, ...listSession } = createSession('sess_overlay_permission');
         storageModule.storage.getState().applyServerScopedSessionListRows('server_a', [{
-            ...createSession('sess_overlay_permission'),
+            ...listSession,
             hasPendingPermissionRequests: false,
             hasPendingUserActionRequests: false,
         }], { source: 'rowOnly', mode: 'append' });
@@ -1288,7 +1290,7 @@ describe('SessionItem activity time', () => {
         const screen = await renderScreen(
             <SessionItem
                 session={{
-                    ...createSession('sess_overlay_permission'),
+                    ...listSession,
                     hasPendingPermissionRequests: true,
                     hasPendingUserActionRequests: false,
                     pendingRequestObservedAt: Date.now(),

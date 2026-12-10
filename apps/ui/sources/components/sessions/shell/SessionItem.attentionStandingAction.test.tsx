@@ -10,9 +10,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
     SESSION_ACTION_SET_ATTENTION_STANDING_ID,
@@ -104,7 +104,7 @@ async function renderRow(params: Readonly<{
     if (!rowViewModel) throw new Error('expected a row view model');
     const credentials = await TokenStorage.getCredentialsForServerUrl('https://session-standing.test', { serverId: SERVER_ID });
 
-    return renderScreen(
+    const screen = await renderScreen(
         <InjectedAuthProvider credentials={credentials}>
             <SessionItem
                 session={session}
@@ -116,6 +116,9 @@ async function renderRow(params: Readonly<{
             />
         </InjectedAuthProvider>,
     );
+    // A row mounts its menu only while open, so the producer chain is read from the opened menu.
+    await act(async () => { screen.findHostByTestId(`session-list-item-${SESSION_ID}`)!.props.onLongPress(); });
+    return screen;
 }
 
 type RenderedRow = Awaited<ReturnType<typeof renderRow>>;
@@ -199,13 +202,12 @@ describe('SessionItem attention standing action', () => {
         await act(async () => {
             await menu?.props.onSelect(SESSION_ACTION_SET_ATTENTION_STANDING_ID);
         });
-        await flushHookEffects({ cycles: 40 });
-
-        expect(home.requestsFor(standingPath)).toMatchObject([
+        // The selection dispatches the Action without being awaited by the menu, so the write is observed where it lands.
+        await waitForHomeGovernance(() => expect(home.requestsFor(standingPath)).toMatchObject([
             { serverId: SERVER_ID, input: { sessionIds: [SESSION_ID], op: { kind: 'attentionStanding', request: { standing: true } } } },
-        ]);
+        ]));
         const { storage } = await import('@/sync/domains/state/storage');
-        expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[buildSessionOrganizationSessionKey(SERVER_ID, SESSION_ID)])
-            .toMatchObject({ sessionId: SESSION_ID, standing: true });
+        await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[buildSessionOrganizationSessionKey(SERVER_ID, SESSION_ID)])
+            .toMatchObject({ sessionId: SESSION_ID, standing: true }));
     });
 });

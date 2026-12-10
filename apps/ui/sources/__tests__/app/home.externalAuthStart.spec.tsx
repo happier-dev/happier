@@ -188,6 +188,7 @@ const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/se
 const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { AuthProvider, setCurrentAuth } = await import('@/auth/context/AuthContext');
+const { PreAuthOnboardingWizardEntry } = await import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry');
 const pendingSetupIntent = await import('@/sync/domains/pending/pendingSetupIntent');
 const setPendingSetupIntentSpy = vi.spyOn(pendingSetupIntent, 'setPendingSetupIntent');
 const HOME_IDENTITY_A = 'srv_external_auth_a';
@@ -215,8 +216,11 @@ function SignedOutAuthProvider({ children }: React.PropsWithChildren) {
     return <AuthProvider initialCredentials={null}>{children}</AuthProvider>;
 }
 
-function renderHome(Home: React.ComponentType) {
-    return renderScreen(<Home />, { wrapper: SignedOutAuthProvider });
+async function renderHome(Home: React.ComponentType) {
+    const screen = await renderScreen(<Home />, { wrapper: SignedOutAuthProvider });
+    // The signed-out wizard is a lazily loaded chunk; its first mount is the Home's own settle point.
+    await waitForHomeGovernance(() => expect(screen.findAllByType(PreAuthOnboardingWizardEntry)).toHaveLength(1));
+    return screen;
 }
 
 async function loadHome() {
@@ -421,8 +425,8 @@ describe('Home external auth start', () => {
             await handler?.();
         });
 
-        await flushHookEffects({ cycles: 1, turns: 2 });
-        expect(screen.findByTestId('restore-open-manual')).not.toBeNull();
+        // The restore view is a lazily loaded chunk; its manual entry is the first thing it shows.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('restore-open-manual')).not.toBeNull());
         expect(setPendingSetupIntentSpy).not.toHaveBeenCalled();
     });
 

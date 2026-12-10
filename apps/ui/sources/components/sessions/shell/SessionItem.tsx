@@ -2217,7 +2217,9 @@ function SessionItemFromRowViewModel(props: SessionItemProps) {
     const sessionStatus = managedWakeFacts || archivePending || rowStatus.state === 'archiving' || session !== rowSession
         ? getSessionStatus(session, Date.now(), {
             archiving: archivePending,
-            presentationSource: createSessionListPresentationSource(rowSession, {
+            // The effective Session is the one this row presents: a fresher provided Session replaces the
+            // row's stale pending, presence and access facts, so the status source follows it.
+            presentationSource: createSessionListPresentationSource(session, {
                 baseSession: itemProps.session && 'agentState' in itemProps.session ? itemProps.session : undefined,
                 serverId: itemProps.serverId,
             }),

@@ -113,10 +113,12 @@ vi.mock('@/sync/domains/features/featureBuildPolicy', () => ({
     getFeatureBuildPolicyDecision: () => buildPolicyState.decision,
 }));
 
-// The home hub owns the empty pane (and its getting-started fallback); its own suite covers it.
-vi.mock('@/components/hub/HomeHub', () => ({
-    HomeHub: 'HomeHub',
-}));
+// The home hub owns the empty pane (and its getting-started fallback); its own suite covers it. MainView loads it as
+// a lazy chunk, and a lazy chunk must resolve to a component, so the stand-in is one that renders the 'HomeHub' host.
+vi.mock('@/components/hub/HomeHub', async () => {
+    const React = await import('react');
+    return { HomeHub: () => React.createElement('HomeHub') };
+});
 
 vi.mock('@/components/sessions/guidance/SessionGettingStartedGuidance', () => ({
     SessionGettingStartedGuidance: 'SessionGettingStartedGuidance',
@@ -191,10 +193,10 @@ describe('MainView (tablet primary pane)', () => {
     it('shows the home hub instead of a blank view', async () => {
         const { MainView } = await import('./MainView');
 
-        let tree: renderer.ReactTestRenderer | null = null;
-        tree = (await renderScreen(<MainView variant="phone" />)).tree;
+        const screen = await renderScreen(<MainView variant="phone" />);
 
-        expect(() => tree!.findByType('HomeHub' as never)).not.toThrow();
+        // The home hub is a lazily loaded chunk behind Suspense.
+        await vi.waitFor(() => expect(() => screen.tree.findByType('HomeHub' as never)).not.toThrow());
     });
 
     it('shows a fallback view when getting started guidance is denied by build policy', async () => {
