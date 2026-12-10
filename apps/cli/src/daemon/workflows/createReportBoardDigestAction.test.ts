@@ -53,7 +53,8 @@ describe('createCliReportBoardDigestAction', () => {
     setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
       settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
       notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
-    const send = vi.fn(async () => { throw new Error('Email must have an explicit destination'); });
+    const send = vi.fn(async (request: Readonly<{ deliveryId: string; channelId: string; destination?: unknown }>) =>
+      ({ deliveryId: request.deliveryId, channelId: request.channelId, status: 'accepted' as const, evidence: 'provider' as const }));
     const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
       channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.email',
         definition: { id: 'digest', kind: 'plugin', title: 'Email', defaultEnabled: true,
@@ -79,6 +80,18 @@ describe('createCliReportBoardDigestAction', () => {
         .resolves.toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable',
           details: { attemptedChannels: 0, deliveredChannels: 0 } });
       expect(send).not.toHaveBeenCalled();
+      const destination = {
+        connectionId: 'email-connection',
+        endpoint: { kind: 'direct', audience: 'direct', id: 'mailbox@example.com' },
+        newThread: { recipients: ['recipient@example.com'], subject: 'Board digest' },
+      };
+      const channelDestinations = [{ channelId: 'acme.email/digest', destination }];
+      await expect(executor.execute(REPORTS_BOARD_DIGEST_ACTION_ID_V1, { boardId: 'revenue', channels: [], channelDestinations }, context))
+        .resolves.toMatchObject({ ok: true, result: { artifactId: 'digest-artifact', attemptedChannels: 1, deliveredChannels: 1 } });
+      await expect(executor.execute('notifications.notify_me', { message: 'Finished', channelDestinations }, {
+        ...context, presentUserConfirmation: { actionId: 'notifications.notify_me' },
+      })).resolves.toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      expect(send.mock.calls.map(([request]) => request.destination)).toEqual([destination, destination]);
     } finally {
       vi.mocked(axios.post).mockReset();
       resetActiveAccountSettingsSnapshotForTests();

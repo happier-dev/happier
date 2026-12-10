@@ -15035,6 +15035,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `attachments` (json): Attachments
 - `open` (json): Open — Optional Session or Workflow run link.
 - `channels` (multiselect): Send to
+- `channelDestinations` (json): Channel destinations — Saved Channels selections. When supplied, these replace the channel list.
 
 ## `notifications.push.permission.read`
 
@@ -19424,6 +19425,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `boardId` (text, required): Board id
 - `machineId` (text): Machine id — Select the executing Machine when running from a standalone client.
 - `channels` (multiselect): Send to
+- `channelDestinations` (json): Channel destinations — Saved Channels selections. When supplied, these replace the channel list.
 - `discloseSnapshotToHomeForRender` (boolean): Allow one-time Home rendering — Home sees the frozen report snapshot plaintext in transit for this one render. It is not stored, and the persisted report Artifact stays encrypted.
 
 ## `repository.upload.pick`

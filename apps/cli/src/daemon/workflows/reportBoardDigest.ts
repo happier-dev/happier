@@ -24,6 +24,7 @@ export type BoardDigestPreparation =
 export type BoardDigestPreparationRequest = Readonly<{
   boardId: string;
   channels?: readonly string[];
+  channelDestinations?: Readonly<NonNullable<NotificationsNotifyMeInputV1['channelDestinations']>>;
   asOf: string;
   readBoardAccess(boardId: string): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1 }> | null>;
   readWidgetDefinition(artifactId: string): Promise<WidgetDefinitionV1 | null>;
@@ -95,6 +96,8 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
   if (rendered.kind === 'failure') return rendered;
   return { kind: 'ready', artifactId: persisted.artifactId, notification: {
     title: `${access.board.name} digest`, message: `${access.board.name} digest is ready.`, html: rendered.html,
-    ...(request.channels ? { channels: [...request.channels] } : {}), attachments: rendered.attachments,
+    ...(request.channels ? { channels: [...request.channels] } : {}),
+    ...(request.channelDestinations ? { channelDestinations: [...request.channelDestinations] } : {}),
+    attachments: rendered.attachments,
   } };
 }

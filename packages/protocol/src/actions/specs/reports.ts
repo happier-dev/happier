@@ -21,6 +21,8 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
       { path: 'boardId', title: 'Board id', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine id', widget: 'text', description: 'Select the executing Machine when running from a standalone client.' },
       { path: 'channels', title: 'Send to', unsetLabel: 'Your delivery default', widget: 'multiselect', optionsSourceId: 'notifications.channels.available' },
+      { path: 'channelDestinations', title: 'Channel destinations', widget: 'json',
+        description: 'Saved Channels selections. When supplied, these replace the channel list.' },
       { path: 'discloseSnapshotToHomeForRender', title: 'Allow one-time Home rendering', widget: 'boolean',
         description: 'Home sees the frozen report snapshot plaintext in transit for this one render. It is not stored, and the persisted report Artifact stays encrypted.' },
     ] },

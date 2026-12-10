@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
+import { HealthCheckAlertChannelV1Schema } from '../../deployments/healthCheckSourceV1.js';
 
 export const NotificationsNotifyMeOpenV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session'), sessionId: z.string().check(z.minLength(1)) }),
@@ -22,6 +23,7 @@ export const NotificationsNotifyMeInputV1Schema = lazyZodSchema(() => z.strictOb
   attachments: z.optional(z.array(NotificationsNotifyMeAttachmentV1Schema)),
   open: z.optional(NotificationsNotifyMeOpenV1Schema),
   channels: z.optional(z.array(z.string().check(z.minLength(1)))),
+  channelDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
 }).check(z.superRefine((value, context) => {
   if (value.channels && new Set(value.channels).size !== value.channels.length) {
     context.addIssue({ code: 'custom', path: ['channels'], message: 'Channel ids must be unique' });

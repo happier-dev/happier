@@ -9233,7 +9233,11 @@ change the captured credential's authority or the Action's approval requirement.
 `notifications.channels.available`, resolved through `action.options.resolve`,
 projects the same configured push, webhook and plugin-channel owners used by
 Activity delivery. Omitted channels select all available channels; an explicit
-list restricts delivery, and removed channels are ignored. Delivery still follows
+list restricts delivery, and removed channels are ignored. Notify me and Send
+board digest also accept `channelDestinations`, the saved `{ channelId,
+destination? }` selections returned by Channels. When supplied, these selections
+replace the channel ID list. Email needs a saved destination from a configured
+connection. Delivery still follows
 the Account's attention policy, quiet hours and preview privacy. The result reports
 `attemptedChannels` and `deliveredChannels`; it does not create an Inbox item.
 

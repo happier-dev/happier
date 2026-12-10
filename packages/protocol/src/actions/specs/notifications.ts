@@ -32,6 +32,8 @@ function createNotificationDeliveryActionSpecs() {
         { path: 'attachments', title: 'Attachments', widget: 'json' },
         { path: 'open', title: 'Open', description: 'Optional Session or Workflow run link.', widget: 'json' },
         { path: 'channels', title: 'Send to', unsetLabel: 'Your delivery default', widget: 'multiselect', optionsSourceId: 'notifications.channels.available' },
+        { path: 'channelDestinations', title: 'Channel destinations', widget: 'json',
+          description: 'Saved Channels selections. When supplied, these replace the channel list.' },
       ],
     },
     cli: {
