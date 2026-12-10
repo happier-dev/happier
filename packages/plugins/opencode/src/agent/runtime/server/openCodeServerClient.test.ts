@@ -1918,14 +1918,30 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     expect(requests.every((request) => request.method === 'GET')).toBe(true);
   });
 
-  it('propagates V2 readiness failure before reading a catalog', async () => {
+  it('reads the V2 skill catalog after the optional readiness probe fails', async () => {
     const requests: ManagedServiceRequest[] = [];
     const client = createClient({ directory: '/repo', dialect: 'v2', request: async (input) => {
       requests.push(input);
       return input.pathAndQuery.startsWith('/api/plugin?')
-        ? createErrorResponse(503, 'Service Unavailable') : createJsonResponse({ data: [] });
+        ? createErrorResponse(503, 'Service Unavailable')
+        : createJsonResponse({ data: [{ name: 'review', location: '/repo/.opencode/skills/review', content: '' }] });
     } });
-    await expect(client.appSkills({ directory: '/repo' })).rejects.toMatchObject({ status: 503 });
+    await expect(client.appSkills({ directory: '/repo' })).resolves.toEqual([
+      { name: 'review', location: '/repo/.opencode/skills/review', content: '' },
+    ]);
+    expect(requests.map(request => new URL(request.pathAndQuery, 'http://native.invalid').pathname))
+      .toEqual(['/api/plugin', '/api/skill']);
+  });
+
+  it('preserves V2 readiness authentication refusals without reading a catalog', async () => {
+    const requests: ManagedServiceRequest[] = [];
+    const client = createClient({ directory: '/repo', dialect: 'v2', request: async (input) => {
+      requests.push(input);
+      return createErrorResponse(401, 'Unauthorized');
+    } });
+    await expect(client.appSkills({ directory: '/repo' })).rejects.toMatchObject({
+      status: 401, code: 'opencode_server_auth_failed',
+    });
     expect(requests.some((request) => request.pathAndQuery.startsWith('/api/skill?'))).toBe(false);
   });
 

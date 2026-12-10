@@ -908,16 +908,26 @@ export function createOpenCodeServerClient(input: Readonly<{
     // OpenCode's V2 CLI waits for a nonempty location plugin list every 25ms
     // for up to 5s before reading native catalogs (cli/services/plugin-startup.ts).
     const deadline = performance.now() + 5_000;
-    do {
-      const response = await requestJson({
-        fetch: params.fetch, method: 'GET', path: '/api/plugin', query, operation, signal: lifecycleSignal,
-      });
-      const plugins = readOpenCodeV2Data(response);
-      if (!Array.isArray(plugins)) throw new Error('Invalid OpenCode plugin inventory');
-      const remaining = deadline - performance.now();
-      if (plugins.length > 0 || remaining <= 0) return;
-      await delay(Math.min(25, remaining), undefined, { signal: lifecycleSignal });
-    } while (performance.now() < deadline);
+    try {
+      do {
+        lifecycleSignal?.throwIfAborted();
+        const response = await requestJson({
+          fetch: params.fetch, method: 'GET', path: '/api/plugin', query, operation, signal: lifecycleSignal,
+        });
+        lifecycleSignal?.throwIfAborted();
+        const plugins = readOpenCodeV2Data(response);
+        if (!Array.isArray(plugins)) return;
+        const remaining = deadline - performance.now();
+        if (plugins.length > 0 || remaining <= 0) return;
+        await delay(Math.min(25, remaining), undefined, { signal: lifecycleSignal });
+      } while (performance.now() < deadline);
+    } catch (error) {
+      lifecycleSignal?.throwIfAborted();
+      if ((error instanceof Error && error.name === 'AbortError')
+        || (error instanceof OpenCodeServerHttpError && error.code === 'opencode_server_auth_failed')) throw error;
+      // The released client treats this activation probe as optional. The catalog
+      // endpoint itself still owns the outcome of the requested read.
+    }
   };
   const readV2Catalog = async (
     path: '/api/command' | '/api/skill',
