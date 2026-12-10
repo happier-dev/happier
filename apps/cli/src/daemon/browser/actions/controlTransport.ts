@@ -4,7 +4,9 @@ import { z as mini } from 'zod/mini';
 import { RuntimeActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { runtimeActionSideEffectClass } from '@happier-dev/protocol/actions/safety';
+import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
+import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/computer';
 import type { RuntimeActionExecute } from '@happier-dev/protocol';
 
 import { daemonPost } from '@/daemon/controlHttp';
@@ -19,7 +21,9 @@ export const BrowserRuntimeActionControlRequestSchema = z.strictObject({
   /** Authenticated host IPC carries Action-policy admission (approval, waiver or bypass), not caller authority. */
   approvalAdmitted: z.optional(z.literal(true)),
 }).check(z.superRefine((request, ctx) => {
-  if (!getActionSpec(request.actionId).inputSchema.safeParse(request.input).success) {
+  const schema = (BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS as Readonly<Record<string, z.ZodMiniType>>)[request.actionId]
+    ?? (COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS as Readonly<Record<string, z.ZodMiniType>>)[request.actionId];
+  if (!schema || !schema.safeParse(request.input).success) {
     ctx.addIssue({ code: "custom", path: ['input'], message: 'Invalid browser Action input' });
   }
 }));
@@ -45,7 +49,7 @@ export function createCliBrowserRuntimeActionExecutor(params: Readonly<{ session
       ...(args.context.bypassApprovals ? { approvalAdmitted: true } : {}),
     }, {
       timeoutMs: null,
-      mutation: getActionSpec(args.actionId).sideEffectClass !== 'read',
+      mutation: runtimeActionSideEffectClass(args.actionId) !== 'read',
       ...(args.context.signal ? { signal: args.context.signal } : {}),
     });
     const parsed = BrowserRuntimeActionControlResponseSchema.safeParse(response);

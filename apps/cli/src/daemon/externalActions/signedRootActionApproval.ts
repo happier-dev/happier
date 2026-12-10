@@ -1,6 +1,7 @@
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec, type SignedRootActionId } from '@happier-dev/protocol/actions/actionSpecs';
+import type { SignedRootActionId } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 
@@ -21,7 +22,8 @@ export function createSignedRootActionApprovalAcknowledgement() {
     preserveContributedResult?: true;
     run(signal?: AbortSignal, acknowledge?: RetainedApprovalProgress<TResult>): Promise<TResult>;
   }>): Promise<TResult> {
-    const spec = getActionSpec(args.actionId);
+    const spec = await loadActionSpecAsync(args.actionId);
+    if (!spec) throw new Error(`Unknown action spec: ${args.actionId}`);
     // The target Action supplies the live-only approval progress for action.invoke.
     const returnContributedApproval = args.actionId === ACTION_INVOKE_ACTION_ID_V1 && !args.preserveContributedResult;
     if (!returnContributedApproval && (spec.approvalInputCustody !== 'live_only' || spec.approvalResultCustody === 'live_only')) {

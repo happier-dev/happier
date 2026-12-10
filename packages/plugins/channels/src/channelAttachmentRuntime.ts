@@ -212,7 +212,6 @@ async function resolveChannelFiles(
   if (context.session?.id !== request.sessionId) throw new PluginError({
     code: 'channels_attachment_session_required', message: 'Attachment dispatch requires its host-stamped Session',
   });
-  const results: ComposerAttachmentResolveResultV1['attachments'][number][] = [];
   const parsedValues = request.attachments.map(attachment => ChannelFileValueV1Schema.parse(attachment.value));
   const fetch = operationFiles(parsedValues, context);
   const readConnection = operationConnections(context);
@@ -228,8 +227,10 @@ async function resolveChannelFiles(
     }
     return sessionPromise;
   };
-  for (let index = 0; index < request.attachments.length; index += 1) {
-    const attachment = request.attachments[index]!;
+  const results = await mapWithConcurrency<
+    ComposerAttachmentResolveRequestV1<ChannelFileValueV1>['attachments'][number],
+    ComposerAttachmentResolveResultV1['attachments'][number]
+  >(request.attachments, CHANNEL_ATTACHMENT_FETCH_CONCURRENCY, context.signal, async (attachment, index) => {
     const value = parsedValues[index]!;
     try {
       context.signal.throwIfAborted();
@@ -257,18 +258,18 @@ async function resolveChannelFiles(
         }
       }
       context.signal.throwIfAborted();
-      results.push({
+      return {
         instanceId: attachment.instanceId, status: 'ready',
         ...(!file ? { data: { file: { kind: 'unavailable', reason: 'attachmentNotAvailableOnThisMachine' } } } : {}),
         context: attachmentContext(value, { text, filePath: file?.path, fileUnavailable: !file }),
-      });
+      };
     } catch (error) {
       rethrowConversationProviderLifecycleFailureV1(error, context.signal);
       if (context.signal.aborted || (isPluginError(error) && error.code === 'plugin_generation_retired')) throw error;
-      results.push({ instanceId: attachment.instanceId, status: 'unavailable', retryable: isPluginError(error) && error.retryable === true,
-        message: isPluginError(error) ? error.code : 'channels_attachment_resolution_failed' });
+      return { instanceId: attachment.instanceId, status: 'unavailable', retryable: isPluginError(error) && error.retryable === true,
+        message: isPluginError(error) ? error.code : 'channels_attachment_resolution_failed' };
     }
-  }
+  });
   return { attachments: results };
 }
 

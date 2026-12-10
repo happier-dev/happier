@@ -1,4 +1,4 @@
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
 import { isBrowserDiagnosticsInteractionActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { BrowserDiagnosticsSnapshotV1, RuntimeActionIdV1 } from '@happier-dev/protocol';
 
@@ -62,7 +62,9 @@ function parseViewInput(
   actionId: RuntimeActionIdV1,
   input: unknown,
 ): { ok: true; browserSessionId: string; viewId: string } | { ok: false } {
-  const parsed = getActionSpec(actionId).inputSchema.safeParse(input ?? {});
+  const schema = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
+  if (!schema) return { ok: false };
+  const parsed = schema.safeParse(input ?? {});
   if (!parsed.success) return { ok: false };
   const data = parsed.data as Record<string, unknown>;
   const browserSessionId = typeof data.browserSessionId === 'string' ? data.browserSessionId : '';
@@ -98,7 +100,9 @@ export function createBrowserDiagnosticsActionRoutes(input: Readonly<{
       }
       if (isBrowserDiagnosticsInteractionActionIdV1(actionId)) {
         if (!interaction) return disabled('browser_diagnostics_route_unavailable');
-        const parsed = getActionSpec(actionId).inputSchema.safeParse(rawInput ?? {});
+        const schema = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
+        if (!schema) return invalidParameters;
+        const parsed = schema.safeParse(rawInput ?? {});
         if (!parsed.success) return invalidParameters;
         // Keep the Action's Session identity beside the closed engine request.
         const { browserSessionId, ...engineInput } = parsed.data as Record<string, unknown> & { browserSessionId: string };

@@ -218,6 +218,10 @@ function assetPath(asset: DesignPackageAssetV1) {
         ? preferred : `assets/${computeSha256HexDigest(asset.assetId)}.${ext}`;
 }
 
+function fontFaceIdentityKey(face: DesignPackageFontFaceV1): string {
+    return JSON.stringify([face.assetId, face.family, face.style ?? null, face.weight ?? null, face.unicodeRange ?? null]);
+}
+
 function planAssets(work: DesignWorkV1, media: RepoMedia | undefined, previous?: DesignRepoManifest) {
     const paths = createPortablePathCollisionRegistry();
     for (const { file } of Object.values(previous?.assets ?? {})) paths.add(file, 'file');
@@ -236,8 +240,14 @@ function planAssets(work: DesignWorkV1, media: RepoMedia | undefined, previous?:
         return [assetId, { file, mime: asset.mime }] as const;
     }));
     const fontFaces = (previous?.fontFaces ?? []).filter(face => Object.hasOwn(assets, face.assetId));
+    const seenFontFaces = new Set(fontFaces.map(fontFaceIdentityKey));
     for (const face of media?.fontFaces ?? []) {
-        if (Object.hasOwn(assets, face.assetId) && !fontFaces.some(existing => pluginJsonValuesEqual(existing, face))) fontFaces.push(face);
+        if (!Object.hasOwn(assets, face.assetId)) continue;
+        const faceKey = fontFaceIdentityKey(face);
+        if (!seenFontFaces.has(faceKey)) {
+            seenFontFaces.add(faceKey);
+            fontFaces.push(face);
+        }
     }
     return { assets, fontFaces, pending };
 }
@@ -346,11 +356,13 @@ function changedManifestAssetBindings(previous: DesignRepoManifest, work: Design
     }
     for (const old of before.values()) if (old) changed.add(old);
     if (!pluginJsonValuesEqual(previous.fontFaces, fontFaces)) {
+        const previousKeys = new Set(previous.fontFaces.map(fontFaceIdentityKey));
+        const nextKeys = new Set(fontFaces.map(fontFaceIdentityKey));
         for (const face of previous.fontFaces) {
-            if (!fontFaces.some(next => pluginJsonValuesEqual(next, face))) changed.add(face.assetId);
+            if (!nextKeys.has(fontFaceIdentityKey(face))) changed.add(face.assetId);
         }
         for (const face of fontFaces) {
-            if (!previous.fontFaces.some(old => pluginJsonValuesEqual(old, face))) changed.add(face.assetId);
+            if (!previousKeys.has(fontFaceIdentityKey(face))) changed.add(face.assetId);
         }
     }
     return changed;
@@ -378,6 +390,9 @@ export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: Sa
         if (!Object.hasOwn(assets, assetId)) guardExistingAsset(assetId);
     }
     for (const assetId of changedManifestAssetBindings(previous, work, fontFaces)) guardExistingAsset(assetId);
+    const mediaAssetsById = media?.assets.length
+        ? new Map(media.assets.map(asset => [asset.assetId, asset] as const))
+        : undefined;
     const change = Object.values(work.frames).map(next => {
         const entry = previous.frames[next.frameId];
         const old = before.frames[next.frameId];
@@ -387,7 +402,7 @@ export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: Sa
         if (html) {
             for (const assetId of changedAssetBindings(old, next)) {
                 // A reselected image supplies the exact bytes for an existing member omitted by the scene read.
-                guardExistingAsset(assetId, media?.assets.find(asset => asset.assetId === assetId)?.bytes);
+                guardExistingAsset(assetId, mediaAssetsById?.get(assetId)?.bytes);
             }
         }
         return { next, old, entry, html, css, meta };

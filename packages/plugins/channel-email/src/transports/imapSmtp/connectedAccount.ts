@@ -204,9 +204,12 @@ async function complete(mode: AuthenticationMode, withResend: boolean, input: Co
     signal.throwIfAborted();
     // Only a verified login reaches the host's attempt credential store.
     const keys = mode === 'password' ? ['password'] : ['tenantId', 'clientId', 'clientSecret'];
-    for (const key of keys) await context.attemptCredentials.set(key, input.fields[key], { signal });
-    if (resendKey) await context.attemptCredentials.set(RESEND_API_KEY_FIELD, resendKey, { signal });
-    await context.attemptCredentials.set('authenticationMode', mode, { signal });
+    const entries: Array<readonly [string, string]> = [
+      ...keys.map((key) => [key, input.fields[key]] as const),
+      ...(resendKey ? [[RESEND_API_KEY_FIELD, resendKey] as const] : []),
+      ['authenticationMode', mode] as const,
+    ];
+    await Promise.all(entries.map(([key, value]) => context.attemptCredentials.set(key, value, { signal })));
     return { status: 'connected', accountId: account.mailbox, providerIdentity: { accountId: account.mailbox }, displayName: account.mailbox, scopes: [] };
   } catch (error) {
     signal.throwIfAborted();

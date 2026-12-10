@@ -4,7 +4,7 @@ import { executeBrowserProfileAction } from '../profiles/actions';
 import type { BrowserExtensionActionInputV1 } from '@happier-dev/protocol/actions';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { BrowserCommandV1Schema, BrowserOpenViewInProgressV1Schema, type DaemonBrowserViewListRequestV1, type DaemonBrowserViewListResponseV1 } from '@happier-dev/protocol/browser/control/v1';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
 import { getActionRequiredServerFeatureId } from '@happier-dev/protocol/actions/actionRequiredServerFeature';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS, EXISTING_VIEW_BROWSER_CONTROL_ACTION_IDS } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import type { ActionExecuteResult, RuntimeActionExecute, RuntimeActionExecuteArgs, RuntimeActionIdV1 } from '@happier-dev/protocol';
@@ -144,8 +144,9 @@ function parseRuntimeActionInput(args: RuntimeActionExecuteArgs): Readonly<
   | { ok: true; input: unknown }
   | { ok: false; result: typeof invalidParametersResult }
 > {
-  const spec = getActionSpec(args.actionId);
-  const parsed = spec.inputSchema.safeParse(args.input ?? {});
+  const schema = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[args.actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
+  if (!schema) return { ok: false, result: invalidParametersResult };
+  const parsed = schema.safeParse(args.input ?? {});
   return parsed.success
     ? { ok: true, input: parsed.data }
     : { ok: false, result: invalidParametersResult };

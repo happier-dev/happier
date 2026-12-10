@@ -124,23 +124,29 @@ export async function recoverTriageSessionLinksForSessionsV1(
     try { return { links: await readTriageSessionLinksForSessionsV1(collection, ids, options) }; }
     catch { options?.signal?.throwIfAborted(); }
   }
-  const links: CorpusSessionLinkRowV1[] = [];
-  let incomplete = false;
-  for (const sessionId of ids) {
+  const outcomes = await Promise.all(ids.map(async (sessionId) => {
+    const sessionLinks: CorpusSessionLinkRowV1[] = [];
     const seen = new Set<string>();
     let cursor: string | undefined;
     try {
       do {
         const page = await readTriageSessionLinksPageV1(collection, { relation: { sessionId }, cursor }, options);
-        links.push(...page.links);
+        sessionLinks.push(...page.links);
         cursor = page.nextCursor;
         if (cursor !== undefined && seen.has(cursor)) throw new Error('triage:sessionLinks:cursorDidNotAdvance');
         if (cursor !== undefined) seen.add(cursor);
       } while (cursor !== undefined);
+      return { sessionLinks, incomplete: false };
     } catch {
       options?.signal?.throwIfAborted();
-      incomplete = true;
+      return { sessionLinks, incomplete: true };
     }
+  }));
+  const links: CorpusSessionLinkRowV1[] = [];
+  let incomplete = false;
+  for (const outcome of outcomes) {
+    links.push(...outcome.sessionLinks);
+    if (outcome.incomplete) incomplete = true;
   }
   return { links, incomplete };
 }

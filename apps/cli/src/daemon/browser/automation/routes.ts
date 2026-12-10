@@ -1,5 +1,5 @@
 import { BrowserAutomationActionResultV1Schema, resolveBrowserAutomationActionRequester, BrowserAutomationCancelActiveResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
 import type { BrowserAutomationActionRequestV1, BrowserAutomationActionResultV1, BrowserAutomationCancelActiveResultV1, ActionExecutorContext, BrowserAutomationTimelineV1, RuntimeActionIdV1 } from '@happier-dev/protocol';
 
 import type { BrowserAutomationDaemonService } from './service';
@@ -103,7 +103,7 @@ export function createBrowserAutomationRoutes(input: Readonly<{
       }
 
       if (actionId === 'browser.automation.cancelActive') {
-        const parsed = getActionSpec(actionId).inputSchema.safeParse(rawInput ?? {});
+        const parsed = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId].safeParse(rawInput ?? {});
         if (!parsed.success) return invalidParameters;
         const view = readViewRef(parsed.data);
         if (!view) return invalidParameters;
@@ -129,7 +129,9 @@ export function createBrowserAutomationRoutes(input: Readonly<{
             });
       }
 
-      const parsed = getActionSpec(actionId).inputSchema.safeParse(rawInput ?? {});
+      const schema = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
+      if (!schema) return invalidParameters;
+      const parsed = schema.safeParse(rawInput ?? {});
       if (!parsed.success) return invalidParameters;
       // Runtime dispatch selects the automation Action family; its ActionSpec already parses
       // the request and enforces the action-specific kind at this ingress.

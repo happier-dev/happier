@@ -1,4 +1,5 @@
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { DEPLOYMENT_ACTION_SPECS_V1 } from '@happier-dev/protocol/actions/specs/deployments';
+import { MACHINE_SERVICE_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/machine/services';
 import type { ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenResponseSchema,
@@ -12,6 +13,20 @@ import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInv
 import { projectTelemetryCaptureResourceDemandV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 
 type Operands = Pick<ExternalActionRequestEnvelopeV1, 'resourceContinuation' | 'machineServiceLogsGeneration'>;
+type ResourceLogsActionId = 'machines.services.logs.read' | 'machines.services.list' | 'deployments.logs.read' | 'deployments.health.current';
+
+function getResourceLogsInputSchema(actionId: ResourceLogsActionId): Readonly<{
+  safeParse: (value: unknown) => { success: true; data: { machineId?: string } } | { success: false };
+  parse: (value: unknown) => unknown;
+}> {
+  const specs = actionId.startsWith('deployments.') ? DEPLOYMENT_ACTION_SPECS_V1 : MACHINE_SERVICE_ACTION_SPECS;
+  const spec = specs.find((candidate) => candidate.id === actionId);
+  if (!spec) throw new Error(`Missing resource logs Action input schema: ${actionId}`);
+  return spec.inputSchema as Readonly<{
+    safeParse: (value: unknown) => { success: true; data: { machineId?: string } } | { success: false };
+    parse: (value: unknown) => unknown;
+  }>;
+}
 
 /** Protected transport operands constrain the same canonical logs Action input. */
 export function sameMachineServiceLogsResourceInput(input: unknown, operands: Operands, machineId: string,
@@ -36,7 +51,7 @@ export function sameMachineServiceLogsResourceInput(input: unknown, operands: Op
   }
   if (actionId !== 'machines.services.logs.read' && actionId !== 'machines.services.list'
     && actionId !== 'deployments.logs.read' && actionId !== 'deployments.health.current') return false;
-  const parsed = getActionSpec(actionId).inputSchema.safeParse(input);
+  const parsed = getResourceLogsInputSchema(actionId).safeParse(input);
   // A compact platform log input names no Machine; an explicit selector must be the answering one. The continuation
   // Machine and exact signed input below still bind the read.
   if (!parsed.success || parsed.data.machineId !== undefined && parsed.data.machineId !== machineId) return false;
@@ -54,7 +69,7 @@ export function sameMachineServiceLogsResourceInput(input: unknown, operands: Op
     && sameStrictJsonValue(parsed.data, resource.input);
   if (resource.hostRead !== 'machines.services.logs') return false;
   return continuation.params.machineId === machineId && resource.input.machineId === machineId
-    && sameStrictJsonValue(parsed.data, getActionSpec('machines.services.logs.read').inputSchema.parse(resource.input))
+    && sameStrictJsonValue(parsed.data, getResourceLogsInputSchema('machines.services.logs.read').parse(resource.input))
     && (!operands.machineServiceLogsGeneration || operands.machineServiceLogsGeneration.expectedGeneration === resource.expectedGeneration);
 }
 

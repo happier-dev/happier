@@ -477,10 +477,16 @@ export function observePublishedTerminalHostAttachments(params: Readonly<{
   };
   const reconcile = async () => {
     const snapshot = new Map<string, string>();
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const entries = await readdir(directory, { withFileTypes: true });
+    if (signal.aborted) return;
+    const jsonEntries = entries.filter(
+      (entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.json'),
+    );
+    await Promise.all(jsonEntries.map(async (entry) => {
       if (signal.aborted) return;
-      if ((entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.json')) await observeFile(snapshot, entry.name);
-    }
+      await observeFile(snapshot, entry.name);
+    }));
+    if (signal.aborted) return;
     members = snapshot;
   };
   let pending = (async () => {

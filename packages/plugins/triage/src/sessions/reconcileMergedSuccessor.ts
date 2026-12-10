@@ -128,17 +128,25 @@ export async function reconcileMergedSuccessor(
             if (planned.length <= 1) return INCOMPLETE;
 
             // A concurrent writer moved at least one row in the batch; fall back to
-            // per-row conditional writes so non-conflicting rows on this page still land.
-            let moved = 0;
+            // per-row conditional writes grouped by sessionId so independent Sessions overlap.
+            const plannedBySession = new Map<string, Array<(typeof planned)[number]>>();
             for (const item of planned) {
-                const written = await sessionLinks.batch([item.op], options);
-                if (written.status === 'updated') {
-                    moved += 1;
-                    if (item.nextSuccessorLinkTag !== undefined) {
-                        successorBySession.set(item.sessionId, item.nextSuccessorLinkTag);
+                const bucket = plannedBySession.get(item.sessionId);
+                if (bucket === undefined) plannedBySession.set(item.sessionId, [item]);
+                else bucket.push(item);
+            }
+            let moved = 0;
+            await Promise.all([...plannedBySession.values()].map(async (items) => {
+                for (const item of items) {
+                    const written = await sessionLinks.batch([item.op], options);
+                    if (written.status === 'updated') {
+                        moved += 1;
+                        if (item.nextSuccessorLinkTag !== undefined) {
+                            successorBySession.set(item.sessionId, item.nextSuccessorLinkTag);
+                        }
                     }
                 }
-            }
+            }));
             // Every row in the page lost its conditional write. The set cannot
             // shrink by rereading it, so this pass is over.
             if (moved === 0) return INCOMPLETE;

@@ -325,8 +325,9 @@ export const unshareDatabaseConnectionAction = {
         // A login the database still accepts stays attached, so a later Unshare or Remove can retire it.
         if (teamLogin?.status === 'disabled') await collection.put(kept, { expectedRevision: row.revision, signal });
         const { grants } = await collection.sharing.listGrants(row.rowId, { signal });
-        for (const { principal } of grants) {
-            if (principal.kind === 'team') await collection.sharing.revokeGrant(row.rowId, { principal }, { signal });
+        const teamGrants = grants.filter(({ principal }) => principal.kind === 'team');
+        if (teamGrants.length > 0) {
+            await Promise.all(teamGrants.map(({ principal }) => collection.sharing.revokeGrant(row.rowId, { principal }, { signal })));
         }
         return { ok: true as const, ...(teamReadSecretRef && teamLogin ? { sharedSecretRef: teamReadSecretRef, teamLogin } : {}) };
     },

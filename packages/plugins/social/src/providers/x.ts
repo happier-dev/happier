@@ -51,10 +51,16 @@ async function upload(transport: Transport, token: string, media: Media) {
 export function xAdapter(transport: Transport, { token, identity }: Grant) {
     const postUrl = (id: string) => 'https://x.com/i/web/status/' + encodeURIComponent(id);
     async function publish(part: Part, reply?: ReplyTarget) {
-        const mediaIds: string[] = [];
-        for (const media of part.media ?? []) {
-            try { mediaIds.push(await upload(transport, token, media)); }
+        const attachments = part.media ?? [];
+        const uploadOne = async (media: Media) => {
+            try { return await upload(transport, token, media); }
             finally { media.release?.(); }
+        };
+        const mediaIds: string[] = [];
+        if (attachments.some(media => media.release)) {
+            for (const media of attachments) mediaIds.push(await uploadOne(media));
+        } else if (attachments.length > 0) {
+            mediaIds.push(...await Promise.all(attachments.map(uploadOne)));
         }
         const response = await request(transport, { url: X_API + '/2/tweets', method: 'POST', ...json({
             ...(part.text ? { text: part.text } : {}),

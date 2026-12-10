@@ -54,12 +54,14 @@ export async function migrateManualDatabaseTargets(options: Readonly<{
     let migrated = 0;
     do {
         const page = await storage.list({ prefix: manualTargetsPrefix, cursor, signal });
-        const pageValues = storage.getMany && page.items.length > 0
-            ? await storage.getMany(page.items.map(({ key }) => key), { signal })
+        const pageValues = page.items.length > 0
+            ? storage.getMany
+                ? await storage.getMany(page.items.map(({ key }) => key), { signal })
+                : await Promise.all(page.items.map(({ key }) => storage.get(key, { signal })))
             : undefined;
         for (let index = 0; index < page.items.length; index += 1) {
             const { key } = page.items[index]!;
-            const raw = pageValues ? pageValues[index] ?? null : await storage.get(key, { signal });
+            const raw = pageValues?.[index] ?? null;
             if (raw === null) continue;
             const record = parseRecord(raw);
             if (!record || targetKey(record.target) !== key) {

@@ -1,5 +1,5 @@
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PEER_MEDIATION_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/peerMediation';
 import { PeerMediationObservabilitySubscribeRequestV1Schema, PeerMediationObservabilityUnsubscribeRequestV1Schema } from '@happier-dev/protocol/machines/peer/mediation/observability/v1';
 import type { PeerMediationObservabilityDeltaV1, PeerMediationObservabilityScopeV1, RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 
@@ -110,8 +110,9 @@ function parseRuntimeActionInput(args: RuntimeActionExecuteArgs): Readonly<
     | { ok: true; input: unknown }
     | { ok: false; result: typeof invalidParametersResult }
 > {
-    const spec = getActionSpec(args.actionId);
-    const parsed = spec.inputSchema.safeParse(args.input ?? {});
+    const schema = PEER_MEDIATION_RUNTIME_ACTION_INPUT_SCHEMAS[args.actionId as keyof typeof PEER_MEDIATION_RUNTIME_ACTION_INPUT_SCHEMAS];
+    if (!schema) return { ok: false, result: invalidParametersResult };
+    const parsed = schema.safeParse(args.input ?? {});
     return parsed.success
         ? { ok: true, input: parsed.data }
         : { ok: false, result: invalidParametersResult };

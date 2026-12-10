@@ -1,4 +1,4 @@
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol';
 
 import type { BrowserRecordingCleanupOptions, BrowserRecordingRoutes } from './routes';
@@ -32,7 +32,9 @@ const invalidParameters: BrowserRecordingActionRouteFailure = {
 };
 
 function parseInput(actionId: RuntimeActionIdV1, input: unknown): { ok: true; value: unknown } | { ok: false } {
-  const parsed = getActionSpec(actionId).inputSchema.safeParse(input ?? {});
+  const schema = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
+  if (!schema) return { ok: false };
+  const parsed = schema.safeParse(input ?? {});
   return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
 }
 
