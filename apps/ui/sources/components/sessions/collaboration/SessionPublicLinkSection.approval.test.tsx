@@ -236,21 +236,15 @@ describe('SessionPublicLinkSection deferred approval', () => {
         const screen = await renderScreen(<PublicLink />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-status')?.props.children).toBe('On'));
         await screen.pressByTestIdAsync('session-public-link-turn-off');
-        if (policy === 'ask') {
-            await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-approval')).not.toBeNull());
-            const rows = harness.artifacts(serverId).list();
-            expect(rows).toHaveLength(1);
-            expect(JSON.parse(harness.artifacts(serverId).readPlainBody(rows[0]!.id)!)).toMatchObject({
-                status: 'open', actionId: 'session.public_link.remove', actionArgs: { sessionId: SESSION_ID },
-            });
-            expect(removed).toBe(false);
-            expect(modal.confirm).not.toHaveBeenCalled();
-        } else {
-            await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-status')?.props.children).toBe('Off'));
-            expect(removed).toBe(true);
-            expect(modal.confirm).toHaveBeenCalledTimes(1);
-            expect(harness.artifacts(serverId).list()).toHaveLength(0);
-        }
+        // Either policy asks the present person in the native confirmation (the Ask flow is answered in place, never
+        // parked as a durable approval); nothing is removed before they approve.
+        const review = await openNativeReview(screen);
+        expect(removed).toBe(false);
+        await review.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-status')?.props.children).toBe('Off'));
+        expect(removed).toBe(true);
+        expect(modal.confirm).not.toHaveBeenCalled();
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
 
     it('keeps a declined public-link removal at the policy owner silent and unchanged', async () => {
@@ -258,7 +252,6 @@ describe('SessionPublicLinkSection deferred approval', () => {
         harness.answer(serverId, `GET ${PUBLIC_SHARE_PATH}`, { body: { publicShare: {
             id: 'active-link', expiresAt: null, useCount: 0, maxUses: null, isConsentRequired: true, updatedAt: 1,
         } } });
-        modal.confirm.mockResolvedValue(false);
         const { SessionPublicLinkSection, useSessionCollaborationPublicLink } = await import('./SessionPublicLinkSection');
         let remove: (() => Promise<void>) | undefined;
         function PublicLink() {
@@ -269,8 +262,12 @@ describe('SessionPublicLinkSection deferred approval', () => {
         }
         const screen = await renderScreen(<PublicLink />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-status')?.props.children).toBe('On'));
-        await act(async () => { await expect(remove!()).resolves.toBeUndefined(); });
-        expect(modal.confirm).toHaveBeenCalledTimes(1);
+        let removal: Promise<void> | undefined;
+        await act(async () => { removal = remove!(); });
+        const review = await openNativeReview(screen);
+        await review.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+        await act(async () => { await expect(removal).resolves.toBeUndefined(); });
+        expect(modal.confirm).not.toHaveBeenCalled();
         expect(harness.requestsFor(PUBLIC_SHARE_PATH)).toHaveLength(1);
         expect(screen.findByTestId('session-public-link-status')?.props.children).toBe('On');
         expect(screen.findByTestId('session-public-link-mutation-error')).toBeNull();
