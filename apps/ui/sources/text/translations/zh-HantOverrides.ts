@@ -1564,6 +1564,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         claimGitHubSponsor: "在 GitHub 上贊助或貢獻過？",
         restorePurchases: "回復購買",
         restoreUnavailable: "商店無法在此裝置上回復購買。請稍後再試。",
+        planFull: "測試版已滿",
+        planFullRefusal: "此方案的新訂閱名額已滿。你目前的方案和帳單維持不變。",
         titlePlans: '方案與支持者',
         titleSupport: '支持 Happier',
         rowSubtitlePlans: '你的方案、附加項和支持者禮包',

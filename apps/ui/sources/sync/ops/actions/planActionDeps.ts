@@ -105,7 +105,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 result = await openPlanCheckout({ plan: offer, interval, accountId });
             }
             if (result === 'opened') return opened;
-            if (result === 'store_subscription_active' || result === 'polar_subscription_active') return refusal(result);
+            if (result === 'store_subscription_active' || result === 'polar_subscription_active' || result === 'plan_capacity_reached') return refusal(result);
             return refusal(result === 'unavailable' ? 'checkout_unavailable' : 'checkout_open_failed');
         },
         'billing.manage.open': async () => {

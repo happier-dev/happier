@@ -21,11 +21,12 @@ export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'ope
         case 'polar_subscription_active': return t('planSurface.webSubscriptionActive');
         case 'unavailable': return t('planSurface.checkoutUnavailable');
         case 'failed': return t('planSurface.checkoutOpenFailed');
+        case 'plan_capacity_reached': return t('planSurface.planFullRefusal');
     }
 }
 
 export function planCheckoutActionFailure(errorCode: string | undefined): Exclude<CheckoutOpenResult, 'opened'> {
-    if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active') return errorCode;
+    if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active' || errorCode === 'plan_capacity_reached') return errorCode;
     return errorCode === 'checkout_unavailable' ? 'unavailable' : 'failed';
 }
 
@@ -45,6 +46,8 @@ export type PlanLadderColumn = Readonly<{
     price: PlanPriceV1 | null;
     limits: AccountLimitsV1;
     current: boolean;
+    /** The Home takes no new subscriptions on this plan ("Beta full"); its subscribers keep it. */
+    full: boolean;
 }>;
 
 export function monthlyPrice(plan: Pick<PlanDefinitionV1, 'prices'>): PlanPriceV1 | null {
@@ -69,6 +72,7 @@ export function buildPlanLadder(params: Readonly<{
             price: null,
             limits: params.baseLimits,
             current: params.currentPlanId === null,
+            full: false,
         });
     }
     for (const plan of params.plans) {
@@ -78,6 +82,7 @@ export function buildPlanLadder(params: Readonly<{
             price: monthlyPrice(plan),
             limits: plan.limits,
             current: plan.id === params.currentPlanId,
+            full: plan.full === true,
         });
     }
     return columns;

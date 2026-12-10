@@ -91,14 +91,14 @@ export async function fetchBackupVaultCheckoutEmail(checkoutId: string, signal: 
  * subscription refusals so callers can show the appropriate billing guidance.
  */
 export async function postBillingCheckout(request: Readonly<{ product: string; amountCents?: number; returnUrl: string }>): Promise<
-    Readonly<{ url: string }> | Readonly<{ error: 'store_subscription_active' | 'polar_subscription_active' }> | null
+    Readonly<{ url: string }> | Readonly<{ error: 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' }> | null
 > {
     const response = await serverFetch('/v1/billing/checkout', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
     });
     if (response.status === 409) {
         const error = await readErrorCode(response);
-        if (error === 'store_subscription_active' || error === 'polar_subscription_active') return { error };
+        if (error === 'store_subscription_active' || error === 'polar_subscription_active' || error === 'plan_capacity_reached') return { error };
     }
     if (!response.ok) return null;
     const body = z.object({ url: z.url({ protocol: /^https$/ }) }).safeParse(await response.json());

@@ -1663,6 +1663,8 @@ export const ja: TranslationStructure = {
         claimGitHubSponsor: "GitHub でスポンサーやコントリビュートをしましたか？",
         restorePurchases: "購入を復元",
         restoreUnavailable: "ストアがこのデバイスで購入を復元できませんでした。しばらくしてからもう一度お試しください。",
+        planFull: "ベータ満員",
+        planFullRefusal: "このプランは新規の登録を受け付けていません。現在のプランと請求はそのままです。",
         titlePlans: "プラン",
         titleSupport: 'Happier を応援する',
         rowSubtitlePlans: 'あなたのプラン、アドオン、サポーターパック',

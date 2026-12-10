@@ -38,7 +38,7 @@ import * as z from 'zod/mini';
  * Native store operations use the account reference offered by the Home.
  */
 
-export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active';
+export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached';
 export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'conflict' | 'failed';
 
 /** Expo web also hosts the desktop shell. */
@@ -199,6 +199,12 @@ export async function openPlanCheckout(params: Readonly<{
     if (!price || !store) return 'unavailable';
     const scope = storeScope(params.accountId);
     if (!scope) return 'unavailable';
+    // The store sells outside the Home's checkout admission, so a new purchase reads the plan's availability first (plan B).
+    await refreshAccountPlan();
+    if (!scope.shouldContinue()) return 'unavailable';
+    if (getAccountPlanEntry().data?.offers?.plans.find((offered) => offered.id === params.plan.id)?.full === true) {
+        return 'plan_capacity_reached';
+    }
     const productId = readPlanStoreProductId(price, store);
     if (params.interval === 'month') {
         try {

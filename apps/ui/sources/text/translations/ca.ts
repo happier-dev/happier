@@ -1646,6 +1646,8 @@ export const ca: TranslationStructure = {
         claimGitHubSponsor: "Has patrocinat o contribuït a GitHub?",
         restorePurchases: "Restaura les compres",
         restoreUnavailable: "La botiga no ha pogut restaurar les compres en aquest dispositiu. Torna-ho a provar d’aquí a un moment.",
+        planFull: "Beta plena",
+        planFullRefusal: "Aquest pla està ple per a subscripcions noves. El teu pla actual i la facturació es mantenen igual.",
         titlePlans: "Plans",
         titleSupport: 'Dona suport a Happier',
         rowSubtitlePlans: 'El teu pla, els complements i el paquet de Col·laborador',

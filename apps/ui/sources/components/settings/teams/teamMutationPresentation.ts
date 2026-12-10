@@ -105,6 +105,7 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
         case 'checkout_open_failed':
         case 'provider_unavailable': return t('teams.seats.checkoutFailed');
         case 'group_archived': return t('teams.groups.archivedReadOnly');
+        case 'plan_capacity_reached': return t('planSurface.planFullRefusal');
     }
     if (failure.code === 'managed_default_machine_not_member_usable') return t('teams.settings.memberDefaults.machineNotMemberUsable');
     if (failure.code === 'team_authentication_required') return context === 'authentication_policy'

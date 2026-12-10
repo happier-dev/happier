@@ -180,6 +180,11 @@ describe('purchaseFlow', () => {
             if (!configuredPlan) throw new Error('Missing account plan offers');
             await expect(openPlanCheckout({ plan: configuredPlan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('opened');
             expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledExactlyOnceWith(option);
+            const previousReferralRequests = calls.filter(call => call.url.endsWith('/v1/billing/referral-offer')).length;
+            plans = [{ ...plan, full: true }];
+            await expect(openPlanCheckout({ plan: configuredPlan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('plan_capacity_reached');
+            expect(calls.filter(call => call.url.endsWith('/v1/billing/referral-offer'))).toHaveLength(previousReferralRequests);
+            expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledTimes(1);
         } finally {
             scope.dispose();
             Platform.OS = originalPlatform;
@@ -322,6 +327,8 @@ describe('purchaseFlow', () => {
         await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('polar_subscription_active');
         expect(browserOpen).not.toHaveBeenCalled();
 
+        checkout = () => Response.json({ error: 'plan_capacity_reached' }, { status: 409 });
+        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('plan_capacity_reached');
         checkout = () => Response.json({ error: 'unavailable' }, { status: 503 });
         await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('unavailable');
         expect(browserOpen).not.toHaveBeenCalled();

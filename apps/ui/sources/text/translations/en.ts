@@ -26080,6 +26080,8 @@ const enPlanSurface = {
         claimGitHubSponsor: "Sponsored or contributed on GitHub?",
         restorePurchases: "Restore purchases",
         restoreUnavailable: "The store couldn’t restore purchases on this device. Try again in a moment.",
+        planFull: "Beta full",
+        planFullRefusal: "This plan is full for new subscriptions. Your current plan and billing stay as they are.",
         titlePlans: "Plans",
         titleSupport: 'Support Happier',
         rowSubtitlePlans: 'Your plan, add-ons and the Supporter pack',

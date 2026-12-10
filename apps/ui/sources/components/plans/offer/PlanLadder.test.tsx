@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 
 import { buildPlanLadder } from '../planSurfaceCopy';
 
@@ -55,6 +56,29 @@ const ladder = (currentPlanId: string | null) =>
   });
 
 describe('PlanLadder', () => {
+  it('marks a full plan Beta full with no purchase, and keeps the current plan and moving down (U3)', async () => {
+    const { PlanLadder } = await import('./PlanLadder');
+    const columns = ladder('plus').map((column) => (column.id === 'pro' || column.id === 'plus' || column.id === 'lite' ? { ...column, full: true } : column));
+    const screen = await renderScreen(
+      <PlanLadder
+        columns={columns}
+        team={null}
+        compact={false}
+        purchasable
+        busyPlanId={null}
+        onChoosePlan={() => {}}
+        onMovePlan={() => {}}
+        onSetUpTeam={null}
+      />,
+    );
+    expect(screen.findAllByTestId('plan-ladder-cta-pro')).toHaveLength(0);
+    expect(screen.findAllByTestId('plan-ladder-full-pro').length).toBeGreaterThan(0);
+    expect(screen.getTextContent()).toContain(t('planSurface.planFull'));
+    expect(screen.findAllByTestId('plan-ladder-current-plus').length).toBeGreaterThan(0);
+    expect(screen.findAllByTestId('plan-ladder-move-lite').length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
+
   it('prints each plan with the same facts, and opens every limit only behind Compare all features', async () => {
     const { PlanLadder } = await import('./PlanLadder');
     const screen = await renderScreen(

@@ -1714,6 +1714,8 @@ export const pt: TranslationStructure = {
         claimGitHubSponsor: "Patrocinou ou contribuiu no GitHub?",
         restorePurchases: "Restaurar compras",
         restoreUnavailable: "A loja não conseguiu restaurar as compras neste dispositivo. Tente novamente daqui a pouco.",
+        planFull: "Beta lotada",
+        planFullRefusal: "Este plano está lotado para novas assinaturas. Seu plano atual e a cobrança continuam iguais.",
         titlePlans: "Planos",
         titleSupport: 'Apoie o Happier',
         rowSubtitlePlans: 'Seu plano, complementos e o pacote de Apoiador',

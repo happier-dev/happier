@@ -1692,6 +1692,8 @@ export const pl: TranslationStructure = {
         claimGitHubSponsor: "Sponsorujesz lub współtworzysz na GitHubie?",
         restorePurchases: "Przywróć zakupy",
         restoreUnavailable: "Sklep nie mógł przywrócić zakupów na tym urządzeniu. Spróbuj ponownie za chwilę.",
+        planFull: "Beta pełna",
+        planFullRefusal: "Ten plan jest pełny dla nowych subskrypcji. Twój obecny plan i rozliczenia pozostają bez zmian.",
         titlePlans: "Plany",
         titleSupport: 'Wesprzyj Happier',
         rowSubtitlePlans: 'Twój plan, dodatki i pakiet wspierającego',

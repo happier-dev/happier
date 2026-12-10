@@ -1693,6 +1693,8 @@ export const ru: TranslationStructure = {
         claimGitHubSponsor: "Спонсировали или вносили вклад на GitHub?",
         restorePurchases: "Восстановить покупки",
         restoreUnavailable: "Магазину не удалось восстановить покупки на этом устройстве. Попробуйте ещё раз чуть позже.",
+        planFull: "Бета заполнена",
+        planFullRefusal: "Этот план закрыт для новых подписок. Ваш текущий план и оплата остаются без изменений.",
         titlePlans: "Планы",
         titleSupport: 'Поддержать Happier',
         rowSubtitlePlans: 'Ваш тариф, дополнения и набор сторонника',

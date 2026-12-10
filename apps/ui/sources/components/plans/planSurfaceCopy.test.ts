@@ -7,6 +7,7 @@ import { t } from '@/text';
 import {
     buildPlanLadder,
     formatMinorAmount,
+    formatPlanCheckoutActionError,
     formatPlanRestoreActionError,
     formatStorageBytes,
     monthlyPrice,
@@ -192,5 +193,18 @@ describe('Restore purchases outcome', () => {
         expect(formatPlanRestoreActionError('plans_unavailable')).toBe(t('planSurface.checkFailed'));
         expect(formatPlanRestoreActionError(undefined)).toBe(t('planSurface.checkFailed'));
         expect(t('planSurface.restoreUnavailable')).not.toBe(t('planSurface.checkFailed'));
+    });
+});
+
+describe('Beta full plans (U3)', () => {
+    it('carries a full plan into its ladder column and says a refused checkout is full', () => {
+        const ladder = buildPlanLadder({
+            baseLimits: null,
+            plans: [{ ...plan('plus', 699, 500), full: true }, plan('lite', 299, 100)],
+            currentPlanId: null,
+        });
+        expect(ladder.map((column) => [column.id, column.full])).toEqual([['plus', true], ['lite', false]]);
+        expect(formatPlanCheckoutActionError('plan_capacity_reached')).toBe(t('planSurface.planFullRefusal'));
+        expect(t('planSurface.planFullRefusal')).not.toBe(formatPlanCheckoutActionError('checkout_open_failed'));
     });
 });

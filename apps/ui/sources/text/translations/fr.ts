@@ -1628,6 +1628,8 @@ export const fr: TranslationStructure = {
         claimGitHubSponsor: "Sponsor ou contributeur sur GitHub ?",
         restorePurchases: "Restaurer les achats",
         restoreUnavailable: "La boutique n’a pas pu restaurer les achats sur cet appareil. Réessayez dans un instant.",
+        planFull: "Bêta complète",
+        planFullRefusal: "Ce forfait est complet pour les nouveaux abonnements. Votre forfait actuel et votre facturation restent inchangés.",
         titlePlans: "Forfaits",
         titleSupport: 'Soutenir Happier',
         rowSubtitlePlans: 'Ton forfait, les options et le pack Soutien',

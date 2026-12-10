@@ -125,6 +125,14 @@ export const PlanLadder = React.memo(function PlanLadder(
       ) : null;
     }
     if (!column.price) return null;
+    if (column.full) {
+      // A full plan takes no new subscriptions: it says so where its purchase would be (plan B "Beta full").
+      return (
+        <View style={styles.currentAction} testID={`plan-ladder-full-${column.id}`}>
+          <Text style={styles.currentText}>{t('planSurface.planFull')}</Text>
+        </View>
+      );
+    }
     return (
       <RoundButton
         testID={`plan-ladder-cta-${column.id}`}

@@ -144,6 +144,7 @@ function compareColumn(
     price: null,
     limits: plan.limits,
     current,
+    full: false,
   };
 }
 

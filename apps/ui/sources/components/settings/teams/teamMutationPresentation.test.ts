@@ -24,6 +24,7 @@ describe('teamReadFailureLabel', () => {
         { code: 'team_authentication_unavailable', kind: 'unknown', retryable: true, message: 'teams.credentials.externalApi.authenticationUnavailable' },
         { code: 'team_archived', kind: 'conflict', retryable: false, message: 'teams.errors.archived' },
         { code: 'group_archived', kind: 'conflict', retryable: false, message: 'teams.groups.archivedReadOnly' },
+        { code: 'plan_capacity_reached', kind: 'conflict', retryable: false, message: 'planSurface.planFullRefusal' },
     ] as const)('keeps the Team refusal $code specific with no futile Retry', ({ message, ...failure }) => {
         expect(teamReadFailureLabel(failure)).toBe(message);
         expect(teamReadFailureAction(failure, { onPress: vi.fn() }, vi.fn())).toBeUndefined();
