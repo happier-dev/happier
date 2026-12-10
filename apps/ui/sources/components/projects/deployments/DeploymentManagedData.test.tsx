@@ -13,6 +13,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
 import { plugin as neonPlugin } from '../../../../../../packages/plugins/deployment-neon/src/manifest';
+import { plugin as railwayPlugin } from '../../../../../../packages/plugins/deployment-railway/src/manifest';
 import { plugin as supabasePlugin } from '../../../../../../packages/plugins/deployment-supabase/src/manifest';
 
 const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
@@ -594,5 +595,76 @@ it('authors duplicate provisioning with an editable saved organization without e
     expect(authored).toBeNull();
     await act(async () => storage.setState({ profileScope: account.accountLifetime.scope }));
     expect(executed).toHaveLength(0);
+  } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
+});
+
+it('auto-selects the sole connected Railway account on open and across PostgreSQL/MySQL target switches so picker options load without manual account selection', async () => {
+  const service = { pluginId: 'happier.machine.railway', localId: 'railway-account' };
+  const serverId = await homes.addHome({ name: 'Railway picker', serverUrl: 'https://railway-picker.test',
+    serverIdentityId: 'srv_railway_picker', accountId: 'owner', currentAccount: true });
+  const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+  const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+  const features = createRootLayoutFeaturesResponse({
+    capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } },
+  });
+  for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
+  primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+  const account = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest: railwayPlugin.manifest,
+    activate: api => railwayPlugin.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activateAccount' }),
+    accountLifetime: account.accountLifetime, publishProjection: true });
+  const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+  const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+  storage.setState({ profileScope: account.accountLifetime.scope,
+    profile: AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: [connectedProfile(service, 'railway-account')] }) });
+  const optionCalls: Array<{ actionId?: string; fieldPath?: string; credentialRef?: unknown }> = [];
+  await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
+    actionId: 'action.options.resolve', tokenEpoch: 0, execute: raw => {
+      const request = getActionSpec('action.options.resolve').inputSchema.parse(raw);
+      optionCalls.push({ actionId: request.actionId, fieldPath: request.fieldPath, credentialRef: request.draftInput?.credentialRef });
+      return { options: [{ value: 'ws-1', label: 'Primary Workspace' }],
+        fieldPath: request.fieldPath ?? null, optionsSourceId: request.optionsSourceId ?? null, actionId: request.actionId ?? null };
+    } });
+  const screen = await renderScreen(<DeploymentManagedDataSheet detail={readDetail(detail)} lifetime={account.accountLifetime}
+    actions={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId)} onApproval={() => {}} onClose={() => {}} />);
+  try {
+    const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+    const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+    const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+    const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+    const chooser = () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0];
+    const provider = () => screen.findAllByType(SelectionTiles).find(node => node.props.testIdPrefix === 'managed-data.provider');
+    const operation = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'managed-data.operation');
+    const workspaceField = () => screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'workspaceId');
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(chooser()?.props.value).toEqual({ kind: 'account', account: { service, accountId: 'railway-account' } });
+    });
+    await act(async () => operation()!.props.onChange('projects.list'));
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual([{ value: 'ws-1', label: 'Primary Workspace' }]);
+    });
+    expect(optionCalls).toContainEqual(expect.objectContaining({
+      actionId: 'happier.deploy.railway-data/actions/postgresql-list',
+      fieldPath: 'workspaceId',
+      credentialRef: { service, accountId: 'railway-account' },
+    }));
+    // Switching from Railway PostgreSQL to Railway MySQL resets account state; the chooser must re-select the sole eligible account.
+    await act(async () => provider()!.props.onChange('happier.deploy.railway-data/mysql'));
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(chooser()?.props.value).toEqual({ kind: 'account', account: { service, accountId: 'railway-account' } });
+    });
+    await act(async () => operation()!.props.onChange('projects.list'));
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual([{ value: 'ws-1', label: 'Primary Workspace' }]);
+    });
+    expect(optionCalls).toContainEqual(expect.objectContaining({
+      actionId: 'happier.deploy.railway-data/actions/mysql-list',
+      fieldPath: 'workspaceId',
+      credentialRef: { service, accountId: 'railway-account' },
+    }));
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });

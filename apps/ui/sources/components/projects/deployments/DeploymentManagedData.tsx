@@ -8,7 +8,10 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { environmentSecretBindingIdentityV1, type EnvironmentVariableBindingInputV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentBindingReplacementChoices } from './DeploymentBindingReplacementChoices';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { ActionInputFields, getValueAtPath } from '@/components/sessions/actions/ActionInputFields';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { ConnectedAccountPurposeTargetChooser } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
@@ -204,6 +207,12 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
   };
   const onLink = useEventCallback(() => { void link(); });
   const onRun = useEventCallback(() => { void run(); });
+  const selectSoleAccount = useEventCallback((next: QualifiedConnectedAccountPurposeBindingTargetV1 | null) => {
+    if (next?.kind === 'account') setAccount(next.account);
+  });
+  const optionsMachineId = props.detail.environment.controllerMachineId
+    && !isUiAccountActionForeignMachine(props.lifetime.scope, props.detail.environment.controllerMachineId)
+    ? props.detail.environment.controllerMachineId : undefined;
   const runTitle = operation ? (reviewing ? t('projects.deployments.managedData.reviewCreate') : operation.title) : null;
   const runDisabled = busy || !draft || missing || Boolean(blockedCreate);
   const showRun = Boolean(operation && !needsConnect);
@@ -252,14 +261,17 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
             items={choices.map(choice => ({ id: choice.id, title: choice.label }))} selectedId={operation.role}
             onSelect={role => { setOperationOpen(false); setRole(role); setCursors([]); setFieldCursors({}); setError(null); }}
             itemTrigger={{ title: t('projects.deployments.managedData.operation'), showSelectedSubtitle: false, itemProps: { disabled: busy } }} />}
-        {!props.linked && !adoption && operation.credential && !needsConnect ? <ConnectedAccountPurposeTargetChooser testID="managed-data.account"
+        {!props.linked && !adoption && operation.credential && !needsConnect ? <ConnectedAccountPurposeTargetChooser
+          key={`${target.key}:${buildQualifiedPluginContributionKey(operation.credential.service)}`}
+          testID="managed-data.account"
           localizedTextPluginId={target.pluginId} accountsOnly disabled={busy || uncertain || partial} value={account ? { kind: 'account', account } : null}
           declaration={{ ...operation.credential, title: t('projects.deployments.platformLink.connection'), required: true }}
-          onChange={next => { setAccount(next?.kind === 'account' ? next.account : null); reset(); }} /> : null}
+          onChange={next => { setAccount(next?.kind === 'account' ? next.account : null); reset(); }}
+          onSelectSingleEligible={selectSoleAccount} /> : null}
         {/* The operation's fields read the provider through its account: they follow the first Connect. */}
         {needsConnect ? null : <ManagedDataActionFields fields={editableFields} operation={operation} input={seeded} draft={draft}
           declarations={state.status === 'ready' ? state.declarations : undefined} account={!props.linked && !adoption ? account : null}
-          serviceRefresh={adoption !== null}
+          serviceRefresh={adoption !== null} machineId={optionsMachineId}
           lifetime={props.lifetime} busy={busy} editable={!busy && !partial} onPatch={patch}
           cursors={fieldCursors} setCursors={setFieldCursors} />}
       </ItemGroup>
@@ -325,6 +337,7 @@ function ManagedDataActionFields(props: Readonly<{
   input: Record<string, unknown>; draft: Record<string, unknown> | null;
   declarations: readonly Readonly<{ manifest: PluginPortableReleaseManifestV1 }>[] | undefined;
   account: QualifiedConnectedAccountRef | null;
+  machineId?: string;
   lifetime: ServerAccountScopeLifetime; busy: boolean; editable: boolean; serviceRefresh?: boolean;
   onPatch: (patch: Record<string, unknown>, createdScope?: boolean) => void;
   cursors: Readonly<Record<string, readonly string[]>>;
@@ -333,7 +346,8 @@ function ManagedDataActionFields(props: Readonly<{
   const requests = props.fields.map(field => ({ field, actionId: props.operation.actionId, draftInput: props.draft ?? props.input,
     ...(props.cursors[field.path]?.at(-1) ? { cursor: props.cursors[field.path]!.at(-1) } : {}) }));
   const options = useInputFieldOptions({ requests, enabled: props.draft !== null,
-    serverId: props.lifetime.scope.serverId, accountLifetime: props.lifetime });
+    serverId: props.lifetime.scope.serverId, accountLifetime: props.lifetime,
+    ...(props.machineId ? { machineId: props.machineId } : {}) });
   const fieldCreation = useActionFieldCreation({
     declarations: props.declarations, lifetime: props.lifetime, enabled: props.draft !== null && props.account !== null, account: props.account,
     fields: resolveEffectiveActionInputFields(props.operation, props.input, { includeHidden: true }),
@@ -374,6 +388,9 @@ export function DeploymentManagedDataProvisionEditor(props: Readonly<{
   const [cursors, setCursors] = React.useState<Readonly<Record<string, readonly string[]>>>({});
   const firstConnection = useFirstConnection(props.lifetime, operation?.credential?.service ?? null,
     connected => { setAccount(connected); setCursors({}); });
+  const selectSoleAccount = useEventCallback((next: QualifiedConnectedAccountPurposeBindingTargetV1 | null) => {
+    if (next?.kind === 'account') setAccount(next.account);
+  });
   const fields = React.useMemo(() => operation ? disclosePlatformFields(resolveEffectiveActionInputFields(operation, seeded), seeded) : [], [operation, seeded]);
   const draft = React.useMemo(() => target && operation?.credential && account ? buildManagedDataActionDraft({
     target, operation, lifetime: props.lifetime, environment: {}, account, values: seeded, requestKey,
@@ -394,10 +411,13 @@ export function DeploymentManagedDataProvisionEditor(props: Readonly<{
     reason={t('projects.deployments.copy.dataEmptyUnavailable')} />;
   if (account === null && firstConnection.missing) return <ManagedDataFirstConnection target={target} onConnect={firstConnection.connect} />;
   return <>
-    <ConnectedAccountPurposeTargetChooser testID="managed-data.account" localizedTextPluginId={target.pluginId} accountsOnly
+    <ConnectedAccountPurposeTargetChooser
+      key={`${target.key}:${buildQualifiedPluginContributionKey(operation.credential.service)}`}
+      testID="managed-data.account" localizedTextPluginId={target.pluginId} accountsOnly
       disabled={props.disabled} value={account ? { kind: 'account', account } : null}
       declaration={{ ...operation.credential, title: t('projects.deployments.platformLink.connection'), required: true }}
-      onChange={next => { setAccount(next?.kind === 'account' ? next.account : null); setCursors({}); }} />
+      onChange={next => { setAccount(next?.kind === 'account' ? next.account : null); setCursors({}); }}
+      onSelectSingleEligible={selectSoleAccount} />
     <ManagedDataActionFields fields={fields} operation={operation} input={seeded} draft={draft} lifetime={props.lifetime}
       declarations={state.declarations} account={account}
       busy={props.disabled === true} editable={!props.disabled} cursors={cursors} setCursors={setCursors}
