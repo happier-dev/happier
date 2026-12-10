@@ -246,14 +246,24 @@ describe('Codex app-server structured input dispatch', () => {
       provenance: { kind: 'browserSessionMedia', sessionId: 'session-1', storage: 'daemon' },
     }] };
     // Public host service boundary; byte verification itself is exercised at the host owner.
+    let imageAvailable = false;
     const runtime = createCodexNativeAppServerSessionRuntime(createRuntime({
-      readVerifiedImage: async () => ({ url: 'data:image/png;base64,verified-pixels', mimeType: 'image/png' }),
+      readVerifiedImage: async () => imageAvailable
+        ? { url: 'data:image/png;base64,verified-pixels', mimeType: 'image/png' }
+        : null,
     }), 'session-1');
+    const refused = await runtime.send({ inputIds: ['missing-browser-image'], input: { text: 'Inspect', structuredInput: browserInput },
+      delivery: { kind: 'newTurn', turnId: 'turn-missing-browser-image' } });
+    expect(clientState.readTurnInputs('turn/start')).toHaveLength(0);
+    imageAvailable = true;
     await expect(runtime.send({ inputIds: ['browser-1'], input: { text: 'Inspect', structuredInput: browserInput },
       delivery: { kind: 'newTurn', turnId: 'turn-browser' } })).resolves.toEqual({ status: 'admitted' });
     expect(clientState.readTurnInput('turn/start')).toEqual([
       { type: 'text', text: 'Inspect' }, { type: 'image', url: 'data:image/png;base64,verified-pixels' },
     ]);
+    expect(refused).toMatchObject({
+      status: 'rejected', retryable: false, diagnostic: { code: 'browser_media_unavailable' },
+    });
   });
 
   it('forwards skill mentions, vendor plugin mentions and verified image attachments to turn/start', async () => {
