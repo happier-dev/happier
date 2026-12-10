@@ -421,6 +421,7 @@ function createReviewEngineDiscoveryActionSpecs() {
   return Object.freeze([
   {
     id: 'review.engines.list', executionPlacement: 'session', approval: {result: 'required'},
+    originalExecution: { daemonIngressSurfaces: ['cli'] },
     title: 'List review engines',
     sideEffectClass: 'read',
     description: 'List review engines available for an authorized Session or detached Machine.',

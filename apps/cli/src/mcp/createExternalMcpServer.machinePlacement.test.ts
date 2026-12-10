@@ -47,12 +47,20 @@ describe('standalone MCP machine placement', () => {
       settingsSecretsReadKeys: [], approvalProfileCatalog: [], loadedAtMs: 1 });
   }
 
-  it('reads the addressed Machine hook inventory through the signed daemon executor', async () => {
-    const actionId = 'plugins.sessionHooks.status.get';
-    const machineId = 'hook-inventory-machine';
-    const token = 'signed-hook-inventory-fixture';
-    const input = { intent: 'passive_inventory', machineId };
-    const inventory = { ok: true, rows: [], diagnostics: [], nextCursor: null };
+  it.each([
+    {
+      actionId: 'plugins.sessionHooks.status.get',
+      input: { intent: 'passive_inventory', machineId: 'inventory-machine' },
+      inventory: { ok: true, rows: [], diagnostics: [], nextCursor: null },
+    },
+    {
+      actionId: 'review.engines.list',
+      input: { sessionId: null, machineId: 'inventory-machine', includeExecutionRunProfiles: true },
+      inventory: { items: [] },
+    },
+  ] as const)('reads the addressed Machine inventory for $actionId through its signed daemon', async ({ actionId, input, inventory }) => {
+    const { machineId } = input;
+    const token = 'signed-machine-inventory-fixture';
     publishAccountPolicy(token, { v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] } });
     vi.mocked(daemonPost).mockImplementation(async (path, body) => {
       expect(path).toBe(SIGNED_ROOT_ACTION_EXECUTE_PATH);
@@ -64,9 +72,9 @@ describe('standalone MCP machine placement', () => {
     const { mcp } = createExternalMcpServer({
       credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
       machineId,
-      daemonControlTarget: { pid: process.pid, httpPort: 1, controlToken: 'hook-inventory-control', machineId },
+      daemonControlTarget: { pid: process.pid, httpPort: 1, controlToken: 'inventory-control', machineId },
     });
-    const client = new Client({ name: 'standalone-hook-inventory', version: '1' });
+    const client = new Client({ name: 'standalone-machine-inventory', version: '1' });
     const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
     try {
       await mcp.connect(serverTransport);
