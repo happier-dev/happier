@@ -3,7 +3,7 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID_V1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { BrowserTargetSwitcher, type BrowserTargetChoice, type BrowserTargetControlOwner } from '@/components/browser/surfaces/BrowserTargetSwitcher';
 import { SessionRunningProgramsPill, type SessionRunningProgramItem } from '@/components/sessions/localServices/SessionRunningProgramsPill';
@@ -138,7 +138,7 @@ const RESTRICTED_SESSION = {
     metadata: {
         path: '/Users/dev/code/acme-console',
         host: 'MacBook Pro',
-        approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID_V1,
+        approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
     },
     metadataVersion: 1,
     agentState: null,
