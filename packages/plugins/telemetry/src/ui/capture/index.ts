@@ -12,6 +12,7 @@ export {
   type CapturedTraceV1,
 } from './CapturedRequest.js';
 export { captureSummaryFailed } from './model.js';
+export { telemetryComparisonReasons, type TelemetryComparisonReasonKey } from '../comparisonReasons.js';
 export { regressionCompareResultSchema } from '../../regressionSchemas.js';
 export { compareProductRegression, resolveDeploymentRegression } from '../../regressionComparison.js';
 export { countCapturedQueryExecutions } from '../../analysis/requests.js';
@@ -23,7 +24,9 @@ export {
   intervalErrorRate,
   intervalMetricValue,
   readMetricValue,
+  formatTelemetryRoute,
   telemetryWidgetMeasure,
+  telemetryWidgetComparedMeasure,
   type TelemetryWidgetMetricV1,
 } from '../widgets/telemetryWidgetModel.js';
 /** The regression check Workflow an Environment's Telemetry setup opens prefilled (P7 J3). */

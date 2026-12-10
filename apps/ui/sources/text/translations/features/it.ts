@@ -256,6 +256,31 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const it: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: 'Metrica di confronto',
+    comparing: 'Confronto delle distribuzioni…',
+    rerun: 'Confronta di nuovo',
+    start: 'Confronta le distribuzioni',
+    unavailable: 'Il confronto delle distribuzioni non è disponibile',
+    inconclusive: 'Non conclusivo',
+    change: 'Variazione dalla distribuzione precedente',
+    incompleteMeasurements: 'In un intervallo mancano misurazioni confrontabili.',
+    previousDeploymentRequired: 'Non ci sono altre distribuzioni precedenti da confrontare.',
+    deploymentSourceUnavailable: 'L’identificativo della versione di una distribuzione non è stato registrato.',
+    previousWindowIncomplete: 'La distribuzione precedente non è rimasta attiva abbastanza a lungo per questo intervallo.',
+    emptyWindow: 'Una distribuzione non ha osservazioni per questo intervallo.',
+    noTraffic: 'In un intervallo è stato registrato troppo poco traffico.',
+    mixedVersions: 'In un intervallo sono state osservate più versioni del servizio.',
+    sampledTraffic: 'Un intervallo contiene tracce campionate anziché misurazioni complete.',
+    missingCoverage: 'La telemetria conservata di un intervallo presenta lacune.',
+    incompatibleWindows: 'Gli intervalli di misurazione registrati non sono confrontabili.',
+    incompatibleMeasurements: 'Gli intervalli contengono tipi di misurazioni diversi.',
+    reset: 'La metrica si è azzerata durante un intervallo.',
+    multipleGaugeSeries: 'Più istanze hanno segnalato questa metrica nello stesso intervallo.',
+    httpStatusMissing: 'Un intervallo contiene richieste senza codice di stato registrato.',
+    metricsDisabled: 'Attiva Metriche nelle impostazioni di telemetria dell’ambiente.',
+    collectorUnavailable: 'Il collettore di telemetria non è disponibile.',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Telemetria',
   empty: {

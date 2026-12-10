@@ -256,6 +256,31 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const ca: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: 'Mètrica de comparació',
+    comparing: 'S’estan comparant els desplegaments…',
+    rerun: 'Torna a comparar',
+    start: 'Compara els desplegaments',
+    unavailable: 'La comparació de desplegaments no està disponible',
+    inconclusive: 'Sense conclusió',
+    change: 'Canvi des del desplegament anterior',
+    incompleteMeasurements: 'En un interval falten mesures comparables.',
+    previousDeploymentRequired: 'No hi ha cap desplegament anterior diferent per comparar.',
+    deploymentSourceUnavailable: 'Un desplegament no té registrada la identitat de la versió.',
+    previousWindowIncomplete: 'El desplegament anterior no va funcionar prou temps per a aquest interval.',
+    emptyWindow: 'Un desplegament no té observacions per a aquest interval.',
+    noTraffic: 'En un interval s’ha registrat massa poc trànsit.',
+    mixedVersions: 'S’han observat diverses versions del servei en un interval.',
+    sampledTraffic: 'Un interval conté traces mostrejades en lloc de mesures completes.',
+    missingCoverage: 'Hi ha buits en la telemetria conservada d’un interval.',
+    incompatibleWindows: 'Els intervals de mesura registrats no es poden comparar.',
+    incompatibleMeasurements: 'Els intervals contenen tipus de mesures diferents.',
+    reset: 'La mètrica s’ha reiniciat durant un interval.',
+    multipleGaugeSeries: 'Diverses instàncies han notificat aquesta mètrica en un interval.',
+    httpStatusMissing: 'Un interval conté sol·licituds sense codi d’estat notificat.',
+    metricsDisabled: 'Activa les mètriques a la configuració de telemetria de l’entorn.',
+    collectorUnavailable: 'El col·lector de telemetria no està disponible.',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Telemetria',
   empty: {

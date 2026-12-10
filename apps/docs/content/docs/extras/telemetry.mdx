@@ -54,6 +54,14 @@ request, select the exact database and grant the Agent read access in its
 [Database Workbench settings](/extras/database-workbench#set-access-for-agents).
 
 To keep watch on a route, [add a Key flow check](/extras/deploy-an-app#check-an-endpoint-with-a-key-flow).
+With **Metrics** enabled, open an endpoint and choose **Request duration** or
+**Error rate**, or open **Metrics** and select a service to compare its heap use.
+Choose **Compare deployments** to see measurements from the previous distinct
+release and the current release. The details show the recorded windows and
+service versions when available. If the result is **Inconclusive**, read the
+reasons, change the window if needed, and run the comparison again. You can
+open the same views from the deployment rail's **Insights**.
+
 For deployments, **Compare each deploy with the one before** opens a Workflow
 draft for the selected Environment. Choose the service, measure, observation
 window and regression threshold. Save and arm the Workflow to compare retained

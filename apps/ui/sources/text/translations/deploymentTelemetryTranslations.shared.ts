@@ -2,6 +2,13 @@
  * Copy of an Environment's Telemetry tab and its one setup sheet (P7 J1, lab `p7Setup`). Wired as the
  * `deploymentTelemetry` namespace by every locale.
  */
+import type { TelemetryComparisonReasonKey } from '@happier-dev/plugins-telemetry/capture-views';
+
+type ComparisonCopy = Readonly<Record<
+  'measure' | 'comparing' | 'rerun' | 'start' | 'unavailable' | 'inconclusive' | 'change' | TelemetryComparisonReasonKey,
+  string
+>>;
+
 type Name = Readonly<{ name: string }>;
 type MachineName = Readonly<{ machine: string }>;
 type Count = Readonly<{ count: number }>;
@@ -180,6 +187,7 @@ type ProductCopy = Readonly<{
 }>;
 
 export type Copy = Readonly<{
+  comparison: ComparisonCopy;
   tab: string;
   empty: Readonly<{
     title: (p: Name) => string;
@@ -357,6 +365,31 @@ export type Copy = Readonly<{
 }>;
 
 const en: Copy = {
+  comparison: {
+    measure: 'Comparison metric',
+    comparing: 'Comparing deployments…',
+    rerun: 'Compare again',
+    start: 'Compare deployments',
+    unavailable: 'Deployment comparison is unavailable',
+    inconclusive: 'Inconclusive',
+    change: 'Change since previous deployment',
+    incompleteMeasurements: 'One window is missing comparable measurements.',
+    previousDeploymentRequired: 'There is no previous distinct deployment to compare.',
+    deploymentSourceUnavailable: 'One deployment has no recorded release identity.',
+    previousWindowIncomplete: 'The previous deployment did not run long enough for this window.',
+    emptyWindow: 'One deployment has no observations for this window.',
+    noTraffic: 'One window has too little recorded traffic.',
+    mixedVersions: 'Multiple service versions were observed in one window.',
+    sampledTraffic: 'One window contains sampled traces instead of complete measurements.',
+    missingCoverage: 'One window has gaps in retained telemetry.',
+    incompatibleWindows: 'The recorded measurement windows cannot be compared.',
+    incompatibleMeasurements: 'The windows contain different kinds of measurements.',
+    reset: 'The metric reset during one window.',
+    multipleGaugeSeries: 'Multiple instances reported this metric in one window.',
+    httpStatusMissing: 'One window has requests without reported status codes.',
+    metricsDisabled: 'Turn on Metrics in the Environment’s Telemetry settings.',
+    collectorUnavailable: 'The telemetry collector is unavailable.',
+  },
   tab: 'Telemetry',
   empty: {
     title: ({ name }) => `See what ${name} does`,

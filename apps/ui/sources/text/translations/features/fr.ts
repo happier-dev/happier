@@ -256,6 +256,31 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const fr: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: 'Métrique de comparaison',
+    comparing: 'Comparaison des déploiements…',
+    rerun: 'Comparer à nouveau',
+    start: 'Comparer les déploiements',
+    unavailable: 'La comparaison des déploiements est indisponible',
+    inconclusive: 'Non concluant',
+    change: 'Évolution depuis le déploiement précédent',
+    incompleteMeasurements: 'Il manque des mesures comparables sur une période.',
+    previousDeploymentRequired: 'Il n’existe aucun autre déploiement antérieur à comparer.',
+    deploymentSourceUnavailable: 'L’identifiant de version d’un déploiement n’a pas été enregistré.',
+    previousWindowIncomplete: 'Le déploiement précédent n’a pas été actif assez longtemps pour cette période.',
+    emptyWindow: 'Aucune observation n’est disponible pour l’un des déploiements sur cette période.',
+    noTraffic: 'Le trafic enregistré sur une période est insuffisant.',
+    mixedVersions: 'Plusieurs versions du service ont été observées sur une période.',
+    sampledTraffic: 'Une période contient des traces échantillonnées au lieu de mesures complètes.',
+    missingCoverage: 'Il y a des lacunes dans la télémétrie conservée sur une période.',
+    incompatibleWindows: 'Les périodes de mesure enregistrées ne sont pas comparables.',
+    incompatibleMeasurements: 'Les périodes contiennent des types de mesures différents.',
+    reset: 'La métrique a été réinitialisée pendant une période.',
+    multipleGaugeSeries: 'Plusieurs instances ont transmis cette métrique sur une même période.',
+    httpStatusMissing: 'Une période contient des requêtes dont le code d’état n’a pas été enregistré.',
+    metricsDisabled: 'Activez les métriques dans les paramètres de télémétrie de l’environnement.',
+    collectorUnavailable: 'Le collecteur de télémétrie est indisponible.',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Télémétrie',
   empty: {

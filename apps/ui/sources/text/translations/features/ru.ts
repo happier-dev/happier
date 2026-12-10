@@ -264,6 +264,31 @@ const pluralRu = (count: number, one: string, few: string, many: string) => {
 };
 
 const ru: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: 'Метрика для сравнения',
+    comparing: 'Сравниваем развёртывания…',
+    rerun: 'Повторить сравнение',
+    start: 'Сравнить развёртывания',
+    unavailable: 'Сравнение развёртываний недоступно',
+    inconclusive: 'Нет однозначного результата',
+    change: 'Изменение с предыдущего развёртывания',
+    incompleteMeasurements: 'В одном из периодов нет сопоставимых измерений.',
+    previousDeploymentRequired: 'Нет другого предыдущего развёртывания для сравнения.',
+    deploymentSourceUnavailable: 'Для одного из развёртываний не записан идентификатор выпуска.',
+    previousWindowIncomplete: 'Предыдущее развёртывание работало недостаточно долго для этого периода.',
+    emptyWindow: 'Для одного из развёртываний нет наблюдений за этот период.',
+    noTraffic: 'За один из периодов зарегистрировано слишком мало трафика.',
+    mixedVersions: 'За один из периодов наблюдалось несколько версий сервиса.',
+    sampledTraffic: 'За один из периодов есть только выборочные трассировки вместо полных измерений.',
+    missingCoverage: 'В сохранённой телеметрии за один из периодов есть пропуски.',
+    incompatibleWindows: 'Зарегистрированные периоды измерений нельзя сравнить.',
+    incompatibleMeasurements: 'Два периода содержат разные виды измерений.',
+    reset: 'В течение одного из периодов метрика была сброшена.',
+    multipleGaugeSeries: 'В течение одного из периодов эту метрику передавали несколько экземпляров.',
+    httpStatusMissing: 'За один из периодов есть запросы без записанного кода состояния.',
+    metricsDisabled: 'Включите метрики в настройках телеметрии окружения.',
+    collectorUnavailable: 'Сборщик телеметрии недоступен.',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Телеметрия',
   empty: {

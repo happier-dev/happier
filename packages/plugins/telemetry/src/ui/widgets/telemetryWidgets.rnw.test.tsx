@@ -423,15 +423,24 @@ describe('Metric widget: route, comparison and Show', () => {
     expect(calls.filter(call => call.localId === 'capture/endpoints/list')).toHaveLength(0);
   });
 
-  it('keeps the number alone when the comparison is inconclusive or fails', async () => {
-    for (const compare of [{ status: 'inconclusive', reasons: ['previous_deployment_required'] },
-      { ok: false, code: 'collector_unavailable', message: 'Offline.' }] as JsonValue[]) {
-      const { page } = await mount(renderMetric,
-        { environment: ENVIRONMENT, metric: 'p95', route: CHECKOUT }, comparing(compare));
-      await vi.waitFor(async () => {
-        await expect(page.getByRole('group', { name: 'p95 request time: 412 ms' })).resolves.toBeDefined();
-      });
-    }
+  it('keeps the number and reports why the deployment comparison is inconclusive', async () => {
+    const { page } = await mount(renderMetric,
+      { environment: ENVIRONMENT, metric: 'p95', route: CHECKOUT },
+      comparing({ status: 'inconclusive', reasons: ['previous_deployment_required'] }));
+    await vi.waitFor(async () => {
+      await expect(page.getByRole('group', { name: 'p95 request time: 412 ms' })).resolves.toBeDefined();
+      await expect(page.getByText('There is no previous distinct deployment to compare.')).resolves.toBeDefined();
+    });
+  });
+
+  it('keeps the number and the collector refusal when the comparison fails', async () => {
+    const { page } = await mount(renderMetric,
+      { environment: ENVIRONMENT, metric: 'p95', route: CHECKOUT },
+      comparing({ ok: false, code: 'collector_unavailable', message: 'The collector is offline.' }));
+    await vi.waitFor(async () => {
+      await expect(page.getByRole('group', { name: 'p95 request time: 412 ms' })).resolves.toBeDefined();
+      await expect(page.getByText('The collector is offline.')).resolves.toBeDefined();
+    });
   });
 
   it('reads the whole service, with no comparison, when no route is chosen or the metric has none', async () => {

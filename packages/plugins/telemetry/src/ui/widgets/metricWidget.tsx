@@ -6,6 +6,7 @@
 import * as React from 'react';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
+  ErrorState,
   HappierDataMetric,
   PaneHeaderContent,
   Stack,
@@ -23,7 +24,6 @@ import {
   formatTelemetryMetric,
   formatTelemetryRoute,
   intervalMetricValue,
-  readComparedBeforeValue,
   readMetricValue,
   readTelemetryWidgetInputs,
   readTelemetryWidgetSeries,
@@ -41,6 +41,7 @@ import {
   TelemetryWidgetStale,
   TelemetryWidgetState,
 } from './telemetryWidgetParts.js';
+import { telemetryComparisonReasons } from '../comparisonReasons.js';
 
 const TEST_ID = 'telemetry.metric';
 /** The line's floor: a glance line at a card's smallest room. */
@@ -139,7 +140,8 @@ export function TelemetryMetricWidget(
     return () => { current = false; };
   }, [compare]);
   const comparisonState = settled?.read === compare ? settled.comparison : null;
-  const before = comparisonState?.kind === 'ready' ? readComparedBeforeValue(comparisonState.result) : null;
+  const comparisonResult = comparisonState?.kind === 'ready' ? comparisonState.result : null;
+  const before = comparisonResult?.status === 'comparable' ? comparisonResult.before?.measurements?.value ?? null : null;
   const comparison = before === null ? null
     : text('plugins.telemetry.widgets.metric.beforeDeploy', 'was {value} before the last deploy')
       .replace('{value}', formatTelemetryMetric(metric.value, before, locale));
@@ -166,6 +168,18 @@ export function TelemetryMetricWidget(
               {...(comparison === null ? {} : { caption: comparison })}
             />
           )}
+          {comparisonResult?.status === 'inconclusive' ? (
+            <Stack gap="none" testID={`${TEST_ID}.comparison.inconclusive`}>
+              <Text tone="secondary" value={text('plugins.telemetry.comparison.inconclusive', 'Deployment comparison inconclusive')} />
+              {telemetryComparisonReasons(comparisonResult.reasons, (key, fallback) => text(`plugins.telemetry.comparison.${key}`, fallback))
+                .map(reason => <Text key={reason} tone="secondary" value={reason} />)}
+            </Stack>
+          ) : null}
+          {comparisonState?.kind === 'unavailable' && !state.failure ? (
+            <ErrorState testID={`${TEST_ID}.comparison.unavailable`} layout="line" kind="unavailable"
+              title={text('plugins.telemetry.comparison.unavailable', 'Deployment comparison unavailable')}
+              description={comparisonState.failure.message} details={comparisonState.failure.code} onRetry={retry} />
+          ) : null}
           {/* The line takes the room under the figure, as the Machine metric's chart fills its card (lab p7Surfaces home). */}
           {metric.source === 'funnel' && show === 'chart' ? (
             <Text tone="secondary" value={text(

@@ -256,6 +256,31 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const pl: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: 'Metryka porównania',
+    comparing: 'Porównywanie wdrożeń…',
+    rerun: 'Porównaj ponownie',
+    start: 'Porównaj wdrożenia',
+    unavailable: 'Porównanie wdrożeń jest niedostępne',
+    inconclusive: 'Brak jednoznacznego wyniku',
+    change: 'Zmiana od poprzedniego wdrożenia',
+    incompleteMeasurements: 'W jednym okresie brakuje porównywalnych pomiarów.',
+    previousDeploymentRequired: 'Nie ma wcześniejszego, odrębnego wdrożenia do porównania.',
+    deploymentSourceUnavailable: 'Dla jednego wdrożenia nie zapisano identyfikatora wydania.',
+    previousWindowIncomplete: 'Poprzednie wdrożenie działało zbyt krótko dla tego okresu.',
+    emptyWindow: 'Dla jednego wdrożenia nie zarejestrowano obserwacji w tym okresie.',
+    noTraffic: 'W jednym okresie zarejestrowano zbyt mały ruch.',
+    mixedVersions: 'W jednym okresie zaobserwowano kilka wersji usługi.',
+    sampledTraffic: 'Jeden okres zawiera próbki śladów zamiast pełnych pomiarów.',
+    missingCoverage: 'W zachowanej telemetrii z jednego okresu występują luki.',
+    incompatibleWindows: 'Nie można porównać zarejestrowanych okresów pomiaru.',
+    incompatibleMeasurements: 'Okresy zawierają różne typy pomiarów.',
+    reset: 'W jednym okresie metryka została zresetowana.',
+    multipleGaugeSeries: 'W jednym okresie kilka instancji zgłosiło tę metrykę.',
+    httpStatusMissing: 'W jednym okresie są żądania bez zarejestrowanych kodów stanu.',
+    metricsDisabled: 'Włącz Metryki w ustawieniach telemetrii środowiska.',
+    collectorUnavailable: 'Kolektor telemetrii jest niedostępny.',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Telemetria',
   empty: {

@@ -111,17 +111,6 @@ export function telemetryWidgetComparedMeasure(
   return measure.kind === 'http' ? null : measure;
 }
 
-/**
- * The value the live version is compared with: the same window just before the current deploy, as the regression
- * comparison measured it. Null when the comparison could not compare (no previous deploy, too little traffic).
- */
-export function readComparedBeforeValue(compared: unknown): number | null {
-  const result = readRecord(compared);
-  if (result?.status !== 'comparable') return null;
-  const value = readRecord(readRecord(result.before)?.measurements)?.value;
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
 type Measurements = TelemetryMetricsReadResultV1['result']['measurements'];
 type MeasurementRead = Pick<TelemetryMetricsReadResultV1, 'result'>;
 type Interval = TelemetryMetricsReadResultV1['trend'][number];

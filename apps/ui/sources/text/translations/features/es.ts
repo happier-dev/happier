@@ -256,6 +256,31 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const es: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: 'Métrica de comparación',
+    comparing: 'Comparando despliegues…',
+    rerun: 'Volver a comparar',
+    start: 'Comparar despliegues',
+    unavailable: 'La comparación de despliegues no está disponible',
+    inconclusive: 'Sin conclusión',
+    change: 'Cambio desde el despliegue anterior',
+    incompleteMeasurements: 'Faltan mediciones comparables en un intervalo.',
+    previousDeploymentRequired: 'No hay otro despliegue anterior con el que comparar.',
+    deploymentSourceUnavailable: 'La identidad de la versión de un despliegue no está registrada.',
+    previousWindowIncomplete: 'El despliegue anterior no estuvo activo el tiempo suficiente para este intervalo.',
+    emptyWindow: 'No hay observaciones de un despliegue en este intervalo.',
+    noTraffic: 'Se ha registrado muy poco tráfico en un intervalo.',
+    mixedVersions: 'Se han observado varias versiones del servicio en un intervalo.',
+    sampledTraffic: 'Un intervalo contiene una muestra de trazas en vez de mediciones completas.',
+    missingCoverage: 'Hay huecos en la telemetría conservada de un intervalo.',
+    incompatibleWindows: 'No se pueden comparar los intervalos de medición registrados.',
+    incompatibleMeasurements: 'Los intervalos contienen distintos tipos de mediciones.',
+    reset: 'La métrica se reinició durante un intervalo.',
+    multipleGaugeSeries: 'Varias instancias informaron de esta métrica en un intervalo.',
+    httpStatusMissing: 'En un intervalo hay solicitudes sin código de estado registrado.',
+    metricsDisabled: 'Activa Métricas en los ajustes de Telemetría del entorno.',
+    collectorUnavailable: 'El colector de telemetría no está disponible.',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Telemetría',
   empty: {

@@ -34,6 +34,7 @@ import {
 } from './telemetryCaptureReads';
 import { serviceCheckWindowEnds } from './serviceCheckPresentation';
 import { TelemetryCard } from './TelemetryCard';
+import { DeploymentTelemetryComparison } from './DeploymentTelemetryComparison';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 const METRICS_PROJECTION: PluginUiResourceProjection<ReturnType<typeof readTelemetryCaptureMetricsSnapshot>> = {
@@ -205,6 +206,10 @@ export function TelemetryMetrics(props: Readonly<{
                   }
                   {...(first && last ? { axisTicks: serviceCheckWindowEnds(first.since, last.until, Date.now()) } : {})}
                 />
+              ) : null}
+              {chart.metric === 'heap' && active && lifetime ? (
+                <DeploymentTelemetryComparison reads={reads} lifetime={lifetime} serviceName={serviceName}
+                  windowMs={windowMs} locale={locale} />
               ) : null}
             </View>
           );

@@ -45,6 +45,7 @@ import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/autho
 import { subjectStarterEventSeed } from '@/components/workflows/triggers/subjectTriggerStarters';
 import { AddCheckSetup } from './AddCheckSetup';
 import { DeploymentTelemetryToolbar } from './DeploymentTelemetryToolbar';
+import { DeploymentTelemetryComparison } from './DeploymentTelemetryComparison';
 import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
 import { TelemetryAppLlmCalls } from './TelemetryAppLlmCalls';
 import { useTelemetryCaptureLogFilters } from './useTelemetryCaptureLogFilters';
@@ -762,6 +763,10 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       {endpoint ? <TextLinkButton testID="telemetry.capture.endpoint.back"
         label={t('deploymentTelemetry.tabs.endpoints')} tone="quiet" size="meta"
         onPress={() => { closeEndpoint(); setOpenTraceId(null); }} /> : null}
+      {active && endpoint && reads && lifetime && capabilities.metrics ? (
+        <DeploymentTelemetryComparison reads={reads} lifetime={lifetime} serviceName={endpoint.serviceName}
+          route={endpoint} windowMs={WINDOW_MS[windowId]} locale={locale} />
+      ) : null}
       </View>
       {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
       <CoreCollectionScope>{body}</CoreCollectionScope>

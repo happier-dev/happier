@@ -10,6 +10,7 @@
 
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import {
   usePluginHostApi,
   usePluginResource,
@@ -31,6 +32,7 @@ import {
   type TelemetryMetricsReadResultV1,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import type { regressionCompareResultSchema } from '../../regressionSchemas.js';
 
 import {
   TELEMETRY_PLUGIN_ID,
@@ -69,7 +71,7 @@ export type TelemetryWidgetFailureV1 = Readonly<{
 
 /** What a widget's own read asks of the collector, once per presented read. */
 export type TelemetryWidgetComparison =
-  | Readonly<{ kind: 'ready'; result: unknown }>
+  | Readonly<{ kind: 'ready'; result: ProtocolSchemaOutput<typeof regressionCompareResultSchema> }>
   | Readonly<{ kind: 'unavailable'; failure: TelemetryWidgetFailureV1 }>;
 
 export type TelemetryWidgetReader = Readonly<{
@@ -236,7 +238,7 @@ export function useTelemetryWidgetRead<T>(
         ),
       compare: async (serviceName, measure) => {
         try {
-          const result = await callAction<unknown>(
+          const result = await callAction<ProtocolSchemaOutput<typeof regressionCompareResultSchema>>(
             COMPARE_ACTION,
             { serverId, environmentId, serviceName, measure, windowMs: input.windowMs } as unknown as JsonValue,
           );

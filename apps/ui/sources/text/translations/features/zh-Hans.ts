@@ -256,6 +256,31 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: '比较指标',
+    comparing: '正在比较部署…',
+    rerun: '再次比较',
+    start: '比较部署',
+    unavailable: '无法比较部署',
+    inconclusive: '无法得出结论',
+    change: '自上次部署以来的变化',
+    incompleteMeasurements: '其中一个时间段缺少可比较的测量数据。',
+    previousDeploymentRequired: '没有可供比较的其他历史部署。',
+    deploymentSourceUnavailable: '其中一次部署未记录发布标识。',
+    previousWindowIncomplete: '上一次部署的运行时间不足以覆盖此时间段。',
+    emptyWindow: '其中一次部署在此时间段内没有观测数据。',
+    noTraffic: '其中一个时间段记录的流量太少。',
+    mixedVersions: '其中一个时间段观测到了多个服务版本。',
+    sampledTraffic: '其中一个时间段仅有采样追踪，没有完整的测量数据。',
+    missingCoverage: '其中一个时间段保留的遥测数据存在缺口。',
+    incompatibleWindows: '记录的测量时间段无法比较。',
+    incompatibleMeasurements: '两个时间段包含不同类型的测量数据。',
+    reset: '指标在其中一个时间段内被重置。',
+    multipleGaugeSeries: '其中一个时间段有多个实例上报了此指标。',
+    httpStatusMissing: '其中一个时间段的部分请求未记录状态码。',
+    metricsDisabled: '请在环境的遥测设置中启用指标。',
+    collectorUnavailable: '遥测收集器不可用。',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: '遥测',
   empty: {

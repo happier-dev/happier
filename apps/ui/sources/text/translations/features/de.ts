@@ -250,6 +250,31 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const de: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: 'Vergleichsmetrik',
+    comparing: 'Bereitstellungen werden verglichen…',
+    rerun: 'Erneut vergleichen',
+    start: 'Bereitstellungen vergleichen',
+    unavailable: 'Der Vergleich ist nicht verfügbar',
+    inconclusive: 'Keine eindeutige Aussage',
+    change: 'Änderung seit der vorherigen Bereitstellung',
+    incompleteMeasurements: 'In einem Zeitfenster fehlen vergleichbare Messwerte.',
+    previousDeploymentRequired: 'Es gibt keine andere vorherige Bereitstellung für den Vergleich.',
+    deploymentSourceUnavailable: 'Für eine Bereitstellung ist keine Release-Kennung erfasst.',
+    previousWindowIncomplete: 'Die vorherige Bereitstellung lief für dieses Zeitfenster nicht lange genug.',
+    emptyWindow: 'Für eine Bereitstellung liegen in diesem Zeitfenster keine Beobachtungen vor.',
+    noTraffic: 'In einem Zeitfenster wurde zu wenig Datenverkehr erfasst.',
+    mixedVersions: 'In einem Zeitfenster wurden mehrere Dienstversionen beobachtet.',
+    sampledTraffic: 'Ein Zeitfenster enthält Trace-Stichproben statt vollständiger Messwerte.',
+    missingCoverage: 'Ein Zeitfenster weist Lücken in der gespeicherten Telemetrie auf.',
+    incompatibleWindows: 'Die aufgezeichneten Messfenster lassen sich nicht vergleichen.',
+    incompatibleMeasurements: 'Die Zeitfenster enthalten unterschiedliche Arten von Messwerten.',
+    reset: 'Die Metrik wurde in einem Zeitfenster zurückgesetzt.',
+    multipleGaugeSeries: 'Mehrere Instanzen haben diese Metrik in einem Zeitfenster gemeldet.',
+    httpStatusMissing: 'Ein Zeitfenster enthält Anfragen ohne gemeldeten Statuscode.',
+    metricsDisabled: 'Aktiviere Metriken in den Telemetrieeinstellungen der Umgebung.',
+    collectorUnavailable: 'Der Telemetrie-Collector ist nicht verfügbar.',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Telemetrie',
   empty: {

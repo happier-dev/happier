@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
-  TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+  TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
@@ -257,6 +258,58 @@ const answers = (call: Call, admittedSource: DatabaseCaptureSourceV1 = source) =
 };
 
 describe('Environment Telemetry tabs', () => {
+  it('compares a selected route on demand and reruns the same operands after an inconclusive result', async () => {
+    let comparisonCount = 0;
+    function evidence(value: number, version: string, since: number) {
+      return {
+        status: 'up', observedAt: since + 60_000,
+        measurements: { measure: 'p95', value, unit: 'ms', basis: 'metric_points',
+          producers: [{ serviceName: checkout.serviceName, serviceVersion: version }],
+          window: { since, until: since + 60_000 }, completeness: 'complete', reasons: [], requestCount: 312 },
+        evidence: { v: 1, items: [{ source: { kind: 'entry', label: 'Telemetry' }, author: { kind: 'process' }, text: 'Request timing' }] },
+      };
+    }
+    const { invoke, calls } = collector(call => {
+      if (call.actionId !== TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) return answers(call);
+      if (comparisonCount++ === 0) return { status: 'inconclusive', reasons: ['mixed_versions', 'no_traffic'] };
+      return { status: 'comparable', change: 120, changePercent: 60,
+        previousDeploymentId: 'previous-release', liveDeploymentId: 'live-release',
+        before: evidence(200, 'v1.41', Date.UTC(2026, 10, 17, 18)),
+        after: evidence(320, 'v1.42', Date.UTC(2026, 10, 17, 19)) };
+    });
+    const detail = setUpDetail('reader');
+    const screen = await renderScreen(panel(invoke, { ...detail, content: { ...detail.content,
+      telemetry: { ...detail.content.telemetry, metrics: true } } }));
+    const compareCalls = () => calls.filter(call => call.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1);
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.endpoint.POST /checkout');
+      await settle();
+      expect(compareCalls()).toHaveLength(0);
+      await screen.pressByTestIdAsync('project-deployments.telemetry.compare');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.comparison.inconclusive')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('Multiple service versions were observed in one window.');
+      expect(screen.getTextContent()).toContain('One window has too little recorded traffic.');
+      expect(compareCalls()).toHaveLength(1);
+      expect(compareCalls()[0]).toMatchObject({ collectorMachineId: 'collector', input: {
+        serverId: detail.environment.serverId, environmentId: 'production', serviceName: 'billing-api', windowMs: 86_400_000,
+        measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' },
+      } });
+
+      await screen.pressByTestIdAsync('project-deployments.telemetry.compare');
+      await settle();
+      expect(compareCalls()).toHaveLength(2);
+      expect(compareCalls()[1]?.input).toEqual(compareCalls()[0]?.input);
+      expect(screen.findByTestId('project-deployments.telemetry.comparison.inconclusive')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.comparison.comparable')).not.toBeNull();
+      expect(screen.getTextContent()).toEqual(expect.stringContaining('200 ms'));
+      expect(screen.getTextContent()).toEqual(expect.stringContaining('320 ms'));
+      expect(screen.getTextContent()).toEqual(expect.stringContaining('v1.41'));
+      expect(screen.getTextContent()).toEqual(expect.stringContaining('v1.42'));
+    } finally { await screen.unmount(); }
+  });
+
   it('opens an Environment endpoint’s requests in the existing Trace drill-in', async () => {
     const { invoke, calls } = collector(answers);
     const screen = await mount(invoke);
@@ -1911,6 +1964,33 @@ describe('Environment Telemetry capability views', () => {
       await act(async () => transport.invalidate());
       await settle();
       expect(metricReads()).toHaveLength(2);
+    } finally { await screen.unmount(); }
+  });
+
+  it('compares the selected service heap only when asked from Metrics', async () => {
+    const regular = capabilityAnswers({ metrics: now, appLlmCost: null, exceptions: null });
+    const { invoke, calls } = collector(call => call.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
+      ? { status: 'inconclusive', reasons: ['previous_deployment_required'] }
+      : regular(call));
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: true, appLlmCost: false, exceptions: false }),
+      { telemetryApplied: true }, createTelemetryCaptureFixtureTransport(invoke)));
+    const comparisons = () => calls.filter(read => read.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1);
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:metrics');
+      await settle();
+      expect(comparisons()).toHaveLength(0);
+      await screen.pressByTestIdAsync('project-deployments.telemetry.compare');
+      await settle();
+      expect(comparisons().map(call => call.input)).toEqual([{
+        serverId: 'home', environmentId: 'production', serviceName: 'billing-api', windowMs: 86_400_000,
+        measure: { kind: 'runtime', metricName: 'v8js.memory.heap.used', statistic: 'latest' },
+      }]);
+      expect(screen.findByTestId('project-deployments.telemetry.comparison.inconclusive')).not.toBeNull();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.window:hour');
+      await settle();
+      expect(comparisons()).toHaveLength(1);
+      expect(screen.findByTestId('project-deployments.telemetry.comparison.inconclusive')).toBeNull();
     } finally { await screen.unmount(); }
   });
 

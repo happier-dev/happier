@@ -256,6 +256,31 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: '比較指標',
+    comparing: '正在比較部署…',
+    rerun: '再次比較',
+    start: '比較部署',
+    unavailable: '無法比較部署',
+    inconclusive: '無法得出結論',
+    change: '自上次部署以來的變化',
+    incompleteMeasurements: '其中一個時間區間缺少可比較的量測資料。',
+    previousDeploymentRequired: '沒有其他先前的部署可供比較。',
+    deploymentSourceUnavailable: '其中一次部署未記錄發行識別碼。',
+    previousWindowIncomplete: '上一次部署的執行時間不足以涵蓋此區間。',
+    emptyWindow: '其中一次部署在此區間沒有觀測資料。',
+    noTraffic: '其中一個區間記錄的流量太少。',
+    mixedVersions: '其中一個區間觀測到多個服務版本。',
+    sampledTraffic: '其中一個區間只有取樣追蹤，沒有完整的量測資料。',
+    missingCoverage: '其中一個區間保留的遙測資料有缺漏。',
+    incompatibleWindows: '記錄的量測區間無法比較。',
+    incompatibleMeasurements: '兩個區間包含不同類型的量測資料。',
+    reset: '指標在其中一個區間內被重設。',
+    multipleGaugeSeries: '其中一個區間有多個執行個體回報此指標。',
+    httpStatusMissing: '其中一個區間的部分請求未記錄狀態碼。',
+    metricsDisabled: '請在環境的遙測設定中啟用指標。',
+    collectorUnavailable: '遙測收集器無法使用。',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: '遙測',
   empty: {

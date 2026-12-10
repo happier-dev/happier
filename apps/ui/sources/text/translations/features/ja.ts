@@ -256,6 +256,31 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const ja: Shared_deploymentTelemetryTranslations.Copy = {
+  comparison: {
+    measure: '比較する指標',
+    comparing: 'デプロイを比較しています…',
+    rerun: '再比較',
+    start: 'デプロイを比較',
+    unavailable: 'デプロイを比較できません',
+    inconclusive: '判定不能',
+    change: '前回のデプロイからの変化',
+    incompleteMeasurements: '一方の期間に比較可能な測定値がありません。',
+    previousDeploymentRequired: '比較対象となる別の過去のデプロイがありません。',
+    deploymentSourceUnavailable: '一方のデプロイにリリース識別子が記録されていません。',
+    previousWindowIncomplete: '前回のデプロイの稼働時間が、この期間には不足しています。',
+    emptyWindow: 'この期間に一方のデプロイの観測データがありません。',
+    noTraffic: '一方の期間に記録されたトラフィックが少なすぎます。',
+    mixedVersions: '一方の期間に複数のサービスバージョンが観測されました。',
+    sampledTraffic: '一方の期間には完全な測定値ではなく、サンプリングされたトレースが含まれています。',
+    missingCoverage: '一方の期間に保存されたテレメトリに欠落があります。',
+    incompatibleWindows: '記録された測定期間を比較できません。',
+    incompatibleMeasurements: '期間ごとに測定値の種類が異なります。',
+    reset: '一方の期間内に指標がリセットされました。',
+    multipleGaugeSeries: '一方の期間内に複数のインスタンスがこの指標を報告しました。',
+    httpStatusMissing: '一方の期間にステータスコードが記録されていないリクエストがあります。',
+    metricsDisabled: '環境のテレメトリ設定でメトリクスを有効にしてください。',
+    collectorUnavailable: 'テレメトリコレクターを利用できません。',
+  },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'テレメトリ',
   empty: {

@@ -46,7 +46,7 @@ import {
   TELEMETRY_METRICS_READ_ACTION_ID_V1,
   TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
-import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResultV1ProtocolSchema, type TelemetryKeyFlowMeasureV1 } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { compareProductRegression, projectCapturedLogBody, regressionCompareResultSchema, resolveDeploymentRegression } from '@happier-dev/plugins-telemetry/capture-views';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -358,6 +358,20 @@ export function createTelemetryCaptureReads(
     if (failure) throw createActionExecuteFailureError(failure);
     return result;
   };
+  async function readComparison(
+    operand: Readonly<{serviceName: string; measure: TelemetryKeyFlowMeasureV1}>
+      | Readonly<{measure: {kind: 'product'}; funnelId?: string}>,
+    windowMs: number,
+    signal?: AbortSignal,
+  ) {
+    if (environment.worktree) throw unreadableCapture();
+    const raw = await call(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, {
+      serverId: environment.serverIdentityId, environmentId: environment.environmentId, ...operand, windowMs,
+    }, signal);
+    const result = regressionCompareResultSchema.safeParse(raw);
+    if (!result.success) throw unreadableCapture();
+    return result.data;
+  }
   type FindingDismissal = NonNullable<ReturnType<typeof buildProductionCaptureFindingDismissalInputV1>>;
   const window = (since: number, until: number) => ({ since, until });
   return {
@@ -379,15 +393,13 @@ export function createTelemetryCaptureReads(
       }, signal)).items;
     },
     /** `funnelId` compares that named funnel's conversion; null compares the Environment's first funnel. */
-    async compareProduct(windowMs: number, funnelId: string | null, signal?: AbortSignal) {
-      if (environment.worktree) throw unreadableCapture();
-      const raw = await call(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, {
-        serverId: environment.serverIdentityId, environmentId: environment.environmentId, measure: { kind: 'product' }, windowMs,
+    compareProduct(windowMs: number, funnelId: string | null, signal?: AbortSignal) {
+      return readComparison({ measure: { kind: 'product' },
         ...(funnelId === null ? {} : { funnelId }),
-      }, signal);
-      const result = regressionCompareResultSchema.safeParse(raw);
-      if (!result.success) throw unreadableCapture();
-      return result.data;
+      }, windowMs, signal);
+    },
+    compareService(serviceName: string, measure: TelemetryKeyFlowMeasureV1, windowMs: number, signal?: AbortSignal) {
+      return readComparison({ serviceName, measure }, windowMs, signal);
     },
     listReference(list: TelemetryCaptureList, windowMs: number, filters?: TelemetryCaptureListFilters): PluginUiTelemetryCaptureReadReferenceV1 {
       return {
@@ -698,6 +710,7 @@ export function createHostedAnalyticsReads(
     list: unsupported,
     costs: unsupported,
     metrics: unsupported,
+    compareService: unsupported,
     async productReceipts(signal) {
       return (await readProductDeploymentReceiptPage(readReceipts, {
         serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',

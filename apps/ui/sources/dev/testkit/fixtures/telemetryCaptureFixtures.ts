@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { DatabaseCaptureCoverageV1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, type DatabaseCaptureCoverageV1 } from '@happier-dev/database-protocol';
 import type { PluginUiResourceClient } from '@happier-dev/plugin-ui/advanced';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { projectTelemetryCaptureResourceDemandV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
@@ -345,6 +345,22 @@ export function createTelemetryCaptureFixtureInvoke(
     }
     const source = (input as { source?: unknown }).source;
     const waiting = state === 'waiting';
+    if (actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) {
+      const { measure, serviceName } = input as { measure: { kind: string; statistic?: string }; serviceName?: string };
+      if (waiting || serviceName !== 'billing-api') return { status: 'inconclusive', reasons: ['no_traffic'] };
+      if (measure.statistic === 'errorRate') return { status: 'inconclusive', reasons: ['mixed_versions', 'no_traffic'] };
+      const after = metricsRead(measure).result;
+      const earlier = measure.kind === 'runtime' ? { value: 400_000_000, change: 12_000_000, changePercent: 3 }
+        : { value: 250, change: 162, changePercent: 64.8 };
+      const beforeUntil = after.measurements.window.since;
+      return {
+        status: 'comparable', change: earlier.change, changePercent: earlier.changePercent,
+        previousDeploymentId: 'deployment-b', liveDeploymentId: 'deployment-a', after,
+        before: { ...after, observedAt: beforeUntil, measurements: { ...after.measurements, value: earlier.value,
+          ...(measure.kind === 'runtime' ? {} : { p95Ms: earlier.value }),
+          producers: [{ serviceName, serviceVersion: 'v1.42' }], window: { since: beforeUntil - 24 * HOUR, until: beforeUntil } } },
+      };
+    }
     if (actionId.endsWith('/capture/status'))
       // Delivery is read against the viewer's clock ("last sample 3 minutes ago"), unlike the fixed capture window.
       return { ok: true, source, enabled: true, coverage: { lostObservations: 0, reason: null },
