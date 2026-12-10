@@ -212,6 +212,28 @@ const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;
  * Traces: each captured request, newest first, its time at the row's end. A row opens that request: beside the list
  * through `detail` (the first one shown until the person picks), or through `onOpen` where the caller owns the page.
  */
+let cachedTraceTimeCtor: typeof Intl.DateTimeFormat | null = null;
+let cachedTraceTimeLocale: string | null = null;
+let cachedTraceTimeFormatter: Intl.DateTimeFormat | null = null;
+
+function formatCaptureTraceTime(locale: string, at: number): string {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') {
+    const date = new Date(at);
+    return Number.isFinite(date.getTime()) ? date.toISOString().slice(11, 19) : String(at);
+  }
+  if (cachedTraceTimeCtor !== Ctor || cachedTraceTimeLocale !== locale || cachedTraceTimeFormatter === null) {
+    cachedTraceTimeCtor = Ctor;
+    cachedTraceTimeLocale = locale;
+    cachedTraceTimeFormatter = new Ctor(locale, {
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  }
+  return cachedTraceTimeFormatter.format(at);
+}
+
 export function CaptureTraces(
   props: Readonly<{
     items: readonly DatabaseCaptureSummaryV1[];
@@ -229,16 +251,11 @@ export function CaptureTraces(
   const anatomy = React.useMemo<
     CollectionAnatomy<DatabaseCaptureSummaryV1>
   >(() => {
-    const time = new Intl.DateTimeFormat(locale, {
-      hour: 'numeric',
-      minute: '2-digit',
-      second: '2-digit',
-    });
     // A healthy status stays quiet (lab dbCapture-traces): a failed request names its status in the row's rose end.
     const facts = (item: DatabaseCaptureSummaryV1) =>
       [
         item.serviceName || null,
-        time.format(item.at),
+        formatCaptureTraceTime(locale, item.at),
       ]
         .filter((part): part is string => part !== null)
         .join(' · ');

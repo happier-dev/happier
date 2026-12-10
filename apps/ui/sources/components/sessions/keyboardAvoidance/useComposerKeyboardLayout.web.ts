@@ -155,8 +155,8 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
         update();
         if (typeof window === 'undefined') return undefined;
         const visualViewport = window.visualViewport;
-        visualViewport?.addEventListener('resize', update);
-        visualViewport?.addEventListener('scroll', update);
+        visualViewport?.addEventListener('resize', update, { passive: true });
+        visualViewport?.addEventListener('scroll', update, { passive: true });
         window.addEventListener('focusin', update);
         window.addEventListener('focusout', update);
         return () => {

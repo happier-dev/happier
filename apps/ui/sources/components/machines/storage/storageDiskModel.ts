@@ -282,17 +282,22 @@ export function buildStorageDiskLevel(
   });
   // Charts always draw biggest first: arc and tile order is by size, not by the list's column sort.
   const bySize = compare({ by: 'size', direction: 'desc' });
+  const topRowById = new Map<string, StorageDiskRow>();
+  for (const row of rows) {
+    topRowById.set(row.key, row);
+  }
   const collected = (node: DiskNodeV1) =>
     describeStorageDiskCollect(node, input.pile) === 'collected';
   const chartNode = (
     node: DiskNodeV1,
     depth: number,
+    existingRow?: StorageDiskRow,
   ): StorageDiskChartNode => ({
     key: node.nodeId,
     label: storageDiskNodeName(node),
     value: node.size.allocatedBytes,
-    mark: describeStorageDiskMark(node),
-    collected: collected(node),
+    mark: existingRow ? existingRow.mark : describeStorageDiskMark(node),
+    collected: existingRow ? existingRow.collect === 'collected' : collected(node),
     node,
     children:
       depth >= 2
@@ -305,9 +310,9 @@ export function buildStorageDiskLevel(
             .sort(bySize)
             .map((child) => chartNode(child, depth + 1)),
   });
-  const chart = [...top]
+  const chart = top
     .filter((node) => node.kind !== 'mount' && node.size.allocatedBytes > 0)
     .sort(bySize)
-    .map((node) => chartNode(node, 0));
+    .map((node) => chartNode(node, 0, topRowById.get(node.nodeId)));
   return { root, rows, chart };
 }

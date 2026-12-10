@@ -128,6 +128,10 @@ export function Tree(props: TreeProps): ReactElement {
   const selectableKeys = useMemo(() => props.items.filter(item => !item.disabled && multiple?.isItemSelectable?.(item) !== false)
     .map(selectionKeyOf), [multiple?.isItemSelectable, props.items, selectionKeyOf]);
   const selectable = useMemo(() => new Set(selectableKeys), [selectableKeys]);
+  const multiSelectionEntries = useMemo(
+    () => (multiple ? props.items.map((node) => ({ disabled: !selectable.has(selectionKeyOf(node)) })) : null),
+    [multiple, props.items, selectable, selectionKeyOf],
+  );
   const eligibleKeys = useMemo(() => [...selectableKeys, ...(multiple?.retainedSelectionKeys ?? [])],
     [multiple?.retainedSelectionKeys, selectableKeys]);
   useEffect(() => { multiple?.store.setVisibleRows({ visibleOrderedKeys: selectableKeys, eligibleKeys }); },
@@ -152,13 +156,15 @@ export function Tree(props: TreeProps): ReactElement {
       accessibilityLabel={props.accessibilityLabel}
       testID={props.testID}
     >
-      {props.items.map((item) => {
+      {props.items.map((item, itemIndex) => {
+        const itemSelectionKey = selectionKeyOf(item);
+        const itemSelectable = selectable.has(itemSelectionKey);
         const row = (
           <SelectionTreeRow
             key={item.key}
             store={multiple?.store ?? null}
-            selectable={selectable.has(selectionKeyOf(item))}
-            selectionKey={selectionKeyOf(item)}
+            selectable={itemSelectable}
+            selectionKey={itemSelectionKey}
             node={item}
             position={interaction.positionOf(item.key)}
             title={item.title}
@@ -185,10 +191,10 @@ export function Tree(props: TreeProps): ReactElement {
                 && event.target !== event.currentTarget;
               if (nested) return false;
               const store = multiple?.store;
-              const intent = store ? resolveHappierListMultiSelectionKeyboardIntent({ key: keyboardKey,
+              const intent = store && multiSelectionEntries ? resolveHappierListMultiSelectionKeyboardIntent({ key: keyboardKey,
                 ...readHappierPointerModifiers(event), platform: resolveHappierPointerPlatform(Platform.OS), rtl,
-                entries: props.items.map(node => ({ disabled: !selectable.has(selectionKeyOf(node)) })),
-                currentIndex: props.items.indexOf(item) }) : null;
+                entries: multiSelectionEntries,
+                currentIndex: itemIndex }) : null;
               if (store && intent && (intent.kind !== 'toggleFocused' || selectable.has(selectionKeyOf(item)))) {
                 if (intent.kind === 'exit') { if (!store.getSnapshot().isSelectionMode) return false; store.exit(); }
                 else if (intent.kind === 'selectAllVisible') store.selectAllVisible();

@@ -503,10 +503,10 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     let detachWindow: (() => void) | null = null;
     const syncWindowListeners = (carrying: boolean) => {
       if (carrying && !detachWindow && typeof window !== 'undefined') {
-        window.addEventListener('scroll', invalidateGeometryCache, true);
-        window.addEventListener('resize', invalidateGeometryCache);
+        window.addEventListener('scroll', invalidateGeometryCache, { capture: true, passive: true });
+        window.addEventListener('resize', invalidateGeometryCache, { passive: true });
         detachWindow = () => {
-          window.removeEventListener('scroll', invalidateGeometryCache, true);
+          window.removeEventListener('scroll', invalidateGeometryCache, { capture: true });
           window.removeEventListener('resize', invalidateGeometryCache);
           detachWindow = null;
         };
@@ -580,50 +580,62 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
   );
   const items = React.useMemo(
     (): TreeItem[] => {
-      const rows: TreeItem[] = tree.map((node) => ({
-        key: node.key,
-        parentKey: node.parentKey,
-        depth: node.depth,
-        kind: node.kind,
-        expanded: node.expanded,
-        title:
-          node.kind === 'leaf' && node.row.artifact.isDecrypted === false
-            ? t('settingsAccount.restoreRequiredTitle')
-            : node.title || t('artifacts.untitled'),
-        mark: <NodeMark node={node} wide={wide} />,
-      }));
-      if (currentEdit?.kind === 'create') {
-        const parentKey = currentEdit.parentId === null ? null : `folder:${currentEdit.parentId}`;
-        const parentIndex = rows.findIndex(row => row.key === parentKey);
-        rows.splice(parentIndex + 1, 0, {
-          key: `draft:folder:${currentEdit.id}`,
-          parentKey,
-          depth: parentIndex < 0 ? 0 : rows[parentIndex]!.depth + 1,
-          kind: 'leaf',
-          expanded: false,
-          title: t('artifacts.browser.folders.newFolder'),
-          mark: <FolderGlyph wide={wide} />,
-        });
+      const rows: TreeItem[] = [];
+      const draftParentKey = currentEdit?.kind === 'create'
+        ? (currentEdit.parentId === null ? null : `folder:${currentEdit.parentId}`)
+        : undefined;
+      const draftParentExists = draftParentKey !== undefined && draftParentKey !== null && nodesByKey.has(draftParentKey);
+      const createDraftRow = (depth: number): TreeItem => ({
+        key: `draft:folder:${currentEdit!.kind === 'create' ? currentEdit!.id : ''}`,
+        parentKey: draftParentKey ?? null,
+        depth,
+        kind: 'leaf',
+        expanded: false,
+        title: t('artifacts.browser.folders.newFolder'),
+        mark: <FolderGlyph wide={wide} />,
+      });
+      if (currentEdit?.kind === 'create' && !draftParentExists) {
+        rows.push(createDraftRow(0));
       }
-      // An open folder with nothing in it says so, instead of an open chevron over nothing (lab c-art T).
-      for (let index = rows.length - 1; index >= 0; index -= 1) {
-        const row = rows[index]!;
-        if (row.kind !== 'branch' || !row.expanded || rows[index + 1]?.parentKey === row.key) continue;
-        rows.splice(index + 1, 0, {
-          key: `empty:${row.key}`,
-          parentKey: row.key,
-          depth: row.depth + 1,
-          kind: 'leaf',
-          expanded: false,
-          disabled: true,
-          title: t('artifacts.browser.folders.emptyFolder'),
-          // The quiet row keeps its siblings' mark column, so "Empty" sits in the child-title column.
-          mark: <View style={{ width: markSize(wide), height: markSize(wide) }} />,
-        });
+      const emptyMarkSize = markSize(wide);
+      const emptyFolderTitle = t('artifacts.browser.folders.emptyFolder');
+      for (let index = 0; index < tree.length; index += 1) {
+        const node = tree[index]!;
+        const row: TreeItem = {
+          key: node.key,
+          parentKey: node.parentKey,
+          depth: node.depth,
+          kind: node.kind,
+          expanded: node.expanded,
+          title:
+            node.kind === 'leaf' && node.row.artifact.isDecrypted === false
+              ? t('settingsAccount.restoreRequiredTitle')
+              : node.title || t('artifacts.untitled'),
+          mark: <NodeMark node={node} wide={wide} />,
+        };
+        rows.push(row);
+        if (currentEdit?.kind === 'create' && draftParentExists && node.key === draftParentKey) {
+          rows.push(createDraftRow(node.depth + 1));
+          continue;
+        }
+        // An open folder with nothing in it says so, instead of an open chevron over nothing (lab c-art T).
+        if (row.kind === 'branch' && row.expanded && tree[index + 1]?.parentKey !== row.key) {
+          rows.push({
+            key: `empty:${row.key}`,
+            parentKey: row.key,
+            depth: row.depth + 1,
+            kind: 'leaf',
+            expanded: false,
+            disabled: true,
+            title: emptyFolderTitle,
+            // The quiet row keeps its siblings' mark column, so "Empty" sits in the child-title column.
+            mark: <View style={{ width: emptyMarkSize, height: emptyMarkSize }} />,
+          });
+        }
       }
       return rows;
     },
-    [currentEdit, tree, wide],
+    [currentEdit, nodesByKey, tree, wide],
   );
   const editKey = currentEdit?.kind === 'rename' ? `folder:${currentEdit.folder.id}`
     : currentEdit?.kind === 'create' ? `draft:folder:${currentEdit.id}` : null;

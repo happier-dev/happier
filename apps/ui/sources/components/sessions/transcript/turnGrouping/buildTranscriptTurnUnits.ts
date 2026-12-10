@@ -256,50 +256,27 @@ function normalizeSyntheticItemCreatedAt(value: unknown): number | null {
 // Persisted messages are already sequence-ordered before decomposition. Synthetic
 // agent-state requests have no transcript sequence, so their creation time only
 // determines where they join that established order.
-function findSyntheticUserActionInsertionIndex(
-    items: readonly TranscriptTurnUnitListItem[],
-    createdAt: number,
+function readChronologicalOrderStamp(
+    item: TranscriptTurnUnitListItem,
     getMessageById: (messageId: string) => Message | null,
-): number | null {
-    let latestChronologicalIndex = -1;
-
-    for (let index = 0; index < items.length; index += 1) {
-        const item = items[index]!;
-        if (item.kind === 'turn') {
-            const turnCreatedAt = item.turn.userMessageId
-                ? normalizeSyntheticItemCreatedAt(getMessageById(item.turn.userMessageId)?.createdAt) : null;
-            if (turnCreatedAt !== null && turnCreatedAt > createdAt) return index;
-            if (turnCreatedAt !== null) latestChronologicalIndex = index;
-            continue;
-        }
-        if (item.kind === 'pending-user-action') {
-            const itemCreatedAt = normalizeSyntheticItemCreatedAt(item.createdAt);
-            if (itemCreatedAt !== null && itemCreatedAt > createdAt) return index;
-            if (itemCreatedAt !== null) latestChronologicalIndex = index;
-            continue;
-        }
-
-        if (item.kind === 'tool-group-header') {
-            const groupCreatedAt = normalizeSyntheticItemCreatedAt(item.createdAt);
-            if (groupCreatedAt !== null && groupCreatedAt > createdAt) return index;
-            if (groupCreatedAt !== null) latestChronologicalIndex = index;
-            continue;
-        }
-
-        if (item.kind === 'tool-group-footer') {
-            latestChronologicalIndex = index;
-            continue;
-        }
-
-        const itemCreatedAt = item.kind === 'message' || item.kind === 'tool-group-tool'
-            ? normalizeSyntheticItemCreatedAt(item.createdAt)
+): number | 'footer' | null {
+    if (item.kind === 'turn') {
+        return item.turn.userMessageId
+            ? normalizeSyntheticItemCreatedAt(getMessageById(item.turn.userMessageId)?.createdAt)
             : null;
-        if (itemCreatedAt === null) continue;
-        if (itemCreatedAt > createdAt) return index;
-        latestChronologicalIndex = index;
     }
-
-    return latestChronologicalIndex < 0 ? null : latestChronologicalIndex + 1;
+    if (
+        item.kind === 'pending-user-action'
+        || item.kind === 'tool-group-header'
+        || item.kind === 'message'
+        || item.kind === 'tool-group-tool'
+    ) {
+        return normalizeSyntheticItemCreatedAt(item.createdAt);
+    }
+    if (item.kind === 'tool-group-footer') {
+        return 'footer';
+    }
+    return null;
 }
 
 function placeSyntheticUserActionItemsInChronologicalOrder(
@@ -322,18 +299,47 @@ function placeSyntheticUserActionItemsInChronologicalOrder(
         left.item.createdAt - right.item.createdAt || left.sourceIndex - right.sourceIndex
     ));
     const syntheticItemIds = new Set(orderedSyntheticItems.map((entry) => entry.item.id));
-    const items = output.filter((item) => !syntheticItemIds.has(item.id));
+    const baseItems: TranscriptTurnUnitListItem[] = [];
+    const baseStamps: Array<number | 'footer' | null> = [];
+    let lastChronologicalIndex = -1;
 
-    for (const { item } of orderedSyntheticItems) {
-        const insertionIndex = findSyntheticUserActionInsertionIndex(items, item.createdAt, getMessageById);
-        if (insertionIndex === null) {
-            items.push(item);
-        } else {
-            items.splice(insertionIndex, 0, item);
+    for (let i = 0; i < output.length; i += 1) {
+        const item = output[i]!;
+        if (syntheticItemIds.has(item.id)) continue;
+        const stamp = readChronologicalOrderStamp(item, getMessageById);
+        const baseIndex = baseItems.length;
+        baseItems.push(item);
+        baseStamps.push(stamp);
+        if (stamp !== null) lastChronologicalIndex = baseIndex;
+    }
+
+    const merged: TranscriptTurnUnitListItem[] = [];
+    let syntheticIndex = 0;
+    const syntheticCount = orderedSyntheticItems.length;
+
+    for (let i = 0; i < baseItems.length; i += 1) {
+        const stamp = baseStamps[i]!;
+        if (typeof stamp === 'number') {
+            while (syntheticIndex < syntheticCount && stamp > orderedSyntheticItems[syntheticIndex]!.item.createdAt) {
+                merged.push(orderedSyntheticItems[syntheticIndex]!.item);
+                syntheticIndex += 1;
+            }
+        }
+        merged.push(baseItems[i]!);
+        if (i === lastChronologicalIndex) {
+            while (syntheticIndex < syntheticCount) {
+                merged.push(orderedSyntheticItems[syntheticIndex]!.item);
+                syntheticIndex += 1;
+            }
         }
     }
 
-    return items;
+    while (syntheticIndex < syntheticCount) {
+        merged.push(orderedSyntheticItems[syntheticIndex]!.item);
+        syntheticIndex += 1;
+    }
+
+    return merged;
 }
 
 type TranscriptTurnUnitBuildParams = Readonly<{

@@ -64,18 +64,25 @@ export function planDocSuggestionPaint(
   const segments: DocBodySegment[] = [];
   const painted = new Set<string>();
   let cursor = 0;
+  let blockIndex = 0;
   for (const suggestion of [...input.suggestions].sort(
     (left, right) => left.range.start - right.range.start,
   )) {
     const { start, end } = suggestion.range;
-    const block = blocks.find(
-      (candidate) =>
-        candidate.sourceStart >= cursor &&
-        candidate.sourceStart <= start &&
-        end <= candidate.sourceStart + candidate.sourceLength,
-    );
-    if (!block || start >= end) continue;
-    const blockEnd = block.sourceStart + block.sourceLength;
+    if (start >= end) continue;
+    while (blockIndex < blocks.length) {
+      const candidate = blocks[blockIndex]!;
+      if (candidate.sourceStart < cursor || candidate.sourceStart + candidate.sourceLength <= start) {
+        blockIndex += 1;
+      } else {
+        break;
+      }
+    }
+    const candidate = blocks[blockIndex];
+    if (!candidate || candidate.sourceStart > start) continue;
+    const blockEnd = candidate.sourceStart + candidate.sourceLength;
+    if (end > blockEnd) continue;
+    const block = candidate;
     const offset = block.sourceStart;
     const revised =
       block.markdown.slice(0, start - offset) +

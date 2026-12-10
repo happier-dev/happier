@@ -1200,13 +1200,26 @@ export function HostedAnchoredMenu(props: HostedAnchoredMenuProps): ReactElement
       node.style.left = `${Math.max(margin, Math.min(rect.left, (realm?.innerWidth ?? 0) - node.offsetWidth - margin))}px`;
       node.style.top = `${Math.max(margin, Math.min(rect.bottom, (realm?.innerHeight ?? 0) - node.offsetHeight - margin))}px`;
     };
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (
+        target !== null
+        && target !== realm
+        && target !== anchor.ownerDocument
+        && typeof (target as { contains?: unknown }).contains === 'function'
+        && !(target as Node).contains(anchor)
+      ) {
+        return;
+      }
+      position();
+    };
     node.showModal(); position();
     initialFocusRef.current?.focus?.();
-    realm?.addEventListener('resize', position);
-    realm?.addEventListener('scroll', position, true);
+    realm?.addEventListener('resize', position, { passive: true });
+    realm?.addEventListener('scroll', onScroll, { capture: true, passive: true });
     return () => {
       realm?.removeEventListener('resize', position);
-      realm?.removeEventListener('scroll', position, true);
+      realm?.removeEventListener('scroll', onScroll, { capture: true });
       node.close();
       if (anchor.isConnected) anchor.focus();
     };

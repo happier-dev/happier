@@ -48,8 +48,15 @@ export function useViewableItemIndices(input: Readonly<{
             }
         }
         indices.sort((a, b) => a - b);
-        for (let i = indices.length - 1; i > 0; i--) {
-            if (indices[i] === indices[i - 1]) indices.splice(i, 1);
+        if (indices.length > 1) {
+            let write = 1;
+            for (let i = 1; i < indices.length; i += 1) {
+                if (indices[i] !== indices[write - 1]) {
+                    indices[write] = indices[i]!;
+                    write += 1;
+                }
+            }
+            indices.length = write;
         }
         debouncedCommit.debounced(indices);
     }, [debouncedCommit, enabled]);

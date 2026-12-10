@@ -63,16 +63,38 @@ function buildLegacySessionMruKey(entry: VisibleSessionNavigationEntry): string 
     return entry.serverId ? `${entry.serverId}:${entry.sessionId}` : entry.sessionId;
 }
 
-function resolveKnownMruEntry(
-    rawKey: unknown,
+function createKnownMruEntryLookup(
     knownSessionEntries: readonly VisibleSessionNavigationEntry[],
-): VisibleSessionNavigationEntry | null {
-    const key = normalizeSessionKeyPart(rawKey);
-    if (!key) return null;
-    const currentEntry = knownSessionEntries.find((entry) => entry.sessionKey === key);
-    if (currentEntry) return currentEntry;
-    const legacyMatches = knownSessionEntries.filter((entry) => buildLegacySessionMruKey(entry) === key);
-    return new Set(legacyMatches.map((entry) => entry.sessionKey)).size === 1 ? legacyMatches[0] ?? null : null;
+): (rawKey: unknown) => VisibleSessionNavigationEntry | null {
+    if (knownSessionEntries.length === 0) return () => null;
+    const bySessionKey = new Map<string, VisibleSessionNavigationEntry>();
+    for (const entry of knownSessionEntries) {
+        if (!bySessionKey.has(entry.sessionKey)) {
+            bySessionKey.set(entry.sessionKey, entry);
+        }
+    }
+    let byLegacyKey: Map<string, VisibleSessionNavigationEntry | 'ambiguous'> | null = null;
+    const readLegacyEntry = (key: string): VisibleSessionNavigationEntry | null => {
+        if (byLegacyKey === null) {
+            byLegacyKey = new Map();
+            for (const entry of knownSessionEntries) {
+                const legacyKey = buildLegacySessionMruKey(entry);
+                const existing = byLegacyKey.get(legacyKey);
+                if (existing === undefined) {
+                    byLegacyKey.set(legacyKey, entry);
+                } else if (existing !== 'ambiguous' && existing.sessionKey !== entry.sessionKey) {
+                    byLegacyKey.set(legacyKey, 'ambiguous');
+                }
+            }
+        }
+        const match = byLegacyKey.get(key);
+        return match && match !== 'ambiguous' ? match : null;
+    };
+    return (rawKey: unknown): VisibleSessionNavigationEntry | null => {
+        const key = normalizeSessionKeyPart(rawKey);
+        if (!key) return null;
+        return bySessionKey.get(key) ?? readLegacyEntry(key);
+    };
 }
 
 export function buildVisibleSessionNavigationEntries(
@@ -171,24 +193,32 @@ export function moveSessionMruEntryToFront(params: Readonly<{
 }>): string[] {
     const activeSessionKey = normalizeSessionKeyPart(params.activeSessionKey);
     const maxEntries = Math.max(0, params.maxEntries ?? DEFAULT_SESSION_MRU_MAX_ENTRIES);
+    if (maxEntries === 0) return [];
     const next: string[] = [];
+    const seen = new Set<string>();
 
-    const resolveKey = (rawKey: unknown): string => params.knownSessionEntries
-        ? resolveKnownMruEntry(rawKey, params.knownSessionEntries)?.sessionKey ?? ''
+    const lookupKnown = params.knownSessionEntries
+        ? createKnownMruEntryLookup(params.knownSessionEntries)
+        : null;
+    const resolveKey = (rawKey: unknown): string => lookupKnown
+        ? lookupKnown(rawKey)?.sessionKey ?? ''
         : normalizeSessionKeyPart(rawKey);
     const activeKey = resolveKey(activeSessionKey);
     if (activeKey) {
+        seen.add(activeKey);
         next.push(activeKey);
+        if (next.length >= maxEntries) return next;
     }
 
     for (const rawKey of params.order ?? []) {
         const key = resolveKey(rawKey);
-        if (!key || next.includes(key)) continue;
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
         next.push(key);
         if (next.length >= maxEntries) break;
     }
 
-    return next.slice(0, maxEntries);
+    return next;
 }
 
 export function resolveSessionMruNavigation(params: Readonly<{
@@ -198,9 +228,12 @@ export function resolveSessionMruNavigation(params: Readonly<{
     cursorSessionKey: string | null;
     direction: SessionNavigationDirection;
 }>): VisibleSessionNavigationEntry | null {
-    const order = params.order
-        .map((key) => resolveKnownMruEntry(key, params.knownSessionEntries))
-        .filter((entry): entry is VisibleSessionNavigationEntry => entry !== null);
+    const lookupKnown = createKnownMruEntryLookup(params.knownSessionEntries);
+    const order: VisibleSessionNavigationEntry[] = [];
+    for (const key of params.order) {
+        const entry = lookupKnown(key);
+        if (entry !== null) order.push(entry);
+    }
     if (order.length === 0) return null;
 
     const anchorKey = normalizeSessionKeyPart(params.cursorSessionKey) || normalizeSessionKeyPart(params.activeSessionKey);

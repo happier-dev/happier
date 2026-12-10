@@ -17,24 +17,36 @@ export function sortSessionSelectionCandidates<T extends OrderingCandidate>(sess
     focusedSession?: SessionAddress | null;
     mruOrder?: readonly string[];
 }>): T[] {
-    const orderingKey = (session: T) => ({
-        updated: readSessionListUpdatedOrderingKey(session),
-        createdAt: typeof session.createdAt === 'number' && Number.isFinite(session.createdAt) ? session.createdAt : 0,
-        stableId: session.id.trim(),
-    });
-    const ordered = [...sessions].sort((left, right) => compareSessionListSessionOrderingKeys(
-        orderingKey(left), orderingKey(right), 'updated',
-    ));
-    if (!navigation) return ordered;
-    const entries = buildVisibleSessionNavigationEntries(ordered.map(session => ({
+    const decorated = sessions.map((session) => ({
+        session,
+        key: {
+            updated: readSessionListUpdatedOrderingKey(session),
+            createdAt: typeof session.createdAt === 'number' && Number.isFinite(session.createdAt) ? session.createdAt : 0,
+            stableId: session.id.trim(),
+        },
+    }));
+    decorated.sort((left, right) => compareSessionListSessionOrderingKeys(left.key, right.key, 'updated'));
+    if (!navigation) return decorated.map((entry) => entry.session);
+
+    const entries = buildVisibleSessionNavigationEntries(decorated.map(({ session }) => ({
         type: 'session', sessionId: session.id, serverId: session.serverId,
     })));
     const recentKeys = moveSessionMruEntryToFront({
         order: navigation.mruOrder ?? [],
         activeSessionKey: navigation.focusedSession ? sessionAddressKey(navigation.focusedSession) : null,
-        knownSessionEntries: entries, maxEntries: ordered.length,
+        knownSessionEntries: entries, maxEntries: decorated.length,
     });
-    const rank = new Map(recentKeys.map((key, index) => [key, index]));
-    const key = (session: T) => session.serverId ? sessionAddressKey({ serverId: session.serverId, sessionId: session.id }) : session.id;
-    return ordered.sort((left, right) => (rank.get(key(left)) ?? recentKeys.length) - (rank.get(key(right)) ?? recentKeys.length));
+    const rankByKey = new Map<string, number>();
+    for (let index = 0; index < recentKeys.length; index += 1) {
+        rankByKey.set(recentKeys[index]!, index);
+    }
+    const fallbackRank = recentKeys.length;
+    const ranked = decorated.map(({ session }) => {
+        const addressKey = session.serverId
+            ? sessionAddressKey({ serverId: session.serverId, sessionId: session.id })
+            : session.id;
+        return { session, rank: rankByKey.get(addressKey) ?? fallbackRank };
+    });
+    ranked.sort((left, right) => left.rank - right.rank);
+    return ranked.map((entry) => entry.session);
 }

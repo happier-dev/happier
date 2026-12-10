@@ -907,11 +907,20 @@ function PropertyNameChips(props: Readonly<{
 }>): ReactElement {
   const theme = usePluginTheme();
   const inline = props.presentation === 'inline';
+  const tones = props.tones;
+  const toneByChoiceId = useMemo(() => {
+    if (!tones) return null;
+    const byId = new Map<string, PropertyNameTones['choices'][number]['tone']>();
+    for (const choice of tones.choices) {
+      if (!byId.has(choice.id)) byId.set(choice.id, choice.tone);
+    }
+    return byId;
+  }, [tones]);
   return (
     <View style={{ flexDirection: 'row', flexWrap: inline ? 'nowrap' : 'wrap', alignItems: 'center', gap: inline ? theme.spacing.small : theme.spacing.xsmall, minWidth: 0 }}>
       {props.names.map((name) => {
-        const tones = props.tones;
-        const tone = tones?.choices.find((choice) => choice.id === tones.valueOf(name))?.tone;
+        const toneId = tones ? tones.valueOf(name) : null;
+        const tone = toneId != null ? toneByChoiceId?.get(toneId) : undefined;
         return inline
           ? <Row key={name} gap="xsmall" align="center">
             {tone === undefined ? null : <HappierStatusDot color={resolveHappierMarkColor(theme, tone)} />}

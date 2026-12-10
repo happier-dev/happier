@@ -36,7 +36,8 @@ import { Typography } from '@/constants/Typography';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useArtifacts } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
+import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -141,22 +142,84 @@ export function MachineSuggestionWidget(props: MachineWidgetBodyProps) {
   return <MachineSuggestionWidgetBody target={target} testID={props.testID} />;
 }
 
+const MACHINE_SUGGESTION_STORAGE_SCOPE = Object.freeze({
+  isDataReady: true as const,
+  artifactOpenApprovalEntries: true as const,
+  artifacts: true as const,
+});
+
+function selectMachineCleanupProposalFromState(
+  state: StorageState,
+  target: MachineWidgetTarget,
+  keepArtifactId: string | null,
+  previous: MachineCleanupProposal | null = null,
+): MachineCleanupProposal | null {
+  if (!state.isDataReady) return null;
+  if (keepArtifactId) {
+    const keptArtifact = state.artifacts[keepArtifactId];
+    if (keptArtifact && !keptArtifact.draft) {
+      const keptProposal = selectMachineCleanupProposal([keptArtifact], target, keepArtifactId, previous);
+      if (keptProposal) return keptProposal;
+    }
+  }
+  const openEntries = state.artifactOpenApprovalEntries;
+  let hasOpenEntries = false;
+  let best: MachineCleanupProposal | null = null;
+  for (const id in openEntries) {
+    hasOpenEntries = true;
+    const entry = openEntries[id];
+    if (!entry) continue;
+    const { artifact, parsed } = entry;
+    if (artifact.draft || artifact.header?.kind !== 'approval_request.v1' || parsed.family !== 'built_in') continue;
+    const model = readResourceProposalApproval(parsed.request);
+    if (model?.kind !== 'storage' || model.machineId !== target.machineId) continue;
+    if (
+      model.serverId &&
+      !areServerProfileIdentifiersEquivalent(model.serverId, target.serverId)
+    )
+      continue;
+    const sameRevision = previous !== null && artifact.id === previous.artifact.id
+      && artifact.body === previous.artifact.body
+      && artifact.headerVersion === previous.artifact.headerVersion
+      && artifact.bodyVersion === previous.artifact.bodyVersion
+      && sameStrictJsonValue(artifact.header, previous.artifact.header);
+    const proposal = artifact === previous?.artifact && sameRevision ? previous : { artifact, approval: parsed.request };
+    if (!best || artifact.createdAt > best.artifact.createdAt) {
+      best = proposal;
+    }
+  }
+  if (hasOpenEntries) return best;
+  const artifacts = state.artifacts;
+  for (const id in artifacts) {
+    const artifact = artifacts[id];
+    if (!artifact || artifact.draft || artifact.header?.kind !== 'approval_request.v1') continue;
+    if (artifact.header.approvalStatus !== 'open') continue;
+    const candidate = selectMachineCleanupProposal([artifact], target, null, previous);
+    if (candidate && (!best || candidate.artifact.createdAt > best.artifact.createdAt)) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 function MachineSuggestionWidgetBody(
   props: Readonly<{ target: MachineWidgetTarget; testID: string }>,
 ) {
-  const artifacts = useArtifacts();
   const [decidedId, setDecidedId] = React.useState<string | null>(null);
-  const selectProposal = React.useMemo(() => {
-    let previous: MachineCleanupProposal | null = null;
-    return (artifacts: readonly DecryptedArtifact[], target: MachineWidgetTarget, kept: string | null) => {
-      previous = selectMachineCleanupProposal(artifacts, target, kept, previous);
-      return previous;
-    };
-  }, []);
-  const proposal = React.useMemo(
-    () => selectProposal(artifacts, props.target, decidedId),
-    [artifacts, decidedId, props.target, selectProposal],
-  );
+  const previousRef = React.useRef<MachineCleanupProposal | null>(null);
+  const targetMachineId = props.target.machineId;
+  const targetServerId = props.target.serverId;
+  const selector = React.useCallback((state: StorageState) => {
+    const next = selectMachineCleanupProposalFromState(
+      state,
+      { machineId: targetMachineId, serverId: targetServerId },
+      decidedId,
+      previousRef.current,
+    );
+    previousRef.current = next;
+    return next;
+  }, [decidedId, targetMachineId, targetServerId]);
+  const proposal = useStorage(selector, MACHINE_SUGGESTION_STORAGE_SCOPE);
   if (!proposal)
     return (
       <MachineSuggestionFallback target={props.target} testID={props.testID} />

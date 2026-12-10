@@ -158,6 +158,10 @@ const FOLD_MIN_ROWS = 2;
 const ownerKeyOf = (owner: OwnerRowV1) => `o:${owner.rowId}`;
 const processKeyOf = (row: ProcessRowV1) => `p:${row.rowId}`;
 
+function compareSyntheticKeys(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function compareFigures(sort: ProcessesSort) {
   const sign = sort.direction === 'descending' ? -1 : 1;
   return (
@@ -167,8 +171,8 @@ function compareFigures(sort: ProcessesSort) {
     const a = sort.key === 'cpu' ? left.cpuPercent : left.memoryBytes;
     const b = sort.key === 'cpu' ? right.cpuPercent : right.memoryBytes;
     if (a === null || b === null)
-      return a === b ? left.key.localeCompare(right.key) : a === null ? 1 : -1;
-    return a === b ? left.key.localeCompare(right.key) : (a - b) * sign;
+      return a === b ? compareSyntheticKeys(left.key, right.key) : a === null ? 1 : -1;
+    return a === b ? compareSyntheticKeys(left.key, right.key) : (a - b) * sign;
   };
 }
 
@@ -199,21 +203,32 @@ function matchesProcess(row: ProcessRowV1, query: string): boolean {
 }
 
 /** The root a person thinks of as the owner itself (a session's runner): the earliest of its top-level processes. */
-function resolveOwnerRoot(owner: OwnerRowV1, memberIds?: ReadonlySet<string>): ProcessRowV1 | null {
-  const ids = memberIds ?? new Set(owner.members.map((row) => row.rowId));
-  const top = owner.members.filter(
+function selectOwnerTopLevel(owner: OwnerRowV1, ids: ReadonlySet<string>): ProcessRowV1[] {
+  return owner.members.filter(
     (row) =>
       row.parentRowId === owner.rowId ||
       row.parentRowId == null ||
       !ids.has(row.parentRowId),
   );
-  return (
-    [...top].sort(
-      (left, right) =>
-        left.startedAtMs - right.startedAtMs ||
-        left.rowId.localeCompare(right.rowId),
-    )[0] ?? null
-  );
+}
+
+function resolveOwnerRootFromTopLevel(top: readonly ProcessRowV1[]): ProcessRowV1 | null {
+  let best: ProcessRowV1 | null = null;
+  for (const row of top) {
+    if (
+      best === null
+      || row.startedAtMs < best.startedAtMs
+      || (row.startedAtMs === best.startedAtMs && compareSyntheticKeys(row.rowId, best.rowId) < 0)
+    ) {
+      best = row;
+    }
+  }
+  return best;
+}
+
+function resolveOwnerRoot(owner: OwnerRowV1, memberIds?: ReadonlySet<string>): ProcessRowV1 | null {
+  const ids = memberIds ?? new Set(owner.members.map((row) => row.rowId));
+  return resolveOwnerRootFromTopLevel(selectOwnerTopLevel(owner, ids));
 }
 
 /**
@@ -278,14 +293,9 @@ function buildOwner(
 ): OwnerBuild | null {
   const ownerKey = ownerKeyOf(owner);
   const memberIds = new Set(owner.members.map((row) => row.rowId));
-  const root = resolveOwnerRoot(owner, memberIds);
   // The root folds into its owner row when it is the owner's only top-level process.
-  const topLevel = owner.members.filter(
-    (row) =>
-      row.parentRowId === owner.rowId ||
-      row.parentRowId == null ||
-      !memberIds.has(row.parentRowId),
-  );
+  const topLevel = selectOwnerTopLevel(owner, memberIds);
+  const root = resolveOwnerRootFromTopLevel(topLevel);
   const absorbedRoot = topLevel.length === 1 ? root : null;
   const parentOf = (row: ProcessRowV1): string => {
     if (

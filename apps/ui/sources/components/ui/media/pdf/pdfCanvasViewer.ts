@@ -264,8 +264,8 @@ export function createPdfCanvasViewer(input: Readonly<{
         const next = pageAt(container.scrollTop + container.clientHeight / 3);
         if (currentPage !== next) { currentPage = next; input.onPageChange?.(next); }
         if (!settles) input.onLocationChange?.(position());
-    }, { signal: listeners.signal });
-    if (settles) container.addEventListener('scrollend', () => input.onLocationChange?.(position()), { signal: listeners.signal });
+    }, { signal: listeners.signal, passive: true });
+    if (settles) container.addEventListener('scrollend', () => input.onLocationChange?.(position()), { signal: listeners.signal, passive: true });
     const viewer = {
         ready,
         getViewPosition: position,

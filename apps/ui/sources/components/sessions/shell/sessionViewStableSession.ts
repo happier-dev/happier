@@ -50,7 +50,7 @@ function buildShellVisibleAgentStateRequestSignatureValue(
 
     const completedRequests = agentState?.completedRequests ?? null;
     const signature = Object.entries(requests)
-        .sort(([leftId], [rightId]) => leftId.localeCompare(rightId))
+        .sort(([leftId], [rightId]) => (leftId < rightId ? -1 : leftId > rightId ? 1 : 0))
         .flatMap(([requestId, request]) => {
             if (!request || typeof request !== 'object') return [];
 

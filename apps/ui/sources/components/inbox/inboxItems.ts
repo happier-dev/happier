@@ -6,6 +6,7 @@ import { classifyInboxSessionCandidate, type InboxSessionPresentation } from '@/
 import { type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { shallow } from 'zustand/shallow';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInboxApprovalServerId, resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
 import { readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
@@ -524,7 +525,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
 function sameOptionalJsonField(left: unknown, right: unknown): boolean {
     if (left === right) return true;
     if (left == null || right == null) return false;
-    return JSON.stringify(left) === JSON.stringify(right);
+    return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 }
 
 function sameOptionalArrayOfJson(left: readonly unknown[] | undefined, right: readonly unknown[] | undefined): boolean {
