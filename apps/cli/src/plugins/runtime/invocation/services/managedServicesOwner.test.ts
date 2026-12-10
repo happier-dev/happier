@@ -4364,6 +4364,8 @@ describe('managed-services SVC09 owner', () => {
 
     it('keeps Bun-native prompt headers pending for caller lifetime beyond the native idle deadline', async () => {
         vi.useFakeTimers();
+        const bunVersion = Object.getOwnPropertyDescriptor(process.versions, 'bun');
+        if (!bunVersion) Object.defineProperty(process.versions, 'bun', { configurable: true, value: '1.3.5' });
         let fetchSignal: TestFetchSignal | undefined;
         const arrived = deferred<void>();
         const response = deferred<Response>();
@@ -4427,9 +4429,13 @@ describe('managed-services SVC09 owner', () => {
             response.resolve(new Response(null, { status: 200 }));
             expect(await result).toEqual({ status: 200 });
         } finally {
-            await handle?.dispose();
-            platformFetch.mockRestore();
-            vi.useRealTimers();
+            try {
+                await handle?.dispose();
+            } finally {
+                if (!bunVersion) delete process.versions.bun;
+                platformFetch.mockRestore();
+                vi.useRealTimers();
+            }
         }
     });
 
