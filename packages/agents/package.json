@@ -315,6 +315,11 @@
       "happier-source": "./src/session/controls/sessionCapabilities.ts",
       "types": "./dist/session/controls/sessionCapabilities.d.ts",
       "default": "./dist/session/controls/sessionCapabilities.js"
+    },
+    "./runtimeInput": {
+      "happier-source": "./src/runtimeInput.ts",
+      "types": "./dist/runtimeInput.d.ts",
+      "default": "./dist/runtimeInput.js"
     }
   },
   "files": [

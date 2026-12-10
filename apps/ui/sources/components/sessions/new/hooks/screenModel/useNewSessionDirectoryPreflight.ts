@@ -12,6 +12,9 @@ type DirectoryFailureCode = Extract<SessionCreationTargetPreparationResultV1, { 
     | NonNullable<RpcLaunchFailure['launchError']>['code'] | 'unavailable';
 export type NewSessionDirectoryPreflight = Readonly<{ ready: boolean; code: DirectoryFailureCode | null }>;
 
+const READY_PREFLIGHT: NewSessionDirectoryPreflight = Object.freeze({ ready: true, code: null });
+const PENDING_PREFLIGHT: NewSessionDirectoryPreflight = Object.freeze({ ready: false, code: null });
+
 function readRpcFailureCode(raw: unknown): DirectoryFailureCode {
     const failure = projectSessionCreationTargetPreparationRpcFailureV1(raw);
     return failure && 'launchError' in failure ? failure.launchError?.code ?? 'unavailable' : 'unavailable';
@@ -28,12 +31,15 @@ export function useNewSessionDirectoryPreflight(input: Readonly<{
 }>): NewSessionDirectoryPreflight {
     const { binding, machineId, path, enabled, requesterReady } = input;
     const key = JSON.stringify([binding?.scope, binding?.revision, machineId, path, enabled, requesterReady]);
+    const bindingRef = React.useRef(binding);
+    bindingRef.current = binding;
     const [state, setState] = React.useState<Readonly<{ key: string; code: DirectoryFailureCode | null }> | null>(null);
     React.useEffect(() => {
-        if (!enabled || !requesterReady || !machineId || !path || !binding) return;
+        const activeBinding = bindingRef.current;
+        if (!enabled || !requesterReady || !machineId || !path || !activeBinding) return;
         const controller = new AbortController();
-        const current = () => !controller.signal.aborted && binding.isCurrent();
-        void machineRpcWithServerScope({ machineId, serverId: binding.serverId, accountId: binding.accountId,
+        const current = () => !controller.signal.aborted && activeBinding.isCurrent();
+        void machineRpcWithServerScope({ machineId, serverId: activeBinding.serverId, accountId: activeBinding.accountId,
             method: RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
             payload: { directory: { kind: 'path', path } }, signal: controller.signal, operationTimeoutMs: null,
         }).then(raw => {
@@ -44,8 +50,12 @@ export function useNewSessionDirectoryPreflight(input: Readonly<{
         }, error => { if (current()) setState({ key,
             code: readRpcFailureCode(error) }); });
         return () => controller.abort();
-    }, [binding, enabled, key, machineId, path, requesterReady]);
-    if (!enabled) return { ready: true, code: null };
-    if (!binding?.isCurrent() || !state || state.key !== key) return { ready: false, code: null };
-    return { ready: state.code === null, code: state.code };
+    }, [key]); // eslint-disable-line react-hooks/exhaustive-deps -- `key` names every input that changes the probe
+    const settledCode = enabled && binding?.isCurrent() && state && state.key === key ? state.code : undefined;
+    return React.useMemo<NewSessionDirectoryPreflight>(() => {
+        if (!enabled) return READY_PREFLIGHT;
+        if (settledCode === undefined) return PENDING_PREFLIGHT;
+        if (settledCode === null) return READY_PREFLIGHT;
+        return { ready: false, code: settledCode };
+    }, [enabled, settledCode]);
 }

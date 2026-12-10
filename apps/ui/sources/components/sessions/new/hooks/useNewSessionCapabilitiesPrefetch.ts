@@ -29,14 +29,25 @@ export function useNewSessionCapabilitiesPrefetch(params: Readonly<{
     currentParamsRef.current = params;
     // Heartbeats and rebuilt list wrappers do not retire a still-current read.
     // Reachability and the registry namespace do change the requested target.
-    const machinesKey = JSON.stringify(params.machines.map(machine => [machine.id,
-        resolveDaemonCapabilitiesCacheKeySalt(machine, params.serverId), params.isMachineOnline(machine)]));
-    const favoritesKey = JSON.stringify(params.favoriteMachineItems.map(machine => machine.id));
-    const recentKey = JSON.stringify(params.recentMachines.map(machine => machine.id));
-    const selectedMachine = params.machines.find(machine => machine.id === params.selectedMachineId);
-    const selectedMachineKey = JSON.stringify([params.selectedMachineId,
-        selectedMachine ? resolveDaemonCapabilitiesCacheKeySalt(selectedMachine, params.serverId) : null,
-        selectedMachine ? params.isMachineOnline(selectedMachine) : false]);
+    const candidatePrefetchActive = params.enabled && params.prefetchCandidateMachines === true;
+    const machinesKey = candidatePrefetchActive
+        ? JSON.stringify(params.machines.map(machine => [machine.id,
+            resolveDaemonCapabilitiesCacheKeySalt(machine, params.serverId), params.isMachineOnline(machine)]))
+        : '';
+    const favoritesKey = candidatePrefetchActive
+        ? JSON.stringify(params.favoriteMachineItems.map(machine => machine.id))
+        : '';
+    const recentKey = candidatePrefetchActive
+        ? JSON.stringify(params.recentMachines.map(machine => machine.id))
+        : '';
+    const selectedMachine = params.enabled && params.selectedMachineId
+        ? params.machines.find(machine => machine.id === params.selectedMachineId)
+        : undefined;
+    const selectedMachineKey = params.enabled
+        ? JSON.stringify([params.selectedMachineId,
+            selectedMachine ? resolveDaemonCapabilitiesCacheKeySalt(selectedMachine, params.serverId) : null,
+            selectedMachine ? params.isMachineOnline(selectedMachine) : false])
+        : '';
     // One-time prefetch of machine capabilities for the wizard machine list.
     // This keeps machine glyphs responsive (cache-only in the list) without
     // triggering per-row auto-detect work during taps.

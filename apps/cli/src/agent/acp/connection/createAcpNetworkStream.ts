@@ -1,7 +1,5 @@
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable';
-import { createWebSocketStream } from '@agentclientprotocol/sdk/experimental/ws-client';
 import { createConnection } from 'node:net';
-import { WebSocket } from 'ws';
 
 import { createAcpNdJsonStream } from '../createAcpNdJsonStream';
 import { nodeToWebStreams } from '../nodeToWebStreams';
@@ -23,29 +21,78 @@ export type AcpNetworkStream = Stream & Readonly<{
   closeTransport(): void;
 }>;
 
-function observeMessageWrites(
-  stream: Stream,
+function createLazyWebSocketAcpStream(
+  transport: Extract<AcpBackendNetworkTransport, { kind: 'webSocket' }>,
   onMessageWritten: (message: AnyMessage) => void,
-): Stream {
+): AcpNetworkStream {
+  let innerPromise: Promise<Stream> | null = null;
+  const getInner = (): Promise<Stream> => {
+    if (!innerPromise) {
+      innerPromise = Promise.all([
+        import('@agentclientprotocol/sdk/experimental/ws-client'),
+        import('ws'),
+      ]).then(([{ createWebSocketStream }, { WebSocket }]) =>
+        createWebSocketStream(transport.url, {
+          WebSocket,
+          ...(transport.headers ? { headers: { ...transport.headers } } : {}),
+        }),
+      );
+      // Avoid unhandled rejection before the stream reader/writer observes the failure.
+      void innerPromise.catch(() => {});
+    }
+    return innerPromise;
+  };
+  // Preserve eager connection start once a WebSocket transport is actually constructed.
+  void getInner();
+
+  let reader: ReadableStreamDefaultReader<AnyMessage> | null = null;
+  const readable = new ReadableStream<AnyMessage>({
+    async pull(controller) {
+      if (!reader) {
+        reader = (await getInner()).readable.getReader();
+      }
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+      } else {
+        controller.enqueue(value);
+      }
+    },
+    async cancel(reason) {
+      if (reader) {
+        await reader.cancel(reason);
+      } else if (innerPromise) {
+        await (await innerPromise).readable.cancel(reason);
+      }
+    },
+  });
+
+  const writable = new WritableStream<AnyMessage>({
+    async write(message) {
+      const inner = await getInner();
+      const writer = inner.writable.getWriter();
+      try {
+        await writer.write(message);
+        onMessageWritten(message);
+      } finally {
+        writer.releaseLock();
+      }
+    },
+    async close() {
+      if (!innerPromise) return;
+      await (await innerPromise).writable.close();
+    },
+    async abort(reason) {
+      if (!innerPromise) return;
+      await (await innerPromise).writable.abort(reason);
+    },
+  });
+
   return {
-    readable: stream.readable,
-    writable: new WritableStream<AnyMessage>({
-      async write(message) {
-        const writer = stream.writable.getWriter();
-        try {
-          await writer.write(message);
-          onMessageWritten(message);
-        } finally {
-          writer.releaseLock();
-        }
-      },
-      async close() {
-        await stream.writable.close();
-      },
-      async abort(reason) {
-        await stream.writable.abort(reason);
-      },
-    }),
+    readable,
+    writable,
+    // The SDK-owned WebSocket stream closes its socket with the connection.
+    closeTransport() {},
   };
 }
 
@@ -54,14 +101,7 @@ export function createAcpNetworkStream(
   options: AcpRawIoCapture & Readonly<{ onMessageWritten: (message: AnyMessage) => void }>,
 ): AcpNetworkStream {
   if (transport.kind === 'webSocket') {
-    const stream = createWebSocketStream(transport.url, {
-      WebSocket,
-      ...(transport.headers ? { headers: { ...transport.headers } } : {}),
-    });
-    return Object.assign(observeMessageWrites(stream, options.onMessageWritten), {
-      // The SDK-owned WebSocket stream closes its socket with the connection.
-      closeTransport() {},
-    });
+    return createLazyWebSocketAcpStream(transport, options.onMessageWritten);
   }
 
   const socket = createConnection({ host: transport.host, port: transport.port });

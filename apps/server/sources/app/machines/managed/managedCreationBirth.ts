@@ -33,12 +33,20 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
     inPlace?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }> | null;
 }>): Promise<StoredManagedMachine | false> {
     const { birth } = input;
-    let resource = await tx.managedMachine.findUnique({ where: { id: birth.managedId } });
-    if (resource && (input.inPlace || readManagedAdmissionState(resource.admittedInput).acquisitionMode === 'resource-bound')) {
-        // The same row is locked through the containing Session-create commit.
-        // Re-read current lifecycle facts after waiting for a prior birth/writer.
-        await lockManagedCreationResourceInTx(tx, resource.id);
-        resource = await tx.managedMachine.findUnique({ where: { id: resource.id } });
+    let resource: StoredManagedMachine | null;
+    if (input.inPlace) {
+        // In-place birth always locks this row through the containing Session-create commit;
+        // lock before reading so ManagedMachine is fetched once instead of twice.
+        await lockManagedCreationResourceInTx(tx, birth.managedId);
+        resource = await tx.managedMachine.findUnique({ where: { id: birth.managedId } });
+    } else {
+        resource = await tx.managedMachine.findUnique({ where: { id: birth.managedId } });
+        if (resource && readManagedAdmissionState(resource.admittedInput).acquisitionMode === 'resource-bound') {
+            // The same row is locked through the containing Session-create commit.
+            // Re-read current lifecycle facts after waiting for a prior birth/writer.
+            await lockManagedCreationResourceInTx(tx, resource.id);
+            resource = await tx.managedMachine.findUnique({ where: { id: resource.id } });
+        }
     }
     if (!resource || resource.homeId !== birth.homeId
         || birth.homeId !== await readCurrentServerIdentityId(process.env, tx)

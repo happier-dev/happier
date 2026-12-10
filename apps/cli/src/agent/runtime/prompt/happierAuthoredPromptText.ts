@@ -1,9 +1,7 @@
-import {
-  makeHappierReplaySlashCommandsInert,
-  resolveAgentIdFromFlavor,
-  resolveAgentPromptSlashCommandsRunAnywhere,
-  type AgentId,
-} from '@happier-dev/agents';
+import { resolveAgentIdFromFlavor } from '@happier-dev/agents/resolveAgentIdFromFlavor';
+import { resolveAgentPromptSlashCommandsRunAnywhere } from '@happier-dev/agents/runtimeInput';
+import { makeHappierReplaySlashCommandsInert } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
+import type { AgentId } from '@happier-dev/agents/types';
 
 /**
  * The one transform for text Happier itself puts into a provider prompt (replay history, relayed

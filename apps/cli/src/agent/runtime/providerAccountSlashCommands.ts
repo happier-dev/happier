@@ -1,10 +1,8 @@
-import {
-  findPromptSlashCommandRunAnywhere,
-  getAgentCore,
-  resolveAgentIdFromFlavor,
-  resolveAgentPromptSlashCommandsRunAnywhere,
-  type AgentId,
-} from '@happier-dev/agents';
+import { getAgentCore } from '@happier-dev/agents/manifest';
+import { resolveAgentIdFromFlavor } from '@happier-dev/agents/resolveAgentIdFromFlavor';
+import { resolveAgentPromptSlashCommandsRunAnywhere } from '@happier-dev/agents/runtimeInput';
+import { findPromptSlashCommandRunAnywhere } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
+import type { AgentId } from '@happier-dev/agents/types';
 
 /**
  * The notice Happier shows instead of forwarding one of the agent's own sign-in slash commands
