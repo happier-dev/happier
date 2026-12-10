@@ -215,6 +215,14 @@ const storyCopy = [
 ];
 const forbidden = /sign in to continue|authentication required|not authenticated|failed to fetch|could not connect|workspace-account-restoring/i;
 
+const routesRequiringDesktopDemoRefusal = new Set([
+    'desktop/activity-overlay',
+    'desktop/capture-selection',
+    'desktop/capture',
+    'desktop/opening',
+    'desktop/pet-overlay',
+]);
+
 function usesSignedOutEntry(route: string): boolean {
     return route.startsWith('auth/email/verify/') || route.startsWith('auth/password/')
         || route === 'restore' || route.startsWith('restore/');
@@ -397,6 +405,11 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                 const content = body?.textContent?.trim() ?? '';
                 expect(content).not.toMatch(forbidden);
                 expect(node.querySelector('[data-testid="workspace-account-restoring"], [data-testid="workspace-route-hydrating"]')).toBeNull();
+                if (routesRequiringDesktopDemoRefusal.has(key)) {
+                    expect(content).toContain(t('common.demo.notInDemo'));
+                    expect(content).toContain(t('common.demo.notInDemoReason'));
+                    expect(content).toContain(t('common.demo.getHappier'));
+                }
                 if (saved) {
                     expect(content, `Route body rendered: ${content || '<blank>'}`).toContain(saved.title);
                     expect(body?.querySelector(`[data-testid="${saved.control}"]`)).toBeTruthy();

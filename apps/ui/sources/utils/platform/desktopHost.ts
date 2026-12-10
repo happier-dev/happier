@@ -11,6 +11,8 @@
  */
 
 import { useEffect, useSyncExternalStore } from 'react';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 
 export type DesktopHostKind = 'tauri' | 'electron';
 
@@ -252,7 +254,10 @@ function unavailableHost(reason: string): DesktopHostAvailability {
     return { activity: role, pet: role, windows: role };
 }
 
+const demoHostAvailability = unavailableHost(DEMO_UNAVAILABLE);
+
 export function getDesktopHostAvailabilitySnapshot(): DesktopHostAvailability | null {
+    if (isDemoRuntimeInstalled() && !isDesktopHost()) return demoHostAvailability;
     if (availability === null) {
         const kind = desktopHostKind();
         if (kind !== 'tauri') availability = unavailableHost(kind === 'electron' ? 'electron_overlay_unavailable' : 'not_desktop');
