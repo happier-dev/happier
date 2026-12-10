@@ -193,4 +193,14 @@ describe('public share landing recovery through the HTTP owner', () => {
             }
         });
     });
+
+    it('hides [hidden] controls globally so button{display:inline-flex} does not force hidden pick controls visible', async () => {
+        const origin = resolveStoredContentPublicShareSubjectOrigin(share);
+        if (!origin) throw new Error('Missing test origin');
+        await withAuthenticatedTestApp(registerPublicShareViewerRoutes, async app => {
+            const landing = await app.inject({ method: 'GET', url: `/s/${lookupId}`, headers: { host: new URL(origin).host } });
+            expect(landing.statusCode).toBe(200);
+            expect(landing.body).toMatch(/\}\[hidden\]\{display:none!important\}/);
+        });
+    });
 });
