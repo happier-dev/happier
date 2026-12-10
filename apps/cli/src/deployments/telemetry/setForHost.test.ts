@@ -508,4 +508,78 @@ describe('Cloudflare collector exporter', () => {
       ]),
     })]);
   });
+
+  it.each([
+    ['settled removal', [] as const, 0],
+    ['incomplete removal', [{ type: 'traces' as const, slug: 'happier-traces' }] as const, 1],
+  ] as const)('handles equal Cloudflare Worker Off after %s', async (_label, ownedTelemetryDestinations, expectedInvocations) => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    detail.environment.owner = { kind: 'account', accountId: 'owner' };
+    detail.environment.telemetryMachineId = null;
+    detail.environment.runtimeTargetLinkId = 'platform-link';
+    const targetLink = createDeploymentTargetLinkHeaderV1({
+      id: 'platform-link',
+      environmentId: detail.environment.id,
+      targetKind: 'cloudflare-workers',
+      machines: [],
+      members: [],
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' } },
+    });
+    const invoked: unknown[] = [];
+    const set = createEnvironmentTelemetrySetForHost({
+      credentials: { token: 't', encryption: null, credentialProvenance: 'stored_session' } as never,
+      serverId: 'home',
+      serverHttpBaseUrl: 'https://home.test',
+      readEnvironment: async () => ({
+        environment: detail.environment,
+        content: DeploymentEnvironmentContentV1Schema.parse({ ...detail.content, bindings: [] }),
+        targetLinks: [targetLink],
+      }),
+      readRuntimeTargetLinkContent: async link => {
+        expect(link.id).toBe('platform-link');
+        return { ownedTelemetryDestinations: [...ownedTelemetryDestinations] };
+      },
+      readProject: async () => { throw new Error('unexpected project read'); },
+      readMachine: async () => { throw new Error('unexpected machine read'); },
+    });
+    const context = {
+      hostReviewedChild: {
+        invoke: async (call: { input?: unknown }) => {
+          invoked.push(call.input);
+          return {
+            ok: true,
+            result: {
+              ok: true,
+              environmentId: detail.environment.id,
+              revision: detail.environment.revision + 1,
+              providerVariables: {
+                v: 1,
+                persisted: true,
+                variables: [],
+                failures: [],
+                telemetryDestination: {
+                  owned: [...ownedTelemetryDestinations],
+                  configured: [],
+                  failures: [{ type: 'traces', code: 'provider_request_failed' }],
+                },
+              },
+            },
+          };
+        },
+      },
+    } as unknown as ActionExecutorContext;
+
+    const result = await set({
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: detail.environment.revision,
+      collector: null,
+    }, context);
+    expect(invoked).toHaveLength(expectedInvocations);
+    if (expectedInvocations === 0) {
+      expect(result).toMatchObject({ ok: true, environmentId: detail.environment.id, revision: detail.environment.revision, state: 'redeploy_required' });
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'provider_request_failed' });
+    }
+  });
 });

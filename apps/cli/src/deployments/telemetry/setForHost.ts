@@ -11,7 +11,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1, isMachineRoleActiveV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { DeploymentTargetLinkHeaderV1, EnvironmentSecretBindingInputV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentTargetLinkContentV1, DeploymentTargetLinkHeaderV1, EnvironmentSecretBindingInputV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, resolveTelemetryCollectorSelectionV1 } from '@happier-dev/deployments/telemetry';
 import type { StoredCredentials } from '@/persistence';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -36,6 +36,7 @@ type Host = Readonly<{
     serverHttpBaseUrl: string;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     readEnvironment(request: { environmentId: string; context: ActionExecutorContext }): Promise<Environment>;
+    readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext): Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations'> | null>;
     readProject(environment: Environment, context: ActionExecutorContext, readDefault: boolean): Promise<{ name: string; telemetryMachineId?: string }>;
     readMachine(machineId: string, context: ActionExecutorContext): Promise<{ metadata: Readonly<{ installationPublicKey?: string }> | null;
         installationPublicKey?: string | null; encryptionMode?: 'plain' | 'e2ee'; deploymentApp?: Machine['deploymentApp'] } | null>;
@@ -179,8 +180,14 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             }
             const pinChanged = !sameStrictJsonValue(current.content.telemetryCollector ?? null, collectorPin);
             const remove = owned.map(binding => ({ purpose: 'variable' as const, name: binding.name, phase: binding.phase }));
-            if (!worker && machineId === null && previousMachineId === null && owned.length === 0
-                && !capabilitiesChanged && !pinChanged && eventsPublicKey === undefined) return success(input.expectedRevision);
+            if (machineId === null && previousMachineId === null && owned.length === 0
+                && !capabilitiesChanged && !pinChanged && eventsPublicKey === undefined) {
+                if (!worker) return success(input.expectedRevision);
+                const linkContent = runtimeLink ? await host.readRuntimeTargetLinkContent?.(runtimeLink, context) : null;
+                if (linkContent && (linkContent.ownedTelemetryDestinations ?? []).length === 0) {
+                    return success(input.expectedRevision);
+                }
+            }
             const set: EnvironmentSecretBindingInputV1[] = [];
             if (machineId !== null) {
                 const headers = owned.find(binding => binding.name === 'OTEL_EXPORTER_OTLP_HEADERS');

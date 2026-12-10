@@ -1832,6 +1832,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             open: (id, context) => open(id, context),
         },
         readEnvironment: request => readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, open, assertCurrent }),
+        async readRuntimeTargetLinkContent(link, context) {
+            const opened = readDeploymentTargetLinkArtifactV1(link, await open(link.contentArtifactId, context));
+            return opened.ok ? opened.content : null;
+        },
         async readProject(environment, context, readDefault) {
             const source = await publicationSources.projectSourcesRead!({ serverId: host.serverId, sourceId: environment.environment.projectSourceId }, context);
             if (!source.ok) return refuse('errorCode' in source ? source.errorCode : source.error);
