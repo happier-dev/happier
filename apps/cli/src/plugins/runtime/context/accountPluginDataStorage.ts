@@ -3076,6 +3076,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         if (row && !row.success) {
                             throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection row identity is invalid');
                         }
+                        const deliverInvalidation = (changeCursor: number, rowIds?: readonly string[]): void => {
+                            listener(rowIds
+                                ? Object.freeze({ kind: 'changed', changeCursor, rowIds: Object.freeze([...rowIds]) })
+                                : Object.freeze({ kind: 'reset', changeCursor }));
+                        };
                         const accountScopeKey = resolveBoundScopeKey();
                         if (!accountScopeKey) {
                             if (!row?.success || !permitsTransportCustody) {
@@ -3097,13 +3102,23 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 }, {
                                     onRows(rows) {
                                         if (disposed) return;
-                                        const change = readPluginAccountCollectionWatchInvalidations(rows).find(hint =>
-                                            hint.pluginId === lifecycle.pluginId
-                                            && hint.collectionId === collection.contract.collectionId
-                                            && hint.contractDigest === collection.contract.contractDigest
-                                            && hint.rowIds?.includes(row.data));
-                                        if (change) listener(Object.freeze({ kind: 'changed', changeCursor: change.changeCursor,
-                                            rowIds: Object.freeze([row.data]) }));
+                                        let exactCursor: number | undefined;
+                                        for (const hint of readPluginAccountCollectionWatchInvalidations(rows)) {
+                                            if (hint.kind === 'reset') {
+                                                deliverInvalidation(hint.changeCursor);
+                                                return;
+                                            }
+                                            if (hint.pluginId !== lifecycle.pluginId
+                                                || hint.collectionId !== collection.contract.collectionId) continue;
+                                            if (hint.full) {
+                                                deliverInvalidation(hint.changeCursor);
+                                                return;
+                                            }
+                                            if (hint.contractDigest === collection.contract.contractDigest && hint.rowIds?.includes(row.data)) {
+                                                exactCursor ??= hint.changeCursor;
+                                            }
+                                        }
+                                        if (exactCursor !== undefined) deliverInvalidation(exactCursor, [row.data]);
                                     },
                                     onError: dispose,
                                 });
@@ -3161,15 +3176,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                         return;
                                     }
                                     if (hint.kind === 'reset') {
-                                        listener(Object.freeze({ kind: 'reset', changeCursor: hint.changeCursor }));
+                                        deliverInvalidation(hint.changeCursor);
                                     } else if (
                                         hint.pluginId === lifecycle.pluginId
                                         && hint.collectionId === collection.contract.collectionId
                                         && hint.contractDigest === collection.contract.contractDigest
                                     ) {
-                                        listener(!hint.full && hint.rowIds
-                                            ? Object.freeze({ kind: 'changed', changeCursor: hint.changeCursor, rowIds: Object.freeze([...hint.rowIds]) })
-                                            : Object.freeze({ kind: 'reset', changeCursor: hint.changeCursor }));
+                                        deliverInvalidation(hint.changeCursor, hint.full ? undefined : hint.rowIds);
                                     }
                                 };
                                 let currentness: void | Promise<void>;

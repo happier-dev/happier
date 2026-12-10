@@ -2612,20 +2612,25 @@ describe('Account plugin Data storage host', () => {
             const subscription = bind(accountId).watch({ kind: 'row', rowId: 'task-1' }, observed);
             const peer = await connected;
             expect(peer.handshake.auth.token).toBe(credentials.token);
-            const publish = (cursor: number, rowId: string) => new Promise<void>(resolve => {
+            const publish = (cursor: number, hint: { rowIds: string[] } | { full: true }) => new Promise<void>(resolve => {
                 peer.emit('update', { id: `change-${cursor}`, seq: cursor, createdAt: cursor,
                     body: { t: 'account-change', rows: { v: 1, after: cursor - 1, page: { full: false, nextCursor: cursor,
                         changes: [{ cursor, kind: 'pluginDomain', changedAt: cursor, entityId: `pluginDomain/${PLUGIN_ID}/data-collection/${COLLECTION_ID}`,
                             hint: { pluginDomain: 'dataCollection', pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
-                                contractDigest: admitted.contractDigest, revision: cursor, rowIds: [rowId] } }] } } },
+                                contractDigest: admitted.contractDigest, revision: cursor, ...hint } }] } } },
                 });
                 peer.emit('fx56-delivered', resolve);
             });
             expect(observed).toHaveBeenCalledTimes(0);
-            await publish(1, 'task-2');
+            await publish(1, { rowIds: ['task-2'] });
             expect(observed).toHaveBeenCalledTimes(0);
-            await publish(2, 'task-1');
+            await publish(2, { rowIds: ['task-1'] });
             expect(observed.mock.calls).toEqual([[{ kind: 'changed', changeCursor: 2, rowIds: ['task-1'] }]]);
+            await publish(3, { full: true });
+            expect(observed.mock.calls).toEqual([
+                [{ kind: 'changed', changeCursor: 2, rowIds: ['task-1'] }],
+                [{ kind: 'reset', changeCursor: 3 }],
+            ]);
             expect(() => bind('different-account').watch({ kind: 'row', rowId: 'task-1' }, observed)).toThrow(
                 expect.objectContaining({ code: 'plugin_account_storage_unavailable' }),
             );

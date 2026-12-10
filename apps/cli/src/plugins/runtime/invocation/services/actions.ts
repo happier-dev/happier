@@ -59,7 +59,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -677,7 +677,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             if (options?.expectedExecutionOrigin || options?.expectedExecutionRouting) {
                 throw createPluginActionHandlerNotStartedError({ code: 'plugin_action_execution_placement_unavailable' });
             }
-            const { artifactId } = ArtifactActionInputSchemasV1[action].parse(input);
+            const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(input);
             const source: RpcActionExecutorContext | undefined = params.seed.approvalContext;
             const authorization = params.seed.externalActionContext?.externalActionExecutionAuthorization
                 ?? source?.externalActionExecutionAuthorization ?? source?.callerInputAuthorization;
@@ -708,7 +708,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                     if (ActionApprovalRequestCreatedResultSchema.safeParse(result).success) {
                         return { status: 'executed', value: StrictJsonValueSchema.parse(result) };
                     }
-                    if (!isJsonObject(result) || !result.artifact) {
+                    if (!ArtifactGetOutputV1ProtocolSchema.parse(result).artifact) {
                         return { status: 'unavailable', code: 'not_found', message: 'Artifact is unavailable' };
                     }
                     signal.throwIfAborted();
