@@ -1,17 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import { readTurnChangesFromDiffTool } from './readTurnChangesFromDiffTool';
+import { createTurnDiffToolMetadataFixture } from './turnDiffToolTestFixture';
 
-const TURN_META = {
-    sessionChangeScope: 'turn',
+const TURN_META = createTurnDiffToolMetadataFixture('claude', {
     turnId: 'turn-4',
     sessionId: 'session-1',
-    provider: 'claude',
     source: 'canonical_diff_tool',
     confidence: 'exact',
     turnStatus: 'completed',
     seqRange: { startSeqInclusive: 10, endSeqInclusive: 20 },
-} as const;
+});
 
 describe('readTurnChangesFromDiffTool', () => {
     it('preserves the first hunk target from canonical turn evidence, including removed files', () => {

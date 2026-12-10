@@ -9,6 +9,7 @@ import { standardCleanup } from '@/dev/testkit';
 import { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '../views/sessionFilesViewTestkit';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { createTurnDiffToolMetadataFixture } from './turnDiffToolTestFixture';
 
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
@@ -31,14 +32,14 @@ describe('transcript captured file navigation', () => {
         const repositoryRelative = basis !== 'provider';
         const path = repositoryRelative ? 'nested/a.ts' : 'a.ts';
         const turn = readTurnChangesFromDiffTool({ name: 'Diff', input: {
-            _happier: { sessionChangeScope: 'turn', sessionId: 'session-1', turnId: 'turn-nested',
-                provider: 'codex', source: basis === 'checkpoint' ? 'scm_checkpoint' : 'provider_native', confidence: 'exact',
+            _happier: createTurnDiffToolMetadataFixture('codex', { sessionId: 'session-1', turnId: 'turn-nested',
+                source: basis === 'checkpoint' ? 'scm_checkpoint' : 'provider_native', confidence: 'exact',
                 turnStatus: 'completed', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 },
                 ...(repositoryRelative ? { repositoryCheckpoint: { version: 1, scopeId: 'scope',
                     baseRefSource: basis === 'unavailableCheckpoint' ? 'unavailable' : 'turn_start',
                     contentConfidence: basis === 'unavailableCheckpoint' ? 'unavailable' : 'exact', attributionScope: 'unknown', receipts: [],
                     ...(basis === 'unavailableCheckpoint' ? { unavailableReason: 'missing_final' } : {}) } } : {}),
-            }, files: [
+            }), files: [
                 { file_path: path, source: basis === 'checkpoint' ? 'scm_checkpoint' : 'provider_native', unified_diff: '@@ -1 +1 @@\n-old\n+new\n' },
             ],
         } });
