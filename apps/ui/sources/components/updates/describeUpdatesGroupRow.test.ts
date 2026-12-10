@@ -11,6 +11,8 @@ vi.mock('@/text', async () => {
 
 import type { UpdateItem } from '@/updates/items/updateItem';
 import type { UpdatesGroup } from '@/updates/useUpdatesContentModel';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { resolveMachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
 
 import { describeUpdatesGroupRow } from './describeUpdatesGroupRow';
@@ -35,10 +37,13 @@ const current = (item: UpdateItem): UpdateItem => ({ ...item, state: 'upToDate',
 
 function machine(items: UpdateItem[], overrides: Partial<UpdatesGroup> = {}): UpdatesGroup {
     const group: UpdatesGroup = { id: 'machine:studio', kind: 'machine', machineName: 'Studio', machineId: 'studio', online: true, lastSeenAt: null, items, ...overrides };
-    return { ...group, fleetPresence: overrides.fleetPresence ?? resolveMachineFleetPresence(
-        group.online === null ? null : { serverId: 'home', accountId: 'account' },
-        { id: group.machineId ?? 'studio', active: group.online !== false, activeAt: 0 },
-    ) };
+    const row = createMachineFixture({
+        id: group.machineId ?? 'studio', active: group.online === true,
+        activeAt: group.lastSeenAt ?? 0, presenceProtocolVersion: 1,
+    });
+    if (group.online !== null) publishMachineActivityForTest([row]);
+    return { ...group, fleetPresence: overrides.fleetPresence
+        ?? resolveMachineFleetPresence({ serverId: 'home', accountId: 'account' }, row) };
 }
 
 describe('describeUpdatesGroupRow — one row per machine, one state, at most one action', () => {
