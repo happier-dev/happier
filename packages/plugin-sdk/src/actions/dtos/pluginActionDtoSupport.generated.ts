@@ -7704,27 +7704,6 @@ export type AccountOperand<T> = {
 export type BoundedLegacyJsonValue = boolean | null | number | readonly BoundedLegacyJsonValue[] | string | {
     readonly [key: string]: BoundedLegacyJsonValue;
 };
-export type PluginSettingFieldSchemaV2 = {
-    type?: 'array' | 'boolean' | 'integer' | 'null' | 'number' | 'object' | 'string' | undefined;
-    title?: string | undefined;
-    description?: string | undefined;
-    enum?: PluginJsonValueV2[] | undefined;
-    const?: PluginJsonValueV2 | undefined;
-    properties?: Record<string, PluginSettingFieldSchemaV2> | undefined;
-    required?: string[] | undefined;
-    additionalProperties?: PluginSettingFieldSchemaV2 | boolean | undefined;
-    items?: PluginSettingFieldSchemaV2 | undefined;
-    minItems?: number | undefined;
-    maxItems?: number | undefined;
-    minimum?: number | undefined;
-    maximum?: number | undefined;
-    minLength?: number | undefined;
-    maxLength?: number | undefined;
-    pattern?: string | undefined;
-    anyOf?: PluginSettingFieldSchemaV2[] | undefined;
-    oneOf?: PluginSettingFieldSchemaV2[] | undefined;
-    allOf?: PluginSettingFieldSchemaV2[] | undefined;
-};
 export type SystemTaskJsonArray = readonly SystemTaskJsonValue[];
 export interface SystemTaskJsonObject {
     readonly [key: string]: SystemTaskJsonValue;
@@ -7978,6 +7957,27 @@ export type JSONType<Input extends boolean = false> = Input extends true ? JSONT
     [key: string]: JSONType;
 };
 export type EntityDragKindV1 = 'artifact' | 'artifact-folder' | 'collection-space' | 'companion-item' | 'destination' | 'home-section' | 'navigation-item' | 'pending-input' | 'pool-member' | 'repository-file' | 'session' | 'session-board-item' | 'session-folder' | 'session-workspace' | 'todo' | 'widget-area-instance' | 'widget-layout-group' | 'work-board-item' | 'work-board-widget' | 'workflow' | 'workspace-tab' | `plugin:${string}/${string}`;
+export type PluginSettingFieldSchemaV2 = {
+    type?: 'array' | 'boolean' | 'integer' | 'null' | 'number' | 'object' | 'string' | undefined;
+    title?: string | undefined;
+    description?: string | undefined;
+    enum?: PluginJsonValueV2[] | undefined;
+    const?: PluginJsonValueV2 | undefined;
+    properties?: Record<string, PluginSettingFieldSchemaV2> | undefined;
+    required?: string[] | undefined;
+    additionalProperties?: PluginSettingFieldSchemaV2 | boolean | undefined;
+    items?: PluginSettingFieldSchemaV2 | undefined;
+    minItems?: number | undefined;
+    maxItems?: number | undefined;
+    minimum?: number | undefined;
+    maximum?: number | undefined;
+    minLength?: number | undefined;
+    maxLength?: number | undefined;
+    pattern?: string | undefined;
+    anyOf?: PluginSettingFieldSchemaV2[] | undefined;
+    oneOf?: PluginSettingFieldSchemaV2[] | undefined;
+    allOf?: PluginSettingFieldSchemaV2[] | undefined;
+};
 export type PluginEventAutomationDeclarationV1 = {
     v: 1;
     eligible: true;
@@ -8103,6 +8103,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             requesterOperationRead?: true | undefined;
             telemetryCollectorCodec?: true | undefined;
             restrictedTarget?: true | undefined;
+            custodianDisplayName?: string | undefined;
             restrictedSessionSpawnCodec?: true | undefined;
             restrictedSpawnBeforeActionSelection?: ActionDtoShape_132847254384711a;
             usageCollectorParent?: ActionDtoShape_4929e9febafa8788;
@@ -8171,6 +8172,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             requesterOperationRead?: true | undefined;
             telemetryCollectorCodec?: true | undefined;
             restrictedTarget?: true | undefined;
+            custodianDisplayName?: string | undefined;
             restrictedSessionSpawnCodec?: true | undefined;
             restrictedSpawnBeforeActionSelection?: ActionDtoShape_132847254384711a;
             usageCollectorParent?: ActionDtoShape_4929e9febafa8788;
@@ -8282,6 +8284,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             requesterOperationRead?: true | undefined;
             telemetryCollectorCodec?: true | undefined;
             restrictedTarget?: true | undefined;
+            custodianDisplayName?: string | undefined;
             restrictedSessionSpawnCodec?: true | undefined;
             restrictedSpawnBeforeActionSelection?: ActionDtoShape_132847254384711a;
             usageCollectorParent?: ActionDtoShape_4929e9febafa8788;
