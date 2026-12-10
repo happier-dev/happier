@@ -521,7 +521,7 @@ it.skipIf(process.platform !== 'linux').each(['use', 'manage'] as const)('enforc
   if (role === 'use') {
     // Can-use materializes through Project Open; direct relationship creation
     // retains the destination's Manage requirement (OWNER-RULINGS 2026-11-14).
-    expect(created).toMatchObject({ errorCode: 'workspace_sync_unavailable',
+    expect(created).toMatchObject({ errorCode: 'machine_manage_required',
       failureCause: { errorCode: 'machine_manage_required' } });
     expect(await native.identity.run('member', () => readdir(targetPath))).toEqual([]);
     expect((await scoped.controller.listRelationships({})).relationships).toEqual([]);
