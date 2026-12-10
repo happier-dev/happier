@@ -2,9 +2,11 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 
 import { renderScreen } from '@/dev/testkit';
+import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
 import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
@@ -16,9 +18,11 @@ import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/p
 installNewSessionComponentsCommonModuleMocks();
 await prepareSessionPaneRuntimeForTests();
 let managedMachine: ManagedMachineV1 | null = null;
-const runtime = installSessionPaneRuntimeTestHarness({ request: async (url) =>
-    new URL(String(url)).pathname === '/v1/machines/managed/actions/list'
-        ? Response.json({ machines: managedMachine ? [managedMachine] : [] }) : null });
+const runtime = installSessionPaneRuntimeTestHarness({
+    credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
+    request: async (url) => new URL(String(url)).pathname === '/v1/machines/managed/actions/list'
+        ? Response.json({ machines: managedMachine ? [managedMachine] : [] }) : null,
+});
 beforeEach(() => { managedMachine = null; });
 afterEach(clearMachineRequestReachabilityForTest);
 const profile = AIBackendProfileSchema.parse({
@@ -48,13 +52,18 @@ async function renderWizard(props: NewSessionWizardTestProps = buildProps(), bou
 describe('NewSessionWizard real AgentInput composition', () => {
     it('uses the picker’s absent copy for a deleted Machine instead of the offline warning', async () => {
         const props = buildProps();
-        props.machine.selectedMachine = { ...props.machine.selectedMachine!, active: false, activeAt: 1 };
-        managedMachine = ManagedMachineV1Schema.parse({ id: 'native', homeId: runtime.serverId, custodianAccountId: 'account-a',
-            enrolledMachineId: props.machine.selectedMachine.id, launch: { provider: { pluginId: 'custom.native', localId: 'vm' },
+        const scope = runtime.accountScope!;
+        managedMachine = ManagedMachineV1Schema.parse({ id: 'native', homeId: runtime.serverIdentityId, custodianAccountId: scope.accountId,
+            enrolledMachineId: props.machine.selectedMachine!.id, launch: { provider: { pluginId: 'custom.native', localId: 'vm' },
                 schemaVersion: 1, name: 'devbox', choices: {} }, allocation: 'confirmed-absent', creationState: 'active',
             desired: 'delete', desiredWhen: 'now', intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const machine = { ...props.machine.selectedMachine!, active: false, activeAt: 1,
+            managedMachineRef: { homeId: managedMachine.homeId, managedId: managedMachine.id } };
+        props.machine.selectedMachine = machine;
+        props.machine.machines = [machine];
+        await publishMachineInventoryForTest(scope, [machine]);
         const { screen } = await renderWizard(props);
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('managedPower.resourceAbsent'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('managedPower.resourceAbsent'));
         expect(screen.getTextContent()).not.toContain('newSession.machineOfflineInlineTitle');
         expect(screen.getTextContent()).not.toContain('newSession.machineOfflineInlineBody');
     });
@@ -98,16 +107,16 @@ describe('NewSessionWizard real AgentInput composition', () => {
         expect(screen.findByType(AgentInput).props.onPermissionModeChange).toBeUndefined();
     });
 
-    it('does not show an offline warning for withdrawn Machine presence and restores genuinely offline observations', async () => {
+    it('keeps the warning for a genuinely offline Machine across Account socket withdrawal', async () => {
         const props = buildProps();
         const machine = { ...props.machine.selectedMachine!, active: false, activeAt: Date.now() - 120_000 };
         props.machine.selectedMachine = machine;
+        props.machine.machines = [machine];
+        const scope = runtime.accountScope!;
+        await publishMachineInventoryForTest(scope, [machine]);
         const { screen } = await renderWizard(props);
         expect(screen.getTextContent()).toContain('newSession.machineOfflineInlineTitle');
-        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
         await act(async () => withdrawMachinePresenceForScope(scope));
-        expect(screen.getTextContent()).not.toContain('newSession.machineOfflineInlineTitle');
-        await act(async () => captureMachinePresenceObservation(scope)([machine.id]));
         expect(screen.getTextContent()).toContain('newSession.machineOfflineInlineTitle');
     });
     it('uses host-constrained panel height and suppresses duplicate permission status', async () => {
