@@ -8093,7 +8093,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: 'session_requester_unavailable', error: 'session_requester_unavailable' };
           case SESSION_TOOLS_CALL_ACTION_ID_V1:
             if (deps.sessionToolsCall) return { ok: true, result: await deps.sessionToolsCall(parsed.data as AdmittedActionInputById[typeof actionId], ctx) };
-            if (ctx.approvalReplay) return { ok: true, result: { ok: true, result: { approved: true } } };
             return { ok: false, errorCode: 'session_requester_unavailable', error: 'session_requester_unavailable' };
         }
         const dispatchAgentsCatalogResult = await dispatchAgentsCatalog({ actionId, deps, data, parsed, ctx });
