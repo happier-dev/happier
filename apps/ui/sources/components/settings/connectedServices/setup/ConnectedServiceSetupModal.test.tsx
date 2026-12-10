@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConnectedServicesCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/connectedServicesCapabilities';
 import { standardCleanup } from '@/dev/testkit';
@@ -78,6 +79,7 @@ type CountedLoginSheet = Readonly<{
     modal: Parameters<typeof Modal.show>[0];
     result: ReturnType<typeof presentConnectSheet>;
     target: Readonly<{ serverIdentityId: string; machineId: string }>;
+    service: Readonly<{ pluginId: string; localId: string }>;
 }>;
 
 /** The composed Connect sheet over a declared login whose declared default is its pasted token, behind its real controller. */
@@ -160,13 +162,13 @@ async function withCountedLoginSheet(
                 availability: { state: 'available', reason: 'resolved' }, diagnostics: [] }] }, lifetime);
         const result = presentConnectSheet(request({ scope, service: scopedService, target }));
         const modal = vi.mocked(Modal.show).mock.calls.at(-1)![0];
-        if (!modal.component) throw new Error('Expected the composed Connect body');
+        const { ConnectSheetContent } = await import('./ConnectSheetContent');
         const chrome: Readonly<{ title?: unknown; subtitle?: unknown }>[] = [];
-        screen = await renderScreen(<InjectedAuthProvider credentials={null}>{React.createElement(modal.component,
+        screen = await renderScreen(<InjectedAuthProvider credentials={null}>{React.createElement(ConnectSheetContent,
             { ...modal.props, onClose: () => modal.onRequestClose?.(),
                 setChrome: (next: Readonly<{ title?: unknown; subtitle?: unknown }> | null) => { if (next) chrome.push(next); } })}</InjectedAuthProvider>);
         await flushHookEffects({ cycles: 10 });
-        await run({ screen, nativeCommands, chrome, modal, result, target });
+        await run({ screen, nativeCommands, chrome, modal, result, target, service: scopedService });
     } finally {
         await screen?.unmount();
         rpc.mockRestore();
@@ -206,4 +208,33 @@ it('says the caller\'s reason and leads with the service\'s declared method for 
         modal.onRequestClose?.();
         await expect(result).resolves.toEqual({ kind: 'dismissed' });
     });
+}, 180_000);
+
+it('keeps Connect open on the active token form when the first saved account is published', async () => {
+    await withCountedLoginSheet(({ scope, service, target }) => ({ scope, service, initialMachineTarget: target,
+        intent: 'link', methodOrder: 'declaredDefault' }),
+        async ({ screen, service, modal, result, nativeCommands }) => {
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+            const saved = QualifiedConnectedAccountProfileV4Schema.parse({
+                ref: { service, accountId: 'new-token' },
+                status: 'connected',
+                authenticationModeId: 'manual',
+                revisionSemantics: 'revisioned',
+                credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+                configurationReady: false,
+                configurationRevision: null,
+                displayName: 'New token account',
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('connected-account-manual:token'), JSON.stringify({ text: screen.getTextContent(), nativeCommands })).not.toBeNull());
+            await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'synthetic-token'));
+            expect(screen.findHostByTestId('connected-account-manual:token')?.props.value).toBe('synthetic-token');
+            // Saving can publish the Account profile before the setup controller delivers its result.
+            await act(async () => {
+                storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [saved] });
+            });
+            expect(screen.findHostByTestId('connected-account-manual:token')?.props.value).toBe('synthetic-token');
+            modal.onRequestClose?.();
+            await expect(result).resolves.toEqual({ kind: 'dismissed' });
+        });
 }, 180_000);

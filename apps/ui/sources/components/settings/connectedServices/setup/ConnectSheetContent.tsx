@@ -270,6 +270,10 @@ function ConnectAccountSheetLeaf(
       : target.kind !== 'catalog' && model.offerSaved);
   const [chosenMode, setChosenMode] = React.useState<SheetMode | null>(null);
   const mode: SheetMode = canPick ? (chosenMode ?? model.initialMode) : 'new';
+  // The profile can publish a newly connected account before the active form reports completion.
+  if (chosenMode === null && !model.loading && !model.unavailableReason) {
+    setChosenMode(mode);
+  }
   const [chosenAccountId, setChosenAccountId] = React.useState<string | null>(
     null,
   );
