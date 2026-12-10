@@ -5,6 +5,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Sc
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedMachineWakeStateV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
@@ -95,5 +96,42 @@ it.each(['stored_session', 'api_token'] as const)('forwards an asleep CLI origin
         expect(requests).toEqual(['https://home.test/v1/actions/daemon.filesystem.readFile']);
         expect(forwarded).toEqual([expect.objectContaining({ target: { kind: 'machine', machineId },
             input: { rootPath: '/workspace', path: 'README.md' } })]);
+    });
+});
+
+
+it.each([
+    { thrown: new ReferenceError('Missing dispatch dependency'), code: 'internal_error' },
+    { thrown: Object.assign(new Error('Machine route refused'), { code: 'machine_inventory_unavailable' }),
+        code: 'machine_inventory_unavailable' },
+])('preserves the dispatch cause for $code', async ({ thrown, code }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-cli-dispatch-failure-' }, async () => {
+        const machineId = 'remote-machine';
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+        const read = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url.endsWith('/v1/account/encryption')) throw thrown;
+            if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 404 };
+            throw new Error(`Unexpected HTTP read: ${url}`);
+        });
+        const sent = vi.spyOn(axios, 'post');
+        const log = vi.spyOn(logger, 'warnLocalFile');
+        vi.stubGlobal('fetch', async () => Response.json({ ok: false, errorCode: 'target_not_local', error: 'target_not_local' }));
+        const executor = createCliActionExecutorFromCredentials({
+            credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+            externalActionClient: true, serverId: configuration.activeServerId,
+            serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
+            resolveServerFeaturesSnapshot: async () => ({ status: 'unsupported', reason: 'endpoint_missing' }),
+            actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+        });
+        const result = await executor.execute('daemon.filesystem.readFile', { rootPath: '/workspace', path: 'README.md' }, {
+            surface: 'cli', externalActionTarget: { kind: 'machine', machineId },
+        });
+        expect(read).toHaveBeenCalledWith('https://home.test/v1/account/encryption', expect.anything());
+        expect(sent).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ ok: false, errorCode: code, failureCause: { phase: 'action.routing.dispatch' } });
+        if (code === 'internal_error') expect(log).toHaveBeenCalledWith('[Action] Unexpected routing dispatch error',
+            expect.objectContaining({ actionId: 'daemon.filesystem.readFile', errorClass: 'Error', stackFrames: expect.any(Array) }));
+        else expect(log).not.toHaveBeenCalledWith('[Action] Unexpected routing dispatch error', expect.anything());
     });
 });

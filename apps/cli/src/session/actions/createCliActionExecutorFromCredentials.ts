@@ -29,6 +29,8 @@ import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentMoveToRepository
 import { DeploymentTemplateInstantiateInputV1Schema, resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { resolveCurrentAccountAdministrationMachine, resolveCurrentAccountMachineTarget } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { getDaemonMachineAdmissionTransport, getDaemonClientActionExecutor, getDaemonConfidentialSecretFillExecutor, getDaemonConfidentialActionInputsExecutor, getDaemonSessionSecretRequestTargetResolver, MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { resolveCliApiTokenForSdk } from '@/auth/cliApiToken';
@@ -63,7 +65,7 @@ import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPol
 import { getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, PublicActionIdSchema, SignedRootActionIdSchema, projectSessionSpawnNewApiRequest, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindCallerInput } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import {
@@ -260,6 +262,19 @@ function actionResolutionFailure(params: Readonly<{
 
 function actionFailure(errorCode: string): ActionExecuteFailure {
   return { ok: false, errorCode, error: errorCode };
+}
+
+function projectRoutingDispatchException(actionId: string, error: unknown, signal?: AbortSignal): ActionExecuteFailure {
+  if (signal?.aborted) return actionFailure('cancelled');
+  const phase = 'action.routing.dispatch';
+  const code = readActionErrorCodeV1(error);
+  if (code && actionId === SESSION_ROLLBACK_ACTION_ID_V1) {
+    return { ok: false, ...normalizeActionExecutorThrownError(error, phase, code) };
+  }
+  if (!code) {
+    logger.warnLocalFile('[Action] Unexpected routing dispatch error', { actionId, phase, ...readUnexpectedActionErrorDiagnosticV1(error) });
+  }
+  return { ...actionFailure(code ?? 'internal_error'), failureCause: projectActionFailureCauseV1(error, phase) };
 }
 
 /**
@@ -2603,9 +2618,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 context: signal ? { ...context, signal } : context,
               }) : result;
             } catch (error) {
-              if (signal?.aborted) return actionFailure('cancelled');
-              if (actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return actionFailure('target_unavailable');
-              return { ok: false, ...normalizeActionExecutorThrownError(error, 'action.routing.dispatch', 'target_unavailable') };
+              return projectRoutingDispatchException(actionId, error, signal);
             }
           }
           const providerHomeId = context.serverIdentityId;
@@ -2729,8 +2742,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     context: signal ? { ...context, signal } : context, run })
                   : await run(signal);
                 if (requester) return await consumeMachineApproval(requester, requestId);
-              } catch {
-                return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable');
+              } catch (error) {
+                return projectRoutingDispatchException(actionId, error, signal);
               }
             }
           }
