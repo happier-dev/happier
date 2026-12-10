@@ -475,7 +475,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         const accountId = (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
         const contexts = new Map<string | undefined, Promise<ReviewCommentTransportContextV1>>();
         const results: ReviewCommentCreateBatchTransportResultV1[] = [];
-        const resolved: Array<{ index: number; input: JsonRecord; context: ReviewCommentTransportContextV1; actor: ReviewCommentPrincipalHeaderV1['actor'] }> = [];
+        const pendingItems: Array<{ index: number; input: JsonRecord; context: Promise<ReviewCommentTransportContextV1>; actor: ReviewCommentPrincipalHeaderV1['actor'] }> = [];
         for (const [index, item] of items.entries()) {
             try {
                 // Verify the logical intent before its keyed commitment replaces the body hash.
@@ -493,9 +493,24 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                     })();
                     contexts.set(reviewId, context);
                 }
-                resolved.push({ index, input: asRecord(item.input), context: await context,
+                pendingItems.push({ index, input: asRecord(item.input), context,
                     actor: item.principal?.actor ?? { kind: 'user' as const, userId: accountId } });
             } catch (error) { results[index] = { ok: false, ...normalizeActionExecutorThrownError(error) }; }
+        }
+        const resolved: Array<{ index: number; input: JsonRecord; context: ReviewCommentTransportContextV1; actor: ReviewCommentPrincipalHeaderV1['actor'] }> = [];
+        const settledContexts = await Promise.all(pendingItems.map(async (entry) => {
+            try {
+                return { ok: true as const, entry, context: await entry.context };
+            } catch (error) {
+                return { ok: false as const, index: entry.index, error };
+            }
+        }));
+        for (const settled of settledContexts) {
+            if (settled.ok) {
+                resolved.push({ index: settled.entry.index, input: settled.entry.input, context: settled.context, actor: settled.entry.actor });
+            } else {
+                results[settled.index] = { ok: false, ...normalizeActionExecutorThrownError(settled.error) };
+            }
         }
         const batchResults = await executeReviewCommentCreateBatchTransportV1({ items: resolved,
             randomBytes: params.randomBytes ?? (length => nodeRandomBytes(length)),

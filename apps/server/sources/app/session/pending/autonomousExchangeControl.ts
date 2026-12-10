@@ -174,11 +174,13 @@ export async function controlAutonomousExchange(params: Readonly<{
             })),
         }));
     }, { isolationLevel: 'ReadCommitted' });
-    for (const publication of outcome.publications) {
-        await emitPendingChanged({ sessionId: publication.sessionId, changedByAccountId: params.actorUserId,
-            pendingCount: publication.pendingCount, pendingBlockedCount: publication.pendingBlockedCount,
-            pendingVersion: publication.pendingVersion, recipientCursors: publication.recipientCursors,
-            ...(publication.recipient ? { recipient: publication.recipient } : {}) });
+    if (outcome.publications.length > 0) {
+        await Promise.all(outcome.publications.map(publication =>
+            emitPendingChanged({ sessionId: publication.sessionId, changedByAccountId: params.actorUserId,
+                pendingCount: publication.pendingCount, pendingBlockedCount: publication.pendingBlockedCount,
+                pendingVersion: publication.pendingVersion, recipientCursors: publication.recipientCursors,
+                ...(publication.recipient ? { recipient: publication.recipient } : {}) }),
+        ));
     }
     return outcome.result;
 }

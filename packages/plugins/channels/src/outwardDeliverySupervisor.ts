@@ -544,20 +544,30 @@ export async function runConversationOutwardDeliveryCycle(
       result.set(onlyId, row);
       return result;
     }
-    for (let start = 0; start < ids.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
-      const chunk = ids.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
-      const page = await stateCollection.query({
+    if (!context.signal.aborted) {
+      const chunks: string[][] = [];
+      for (let start = 0; start < ids.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+        chunks.push(ids.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+      }
+      const queryChunk = (chunk: readonly string[]) => stateCollection.query({
         index: CHANNEL_STATE_INDEX_ID.byKind,
         prefixes: chunk.map(connectionId => [CHANNEL_STATE_RECORD_KIND.connection, connectionId]),
         order: 'asc',
         limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       }, { signal: context.signal });
-      for (const stored of page.rows) {
-        const row = asChannelStateRow(stored);
-        if (row !== undefined) result.set(row.rowId, row);
-      }
-      for (const id of chunk) {
-        if (!result.has(id)) result.set(id, null);
+      const pages = chunks.length === 1
+        ? [await queryChunk(chunks[0]!)]
+        : await Promise.all(chunks.map(queryChunk));
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i]!;
+        const page = pages[i]!;
+        for (const stored of page.rows) {
+          const row = asChannelStateRow(stored);
+          if (row !== undefined) result.set(row.rowId, row);
+        }
+        for (const id of chunk) {
+          if (!result.has(id)) result.set(id, null);
+        }
       }
     }
     return result;
@@ -718,16 +728,23 @@ export async function runConversationOutwardDeliveryCycle(
   let bindingIds: readonly string[];
   let discoveredRows: ReadonlyMap<string, DiscoveredBindingStateRow> = new Map();
   try {
-    if (input.bindingIds !== undefined) {
+    if (input.bindingIds === undefined && input.changedStateRowIds?.length) {
+      const [discovered, affected] = await Promise.all([
+        readCurrentBindings(context, readCycleRouting),
+        readBindingsForChangedStateRows(context, input.changedStateRowIds),
+      ]);
+      discoveredRows = discovered.discoveredRows;
+      bindingIds = [...new Set([...discovered.bindingIds, ...affected])];
+    } else if (input.bindingIds !== undefined) {
       bindingIds = input.bindingIds;
+      if (input.changedStateRowIds?.length) {
+        const affected = await readBindingsForChangedStateRows(context, input.changedStateRowIds);
+        bindingIds = [...new Set([...bindingIds, ...affected])];
+      }
     } else {
       const discovered = await readCurrentBindings(context, readCycleRouting);
       bindingIds = discovered.bindingIds;
       discoveredRows = discovered.discoveredRows;
-    }
-    if (input.changedStateRowIds?.length) {
-      const affected = await readBindingsForChangedStateRows(context, input.changedStateRowIds);
-      bindingIds = [...new Set([...bindingIds, ...affected])];
     }
   } catch (error) {
     bindingDiscoveryFailed = true;
@@ -1135,8 +1152,10 @@ export async function runConversationOutwardDeliveryCycle(
       if (scanned.records.length > 0) {
         const retirementRecords: ConversationOutwardDeliveryRecord[] = [];
         const uniqueConnectionIds = new Set(scanned.records.map(record => record.obligation.connectionId));
-        const prefetchedConnections = await batchPrefetchConnections(uniqueConnectionIds);
-        const cycleRouting = await readCycleRouting();
+        const [prefetchedConnections, cycleRouting] = await Promise.all([
+          batchPrefetchConnections(uniqueConnectionIds),
+          readCycleRouting(),
+        ]);
         const connectionPlacement = new Map<string, boolean>();
         for (const record of scanned.records) {
           // The scanner has already proved terminal eligibility and the

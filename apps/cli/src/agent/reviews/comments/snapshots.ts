@@ -237,12 +237,19 @@ function createComparisonBlobReader(): (repository: string, blobId: string) => P
     });
 }
 
+type IndexedDiffHunk = Readonly<{
+    oldStart: number;
+    newStart: number;
+    beforeLines: readonly string[];
+    afterLines: readonly string[];
+}>;
+
 type SnapshotResolverContext = Readonly<{
     reads: SnapshotReads;
     files: ComparisonFileIndexes;
     readBlob: ReturnType<typeof createComparisonBlobReader>;
     decodedBuffers: WeakMap<Buffer, DecodedSnapshotBuffer>;
-    parsedDiffHunks: WeakMap<ScmComparisonFile, readonly ReturnType<typeof parseUnifiedDiffHunks>[number][]>;
+    parsedDiffHunks: WeakMap<ScmComparisonFile, readonly IndexedDiffHunk[]>;
     lstats: Map<string, Promise<Awaited<ReturnType<typeof lstat>> | null>>;
     realpaths: Map<string, Promise<string | null>>;
     readlinks: Map<string, Promise<string | null>>;
@@ -310,12 +317,20 @@ async function resolveComparisonSnapshot(params: Readonly<{
         const reportedEnd = anchor.kind === 'line' ? anchor.line : anchor.kind === 'range' ? anchor.endLine : null;
         let hunks = params.context.parsedDiffHunks.get(file);
         if (!hunks) {
-            hunks = parseUnifiedDiffHunks(file.evidence.unifiedDiff);
+            hunks = parseUnifiedDiffHunks(file.evidence.unifiedDiff).map((hunk) => {
+                const beforeLines: string[] = [];
+                const afterLines: string[] = [];
+                for (const line of hunk.lines) {
+                    if (line.kind !== 'add') beforeLines.push(line.text);
+                    if (line.kind !== 'remove') afterLines.push(line.text);
+                }
+                return { oldStart: hunk.oldStart, newStart: hunk.newStart, beforeLines, afterLines };
+            });
             params.context.parsedDiffHunks.set(file, hunks);
         }
         for (const hunk of hunks) {
             const firstLine = patchSide === 'before' ? hunk.oldStart : hunk.newStart;
-            const lines = hunk.lines.filter(line => line.kind !== (patchSide === 'before' ? 'add' : 'remove')).map(line => line.text);
+            const lines = patchSide === 'before' ? hunk.beforeLines : hunk.afterLines;
             const start = reportedStart ?? firstLine;
             const end = reportedEnd ?? firstLine;
             if (start < firstLine || end >= firstLine + lines.length) continue;

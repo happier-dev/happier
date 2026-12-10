@@ -48,14 +48,15 @@ export function BindingSelectionActions(props: Readonly<{
         { count: bindings.length },
       ), { title: t('plugins.channels.selection.unlinkTitle', 'Unlink conversations') })) return;
       setResults([]);
-      const settled: BindingSelectionResult[] = [];
-      for (const binding of bindings) {
-        const input = { bindingId: binding.bindingId, expectedRevision: binding.revision };
-        const execution = verb === 'unlink' && unlink !== undefined
-          ? await unlink(input)
-          : await props.setEnabled({ ...input, enabled: verb === 'resume' });
-        settled.push({ binding, execution });
-      }
+      const settled: BindingSelectionResult[] = await Promise.all(
+        bindings.map(async (binding) => {
+          const input = { bindingId: binding.bindingId, expectedRevision: binding.revision };
+          const execution = verb === 'unlink' && unlink !== undefined
+            ? await unlink(input)
+            : await props.setEnabled({ ...input, enabled: verb === 'resume' });
+          return { binding, execution };
+        }),
+      );
       setResults(settled);
       if (settled.some((result) => result.execution.status === 'success')) props.onRefresh();
     } catch (error) {

@@ -166,15 +166,21 @@ export function createSessionHumanPresenceService(input: Readonly<{
         const fetchedSocketIds = new Set(roomSockets.map(socket => socket.id));
         const sockets = roomSockets.filter(socket => mayWatchArtifact(socket) && socket.data.userId);
         const accountIds = [...new Set(sockets.map(socket => socket.data.userId!))];
-        const profiles = new Map<string, SessionAccessAccountSummaryV1>();
+        const profileChunks: string[][] = [];
         for (let offset = 0; offset < accountIds.length; offset += QUERY_BATCH_SIZE) {
-            const rows = await db.account.findMany({ where: { id: { in: accountIds.slice(offset, offset + QUERY_BATCH_SIZE) } },
-                select: ACCOUNT_DISPLAY_PROFILE_SELECT });
+            profileChunks.push(accountIds.slice(offset, offset + QUERY_BATCH_SIZE));
+        }
+        const [profilePages, admitted] = await Promise.all([
+            Promise.all(profileChunks.map(chunk => db.account.findMany({
+                where: { id: { in: chunk } },
+                select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+            }))),
+            readArtifactPresenceViewersInTx(db, { artifactId, accountIds }),
+        ]);
+        const profiles = new Map<string, SessionAccessAccountSummaryV1>();
+        for (const rows of profilePages) {
             for (const row of rows) profiles.set(row.id, { kind: 'account', accountId: row.id, ...projectAccountDisplayProfileV1(row) });
         }
-        // Grant admission is the last read before delivery. A transition that
-        // arrived during projection is already queued by the shared drain.
-        const admitted = await readArtifactPresenceViewersInTx(db, { artifactId, accountIds });
         if (closed || pendingRooms.has(room)) return;
         const viewers = [...profiles.values()].filter(account => admitted.has(account.accountId))
             .sort((left, right) => left.accountId.localeCompare(right.accountId))
@@ -241,51 +247,65 @@ export function createSessionHumanPresenceService(input: Readonly<{
         // this does not introduce a competing access or currentness decision.
         const canReadBySocketId = new Map<string, boolean>();
         const canTypeBySocketId = new Map<string, boolean>();
-        const discussion = discussionId === undefined
-            ? null
-            : await readDiscussionRowInTx(db, { discussionId });
-        const sessionAccessRows = sessionId === undefined ? undefined
-            : await readSessionDeliveryAccessInTx(db, { sessionId, recipientAccountIds: accountIds, known: new Map() });
-        const accessByCredentialKey = new Map<string, Readonly<{ canRead: boolean; canType: boolean }>>();
+        const profileChunks: string[][] = [];
+        for (let offset = 0; offset < accountIds.length; offset += QUERY_BATCH_SIZE) {
+            profileChunks.push(accountIds.slice(offset, offset + QUERY_BATCH_SIZE));
+        }
+        const [discussion, sessionAccessRows, profilePages] = await Promise.all([
+            discussionId === undefined
+                ? Promise.resolve(null)
+                : readDiscussionRowInTx(db, { discussionId }),
+            sessionId === undefined
+                ? Promise.resolve(undefined)
+                : readSessionDeliveryAccessInTx(db, { sessionId, recipientAccountIds: accountIds, known: new Map() }),
+            Promise.all(profileChunks.map(chunk => db.account.findMany({
+                where: { id: { in: chunk } },
+                select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+            }))),
+        ]);
+        const uniqueCredentials = new Map<string, Readonly<{ accountId: string; authentication: SessionAccessAuthentication }>>();
+        const credentialKeyBySocketId = new Map<string, string>();
         for (const socket of sockets) {
             const accountId = socket.data.userId!;
             const authentication = readSessionAccessAuthenticationFromSocket(socket);
             const credentialKey = socketAccessDedupeKey(accountId, authentication);
-            let resolved = accessByCredentialKey.get(credentialKey);
-            if (!resolved) {
+            credentialKeyBySocketId.set(socket.id, credentialKey);
+            if (!uniqueCredentials.has(credentialKey)) {
+                uniqueCredentials.set(credentialKey, { accountId, authentication });
+            }
+        }
+        const accessByCredentialKey = new Map<string, Readonly<{ canRead: boolean; canType: boolean }>>(
+            await Promise.all([...uniqueCredentials.entries()].map(async ([credentialKey, { accountId, authentication }]) => {
                 if (discussionId !== undefined) {
                     const context = discussion ? await resolveDiscussionContextInTx(db, {
                         accountId, discussionId, authentication,
                     }) : null;
-                    resolved = {
+                    return [credentialKey, {
                         canRead: context !== null,
                         canType: !!context && !!discussion && projectDiscussionCapabilitiesV1({
                             access: context.access,
                             keyReadiness: context.keyReadiness,
                             discussionArchived: discussion.archivedAt !== null,
                         }).postMessages,
-                    };
-                } else {
-                    const row = sessionAccessRows?.get(accountId);
-                    const decision = row && await resolveSessionAccessForOperation(db, {
-                        accountId, sessionId: sessionId!, row, authentication,
-                    });
-                    resolved = {
-                        canRead: decision?.status === "allowed" && decision.access.capabilities.readTranscript,
-                        canType: decision?.status === "allowed" && decision.access.capabilities.submitAgentInput,
-                    };
+                    }] as const;
                 }
-                accessByCredentialKey.set(credentialKey, resolved);
-            }
+                const row = sessionAccessRows?.get(accountId);
+                const decision = row && await resolveSessionAccessForOperation(db, {
+                    accountId, sessionId: sessionId!, row, authentication,
+                });
+                return [credentialKey, {
+                    canRead: decision?.status === "allowed" && decision.access.capabilities.readTranscript,
+                    canType: decision?.status === "allowed" && decision.access.capabilities.submitAgentInput,
+                }] as const;
+            })),
+        );
+        for (const socket of sockets) {
+            const resolved = accessByCredentialKey.get(credentialKeyBySocketId.get(socket.id)!)!;
             canReadBySocketId.set(socket.id, resolved.canRead);
             canTypeBySocketId.set(socket.id, resolved.canType);
         }
         const profiles = new Map<string, SessionAccessAccountSummaryV1>();
-        for (let offset = 0; offset < accountIds.length; offset += QUERY_BATCH_SIZE) {
-            const rows = await db.account.findMany({
-                where: { id: { in: accountIds.slice(offset, offset + QUERY_BATCH_SIZE) } },
-                select: ACCOUNT_DISPLAY_PROFILE_SELECT,
-            });
+        for (const rows of profilePages) {
             for (const row of rows) profiles.set(row.id, {
                 kind: "account", accountId: row.id, ...projectAccountDisplayProfileV1(row),
             });
@@ -546,9 +566,11 @@ export function createSessionHumanPresenceService(input: Readonly<{
             ? undefined : replacement.admittedPendingMessageEdits;
         const nextRooms = new Set(next.map(sessionHumanPresenceLocationRoom));
         const previousRooms = new Set(socket.rooms);
-        for (const location of previous) {
-            const room = sessionHumanPresenceLocationRoom(location);
-            if (!nextRooms.has(room)) await socket.leave(room);
+        const roomsToLeave = previous
+            .map(sessionHumanPresenceLocationRoom)
+            .filter(room => !nextRooms.has(room));
+        if (roomsToLeave.length > 0) {
+            await Promise.all(roomsToLeave.map(room => socket.leave(room)));
         }
         await socket.join([...nextRooms]);
         const typingLocation = readTypingLocation(socket);

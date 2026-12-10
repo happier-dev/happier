@@ -335,20 +335,26 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       ? resolveConnectedServiceNativeHomePurposeSelection({ nativeHome: stateSharingDescriptor.nativeHome, snapshot })
       : { purposes: [], prepareWithoutFiles: false };
     if (!projectionOnly && stateSharingDescriptor?.providerSupportStatus === 'supported'
-      && stateSharingDescriptor.nativeHome) {
-      for (const scope of nativeHomeSelection.purposes) {
-        const purposeKey = qualifiedPurposeKey(scope.purpose);
-        if (!connectedAccountsOwner) throw new Error('Connected Account launch authority is unavailable');
-        const binding = await observeConnectedServiceMaterializationPhase(params, 'binding_read', () => readRequesterHomeWithinActionLifetime(() => connectedAccountsOwner.getBinding({
-          purpose: scope.purpose,
-          serviceRefs: scope.serviceRefs,
-          requireSelected: true,
-          ...(params.exactPurposeBindingSubjectId
-            ? { exactPurposeBindingSubjectId: params.exactPurposeBindingSubjectId } : {}),
-          ...(params.purposeBindingSessionId ? { sessionId: params.purposeBindingSessionId } : {}),
-          signal: signalController.signal,
-        }), params.signal));
-        signalController.signal.throwIfAborted();
+      && stateSharingDescriptor.nativeHome && nativeHomeSelection.purposes.length > 0) {
+      if (!connectedAccountsOwner) throw new Error('Connected Account launch authority is unavailable');
+      const owner = connectedAccountsOwner;
+      const bindingEntries = await Promise.all(
+        nativeHomeSelection.purposes.map(async (scope) => {
+          const purposeKey = qualifiedPurposeKey(scope.purpose);
+          const binding = await observeConnectedServiceMaterializationPhase(params, 'binding_read', () => readRequesterHomeWithinActionLifetime(() => owner.getBinding({
+            purpose: scope.purpose,
+            serviceRefs: scope.serviceRefs,
+            requireSelected: true,
+            ...(params.exactPurposeBindingSubjectId
+              ? { exactPurposeBindingSubjectId: params.exactPurposeBindingSubjectId } : {}),
+            ...(params.purposeBindingSessionId ? { sessionId: params.purposeBindingSessionId } : {}),
+            signal: signalController.signal,
+          }), params.signal));
+          return { purposeKey, binding };
+        }),
+      );
+      signalController.signal.throwIfAborted();
+      for (const { purposeKey, binding } of bindingEntries) {
         if (!binding) {
           const error = new Error('Connected Account native-home binding is unavailable');
           logger.infoFile('[CONNECTED ACCOUNT] Native-home binding rejected', {

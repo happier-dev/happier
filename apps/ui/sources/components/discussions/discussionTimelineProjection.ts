@@ -157,35 +157,44 @@ export function projectDiscussionMessageReferences(
   );
   let text = sourceParts.map(part => typeof part === 'string' ? part : formatInlineReferenceTokenV1(part)).join('');
   const inline = new Map<string, DiscussionMessageReference & { tokenStarts: Set<number> }>();
-  for (const token of readEligibleMessageInlineReferenceTokens(text)) {
+  const initialTokens = declared.size > 0 ? readEligibleMessageInlineReferenceTokens(text) : [];
+  for (const token of initialTokens) {
     const reference = declared.get(token.ref);
     if (!reference || reference.token !== undefined && reference.token !== text.slice(token.start, token.end)) continue;
     const existing = inline.get(token.ref);
     if (existing) existing.tokenStarts.add(token.start);
     else inline.set(token.ref, { ...reference, tokenStarts: new Set([token.start]) });
   }
-  for (const reference of [...(unplacedAttachments === 'append' ? attachments.values() : []), ...entries]) {
-    if (inline.has(reference.ref)) continue;
-    const separator = text && !/\s$/u.test(text) ? ' ' : '';
-    const start = text.length + separator.length;
-    text += separator + formatInlineReferenceTokenV1(reference);
-    inline.set(reference.ref, { ...reference, tokenStarts: new Set([start]) });
+  let appendedUnplaced = false;
+  if ((unplacedAttachments === 'append' && attachments.size > 0) || entries.length > 0) {
+    for (const reference of [...(unplacedAttachments === 'append' ? attachments.values() : []), ...entries]) {
+      if (inline.has(reference.ref)) continue;
+      const separator = text && !/\s$/u.test(text) ? ' ' : '';
+      const start = text.length + separator.length;
+      text += separator + formatInlineReferenceTokenV1(reference);
+      inline.set(reference.ref, { ...reference, tokenStarts: new Set([start]) });
+      appendedUnplaced = true;
+    }
   }
   const parts: Array<string | DiscussionMessageReference> = [];
   let cursor = 0;
-  for (const token of readEligibleMessageInlineReferenceTokens(text)) {
-    const reference = inline.get(token.ref);
-    if (!reference?.tokenStarts.has(token.start)) continue;
-    if (token.start > cursor) parts.push(readableMessageText(text.slice(cursor, token.start)));
-    parts.push(reference);
-    cursor = token.end;
+  if (inline.size > 0) {
+    const finalTokens = appendedUnplaced ? readEligibleMessageInlineReferenceTokens(text) : initialTokens;
+    for (const token of finalTokens) {
+      const reference = inline.get(token.ref);
+      if (!reference?.tokenStarts.has(token.start)) continue;
+      if (token.start > cursor) parts.push(readableMessageText(text.slice(cursor, token.start)));
+      parts.push(reference);
+      cursor = token.end;
+    }
   }
-  if (cursor < text.length) parts.push(readableMessageText(text.slice(cursor)));
+  const trailingReadable = cursor < text.length ? readableMessageText(text.slice(cursor)) : null;
+  if (trailingReadable !== null) parts.push(trailingReadable);
   return {
     parts,
     inline,
     text,
-    readableText: readableMessageTextWithReferences(text, inline),
+    readableText: inline.size === 0 ? (trailingReadable ?? text) : readableMessageTextWithReferences(text, inline),
     linkedGifs,
   };
 }
@@ -953,8 +962,15 @@ export function buildDiscussionTimelineItems<
     const runId = subagent.runRef?.runId;
     if (!runId) continue;
 
+    const launchOrigin = subagent.runRef?.launchOrigin;
+    if (
+      !launchOrigin
+      || typeof launchOrigin !== 'object'
+      || (launchOrigin as { discussionId?: unknown }).discussionId !== params.discussionId
+    )
+      continue;
     const sourceResult = DiscussionSelectionSourceV1Schema.safeParse(
-      subagent.runRef?.launchOrigin,
+      launchOrigin,
     );
     if (!sourceResult.success) continue;
     const source = sourceResult.data;
