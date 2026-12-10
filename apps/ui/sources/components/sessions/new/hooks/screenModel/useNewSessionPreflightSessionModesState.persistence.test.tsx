@@ -26,7 +26,11 @@ let browser = await installBrowserRuntimeForTests({ url: 'https://new-session-pr
 let preflight = await installNewSessionPreflightHarness(machineCapabilitiesInvokeMock, { installBrowser: false });
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 async function reloadOwnerGraph() {
+  const cacheKey = 'dynamic-session-mode-probe-cache-v1';
+  const persistedModes = browser.storage.getItem(cacheKey);
   await preflight.dispose();
+  // Fixture disposal signs out the Home. An app restart retains its browser cache.
+  if (persistedModes !== null) browser.storage.setItem(cacheKey, persistedModes);
   vi.resetModules();
   preflight = await installNewSessionPreflightHarness(machineCapabilitiesInvokeMock, { installBrowser: false });
 }
