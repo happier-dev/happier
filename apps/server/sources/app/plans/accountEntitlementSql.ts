@@ -44,7 +44,9 @@ export function winningTeamJoinSql(table: LimitTable, now: Date): Prisma.Sql {
               AND eligible.${id('archivedAt')} IS NULL
               AND eligible.${id('paidSeats')} > 0
               AND (eligible.${id('planEndsAt')} IS NULL OR eligible.${id('planEndsAt')} > ${cutoff})
-            ORDER BY eligible.${id('paidSeats')} DESC, member.${id('teamId')} ASC
+            ORDER BY CASE WHEN eligible.${id('planEndsAt')} IS NULL OR eligible.${id('planEndsAt')} > ${current}
+                          THEN 0 ELSE 1 END,
+                     eligible.${id('paidSeats')} DESC, member.${id('teamId')} ASC
             LIMIT 1
         )`;
 }

@@ -327,6 +327,14 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         // An expired personal plan in 90-day retention grace must not shadow an active paid Team.
         expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
             .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: false });
+        const largerExpiredTeam = await db.team.create({ data: {
+            name: "Larger Team in retention grace", paidSeats: 10, planEndsAt: new Date(now.getTime() - DAY_MS),
+        } });
+        await db.teamMembership.create({ data: {
+            teamId: largerExpiredTeam.id, accountId: account.id, role: "member", status: "active",
+        } });
+        expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
+            .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: false });
         await db.account.update({ where: { id: account.id }, data: { plan: LITE.id } });
         expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
             .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: false });
