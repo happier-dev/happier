@@ -363,6 +363,8 @@ type VirtualizedListSharedProps<Item> = Readonly<{
   /** Window custom rows in the containing physical page, retaining its scroller. Heights are measured from
    * rendered rows; the estimate comes from the caller's existing row geometry. Columns use the shared width rule. */
   pageLayout?: Readonly<{
+    /** The containing page's known content width, used until this List receives its own layout measurement. */
+    initialWidthPx?: number;
     columns?: number;
     columnGapPx?: number;
     rowGapPx?: number;
@@ -1960,15 +1962,15 @@ function VirtualizedList<Item>(
   const pageScroll = props.pageLayout !== undefined || collectionControl?.pageScroll === true;
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
   const pageWidth = useRef<number | null>(null);
-  const [pageColumns, setPageColumns] = useState(1);
   const resolvePageColumns = useCallback((width: number | null) => resolveHappierColumnCountForWidth({
     availableWidthPx: width ?? 0, requestedColumns: props.pageLayout?.columns ?? 1,
     columnGapPx: props.pageLayout?.columnGapPx,
   }), [props.pageLayout?.columns, props.pageLayout?.columnGapPx]);
+  const [pageColumns, setPageColumns] = useState(() => resolvePageColumns(props.pageLayout?.initialWidthPx ?? null));
   const hasPageLayout = props.pageLayout !== undefined;
   useLayoutEffect(() => {
-    if (hasPageLayout) setPageColumns(resolvePageColumns(pageWidth.current));
-  }, [hasPageLayout, resolvePageColumns]);
+    if (hasPageLayout) setPageColumns(resolvePageColumns(pageWidth.current ?? props.pageLayout?.initialWidthPx ?? null));
+  }, [hasPageLayout, props.pageLayout?.initialWidthPx, resolvePageColumns]);
   const onPageLayout = useCallback((event: HappierLayoutChangeEvent) => {
     pageWidth.current = event.nativeEvent.layout.width;
     setPageColumns(resolvePageColumns(pageWidth.current));

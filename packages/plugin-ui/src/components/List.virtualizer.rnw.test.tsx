@@ -56,6 +56,31 @@ function mount(children: React.ReactNode, hostVirtualizer: CollectionVirtualizer
 const items = [{ id: 'a', title: 'Alpha' }, { id: 'b', title: 'Beta' }, { id: 'c', title: 'Gamma' }];
 
 describe('host-injected Collection virtualizer', () => {
+  it.each([[900, 10], [320, 5]])('uses the containing page width on first paint (%s px)', async (initialWidthPx, expectedRows) => {
+    const rows = Array.from({ length: 200 }, (_, index) => ({ id: String(index) }));
+    const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight;
+    const pageWindow = { top: 0, bottom: rowHeight * 4 };
+    const tracker: PluginUiScrollActivityTracker = { onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe: () => () => {}, getWindow: () => pageWindow,
+      measureSpan: async () => ({ top: 0 }), invalidateLayout() {}, getLayoutRevision: () => 0 };
+    const pageLayout = { estimatedRowHeight: rowHeight, columns: 2, initialWidthPx };
+    const view = mount(<PluginUiScrollActivityProvider tracker={tracker}>
+      <List testID="first-paint" items={rows} keyForItem={item => item.id} pageLayout={pageLayout}
+        renderItem={item => <button data-testid="first-paint-row">{item.id}</button>} />
+    </PluginUiScrollActivityProvider>);
+    try {
+      await act(async () => {});
+      expect(view.container.querySelectorAll('[data-testid="first-paint-row"]')).toHaveLength(expectedRows);
+      const stage = view.container.querySelector('[data-testid="first-paint:stage"]') as HTMLElement & {
+        __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void;
+      };
+      // The platform's own measurement supersedes the containing page's first-paint fact.
+      await act(async () => stage.__reactLayoutHandler({ nativeEvent: { layout: {
+        x: 0, y: 0, width: initialWidthPx === 900 ? 320 : 900, height: rowHeight * 4,
+      } } }));
+      expect(view.container.querySelectorAll('[data-testid="first-paint-row"]')).toHaveLength(expectedRows === 10 ? 5 : 10);
+    } finally { view.unmount(); }
+  });
   it.each([0, 16])('windows custom rows and their %s px gaps in the physical page, keeping actions reachable', async (rowGapPx) => {
     const rows = Array.from({ length: 200 }, (_, index) => ({ id: String(index) }));
     const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight;
@@ -142,7 +167,8 @@ describe('host-injected Collection virtualizer', () => {
     const originalSet = Map.prototype.set;
     let heightWrites = 0;
     const setSpy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
-      if ((new Error().stack ?? '').includes('pageCollectionVirtualizer')) heightWrites += 1;
+      // Held height entries use row keys; numeric entries belong to the separate pending placement update.
+      if (typeof key === 'string' && (new Error().stack ?? '').includes('pageCollectionVirtualizer')) heightWrites += 1;
       return originalSet.call(this, key, value);
     });
     let virtualizerKeyReads = 0;
@@ -169,7 +195,7 @@ describe('host-injected Collection virtualizer', () => {
         for (const [row, extra] of measuredExtras.entries()) {
           // The page cell holding this row: the View whose layout handler records cell measurements.
           let cell: HTMLElement | null = options[row]!;
-          while (cell !== null && !String((cell as unknown as { __reactLayoutHandler?: unknown }).__reactLayoutHandler).includes('setMeasurementRevision')) {
+          while (cell !== null && typeof (cell as unknown as { __reactLayoutHandler?: unknown }).__reactLayoutHandler !== 'function') {
             cell = cell.parentElement;
           }
           expect(cell).not.toBeNull();

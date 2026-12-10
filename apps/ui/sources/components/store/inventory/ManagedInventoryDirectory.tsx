@@ -25,7 +25,8 @@ import { StoreDiscoverRegistryIdentityScope } from '../catalog/StoreDiscoverRegi
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { PageDirectoryRowsContext } from '@/components/ui/lists/listPresentation';
+import { PageDirectoryRowsContext, PageFrameWidthsContext } from '@/components/ui/lists/listPresentation';
+import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { PROVIDER_CONNECTION_STATUS_KEY } from '@/providers/connection/presentation';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -122,6 +123,9 @@ export function ManagedInventoryDirectory(
   props: ManagedInventoryDirectoryProps,
 ): React.ReactNode {
   const { state, input, groupBy } = props;
+  const pageWidth = React.useContext(PageFrameWidthsContext)?.column;
+  const initialWidthPx = pageWidth === undefined ? undefined
+    : pageWidth - 2 * (props.nested ? 0 : resolveItemGroupContentHorizontalInsetPx());
   const go = useGo();
   const names = useMachineNames(input.machine?.machineId);
   const { projects } = useReachProjects(input.scope?.serverId);
@@ -268,6 +272,7 @@ export function ManagedInventoryDirectory(
           preview={props.preview}
           testID={`${props.testIDPrefix}.section.${section.key}`}
           testIDPrefix={props.testIDPrefix}
+          initialWidthPx={initialWidthPx}
         />
       ))}
       {included.length > 0 && !kindSections ? (
@@ -291,6 +296,7 @@ export function ManagedInventoryDirectory(
           preview={included.length <= PREVIEW_ROWS ? null : 0}
           testID={`${props.testIDPrefix}.section.included`}
           testIDPrefix={props.testIDPrefix}
+          initialWidthPx={initialWidthPx}
         />
       ) : null}
     </StoreDiscoverRegistryIdentityScope></CorePluginUiPresentationScope>
@@ -420,6 +426,7 @@ function InventorySection(
     preview: number | null;
     testID: string;
     testIDPrefix: string;
+    initialWidthPx?: number;
   }>,
 ) {
   const { section, state } = props;
@@ -505,6 +512,7 @@ function InventorySection(
         <List items={shown} keyForItem={row => row.key} renderItem={renderRow}
           testID={`${props.testID}.rows`}
           pageLayout={{
+            initialWidthPx: props.initialWidthPx,
             estimatedRowHeight: titleOnly ? HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight : HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight,
             columns: props.columns,
             columnGapPx: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.directoryColumnGap,
