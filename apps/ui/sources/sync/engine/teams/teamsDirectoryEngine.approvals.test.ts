@@ -1,9 +1,26 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { teamDirectoryQueryKeyV1, teamGroupsQueryKeyV1 } from '@happier-dev/protocol/teams';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { standardCleanup, teamGroupFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+
+const show = vi.hoisted(() => vi.fn((_config: unknown) => 'team-action-review'));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { show } }).module);
+
+function readReview(index: number) {
+    return show.mock.calls[index]?.[0] as {
+        chrome: { testID: string };
+        props: { onAnswer(confirmed: boolean): void };
+        onRequestClose(): void;
+    } | undefined;
+}
+
+async function waitForReview(index: number) {
+    await waitForHomeGovernance(() => expect(show).toHaveBeenCalledTimes(index + 1));
+    const review = readReview(index)!;
+    expect(review.chrome.testID).toBe('actions.confirmation-review.modal');
+    return review;
+}
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -15,12 +32,14 @@ const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles
 const input = { v: 1, scope: 'member', archived: 'active' } as const;
 
 beforeEach(async () => {
+    show.mockClear();
     engine.resetTeamsDirectoryEngineForTests();
     snapshots.resetTeamsSnapshotsForTests();
     resetTeamActionClientForTests();
     await home.reset();
 });
 afterEach(async () => {
+    show.mock.calls.forEach((_, index) => readReview(index)?.onRequestClose());
     standardCleanup();
     engine.resetTeamsDirectoryEngineForTests();
     snapshots.resetTeamsSnapshotsForTests();
@@ -54,12 +73,12 @@ describe('Team snapshot Action admission', () => {
                     : snapshots.getTeamGroupSnapshot(readScope, address, group.id);
         const release = observe();
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length + home.requestsFor(path).length).toBeGreaterThan(0));
+            const review = await waitForReview(0);
             expect(home.requestsFor(path).length).toBe(0);
-            expect(home.artifacts(scope.serverId).list().length).toBe(1);
+            expect(home.artifacts(scope.serverId).list().length).toBe(0);
             const other = await home.addHome({ name: 'Other', serverUrl: 'https://other-team-read.example.test', accountId: 'other', teamsEnabled: true });
             await setActiveServerId(other, { scope: 'device' });
-            await decideApprovalAsInbox(scope.serverId, home.artifacts(scope.serverId).list()[0]!.id, 'approve');
+            review.props.onAnswer(true);
             await waitForHomeGovernance(() => expect(read()).toMatchObject({ status: 'ready', data: list ? [value] : value }));
             expect(home.requestsFor(path).map(request => request.serverId)).toEqual([scope.serverId]);
             expect(read({ ...scope, accountId: 'other' })).toBeNull();
@@ -106,15 +125,16 @@ describe('Team snapshot Action admission', () => {
             : snapshots.getTeamGroupsSnapshot(scope, address, teamGroupsQueryKeyV1({ v: 1, teamId: address.teamId, archived: 'active' }));
         const release = actionId === 'teams.list' ? engine.observeTeamsDirectory(scope, input) : engine.observeTeamGroups(scope, address, 'active');
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length + home.requestsFor(path).length).toBeGreaterThan(0));
+            const firstReview = await waitForReview(0);
             expect(home.requestsFor(path).length).toBe(0);
-            expect(home.artifacts(scope.serverId).list().length).toBe(1);
-            await decideApprovalAsInbox(scope.serverId, home.artifacts(scope.serverId).list()[0]!.id, 'approve');
+            expect(home.artifacts(scope.serverId).list().length).toBe(0);
+            firstReview.props.onAnswer(true);
             await waitForHomeGovernance(() => expect(read()?.nextCursor).toBe('page-2'));
             const pending = actionId === 'teams.list' ? engine.loadMoreTeamsDirectory(scope, input) : engine.loadMoreTeamGroups(scope, address, 'active');
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length).toBe(2));
+            const nextReview = await waitForReview(1);
             expect(home.requestsFor(path)).toHaveLength(1);
-            await decideApprovalAsInbox(scope.serverId, home.artifacts(scope.serverId).list()[1]!.id, 'approve');
+            expect(home.artifacts(scope.serverId).list().length).toBe(0);
+            nextReview.props.onAnswer(true);
             await pending;
             expect(read()?.data).toEqual([first, second]);
             expect(home.requestsFor(path)).toHaveLength(2);
