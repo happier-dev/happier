@@ -1,8 +1,57 @@
+import { stripVTControlCharacters } from 'node:util';
+
 import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 
 type KiloCloudReceipt = Readonly<{ cloudAgentSessionId: string; messageId: string }>;
 type KiloCloudFrame = Readonly<{ streamEventType: string; data?: unknown }>;
 type KiloCloudStatus = 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+
+// Kilo 7.8.40 renders these vendor-authored diagnostics to stderr. Keep the
+// fixed messages and numeric HTTP statuses without exposing arbitrary stderr.
+const diagnosticCodes = {
+    'Kilo credentials are required; run `kilo auth login`': 'credentials_missing',
+    'Kilo credentials could not be read': 'credentials_unavailable',
+    'Kilo organization ID must be a valid UUID': 'invalid_organization',
+    'Kilo credentials or organization were rejected by the model catalog': 'catalog_unauthorized',
+    'Unable to reach the Kilo model catalog': 'catalog_unavailable',
+    'The Kilo model catalog is unavailable': 'catalog_unavailable',
+    'The Kilo model catalog returned an invalid response': 'catalog_invalid_response',
+    'The Kilo model catalog has no available default model': 'model_unavailable',
+    'Kilo Cloud denied the control token request': 'control_token_unauthorized',
+    'Kilo control token could not be issued': 'control_token_unavailable',
+    'Kilo Cloud token issuance is temporarily unavailable': 'control_token_unavailable',
+    'Kilo control token response is invalid': 'control_token_invalid_response',
+    'Kilo control token has already expired': 'control_token_invalid_response',
+    'Cloud Agent rejected authentication': 'agent_unauthorized',
+    'Cloud Agent requires additional balance': 'insufficient_balance',
+    'Cloud Agent denied the request': 'agent_forbidden',
+    'Cloud Agent session or message was not found': 'agent_not_found',
+    'Cloud Agent is temporarily unavailable': 'agent_unavailable',
+    'Cloud Agent start outcome is unknown; do not retry automatically': 'start_outcome_unknown',
+    'Cloud Agent start was admitted but output could not be written; do not retry automatically': 'start_outcome_unknown',
+} as const;
+
+export function readKiloCloudCliDiagnostic(line: string) {
+    const message = stripVTControlCharacters(line).trim().replace(/^Error: /, '');
+    if (Object.hasOwn(diagnosticCodes, message)) {
+        return { code: diagnosticCodes[message as keyof typeof diagnosticCodes], message };
+    }
+    if (/^Cloud Agent rejected the request with status [45]\d{2}$/.test(message)) {
+        return { code: 'agent_request_rejected' as const, message };
+    }
+    if (/^Kilo control token issuer returned an unexpected HTTP status: [1-5]\d{2}$/.test(message)) {
+        return { code: 'control_token_invalid_response' as const, message };
+    }
+    if (message.startsWith('Cloud Agent model is unavailable: ')) {
+        return { code: 'model_unavailable' as const, message: 'Cloud Agent model is unavailable' };
+    }
+    if (message.startsWith('Cloud Agent mode is unavailable: ')) {
+        return { code: 'mode_unavailable' as const, message: 'Cloud Agent mode is unavailable' };
+    }
+    return undefined;
+}
+
+type KiloCloudCliDiagnostic = NonNullable<ReturnType<typeof readKiloCloudCliDiagnostic>>;
 
 const resultExitCodes: Readonly<Record<KiloCloudStatus, number>> = {
     queued: 2, running: 2, completed: 0, failed: 3, interrupted: 4,
@@ -100,7 +149,12 @@ export function createKiloCloudCli(
         async start(
             input: Readonly<{ repo: string; repoType: 'github' | 'gitlab' | 'git'; branch: string; prompt: string }>,
             observer: Readonly<{ onReceipt(receipt: KiloCloudReceipt): void; onFrame(frame: KiloCloudFrame): void }>,
-        ): Promise<Readonly<{ receipt: KiloCloudReceipt | null; observation: 'ended' | 'lost'; cleanupFailed?: true }>> {
+        ): Promise<Readonly<{
+            receipt: KiloCloudReceipt | null;
+            observation: 'ended' | 'lost';
+            diagnostic?: KiloCloudCliDiagnostic;
+            cleanupFailed?: true;
+        }>> {
             const child = await exec.spawn({
                 ...launch,
                 args: ['cloud', 'start', '--repo', input.repo, '--repo-type', input.repoType, '--branch', input.branch,
@@ -110,7 +164,10 @@ export function createKiloCloudCli(
             let receipt: KiloCloudReceipt | null = null;
             let completeFrame = false;
             const decoder = new TextDecoder();
+            const stderrDecoder = new TextDecoder();
             let pending = '';
+            let pendingStderr = '';
+            let diagnostic: KiloCloudCliDiagnostic | undefined;
             const consume = (text: string) => {
                 const lines = (pending + text).split('\n');
                 pending = lines.pop() ?? '';
@@ -127,18 +184,27 @@ export function createKiloCloudCli(
                     }
                 }
             };
+            const consumeStderr = (text: string) => {
+                if (diagnostic) return;
+                const lines = (pendingStderr + text).split('\n');
+                pendingStderr = lines.pop() ?? '';
+                diagnostic = lines.map(readKiloCloudCliDiagnostic).find(value => value !== undefined);
+            };
             const subscription = child.onOutput(chunk => {
                 if (chunk.stream === 'stdout') consume(decoder.decode(chunk.data, { stream: true }));
+                else consumeStderr(stderrDecoder.decode(chunk.data, { stream: true }));
             });
             let observation: 'ended' | 'lost';
             let cleanupFailed = false;
             try {
-                const drained = child.wait().then(result => result.termination);
-                const termination = await Promise.race([
+                const drained: Promise<{ termination: PluginProcessResult['termination']; stderr?: Uint8Array }> = child.wait();
+                const { termination, stderr } = await Promise.race([
                     drained,
-                    child.waitForExit().then(exit => exitCode(exit) === 0 ? drained : exit),
+                    child.waitForExit().then(exit => exitCode(exit) === 0 ? drained : { termination: exit, stderr: undefined }),
                 ]);
                 consume(decoder.decode() + '\n');
+                consumeStderr(stderrDecoder.decode() + '\n');
+                if (!diagnostic && stderr) consumeStderr(new TextDecoder().decode(stderr) + '\n');
                 // A zero CLI exit can follow a stream diagnostic. Only the vendor
                 // completion frame proves the feed reached its natural boundary.
                 observation = completeFrame && exitCode(termination) === 0 ? 'ended' : 'lost';
@@ -146,7 +212,7 @@ export function createKiloCloudCli(
                 subscription.dispose();
                 await child.dispose().catch(() => { cleanupFailed = true; });
             }
-            return { receipt, observation, ...(cleanupFailed ? { cleanupFailed: true } : {}) };
+            return { receipt, observation, ...(diagnostic ? { diagnostic } : {}), ...(cleanupFailed ? { cleanupFailed: true } : {}) };
         },
         async send(cloudAgentSessionId: string, prompt: string) {
             const output = await run(['send', '--session-id', cloudAgentSessionId, '--prompt-stdin'], prompt);

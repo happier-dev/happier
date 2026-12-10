@@ -56,6 +56,9 @@ function fixture() {
                 notify?.({ stream: 'stdout', data: Uint8Array.of(byte), sequence: ++sequence });
             }
         },
+        emitStderr(text: string) {
+            notify?.({ stream: 'stderr', data: encode(text), sequence: ++sequence });
+        },
     };
 }
 
@@ -126,5 +129,25 @@ describe('Kilo Cloud 7.8.40 Exec boundary', () => {
             ['cloud', 'result', ...exact],
         ]);
         expect(exec.run.mock.calls[0]?.[0].stdin).toEqual(encode('follow-up'));
+    });
+
+    it('preserves the typed CLI refusal when start exits before emitting a receipt', async () => {
+        const { cli, exec, exited, subscribed, emitStderr } = fixture();
+        const onReceipt = vi.fn();
+        const starting = cli.start({
+            repo: 'happier-qa/disposable', repoType: 'github', branch: 'cloud-fixture', prompt: 'first prompt',
+        }, { onReceipt, onFrame: vi.fn() });
+        await subscribed.promise;
+        emitStderr('debug: secret-shaped-fixture\n\x1b[91mError: \x1b[0mCloud Agent requires');
+        emitStderr(' additional balance\n');
+        exited.resolve({ observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } });
+
+        await expect(starting).resolves.toEqual({
+            receipt: null,
+            observation: 'lost',
+            diagnostic: { code: 'insufficient_balance', message: 'Cloud Agent requires additional balance' },
+        });
+        expect(onReceipt).not.toHaveBeenCalled();
+        expect(exec.spawn).toHaveBeenCalledTimes(1);
     });
 });
