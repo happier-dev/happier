@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { formatElapsedDuration } from '@/components/machines/durationWords';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
@@ -57,74 +57,116 @@ export type SessionRunningProgramsPillProps = Readonly<{
     testID?: string;
 }>;
 
-const POPOVER_MAX_WIDTH_PX = 360;
+const POPOVER_MAX_WIDTH_PX = 432;
+const POPOVER_MIN_WIDTH_PX = 340;
 const POPOVER_MAX_HEIGHT_PX = 420;
 
 const stylesheet = StyleSheet.create((theme) => ({
     pill: {
+        minHeight: 28,
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s6,
         paddingHorizontal: theme.space.s10,
         paddingVertical: theme.space.s4,
-        borderRadius: 999,
+        borderRadius: 14,
         borderWidth: 1,
         borderColor: theme.colors.border.subtle,
-        backgroundColor: theme.colors.surface.subtle,
+        backgroundColor: theme.colors.surface.elevated,
+    },
+    pillOpen: {
+        backgroundColor: theme.colors.surface.selected,
     },
     pillPressed: {
         opacity: 0.8,
     },
+    pillLabelRow: {
+        flexDirection: 'row',
+        alignItems: 'baseline',
+        gap: theme.space.s4,
+    },
     pillCount: {
         ...Typography.variant('meta', 'strong'),
+        color: theme.colors.text.primary,
+        fontVariant: ['tabular-nums'],
+    },
+    pillWord: {
+        ...Typography.variant('meta'),
         color: theme.colors.text.primary,
     },
     pillPorts: {
         ...Typography.mono(),
-        color: theme.colors.text.secondary,
+        color: theme.colors.text.tertiary,
     },
     pillMuted: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
     popoverBody: {
-        padding: theme.space.s12,
-        gap: theme.space.s10,
+        paddingTop: theme.space.s6,
     },
-    disconnectedBanner: {
-        paddingHorizontal: theme.space.s10,
-        paddingVertical: theme.space.s6,
-        borderRadius: theme.space.s8,
-        backgroundColor: theme.colors.surface.subtle,
+    popoverHeader: {
+        paddingHorizontal: theme.space.s16,
+        paddingTop: theme.space.s8,
+        paddingBottom: theme.space.s6,
+        gap: theme.space.s2,
     },
-    disconnectedText: {
+    popoverTitle: {
+        ...Typography.variant('body', 'strong'),
+        color: theme.colors.text.primary,
+    },
+    popoverSubtitle: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
+    disconnectedBanner: {
+        marginHorizontal: theme.space.s16,
+        marginBottom: theme.space.s6,
+        paddingHorizontal: theme.space.s10,
+        paddingVertical: theme.space.s8,
+        borderRadius: theme.borderRadius.md,
+        backgroundColor: theme.colors.state.warning.background,
+        borderWidth: 1,
+        borderColor: theme.colors.state.warning.border,
+    },
+    disconnectedText: {
+        ...Typography.variant('meta'),
+        color: theme.colors.state.warning.textForeground,
+    },
     list: {
-        gap: theme.space.s8,
+        paddingHorizontal: theme.space.s16,
     },
     row: {
-        gap: theme.space.s6,
-        paddingVertical: theme.space.s6,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border.subtle,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s10,
+        rowGap: theme.space.s6,
+        minHeight: 56,
+        paddingVertical: theme.space.s8,
+    },
+    rowDivider: {
+        borderTopWidth: 1,
+        borderTopColor: theme.colors.border.divider,
     },
     rowMuted: {
-        opacity: 0.6,
+        opacity: 0.55,
     },
-    rowHeader: {
-        flexDirection: 'row',
+    rowDot: {
+        width: 14,
         alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: theme.space.s8,
+        justifyContent: 'center',
+        flexShrink: 0,
     },
-    rowTitleGroup: {
+    rowInfo: {
+        flex: 1,
+        minWidth: 130,
+        gap: theme.space.s2,
+    },
+    rowTitleLine: {
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'baseline',
         gap: theme.space.s6,
-        flexShrink: 1,
-        minWidth: 0,
     },
     rowName: {
         ...Typography.variant('body', 'strong'),
@@ -134,10 +176,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     rowPort: {
         ...Typography.mono(),
         color: theme.colors.text.secondary,
-    },
-    rowStatusText: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
+        flexShrink: 0,
     },
     rowErrorText: {
         ...Typography.variant('meta'),
@@ -145,16 +184,51 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     rowMeta: {
         ...Typography.variant('meta'),
-        color: theme.colors.text.tertiary,
+        color: theme.colors.text.secondary,
+        fontVariant: ['tabular-nums'],
     },
     rowActions: {
         flexDirection: 'row',
-        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        flexShrink: 0,
+    },
+    secondaryAction: {
+        minHeight: 28,
+        flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s6,
+        paddingHorizontal: theme.space.s10,
+        paddingVertical: theme.space.s4,
+        borderRadius: theme.borderRadius.sm,
+        borderWidth: 1,
+        borderColor: theme.colors.border.default,
+        backgroundColor: theme.colors.surface.elevated,
+    },
+    secondaryActionLabel: {
+        ...Typography.variant('meta', 'strong'),
+        color: theme.colors.text.primary,
+    },
+    ghostAction: {
+        minHeight: 28,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        paddingHorizontal: theme.space.s8,
+        paddingVertical: theme.space.s4,
+        borderRadius: theme.borderRadius.sm,
+    },
+    ghostActionLabel: {
+        ...Typography.variant('meta', 'strong'),
+        color: theme.colors.text.secondary,
+    },
+    actionDisabled: {
+        opacity: 0.45,
     },
     emptyContainer: {
-        paddingVertical: theme.space.s8,
+        paddingHorizontal: theme.space.s16,
+        paddingTop: theme.space.s10,
+        paddingBottom: theme.space.s16,
         gap: theme.space.s4,
     },
     emptyTitle: {
@@ -169,13 +243,26 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        gap: theme.space.s8,
-        paddingTop: theme.space.s4,
+        gap: theme.space.s10,
+        marginTop: theme.space.s4,
+        paddingHorizontal: theme.space.s16,
+        paddingTop: theme.space.s10,
+        paddingBottom: theme.space.s12,
+        borderTopWidth: 1,
+        borderTopColor: theme.colors.border.divider,
     },
     footerHint: {
         ...Typography.variant('meta'),
-        color: theme.colors.text.tertiary,
-        flexShrink: 1,
+        color: theme.colors.text.secondary,
+        flex: 1,
+    },
+    stopAllButton: {
+        paddingHorizontal: theme.space.s4,
+        paddingVertical: theme.space.s2,
+    },
+    stopAllLabel: {
+        ...Typography.variant('meta', 'strong'),
+        color: theme.colors.text.primary,
     },
 }));
 
@@ -189,19 +276,6 @@ function mapProgramStatusToDot(status: SessionRunningProgramStatus): ServiceRowS
             return 'failed';
         case 'stale':
             return 'stale';
-    }
-}
-
-function statusWord(status: SessionRunningProgramStatus): string {
-    switch (status) {
-        case 'running':
-            return t('localServices.rowStatus.running');
-        case 'stopping':
-            return t('localServices.rowStatus.stopping');
-        case 'exited_error':
-            return t('localServices.rowStatus.failed');
-        case 'stale':
-            return t('localServices.rowStatus.stale');
     }
 }
 
@@ -231,11 +305,16 @@ type PopoverBodyProps = Readonly<{
 const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProgramsPopoverBody(
     props: PopoverBodyProps,
 ): React.ReactElement {
+    const { theme } = useUnistyles();
     const styles = stylesheet;
 
     if (props.programs.length === 0) {
         return (
             <View testID="session-running-programs-empty" style={styles.popoverBody}>
+                <View style={styles.popoverHeader}>
+                    <Text style={styles.popoverTitle}>Programs</Text>
+                    <Text style={styles.popoverSubtitle}>Started by this session</Text>
+                </View>
                 <View style={styles.emptyContainer}>
                     <Text style={styles.emptyTitle}>{t('localServices.runningPrograms.emptyTitle')}</Text>
                     <Text style={styles.emptyDescription}>
@@ -248,6 +327,11 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
 
     return (
         <View testID="session-running-programs-popover" style={styles.popoverBody}>
+            <View style={styles.popoverHeader}>
+                <Text style={styles.popoverTitle}>Running programs</Text>
+                <Text style={styles.popoverSubtitle}>Started by this session</Text>
+            </View>
+
             {props.disconnected ? (
                 <View testID="session-running-programs-disconnected" style={styles.disconnectedBanner}>
                     <Text style={styles.disconnectedText}>
@@ -257,7 +341,7 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
             ) : null}
 
             <View style={styles.list}>
-                {props.programs.map((program) => {
+                {props.programs.map((program, index) => {
                     const isError = program.status === 'exited_error';
                     const isStopping = program.status === 'stopping';
                     const hasHttpPreview = Boolean(program.previewUrl || program.browserOpenTarget);
@@ -265,22 +349,34 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                     if (typeof program.pid === 'number' && Number.isInteger(program.pid) && program.pid > 0) {
                         metaParts.push(`PID ${program.pid}`);
                     }
-                    if (typeof program.uptimeMs === 'number' && Number.isFinite(program.uptimeMs)) {
+                    if (props.disconnected) {
+                        metaParts.push('state unknown while offline');
+                    } else if (isStopping) {
+                        metaParts.push(t('localServices.rowStatus.stopping'));
+                    } else if (typeof program.uptimeMs === 'number' && Number.isFinite(program.uptimeMs)) {
                         metaParts.push(formatElapsedDuration(program.uptimeMs));
                     }
+                    const actionsDisabled = props.disconnected || isStopping;
 
                     return (
                         <View
                             key={program.id}
                             testID={`session-program-row-${program.id}`}
-                            style={[styles.row, props.disconnected ? styles.rowMuted : null]}
+                            style={[
+                                styles.row,
+                                index > 0 ? styles.rowDivider : null,
+                                props.disconnected || isStopping ? styles.rowMuted : null,
+                            ]}
                         >
-                            <View style={styles.rowHeader}>
-                                <View style={styles.rowTitleGroup}>
-                                    <ServiceStatusDot
-                                        status={props.disconnected ? 'stale' : mapProgramStatusToDot(program.status)}
-                                        testID={`session-program-dot-${program.id}`}
-                                    />
+                            <View style={styles.rowDot}>
+                                <ServiceStatusDot
+                                    status={props.disconnected ? 'stale' : mapProgramStatusToDot(program.status)}
+                                    testID={`session-program-dot-${program.id}`}
+                                />
+                            </View>
+
+                            <View style={styles.rowInfo}>
+                                <View style={styles.rowTitleLine}>
                                     <Text style={styles.rowName} numberOfLines={1}>
                                         {program.name}
                                     </Text>
@@ -288,67 +384,104 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                                         <Text style={styles.rowPort}>{`:${program.port}`}</Text>
                                     ) : null}
                                 </View>
-                                <Text style={isError ? styles.rowErrorText : styles.rowStatusText}>
-                                    {isError
-                                        ? t('localServices.runningPrograms.exitedWithCode', { code: program.exitCode ?? 1 })
-                                        : statusWord(program.status)}
-                                </Text>
+                                {isError ? (
+                                    <Text style={styles.rowErrorText} numberOfLines={1}>
+                                        {t('localServices.runningPrograms.exitedWithCode', {
+                                            code: program.exitCode ?? 1,
+                                        })}
+                                    </Text>
+                                ) : metaParts.length > 0 ? (
+                                    <Text style={styles.rowMeta} numberOfLines={1}>
+                                        {metaParts.join(' · ')}
+                                    </Text>
+                                ) : null}
                             </View>
-
-                            {metaParts.length > 0 ? (
-                                <Text style={styles.rowMeta}>{metaParts.join(' · ')}</Text>
-                            ) : null}
 
                             <View style={styles.rowActions}>
                                 {!isError && hasHttpPreview && props.onOpenPreview ? (
-                                    <RoundButton
-                                        title={t('localServices.runningPrograms.openPreview')}
-                                        size="small"
-                                        disabled={props.disconnected || isStopping}
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        disabled={actionsDisabled}
                                         testID={`session-program-open-preview-${program.id}`}
                                         onPress={() => {
                                             void props.onOpenPreview?.(program);
                                         }}
-                                    />
+                                        style={({ pressed }) => [
+                                            styles.secondaryAction,
+                                            actionsDisabled ? styles.actionDisabled : null,
+                                            pressed ? styles.pillPressed : null,
+                                        ]}
+                                    >
+                                        <Icon
+                                            name="arrow-square-out"
+                                            size={13}
+                                            color={theme.colors.text.secondary}
+                                        />
+                                        <Text style={styles.secondaryActionLabel}>
+                                            {t('localServices.runningPrograms.openPreview')}
+                                        </Text>
+                                    </Pressable>
                                 ) : null}
 
                                 {isError && props.onShowOutput ? (
-                                    <RoundButton
-                                        title={t('localServices.runningPrograms.showOutput')}
-                                        size="small"
-                                        display="inverted"
+                                    <Pressable
+                                        accessibilityRole="button"
                                         disabled={props.disconnected}
                                         testID={`session-program-show-output-${program.id}`}
                                         onPress={() => {
                                             void props.onShowOutput?.(program);
                                         }}
-                                    />
+                                        style={({ pressed }) => [
+                                            styles.secondaryAction,
+                                            props.disconnected ? styles.actionDisabled : null,
+                                            pressed ? styles.pillPressed : null,
+                                        ]}
+                                    >
+                                        <Text style={styles.secondaryActionLabel}>
+                                            {t('localServices.runningPrograms.showOutput')}
+                                        </Text>
+                                    </Pressable>
                                 ) : null}
 
                                 {props.onRestart ? (
-                                    <RoundButton
-                                        title={t('localServices.effectReview.restart')}
-                                        size="small"
-                                        display="inverted"
-                                        disabled={props.disconnected || isStopping}
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        disabled={actionsDisabled}
                                         testID={`session-program-restart-${program.id}`}
                                         onPress={() => {
                                             void props.onRestart?.(program);
                                         }}
-                                    />
+                                        style={({ pressed }) => [
+                                            styles.ghostAction,
+                                            actionsDisabled ? styles.actionDisabled : null,
+                                            pressed ? styles.pillPressed : null,
+                                        ]}
+                                    >
+                                        <Text style={styles.ghostActionLabel}>
+                                            {t('localServices.effectReview.restart')}
+                                        </Text>
+                                    </Pressable>
                                 ) : null}
 
                                 {!isError && props.onStop ? (
-                                    <RoundButton
-                                        title={t('localServices.effectReview.stop')}
-                                        size="small"
-                                        display="inverted"
-                                        disabled={props.disconnected || isStopping}
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        disabled={actionsDisabled}
                                         testID={`session-program-stop-${program.id}`}
                                         onPress={() => {
                                             void props.onStop?.(program);
                                         }}
-                                    />
+                                        style={({ pressed }) => [
+                                            styles.ghostAction,
+                                            actionsDisabled ? styles.actionDisabled : null,
+                                            pressed ? styles.pillPressed : null,
+                                        ]}
+                                    >
+                                        <Icon name="square" size={11} color={theme.colors.text.secondary} />
+                                        <Text style={styles.ghostActionLabel}>
+                                            {t('localServices.effectReview.stop')}
+                                        </Text>
+                                    </Pressable>
                                 ) : null}
                             </View>
                         </View>
@@ -359,16 +492,23 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
             <View style={styles.footer}>
                 <Text style={styles.footerHint}>{t('localServices.runningPrograms.footerHint')}</Text>
                 {props.runningCount > 0 && props.onStopAll ? (
-                    <RoundButton
-                        title={t('localServices.runningPrograms.stopAll')}
-                        size="small"
-                        display="inverted"
+                    <Pressable
+                        accessibilityRole="button"
                         disabled={props.disconnected}
                         testID="session-running-programs-stop-all"
                         onPress={() => {
                             void props.onStopAll?.();
                         }}
-                    />
+                        style={({ pressed }) => [
+                            styles.stopAllButton,
+                            props.disconnected ? styles.actionDisabled : null,
+                            pressed ? styles.pillPressed : null,
+                        ]}
+                    >
+                        <Text style={styles.stopAllLabel}>
+                            {t('localServices.runningPrograms.stopAll')}
+                        </Text>
+                    </Pressable>
                 ) : null}
             </View>
         </View>
@@ -382,6 +522,7 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
 export function SessionRunningProgramsPill(
     props: SessionRunningProgramsPillProps,
 ): React.ReactElement | null {
+    const { theme } = useUnistyles();
     const styles = stylesheet;
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
@@ -419,7 +560,7 @@ export function SessionRunningProgramsPill(
 
     const pillDotStatus: ServiceRowStatus = disconnected
         ? 'stale'
-        : errorPrograms.length > 0 && runningPrograms.length === 0
+        : errorPrograms.length > 0
             ? 'failed'
             : 'running';
 
@@ -442,7 +583,11 @@ export function SessionRunningProgramsPill(
                                 : t('localServices.pane.running', { count: props.programs.length })
                     }
                     onPress={() => setOpen(!isOpen)}
-                    style={({ pressed }) => [styles.pill, pressed ? styles.pillPressed : null]}
+                    style={({ pressed }) => [
+                        styles.pill,
+                        isOpen ? styles.pillOpen : null,
+                        pressed ? styles.pillPressed : null,
+                    ]}
                 >
                     <ServiceStatusDot
                         status={pillDotStatus}
@@ -452,14 +597,34 @@ export function SessionRunningProgramsPill(
                         <Text style={styles.pillMuted}>
                             {formatDisconnectedSummary(props.programs.length, props.lastSeenAgeMs)}
                         </Text>
+                    ) : errorPrograms.length > 0 ? (
+                        <>
+                            <View style={styles.pillLabelRow}>
+                                {runningPrograms.length > 0 ? (
+                                    <>
+                                        <Text style={styles.pillCount}>{String(runningPrograms.length)}</Text>
+                                        <Text style={styles.pillWord}>running ·</Text>
+                                    </>
+                                ) : null}
+                                <Text style={styles.pillCount}>{String(errorPrograms.length)}</Text>
+                                <Text style={styles.pillWord}>exited</Text>
+                            </View>
+                            {portsSummary ? (
+                                <Text style={styles.pillPorts}>{portsSummary}</Text>
+                            ) : null}
+                        </>
                     ) : (
                         <>
-                            <Text style={styles.pillCount}>{String(props.programs.length)}</Text>
+                            <View style={styles.pillLabelRow}>
+                                <Text style={styles.pillCount}>{String(runningPrograms.length)}</Text>
+                                <Text style={styles.pillWord}>running</Text>
+                            </View>
                             {portsSummary ? (
-                                <Text style={styles.pillPorts}>{`· ${portsSummary}`}</Text>
+                                <Text style={styles.pillPorts}>{portsSummary}</Text>
                             ) : null}
                         </>
                     )}
+                    <Icon name="caret-down" size={12} color={theme.colors.text.tertiary} />
                 </Pressable>
             ) : null}
 
@@ -469,8 +634,15 @@ export function SessionRunningProgramsPill(
                 onRequestClose={() => setOpen(false)}
                 placement="bottom"
                 gap={8}
+                minWidth={POPOVER_MIN_WIDTH_PX}
                 maxWidthCap={POPOVER_MAX_WIDTH_PX}
                 maxHeightCap={POPOVER_MAX_HEIGHT_PX}
+                portal={{
+                    web: true,
+                    native: true,
+                    matchAnchorWidth: false,
+                    anchorAlign: 'end',
+                }}
             >
                 {({ maxHeight }) => (
                     <FloatingOverlay maxHeight={maxHeight}>

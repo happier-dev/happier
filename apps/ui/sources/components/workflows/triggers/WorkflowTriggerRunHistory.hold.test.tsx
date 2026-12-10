@@ -331,6 +331,15 @@ it('renders compact trigger disposition rows when present and omits them when em
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).not.toBeNull();
   // Dispositions for other triggers on the same automation are filtered out
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d-other')).toBeNull();
+  // Empty-state card does not appear when disposition rows are present
+  expect(screen.getTextContent()).not.toContain(t('workflows.empty.runsTitle'));
   expect(screen.getTextContent()).toContain(t('workflows.run.occurrenceTechnical.admitted'));
   expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.noMatch'));
+
+  // Filter chips filter visible disposition rows by category
+  const skippedChip = screen.findByTestId('session-work-trigger-history:hourly-disposition-filter:skipped');
+  expect(skippedChip).not.toBeNull();
+  await screen.pressByTestIdAsync('session-work-trigger-history:hourly-disposition-filter:skipped');
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d1')).toBeNull();
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).not.toBeNull();
 });

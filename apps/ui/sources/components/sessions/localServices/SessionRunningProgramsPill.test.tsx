@@ -223,4 +223,22 @@ describe('SessionRunningProgramsPill', () => {
         expect(text).not.toContain('PID 0');
         expect(text).not.toContain('PID undefined');
     });
+
+    it('renders popover header and mixed running + exited pill summary matching the design lab', async () => {
+        const screen = await renderScreen(
+            <SessionRunningProgramsPill
+                programs={[httpProgram, exitedErrorProgram]}
+                open
+                onOpenPreview={vi.fn()}
+                onShowOutput={vi.fn()}
+                onRestart={vi.fn()}
+                onStop={vi.fn()}
+            />,
+        );
+
+        const text = screen.getTextContent();
+        expect(text).toContain('1 running');
+        expect(text).toContain('1 exited');
+        expect(text).toContain('Running programs');
+    });
 });

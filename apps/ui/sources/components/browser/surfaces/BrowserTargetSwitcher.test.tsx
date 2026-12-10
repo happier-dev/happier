@@ -3,7 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
 import { renderScreen, pressTestInstance } from '@/dev/testkit';
-import { BrowserTargetSwitcher } from './BrowserTargetSwitcher';
+
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, {
+    maxHeight: 480,
+    maxWidth: 380,
+    placement: 'bottom',
+  }),
+);
+
+const { BrowserTargetSwitcher } = await import('./BrowserTargetSwitcher');
 
 describe('BrowserTargetSwitcher', () => {
   it('renders Your Chrome tab group (Signed in) and Managed browser (Clean profile) with consequence lines and zero-host-permission footer', async () => {
@@ -27,9 +36,12 @@ describe('BrowserTargetSwitcher', () => {
     });
 
     const text = screen.getTextContent();
+    expect(text).toContain('Where the agent browses');
     expect(text).toContain('Your Chrome tab group (Signed in)');
     expect(text).toContain('Managed browser (Clean profile)');
     expect(text).toMatch(/zero host permissions/i);
+    expect(screen.findByTestId('browser-target-option-userBrowser-check')).not.toBeNull();
+    expect(screen.findByTestId('browser-target-option-managed-check')).toBeNull();
 
     const managedOption = screen.findByTestId('browser-target-option-managed');
     expect(managedOption).toBeTruthy();

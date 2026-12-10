@@ -4,7 +4,16 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, pressTestInstance } from '@/dev/testkit';
 import { selectBrowserTargetAdapter } from '@/sync/domains/browser/adapters/selection';
-import { BrowserTargetSwitcher } from './BrowserTargetSwitcher';
+
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, {
+    maxHeight: 480,
+    maxWidth: 380,
+    placement: 'bottom',
+  }),
+);
+
+const { BrowserTargetSwitcher } = await import('./BrowserTargetSwitcher');
 import { useBrowserTargetSwitcherProps } from './useBrowserTargetSwitcherProps';
 
 function TestHarness(props: Parameters<typeof useBrowserTargetSwitcherProps>[0]) {
