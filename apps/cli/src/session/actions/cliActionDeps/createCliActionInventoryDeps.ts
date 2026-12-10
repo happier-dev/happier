@@ -10,6 +10,7 @@ import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/prot
 import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema,
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectAgentModelInventoryLimit } from '@happier-dev/protocol/actions/actionSpecs';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
@@ -804,7 +805,6 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const backendTargetKey = typeof (args as { backendTargetKey?: unknown }).backendTargetKey === 'string'
         ? (args as { backendTargetKey?: string }).backendTargetKey?.trim() ?? ''
         : '';
-      const limit = args.limit;
       const normalizedAgentId = String(agentId ?? '').trim();
       const backendTarget = backendTargetKey
         ? (() => {
@@ -888,16 +888,16 @@ export function createCliActionInventoryDeps(params: Readonly<{
         }
       }
       await captured?.assertCurrent();
-      return {
+      return projectAgentModelInventoryLimit({
         ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}),
-        items: limitItems(dedupedItems, limit),
+        items: dedupedItems,
         supportsFreeform: shouldUseProbeResult && probeResult ? probeResult.supportsFreeform : false,
         source: shouldUseProbeResult && probeResult
           ? probeResult.source
           : usesConfiguredCompatBackend ? 'unavailable' : shouldUseSessionMetadataModels ? 'session_metadata' : 'static',
         ...(args.includeProviderProjection ? { providerProjection } : {}),
         ...(args.probe && probeResult ? { probeObservation: AgentModelsProbeObservationSchema.parse(probeResult) } : {}),
-      };
+      }, args.limit);
     },
     agentsSessionModesList: async (args) => {
       const normalizedAgentId = normalizeStringValue((args as { agentId?: unknown }).agentId);

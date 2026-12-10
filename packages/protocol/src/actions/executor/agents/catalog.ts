@@ -8,6 +8,7 @@ import { LlmTaskIdV1Schema } from '../../../llm/tasks/llmTaskRunnerSelection.js'
 import { resolveActionBackendTargetSelection } from '../../resolveActionBackendTargetSelection.js';
 import { readOptionalString } from '../inputReading.js';
 import { AgentInventoryProbeInputSchema, type AdmittedActionInputById } from '../../actionSpecs.js';
+import { projectAgentModelInventoryLimit } from '../../specs/agentCatalog.js';
 import { buildAgentInventorySelectionArgs, readSpawnPreviewDirectory } from '../../../inputs/inputOptions.js';
 import { resolveProfileSkillSeedsAtAdmissionV1 } from '../agentStartAdmission.js';
 import { SessionCapabilitiesGetOutputV1Schema, SessionCapabilitiesSetOutputV1Schema, SpawnCapabilitiesPreviewInputV1Schema, SpawnCapabilitiesPreviewOutputV1Schema, type SessionCapabilitiesSetInputV1 } from '../../specs/sessionCapabilities.js';
@@ -129,12 +130,11 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
             ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
             ...((data.machineId) ? { machineId: String(data.machineId) } : {}),
             ...((ctx.serverId) ? { serverId: String(ctx.serverId) } : {}),
-            ...(typeof data.limit === 'number' ? { limit: data.limit } : {}),
             ...(backendTargetKey ? { backendTargetKey } : {}),
             ...(data.probe === undefined ? {} : { probe: AgentInventoryProbeInputSchema.parse(data.probe) }),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           }, ctx);
-          return completeActionResult(res);
+          return completeActionResult(projectAgentModelInventoryLimit(res, typeof data.limit === 'number' ? data.limit : undefined));
         }
 
         if (actionId === 'agents.config_options.list') {

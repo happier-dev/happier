@@ -7,6 +7,7 @@ import { AgentsBackendsListOutputSchema, type AgentsBackendsListOutput } from '@
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { resolveActionBackendTargetSelection } from '@happier-dev/protocol/actions/resolveActionBackendTargetSelection';
 import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectAgentModelInventoryLimit } from '@happier-dev/protocol/actions/actionSpecs';
 import { providerCatalogPermitsUnlistedModelIdV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
@@ -101,12 +102,6 @@ function getAgentLookupStaticModels(agentId: AgentId): ReadonlyArray<Readonly<{
   description?: string;
 }>> {
   return getAgentStaticModels(agentId);
-}
-
-function limitVoiceModelInventory<T>(items: readonly T[], limit: number | null) {
-  return limit !== null && items.length > limit
-    ? { items: items.slice(0, limit), hasMore: true as const, totalCount: items.length }
-    : { items };
 }
 
 function buildVoiceToolPreflightModelResult(params: Readonly<{
@@ -503,7 +498,7 @@ export async function listAgentModelsForVoiceTool(params: Readonly<{
     const inventory = machineId
       ? await projectVoiceToolProviderModels({ base, agentTargetKey: canonicalTargetKey, machineId, serverId })
       : base;
-    return { ...inventory, ...limitVoiceModelInventory(inventory.items, limit) };
+    return projectAgentModelInventoryLimit(inventory, limit);
   };
   if (machineId) {
     const cacheKey = buildDynamicModelProbeCacheKey({

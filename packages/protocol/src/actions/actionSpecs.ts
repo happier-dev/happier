@@ -437,7 +437,7 @@ export { WorkspaceFilesReplacePreviewActionInputSchema, WorkspaceFilesReplaceAct
 
 export { PromptRegistryInstallInputSchema } from './specs/prompts.js';
 
-export { AgentInventoryProbeInputSchema, type AgentInventoryProbeInput } from './specs/agentCatalog.js';
+export { AgentInventoryProbeInputSchema, projectAgentModelInventoryLimit, type AgentInventoryProbeInput } from './specs/agentCatalog.js';
 
 
 

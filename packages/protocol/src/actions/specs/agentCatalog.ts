@@ -65,6 +65,14 @@ export const AgentInventoryProbeInputSchema = lazyZodSchema(() => z.strictObject
 }));
 export type AgentInventoryProbeInput = z.output<typeof AgentInventoryProbeInputSchema>;
 
+/** Limit the displayed models while retaining the complete native observation. */
+export function projectAgentModelInventoryLimit<T>(result: T, limit?: number | null): T {
+  if (limit == null || !Number.isSafeInteger(limit) || limit < 1
+    || !result || typeof result !== 'object' || !('items' in result)
+    || !Array.isArray(result.items) || result.items.length <= limit) return result;
+  return { ...result, items: result.items.slice(0, limit), hasMore: true, totalCount: result.items.length };
+}
+
 const AgentsModelsListOutputSchema = lazyZodSchema(() => {
   const model = {
     label: z.string(),

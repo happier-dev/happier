@@ -7,6 +7,7 @@ import { actionInputIssueFailure } from '../actions/executor/actionInputValidati
 import { REVIEW_IMPORT_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 import type { PublicActionResultById } from '../actions/actionSpecs.js';
 import { AgentInventoryProbeInputSchema } from '../actions/actionSpecs.js';
+import { projectAgentModelInventoryLimit } from '../actions/specs/agentCatalog.js';
 import { parseWorkflowDefinitionRefV1, formatWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { isWorkflowSavedDefinitionActionId } from '../actions/workflowSavedDefinitionActionIds.js';
 import { DaemonProviderModelProjectionResponseV1Schema, getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '../rpc/providers.js';
@@ -884,16 +885,17 @@ export async function resolveInputOptions(params: Readonly<{
     // Connected Account. A generic inventory read has no such account binding.
     const probe = readInventoryProbe();
     if (!probe.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    const result = await deps.agentsModelsList({
+    const limit = typeof input.limit === 'number' && !(ctx.surface === 'voice' && params.includeSpawnModelCatalog && params.query?.query?.trim())
+      ? input.limit : undefined;
+    const inventory = await deps.agentsModelsList({
       ...modelInventorySelection,
       ...(machineId === undefined ? {} : { machineId }),
       ...(serverId === undefined ? {} : { serverId }),
-      ...(typeof input.limit === 'number' && !(ctx.surface === 'voice' && params.includeSpawnModelCatalog && params.query?.query?.trim())
-        ? { limit: input.limit } : {}),
       ...(params.includeSpawnModelCatalog ? { includeProviderProjection: true as const } : {}),
       ...(machineId ? { probe: probe.data } : {}),
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     }, ctx);
+    const result = projectAgentModelInventoryLimit(inventory, limit);
     const failure = params.readFailure(result);
     if (failure) return failure;
     const connectedAccountSelected = Object.values(probe.data.connectedServices?.bindingsByServiceId ?? {})

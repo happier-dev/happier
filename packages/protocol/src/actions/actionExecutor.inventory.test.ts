@@ -105,6 +105,24 @@ function createDeps(): ActionExecutorDeps {
   };
 }
 
+it('limits displayed model items after the Machine probe and keeps its complete observation', async () => {
+  const observation = { source: 'dynamic', supportsFreeform: false, availableModels: [
+    { id: 'plain', name: 'Plain' }, { id: 'ranked', name: 'Ranked', searchRank: -2 },
+  ] } as const;
+  const executor = createRawActionExecutor({ ...createDeps(), agentsModelsList: async () => ({
+    source: 'dynamic', probeObservation: observation,
+    items: [{ modelId: 'plain', label: 'Plain' }, { modelId: 'ranked', label: 'Ranked', searchRank: -2 }],
+  }) });
+  const input = { agentId: 'codex', machineId: 'worker', probe: { cwd: '/repo' } };
+  const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  expect(await executor.execute('agents.models.list', { ...input, limit: 1 }, context)).toMatchObject({
+    ok: true, result: { probeObservation: observation, items: [{ modelId: 'plain', label: 'Plain' }], hasMore: true, totalCount: 2 },
+  });
+  expect(await executor.execute('agents.models.list', input, context)).toMatchObject({
+    ok: true, result: { items: [{ modelId: 'plain', label: 'Plain' }, { modelId: 'ranked', label: 'Ranked', searchRank: -2 }] },
+  });
+});
+
 it('keeps a deliberately complete discovery read beyond the ordinary search limit', async () => {
   const base = actionSpecToActionDefinitionV1(getActionSpec('action.spec.search'));
   const declarations = Array.from({ length: 201 }, (_, index): ActionDefinitionV1 => ({
