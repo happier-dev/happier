@@ -18,6 +18,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createUiApprovalRequest } from '@/dev/testkit/harness/approvalInbox';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
@@ -26,6 +27,7 @@ import {
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import type { CustomModalInjectedProps } from '@/modal/types';
 
 /**
  * An approval-routed public-link publication, end to end.
@@ -62,6 +64,27 @@ const ACCOUNT_ID = 'account-owner';
 const SESSION_ID = 'session-1';
 const PUBLIC_SHARE_PATH = `/v1/sessions/${SESSION_ID}/public-share`;
 const PUBLIC_SHARE_CREATE_PATH = '/v1/public-shares';
+
+async function openNativeReview(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    type Review = Readonly<{
+        component: React.ComponentType<CustomModalInjectedProps>;
+        props: Record<string, unknown>;
+        chrome?: { testID?: string };
+    }>;
+    const readReview = () => modal.show.mock.calls.map(([config]) => config as Review)
+        .find(config => config.chrome?.testID === 'actions.confirmation-review.modal');
+    await waitForHomeGovernance(() => {
+        expect(readReview(), `Rendered ${screen.getTextContent()}. Home requests ${harness.requests.map(request => request.path).join(', ')}`)
+            .toBeDefined();
+    });
+    const config = readReview()!;
+    const Review = config.component;
+    return renderScreen(
+        <ModalChromeHost>
+            {setChrome => <Review {...config.props} onClose={() => {}} setChrome={setChrome} />}
+        </ModalChromeHost>,
+    );
+}
 
 function session(): Session {
     return {
@@ -255,6 +278,7 @@ describe('SessionPublicLinkSection deferred approval', () => {
     });
 
     it('rereads a public Session visual changed while the Share confirmation is open and requires a fresh confirmation', async () => {
+        await import('@/sync/ops/actions/defaultActionExecutor');
         const serverId = await addPublishingHome();
         answerPublicVisual(serverId, 'none');
         const { SessionPublicLinkSection, useSessionCollaborationPublicLink } = await import('./SessionPublicLinkSection');
@@ -280,9 +304,13 @@ describe('SessionPublicLinkSection deferred approval', () => {
         expect(screen.findByTestId('session-public-link-mutation-error')).not.toBeNull();
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
+        expect(modal.show).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain('1 of 1');
         await screen.pressByTestIdAsync('session-public-link-options-create');
-        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
+        const review = await openNativeReview(screen);
+        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
+        await review.pressByTestIdAsync('actions.confirmation-review.decision-reject');
     });
 
     it('generic Session approval refuses a visual policy widened while its final confirmation is open', async () => {
@@ -416,6 +444,7 @@ describe('SessionPublicLinkSection deferred approval', () => {
     });
 
     it('checks public visuals only on explicit link preparation and refuses unknown networking unless switched off', async () => {
+        await import('@/sync/ops/actions/defaultActionExecutor');
         const serverId = await addPublishingHome();
         const messagesPath = `/v1/sessions/${SESSION_ID}/messages?scope=main&projection=externalShareableV1`;
         // An incomplete full transcript is not proof that no included visual can contact another site.
@@ -435,10 +464,17 @@ describe('SessionPublicLinkSection deferred approval', () => {
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
         await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false }));
+        harness.answer(serverId, `POST ${PUBLIC_SHARE_CREATE_PATH}`, { body: { publicShare: {
+            id: 'public-network-off', expiresAt: null, useCount: 0, maxUses: null,
+            isConsentRequired: true, updatedAt: 3, keyDerivation: 'fragment_v1', networkOff: true,
+        }, viewerOrigin: 'https://public-viewer.example.test' } });
         await screen.pressByTestIdAsync('session-public-link-options-create');
-        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-        const pending = JSON.parse(harness.artifacts(serverId).readPlainBody(harness.artifacts(serverId).list()[0]!.id)!);
-        expect(pending).toMatchObject({ actionArgs: { networkOff: true } });
+        const review = await openNativeReview(screen);
+        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
+        await review.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)[0]?.input).toMatchObject({ networkOff: true });
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
 
     it('privately delivers an explicit publication approval and persists only publication settings', async () => {
