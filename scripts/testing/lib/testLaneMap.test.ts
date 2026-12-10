@@ -150,7 +150,7 @@ test('classifies representative lane paths', () => {
   assert.equal(classifyTestFile(LANE_CONTEXT, 'apps/stack/scripts/runtime.integration.test.mjs'), 'stack:test:integration');
   assert.equal(classifyTestFile(LANE_CONTEXT, 'apps/stack/scripts/runtime.real.integration.test.mjs'), 'stack:test:real-integration');
   assert.equal(
-    classifyTestFile(LANE_CONTEXT, 'apps/server/sources/app/iroh/homeIrohEndpoint.real.integration.test.ts'),
+    classifyTestFile(LANE_CONTEXT, 'apps/server/sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts'),
     'test:home-iroh:real',
   );
   for (const testPath of [

@@ -401,7 +401,7 @@ export function classifyTestFile(context: TestLaneContext, relativePath: string)
   }
 
   if (relativePath.startsWith('apps/server/')) {
-    if (relativePath === 'apps/server/sources/app/iroh/homeIrohEndpoint.real.integration.test.ts') {
+    if (relativePath === 'apps/server/sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts') {
       return 'test:home-iroh:real';
     }
     if (!SERVER_VITEST_COVERED_RE.test(relativePath)) {
