@@ -59,13 +59,12 @@ import { ApprovalArtifactStateV1Schema, type ApprovalArtifactStateV1 } from '@ha
 import { createArtifactUpdateHttpInputV1Schema } from '@/app/artifacts/artifactMutationHttpContract';
 import { createArtifactCreateHttpInputV1Schema } from '@happier-dev/protocol';
 import type { FastifyRequest } from 'fastify';
-import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
 import { createDeploymentCandidateArtifactMutationGuard, isDeploymentCandidatePublicationEffect } from '@/app/deployments/deploymentPreparationAuthorization';
 import { ArtifactTemplateAcceptedVersionInputV1Schema, ArtifactTemplateAcceptedVersionResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-
 import { ProjectSourcePublicationPatchV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ArtifactOwedRecipientCensusPageV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ResourceOwedRecipientCensusQueryV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 
 const DEFAULT_ARTIFACT_LIST_LIMIT = ARTIFACT_LIST_PAGE_MAX_ITEMS_V1;
@@ -78,11 +77,13 @@ const artifactMutationUnavailableResponse = z.union([
 function candidateMutationGuard(request: FastifyRequest, artifactId: string) {
     const binding = request.externalActionExecutionAuthorizationBinding;
     const reviewedChild = request.externalActionReviewedChildAdmission;
+    const rolloutRecovery = request.externalActionRolloutRecoveryAdmission;
     if (request.externalActionExecutionAuthorized !== true || !binding
-        || !isDeploymentCandidatePublicationEffect(binding, request.externalActionEffectActionId ?? '', reviewedChild)) return undefined;
+        || !isDeploymentCandidatePublicationEffect(binding, request.externalActionEffectActionId ?? '', rolloutRecovery)) return undefined;
     return createDeploymentCandidateArtifactMutationGuard({ binding, artifactId,
         effectActionId: request.externalActionEffectActionId ?? '',
         proof: { method: request.method, path: request.url, body: request.body, reviewedChild },
+        rolloutRecovery,
     });
 }
 
@@ -315,6 +316,7 @@ export function artifactsRoutes(app: Fastify) {
                 bodyVersion: request.body.expectedBodyVersion } });
         if (!result.ok) {
             if (result.error === 'quota_exceeded') return reply.code(413).send({ error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes });
+            if (result.error === 'artifact_access_forbidden') return reply.code(403).send({ error: result.error });
             if (result.error === 'not-found') return reply.code(404).send({ error: 'Artifact not found' });
             if (result.error === 'invalid-params') return reply.code(400).send({ error: 'Invalid parameters' });
             if (result.error === 'artifact_access_forbidden') return reply.code(403).send({ error: result.error });

@@ -6,8 +6,8 @@ import type { Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
 import { deploymentFailure } from './deploymentAdmission';
 import { deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
-import { readTemplateDeploymentEnvironmentIdInTx } from './deploymentPreparationAuthorization';
-import { readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { readTemplateDeploymentEnvironmentIdInTx, type DeploymentRolloutRecoveryAdmission } from './deploymentPreparationAuthorization';
+import { readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { isDeploymentDomainAddActionIdV1, isDeploymentMembershipActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -38,13 +38,16 @@ export function isOwnServerDeploymentTarget(target: AcceptedTarget): boolean {
 
 /** Authentication retains the signed root while projecting its admitted effect. */
 export function readDeploymentExecutionEffectFromRequest(request: FastifyRequest): Readonly<{
-    binding: ExternalActionExecutionAuthorizationBindingV1; actionId: string; reviewedChild?: DeploymentReviewedChildAdmission;
+    binding: ExternalActionExecutionAuthorizationBindingV1; actionId: string;
+    reviewedChild?: DeploymentReviewedChildAdmission;
+    rolloutRecovery?: DeploymentRolloutRecoveryAdmission;
 }> | null {
     const binding = request.externalActionExecutionAuthorizationBinding;
     const actionId = request.externalActionEffectActionId;
     if (!request.externalActionExecutionAuthorized || request.externalActionDeploymentChildSigner || !binding || !actionId
         || request.externalActionRootActionId !== binding.actionId || request.externalActionExecutionMachineId !== binding.machineId) return null;
     const reviewed = request.externalActionReviewedChildAdmission;
+    const rolloutRecovery = request.externalActionRolloutRecoveryAdmission;
     return actionId === binding.actionId
         || actionId === `deployments.${deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission)}`
         || isDeploymentMembershipActionIdV1(binding.actionId, binding.deploymentPreparationAdmission) && isDeploymentDomainAddActionIdV1(actionId)
@@ -54,10 +57,14 @@ export function readDeploymentExecutionEffectFromRequest(request: FastifyRequest
             && actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && readDeploymentReviewedChildV1(binding, reviewed, actionId) !== undefined
         || actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
             && readDeploymentDatabaseReadAccessBindingChildV1(binding, reviewed) !== undefined
-        || actionId === 'deployments.rollback' && readDeploymentRolloutRecoveryChildV1(binding, reviewed) !== undefined
+        || actionId === 'deployments.rollback' && rolloutRecovery !== undefined
         || reviewed !== undefined && isDeploymentDomainAddActionIdV1(reviewed.actionId) && actionId === reviewed.actionId
             && deploymentChildEffectActionIdForRootV1(binding.actionId, binding.deploymentPreparationAdmission, actionId) === actionId
-        ? { binding, actionId, ...(reviewed?.actionId === actionId ? { reviewedChild: reviewed } : {}) } : null;
+        ? {
+            binding, actionId,
+            ...(reviewed?.actionId === actionId ? { reviewedChild: reviewed } : {}),
+            ...(rolloutRecovery ? { rolloutRecovery } : {}),
+        } : null;
 }
 
 /** Only authentication can supply capture facts; the original root is never rewritten. */
@@ -69,11 +76,11 @@ export function readDeploymentExecutionBindingFromRequest(request: FastifyReques
 export async function admitDeploymentAcceptedControllerInTx(tx: Tx, input: Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1; actorAccountId: string; serverId: string;
     operation: 'deploy' | 'rollback' | 'promote' | 'teardown';
-    reviewedChild?: DeploymentReviewedChildAdmission;
+    rolloutRecovery?: DeploymentRolloutRecoveryAdmission;
     environment: Readonly<{ id: string; controllerMachineId: string | null }>;
 }>) {
     const { binding, environment } = input;
-    const operation = input.operation === 'rollback' && readDeploymentRolloutRecoveryChildV1(binding, input.reviewedChild) === environment.id
+    const operation = input.operation === 'rollback' && input.rolloutRecovery?.scope.environmentId === environment.id
         ? 'rollback' : deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
     if (binding.accountId !== input.actorAccountId || binding.serverIdentityId !== input.serverId
         || operation !== input.operation || binding.target.kind !== 'machine'

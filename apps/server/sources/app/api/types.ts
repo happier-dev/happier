@@ -114,6 +114,8 @@ declare module 'fastify' {
         apiTokenSessionActionByBodyOp?: Readonly<Record<string, ActionId>>;
         /** Account Directory tokens are denied unless a Directory route opts in. */
         allowAccountDirectoryToken?: true;
+        /** Cloud Publisher credentials are admitted by Community Index publication routes only. */
+        allowCommunityIndexPublisherToken?: true;
         /** Released pre-provenance Home credentials are denied (403, never 401) when a route family opts out. */
         allowLegacyHomeToken?: false;
         /** Runner credentials are denied unless the route binds them to their exact Session/Machine. */
@@ -223,6 +225,8 @@ declare module 'fastify' {
         /** Exact generic reviewed child after signature and admitted-job scope validation. */
         externalActionReviewedChildAdmission?: NonNullable<VerifiedExternalActionExecutionRequest['reviewedChildAdmission']>
             & Readonly<{ environmentId?: string }>;
+        /** Exact failed-rollout recovery scope admitted once during request authentication. */
+        externalActionRolloutRecoveryAdmission?: VerifiedExternalActionExecutionRequest['rolloutRecoveryAdmission'];
         startTime?: number;
         accountStoredContentCompatibility?: AccountStoredContentCompatibilityEvaluation;
     }

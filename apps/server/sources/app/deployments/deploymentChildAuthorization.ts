@@ -11,8 +11,6 @@ import { DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, isDeployment
 import { type EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { isDeploymentDomainDnsNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1,
     type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readDeploymentRolloutRecoveryChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
-import { createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -32,7 +30,8 @@ import { deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
 import { readAcceptedDeploymentDomainInTx, hasCurrentDeploymentDomainCaptureInTx, hasCurrentTemporaryDeploymentDomainInTx, readDeploymentDomainCollectorPlacementInTx,
     type DeploymentDomainJobAdmission } from './deploymentDomainService';
 import { readTemplateDeploymentEnvironmentIdInTx, readAdmittedCreateDeploymentEnvironmentCustodyInTx,
-    readDeploymentPreparationEnvironmentIdInTx, readFailedDeploymentRolloutForRecoveryInTx } from './deploymentPreparationAuthorization';
+    readDeploymentPreparationEnvironmentIdInTx, readFailedDeploymentRolloutForRecoveryInTx,
+    type DeploymentRolloutRecoveryAdmission } from './deploymentPreparationAuthorization';
 import { readDeploymentMembershipAdmissionInTx } from './deploymentMembershipService';
 import { readDeploymentTargetAuthorizationInTx, readAdmittedDeploymentReadScopeInTx } from './deploymentReadAuthorization';
 import type { DeploymentContentReference } from './deploymentStoredContent';
@@ -52,6 +51,8 @@ export type DeploymentChildAdmission = Readonly<{
     dataRoleArtifactContents?: readonly DeploymentContentReference[];
     /** Exact enrolled allocation admitted for this signed pre-restore snapshot child. */
     snapshotManagedMachine?: ManagedMachineV1;
+    /** Exact failed-rollout recovery scope admitted once for this child packet. */
+    rolloutRecovery?: DeploymentRolloutRecoveryAdmission;
 }>;
 
 export { isDeploymentPreparationMachineReadHttpPurposeInTx } from './deploymentPreparationAuthorization';
@@ -68,15 +69,15 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
             ? routing.observeTopology.environmentId : routing.input.environmentId)) return null;
     const recovery = routing.actionId === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1
         && binding.actionId !== routing.actionId;
-    const recoveryEnvironment = recovery ? readDeploymentRolloutRecoveryChildV1(binding, reviewedChild) : undefined;
-    const recoveryScope = recoveryEnvironment && createDeploymentRolloutRecoveryPublicationV1(binding, recoveryEnvironment);
-    if (recovery && (!recoveryScope || !('contentArtifactId' in routing.input)
-        || routing.input.contentArtifactId !== recoveryScope.contentArtifactId)) return null;
-    if (recovery && routing.kind === 'review') {
-        const origin = await readFailedDeploymentRolloutForRecoveryInTx(tx, binding, reviewedChild);
-        if (!origin || origin.rollout.targetLinkId !== routing.input.targetLinkId
-            || origin.rollout.predecessorDeploymentId !== routing.input.deploymentId
-            || routing.input.requestKey !== `${deploymentActionIds.DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${origin.rollout.id}`) return null;
+    const rolloutRecovery = recovery
+        ? await readFailedDeploymentRolloutForRecoveryInTx(tx, binding, reviewedChild) ?? undefined
+        : undefined;
+    if (recovery && (!rolloutRecovery || !('contentArtifactId' in routing.input)
+        || routing.input.contentArtifactId !== rolloutRecovery.scope.contentArtifactId)) return null;
+    if (rolloutRecovery && routing.kind === 'review') {
+        if (rolloutRecovery.rollout.targetLinkId !== routing.input.targetLinkId
+            || rolloutRecovery.rollout.predecessorDeploymentId !== routing.input.deploymentId
+            || routing.input.requestKey !== `${deploymentActionIds.DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${rolloutRecovery.rollout.id}`) return null;
     }
     if (routing.kind === 'domain' && routing.observeTopology) {
         if (routing.actionId !== deploymentActionIds.DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1 || !routing.capture.desired
@@ -187,19 +188,20 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
         return await hasCurrentTemporaryDeploymentDomainInTx(tx, binding, routing) ? { binding, routing } : null;
     }
     const retainedReview = routing.kind === 'review' && admittedReadContinuation === true;
+    const rolloutRecoveryField = rolloutRecovery ? { rolloutRecovery } : {};
     const current = await isCurrentDeploymentChildRoutingInTx(tx, binding, routing, authentication, retainedReview,
-        recoveryScope ? recoveryScope.contentArtifactId : undefined);
+        rolloutRecovery?.scope.contentArtifactId);
     if (current === null || current === false) return null;
     if (typeof current !== 'boolean') {
-        return 'ok' in current ? current : { binding, routing, acceptedReceipt: current };
+        return 'ok' in current ? current : { binding, routing, acceptedReceipt: current, ...rolloutRecoveryField };
     }
-    if (retainedReview) return { binding, routing };
+    if (retainedReview) return { binding, routing, ...rolloutRecoveryField };
     // These destinations are selected after mint. Source custody alone never grants the requester Use.
     const destination = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
         machineId: routing.machineId, requiredRole: 'use' });
     if (destination.kind !== 'admitted' || destination.installationId !== routing.installationId) return null;
     const { kind: _kind, ...destinationCodecAdmission } = destination;
-    return { binding, routing, destinationCodecAdmission };
+    return { binding, routing, destinationCodecAdmission, ...rolloutRecoveryField };
 }
 
 export async function isCurrentDeploymentChildInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,

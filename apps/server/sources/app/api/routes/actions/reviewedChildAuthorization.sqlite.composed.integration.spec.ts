@@ -4,13 +4,14 @@ import { decodeBase64 } from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { Server } from 'socket.io';
 import axios from 'axios';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     DeploymentDomainMutationResultV1Schema, DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1,
     DeploymentTargetLinkInputV1Schema, DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentGetInputV1Schema,
     DeploymentTransitionInputV1Schema, DeploymentBindingsSetResultV1Schema,
     computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof } from '@happier-dev/protocol';
 import { createActionExecutor, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentPlatformContentV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -20,6 +21,8 @@ import { DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetRoleInputP
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentDomainContentArtifactIdV1,
     createDeploymentLinkContentArtifactIdV1, createDeploymentEnvironmentContentArtifactIdV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
+    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
     ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema,
     bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -56,13 +59,17 @@ import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+    decodeReviewedActionChildHttpProofV1,
+    signExternalActionMachineRpcRequestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentBackupConfigureNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { encodeStoredCredentials } from '../../../../../../cli/src/persistence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+import { verifyExternalActionDomainExecutionRequest, verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { deriveBackupReceiverSetupRunIdV1, deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { registerWorkflowRunStorageRoutes } from '../automations/registerWorkflowRunStorageRoutes';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
@@ -108,7 +115,8 @@ describe('public roots through real reviewed-child packet producers', () => {
             initFiles: true, env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: 'true',
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
                 HAPPIER_FEATURE_DEPLOYMENTS__ENABLED: '1', HAPPIER_FEATURE_TEAMS__ENABLED: '1',
-                HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1' } });
+                HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
+                HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' } });
     }, 300_000);
     afterAll(async () => { await harness?.close(); });
     registerManagedChildAuthorizationCharacterization();
@@ -503,6 +511,171 @@ describe('public roots through real reviewed-child packet producers', () => {
                 select: { rollbackOfDeploymentId: true, restoreBackupId: true, requestedByAccountId: true } }))
                 .toEqual([{ rollbackOfDeploymentId: retained.id, restoreBackupId: input.restoreBackupId,
                     requestedByAccountId: f.account.id }]);
+        } finally { await f.close(); }
+    });
+
+    it('resolves rollout-recovery scope once per verified request without repeating the failed-rollout DB lookup', async () => {
+        const holder = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const f = await deploymentFixture({ machineCustodianAccountId: holder.id });
+        try {
+            const countDeploymentSelects = (summary: NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>['summary']>) =>
+                (summary.sqlFingerprints ?? [])
+                    .filter(fp => fp.verb === 'SELECT' && fp.table === 'Deployment')
+                    .reduce((total, fp) => total + fp.count, 0);
+            const maxDeploymentSelectRepeat = (summary: NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>['summary']>) =>
+                (summary.sqlFingerprints ?? [])
+                    .filter(fp => fp.verb === 'SELECT' && fp.table === 'Deployment')
+                    .reduce((max, fp) => Math.max(max, fp.count), 0);
+
+            const root = await f.root('deployments.deploy', f.deployInput);
+            const receiptData = { environmentId: f.environment.id, targetLinkId: f.link.id,
+                operation: 'deploy', requestedByAccountId: f.account.id };
+            const retained = await db.deployment.create({ data: { ...receiptData, state: 'succeeded',
+                requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                ...await f.artifact('deployment-receipt.v1') } });
+            await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: retained.id } });
+            const publication = createDeploymentRolloutRecoveryPublicationV1(root.binding, f.environment.id);
+            if (!publication) throw new Error('Public mint must bind the deployment candidate');
+            const action = 'deployments.rollback';
+            const role = DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+            const failedId = crypto.randomUUID();
+            const input = { serverId: f.serverId, environmentId: f.environment.id, deploymentId: retained.id,
+                restoreBackupId: crypto.randomUUID(), requestKey: `${role}:${failedId}` };
+            const receiptContent = createDeploymentReceiptDetailV1().content;
+            const artifactBody = {
+                id: publication.contentArtifactId,
+                kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+                header: encodePlainArtifactStoredContent(createDeploymentReceiptArtifactHeaderV1('Recovery receipt', receiptContent)),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(receiptContent) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            };
+            const prepared = { ...f.deployInput, ...input,
+                contentArtifactId: publication.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            const rollbackBody = { ...prepared, actionOperationId: crypto.randomUUID() };
+            const rollbackPath = `/v1/deployments/environments/${f.environment.id}/rollback`;
+
+            const child = createHostReviewedChildPortV1({ actionId: 'deployments.deploy', input: f.deployInput,
+                context: f.context(root), reviewAdmitted: true, plan: { children: [{ action, role }] },
+                policies: [{ action, role, surface: 'cli' }],
+                execute: async (_input, context) => {
+                    const authCtx = context.externalActionExecutionAuthorization!;
+                    // 1. Before any failed rollout exists, recovery fails closed at authentication (401).
+                    const missingHeaders = await f.headers(authCtx, {
+                        effectActionId: action, method: 'POST', path: rollbackPath, body: rollbackBody });
+                    const missingAttempt = await f.resourceApp.inject({
+                        method: 'POST', url: rollbackPath, payload: rollbackBody, headers: missingHeaders });
+                    expect(missingAttempt.statusCode, missingAttempt.body).toBe(401);
+
+                    // Create the failed rollout bound to this root.
+                    const failed = await db.deployment.create({ data: { id: failedId, ...receiptData, state: 'failed',
+                        predecessorDeploymentId: retained.id, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                        acceptedRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+                        acceptedControllerMachineId: f.machine.id, acceptedControllerInstallationId: f.machine.installationId!,
+                        ...await f.artifact('deployment-receipt.v1') } });
+
+                    // 2. Artifact candidate creation resolves the failed rollout once at auth (0 repeats in mutation guard).
+                    const createArtifactHeaders = await f.headers(authCtx, {
+                        effectActionId: action, method: 'POST', path: '/v1/artifacts', body: artifactBody });
+                    const artifactCreate = await captureSqlTelemetry(() => f.resourceApp.inject({
+                        method: 'POST', url: '/v1/artifacts', payload: artifactBody, headers: createArtifactHeaders }));
+                    expect(artifactCreate.result.statusCode, artifactCreate.result.body).toBe(200);
+                    expect(countDeploymentSelects(artifactCreate.summary!)).toBe(4);
+                    expect(maxDeploymentSelectRepeat(artifactCreate.summary!)).toBe(1);
+
+                    // 3. Artifact candidate GET resolves the failed rollout once (0 repeats in publication purpose check).
+                    const artifactGetPath = `/v1/artifacts/${publication.contentArtifactId}`;
+                    const getArtifactHeaders = await f.headers(authCtx, {
+                        effectActionId: action, method: 'GET', path: artifactGetPath });
+                    const artifactGet = await captureSqlTelemetry(() => f.resourceApp.inject({
+                        method: 'GET', url: artifactGetPath, headers: getArtifactHeaders }));
+                    expect(artifactGet.result.statusCode, artifactGet.result.body).toBe(200);
+                    expect(countDeploymentSelects(artifactGet.summary!)).toBe(3);
+                    expect(maxDeploymentSelectRepeat(artifactGet.summary!)).toBe(1);
+
+                    // 4. Native review secret-launch-admission resolves the failed rollout once (0 repeats in review purpose).
+                    const reviewPath = `/v1/deployments/environments/${f.environment.id}/secret-launch-admission`;
+                    const reviewBase = {
+                        serverId: f.serverId, environmentId: f.environment.id, targetLinkId: f.link.id,
+                        machineId: f.machine.id, installationId: f.machine.installationId!,
+                        materialization: { kind: 'review' as const, contentArtifactId: publication.contentArtifactId },
+                    };
+                    const reviewBody = {
+                        ...reviewBase,
+                        proof: signMachineInstallationProof({
+                            payload: {
+                                version: 1, accountId: holder.id, machineId: f.machine.id, installationId: f.machine.installationId!,
+                                deploymentSecretLaunch: {
+                                    requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(reviewBase),
+                                },
+                            },
+                            privateKey: f.keyPair.secretKey,
+                        }),
+                    };
+                    const reviewHeaders = await f.headers(authCtx, {
+                        effectActionId: action, method: 'POST', path: reviewPath, body: reviewBody });
+                    const reviewHeader = (name: string) => String(
+                        Object.entries(reviewHeaders).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1] ?? '');
+                    const reviewReq = await captureSqlTelemetry(() => verifyExternalActionDomainExecutionRequest({
+                        authorizationToken: reviewHeader(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER),
+                        effectActionId: action,
+                        encodedTarget: reviewHeader(EXTERNAL_ACTION_RESOLVED_TARGET_HEADER),
+                        method: 'POST',
+                        path: reviewPath,
+                        body: reviewBody,
+                        reviewedChild: decodeReviewedActionChildHttpProofV1(reviewHeader(EXTERNAL_ACTION_REVIEWED_CHILD_HEADER)) ?? undefined,
+                        machineSignature: reviewHeader(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER),
+                    }));
+                    expect(reviewReq.result).toMatchObject({
+                        rolloutRecoveryAdmission: {
+                            scope: { environmentId: f.environment.id, contentArtifactId: publication.contentArtifactId },
+                            rollout: { id: failed.id, predecessorDeploymentId: retained.id, targetLinkId: f.link.id },
+                        },
+                    });
+                    expect(countDeploymentSelects(reviewReq.summary!)).toBe(2);
+                    expect(maxDeploymentSelectRepeat(reviewReq.summary!)).toBe(1);
+
+                    // 5. Rollback receipt creation resolves the failed rollout once at auth (0 repeats in createDeploymentInTx).
+                    const rollbackHeaders = await f.headers(authCtx, {
+                        effectActionId: action, method: 'POST', path: rollbackPath, body: rollbackBody });
+                    const rollbackCreate = await captureSqlTelemetry(() => f.resourceApp.inject({
+                        method: 'POST', url: rollbackPath, payload: rollbackBody, headers: rollbackHeaders }));
+                    expect(rollbackCreate.result.statusCode, rollbackCreate.result.body).toBe(200);
+                    expect(countDeploymentSelects(rollbackCreate.summary!)).toBe(4);
+                    expect(maxDeploymentSelectRepeat(rollbackCreate.summary!)).toBe(1);
+
+                    // 6. Deployment child HTTP read reuses the admitted child's recovery scope (1 lookup total, not 2).
+                    const receipt = await db.deployment.findUniqueOrThrow({ where: {
+                        environmentId_requestKey: { environmentId: f.environment.id, requestKey: input.requestKey },
+                    } });
+                    const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: action,
+                        input: prepared, machineId: f.machine.id, installationId: f.machine.installationId!,
+                        deploymentId: receipt.id, selectedDeploymentId: receipt.id, actionOperationId: rollbackBody.actionOperationId,
+                        phase: 'activate' });
+                    const method = `${job.machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
+                    const requestId = crypto.randomUUID();
+                    const externalActionExecution = createExternalActionSourceMachineRpcExecution({ context,
+                        authorization: root, target: root.binding.target, sourceMachineId: f.machine.id,
+                        sourceInstallationId: job.installationId, effectActionId: action, method, requestId,
+                        params: job, deploymentChildRouting: projectDeploymentChildRoutingV1(job),
+                        privateKey: f.keyPair.secretKey });
+                    if (!externalActionExecution) throw new Error('Expected the reviewed recovery packet');
+                    const source = { method, requestId, params: job,
+                        originalActionEnvelope: { v: 1 as const, requestId: root.binding.requestId,
+                            target: root.binding.target, input: f.deployInput },
+                        externalActionExecution };
+                    const readPath = `/v1/deployments/environments/${f.environment.id}?serverId=${f.serverId}`;
+                    const childRead = await captureSqlTelemetry(() => f.resourceApp.inject({
+                        method: 'GET', url: readPath,
+                        headers: createExternalActionAuthorizedRequestHeaders({ authorization: root, effectActionId: action,
+                            target: root.binding.target, installationId: job.installationId, method: 'GET', path: readPath,
+                            deploymentChildExecution: source, privateKey: f.keyPair.secretKey }) }));
+                    expect(childRead.result.statusCode, childRead.result.body).toBe(200);
+                    expect(countDeploymentSelects(childRead.summary!)).toBe(2);
+                    expect(maxDeploymentSelectRepeat(childRead.summary!)).toBe(1);
+
+                    return { ok: true, result: rollbackCreate.result.json() };
+                } });
+            expect(await child.invoke({ action, role, input })).toMatchObject({ ok: true });
         } finally { await f.close(); }
     });
 

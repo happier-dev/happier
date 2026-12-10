@@ -758,16 +758,25 @@ function isNativeDeploymentPreparationRead(method: string, path: string): boolea
         || path === '/v1/auth/api-tokens/encryption-access';
 }
 
+export type DeploymentRolloutRecoveryAdmission = Readonly<{
+    scope: NonNullable<ReturnType<typeof createDeploymentRolloutRecoveryPublicationV1>>;
+    rollout: Readonly<{
+        id: string;
+        predecessorDeploymentId: string;
+        targetLinkId: string;
+    }>;
+}>;
+
 /** Candidate mutation is native preparation, including the explicitly requested template deploy. */
 export function isDeploymentCandidatePublicationEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
-    child?: ReviewedActionChildHttpProofV1): boolean {
+    rolloutRecovery?: DeploymentRolloutRecoveryAdmission): boolean {
     return readDeclaredPreparationScope(binding)?.candidateEffects.includes(effectActionId) === true
-        || effectActionId === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && readDeploymentRolloutRecoveryChildV1(binding, child) !== undefined;
+        || effectActionId === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && rolloutRecovery !== undefined;
 }
 
 export async function readFailedDeploymentRolloutForRecoveryInTx(tx: Tx,
     binding: ExternalActionExecutionAuthorizationBindingV1, child: ReviewedActionChildHttpProofV1 | undefined,
-) {
+): Promise<DeploymentRolloutRecoveryAdmission | null> {
     const environmentId = readDeploymentRolloutRecoveryChildV1(binding, child);
     const scope = environmentId && createDeploymentRolloutRecoveryPublicationV1(binding, environmentId);
     const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
@@ -778,7 +787,9 @@ export async function readFailedDeploymentRolloutForRecoveryInTx(tx: Tx,
         acceptedControllerMachineId: binding.machineId, acceptedControllerInstallationId: binding.installationId,
         targetLink: { sourceKind: 'host', targetKind: 'ownServer' }, predecessorDeploymentId: { not: null },
     }, select: { id: true, predecessorDeploymentId: true, targetLinkId: true } });
-    return rollout ? { rollout, scope } : null;
+    return rollout && rollout.predecessorDeploymentId !== null
+        ? { rollout: { id: rollout.id, predecessorDeploymentId: rollout.predecessorDeploymentId, targetLinkId: rollout.targetLinkId }, scope }
+        : null;
 }
 
 /** A new request may read the old candidate only after Home binds its original publication and current pins. */
@@ -841,10 +852,10 @@ export function isDeploymentCandidateMutationGuardRoute(
     binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string,
     proof: Readonly<{ method: string; path: string; body?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
+    rolloutRecovery?: DeploymentRolloutRecoveryAdmission,
 ): 'admit_in_route_guard' | 'check_db' | 'refuse' {
-    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId, proof.reviewedChild)) return 'refuse';
-    const recovery = readDeploymentRolloutRecoveryChildV1(binding, proof.reviewedChild);
-    const minted = recovery ? createDeploymentRolloutRecoveryPublicationV1(binding, recovery) : binding.deploymentCandidatePublication;
+    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId, rolloutRecovery)) return 'refuse';
+    const minted = rolloutRecovery?.scope ?? binding.deploymentCandidatePublication;
     if (!minted || minted.reviewed) return 'check_db';
     const method = proof.method.toUpperCase();
     const matchesMinted = (id: string) => id === minted.contentArtifactId
@@ -874,8 +885,9 @@ export function isDeploymentCandidateMutationGuardRoute(
 export async function isDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
     binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
+    rolloutRecovery?: DeploymentRolloutRecoveryAdmission,
 ): Promise<boolean> {
-    return await readDeploymentCandidatePublicationHttpPurposeInTx(tx, binding, effectActionId, proof) !== null;
+    return await readDeploymentCandidatePublicationHttpPurposeInTx(tx, binding, effectActionId, proof, { rolloutRecovery }) !== null;
 }
 
 /** Pre-deployment receipt candidates inherit their Source audience and Link View grants without persisting ArtifactGrant rows. */
@@ -943,20 +955,18 @@ export async function readAdmittedDeploymentCandidatePublicationInTx(tx: Tx,
 async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
     binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
-    options?: Readonly<{ includeSourceReaders?: boolean }>,
+    options?: Readonly<{ includeSourceReaders?: boolean; rolloutRecovery?: DeploymentRolloutRecoveryAdmission }>,
 ) {
-    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId, proof.reviewedChild)) return null;
-    const isRecovery = readDeploymentRolloutRecoveryChildV1(binding, proof.reviewedChild) !== undefined;
-    const recovery = isRecovery ? await readFailedDeploymentRolloutForRecoveryInTx(tx, binding, proof.reviewedChild) : null;
-    if (isRecovery && !recovery) return null;
-    const minted = recovery?.scope ?? binding.deploymentCandidatePublication;
+    const rolloutRecovery = options?.rolloutRecovery;
+    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId, rolloutRecovery)) return null;
+    const minted = rolloutRecovery?.scope ?? binding.deploymentCandidatePublication;
     if (minted?.reviewed) {
         return readReviewedDeploymentCandidateArtifactPurpose(binding, effectActionId, proof) ? { publicationGrants: [] } : null;
     }
     const projected = await readAdmittedDeploymentCandidatePublicationInTx(tx, binding);
     if (!projected) return null;
     const { row, custody } = projected;
-    const scope = recovery?.scope ?? projected.scope;
+    const scope = rolloutRecovery?.scope ?? projected.scope;
     const preparation = binding.deploymentPreparationAdmission;
     const candidateReceiptTargetLinkId = (
         preparation?.operation === 'template'
@@ -1048,6 +1058,7 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
 export function createDeploymentCandidateArtifactMutationGuard(input: Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1; effectActionId: string; artifactId: string;
     proof: Readonly<{ method: string; path: string; body?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>;
+    rolloutRecovery?: DeploymentRolloutRecoveryAdmission;
 }>): ArtifactMutationTransactionGuard {
     return {
         async admitInTx(tx, actual) {
@@ -1057,7 +1068,7 @@ export function createDeploymentCandidateArtifactMutationGuard(input: Readonly<{
                 if (environmentId) await lockDeploymentEnvironmentInTx(tx, environmentId);
             }
             const admission = await readDeploymentCandidatePublicationHttpPurposeInTx(tx, input.binding,
-                input.effectActionId, input.proof, { includeSourceReaders: true });
+                input.effectActionId, input.proof, { includeSourceReaders: true, rolloutRecovery: input.rolloutRecovery });
             if (!admission || !('requiredStoredKind' in admission)) return null;
             // The signed root already fixes this exact candidate's kind. It is
             // required for admission even when the writer has no query hints.
@@ -2447,7 +2458,7 @@ export async function readDeploymentReferenceHttpPurpose(tx: Tx,
     signerAccountId: string, referenceReceiverMachineId?: string,
 ): Promise<boolean | null> {
     const child = proof.reviewedChild;
-    if (readDeploymentRolloutRecoveryChildV1(binding, child) !== undefined) return null;
+    if (child?.role === deploymentActionIds.DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1) return null;
     if (child?.role !== deploymentActionIds.DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1 && child?.environmentId === undefined) return null;
     if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
     if (readDeploymentReferenceServiceListEnvironmentIdV1(binding, effectActionId, child)) {
