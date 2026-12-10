@@ -1413,10 +1413,14 @@ private evidence, never proof of zero activity. The encrypted record can carry
 How-you-work and Coach facts plus their narrow Session context without exposing
 that context as plaintext accounting. Fresh encrypted Usage facts use the existing
 authenticated Session content frame. The opener also accepts previously saved
-records. Readers can request `application/x-ndjson; work-access=dictionary` to
-reference repeated, already-admitted effective access projections within a
-response. Each reader recovers the full typed projection before opening a record.
-Older readers receive the existing JSON or NDJSON shape.
+records. Readers can request `application/vnd.happier.usage-work-evidence.v1`
+for a stream of length-prefixed frames. The selection header holds the Session
+IDs. Each Session's first appearance determines its result position, including
+typed failures. Frames reuse admitted access projections and carry the exact
+retained ciphertext and key envelopes as bytes. Clients restore the typed
+projection before opening any records. Existing JSON and NDJSON readers can
+continue to negotiate the same shapes, including
+`application/x-ndjson; work-access=dictionary`.
 See [Encryption](encryption.md#session-system-records-in-the-ui).
 
 Requests that omit `readWorkFacts` retain the existing detail/evidence contract.

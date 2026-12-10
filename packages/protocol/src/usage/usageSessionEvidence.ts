@@ -9,13 +9,17 @@ import { SessionSystemRecordContentSchema } from '../sessions/system/records/ses
 import { SessionEffectiveAccessV1Schema } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { UsageSessionFactKindV1Schema, getUsageSessionFactKinds } from './usageSessionFactKinds.js';
 import { createUsageNdjsonFramer } from './usageNdjson.js';
+import { createOpaqueJsonFrameV1, createOpaqueJsonFramerV1, readOpaqueJsonFrameV1 } from '../storage/opaqueJsonFrameV1.js';
 
 export const USAGE_SESSION_EVIDENCE_PATH = '/v2/usage/session-evidence';
 const NDJSON = 'application/x-ndjson';
 const WORK_ACCESS_DICTIONARY = 'work-access=dictionary';
 export const USAGE_SESSION_EVIDENCE_STREAM_ACCEPT = `${NDJSON}; ${WORK_ACCESS_DICTIONARY}`;
+export const USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE = 'application/vnd.happier.usage-work-evidence.v1';
+export const USAGE_WORK_EVIDENCE_PACKED_ACCEPT = `${USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE}, ${USAGE_SESSION_EVIDENCE_STREAM_ACCEPT}`;
 
-export function readUsageSessionEvidenceStreamFormat(accept: string | undefined): 'legacy' | 'work-access' | undefined {
+export function readUsageSessionEvidenceStreamFormat(accept: string | undefined): 'legacy' | 'work-access' | 'work-packed' | undefined {
+    if (accept?.split(',').some(value => value.trim() === USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE)) return 'work-packed';
     const parameters = accept?.split(',').map(value => value.split(';').map(part => part.trim()))
         .filter(parts => parts[0] === NDJSON);
     if (parameters?.some(parts => parts.includes(WORK_ACCESS_DICTIONARY))) return 'work-access';
@@ -83,6 +87,11 @@ export const UsageSessionEvidenceResponseSchema = lazyZodSchema(() => z.strictOb
 }));
 export type UsageSessionEvidenceResponse = z.infer<typeof UsageSessionEvidenceResponseSchema>;
 
+/** A Session appearing in several demands has one result at its first position. */
+export function readUsageSessionEvidenceSessionIds(requests: UsageSessionEvidenceResponse['requests']): string[] {
+    return [...new Set(requests.flatMap(request => request.sessionIds))];
+}
+
 const UsageSessionEvidenceDictionaryRowSchema = lazyZodSchema(() => z.extend(UsageSessionEvidenceResultSchema, {
     workFacts: z.optional(z.extend(UsageSessionEvidenceWorkFactsSchema, { session: z.extend(
         z.omit(UsageSessionEvidenceWorkFactsSchema.shape.session, { id: true }), {
@@ -92,15 +101,13 @@ const UsageSessionEvidenceDictionaryRowSchema = lazyZodSchema(() => z.extend(Usa
 }));
 
 /** Index only already-admitted access projections. Ciphertexts and refused rows pass through. */
+type UsageEvidenceFrame = z.infer<typeof UsageSessionEvidenceHeaderSchema> | UsageSessionEvidenceResponse['results'][number]
+    | z.infer<typeof UsageSessionEvidenceDictionaryRowSchema>;
+
 export function* projectUsageSessionEvidenceStream(
     response: UsageSessionEvidenceResponse,
     dictionary: boolean,
-): Generator<
-    z.infer<typeof UsageSessionEvidenceHeaderSchema> | UsageSessionEvidenceResponse['results'][number]
-    | z.infer<typeof UsageSessionEvidenceDictionaryRowSchema>,
-    void,
-    unknown
-> {
+): Generator<UsageEvidenceFrame, void, unknown> {
     yield { requests: response.requests, ...(dictionary ? { workAccessDictionary: true } : {}) };
     const accessIndices = new Map<string, number>();
     for (const row of response.results) {
@@ -113,22 +120,83 @@ export function* projectUsageSessionEvidenceStream(
     }
 }
 
+const OpaqueCell = lazyZodSchema(() => z.union([z.null(), z.string(), Time]));
+const ACTIVE = 1;
+const ENCRYPTED = 2;
+const OWNER = 4;
+const PackedUsageSession = lazyZodSchema(() => z.tuple([
+    Time, Time, z.int(), Time, Time, Time, z.number().check(z.int(), z.nonnegative(), z.maximum(ACTIVE | ENCRYPTED | OWNER)), OpaqueCell,
+    z.union([SessionEffectiveAccessV1Schema, Time]),
+]));
+const PackedWorkRecord = lazyZodSchema(() => z.tuple([UsageSessionFactKindV1Schema,
+    z.union([SessionSystemRecordContentSchema, Time, z.null()])]));
+const PackedWorkFacts = lazyZodSchema(() => z.tuple([PackedUsageSession, z.array(PackedWorkRecord)]));
+// The ordinary evidence admission owns validation of every other field.
+const PackedWorkEvidenceRow = lazyZodSchema(() => z.looseObject({
+    w: PackedWorkFacts,
+    r: z.optional(z.tuple([z.nullable(z.string()), z.nullable(z.string())])),
+}));
+
+/** Reuse the admitted dictionary stream with positional Session IDs and canonical opaque bytes. */
+export function* projectPackedUsageWorkEvidenceStream(response: UsageSessionEvidenceResponse): Generator<Uint8Array<ArrayBuffer>> {
+    const ids = readUsageSessionEvidenceSessionIds(response.requests);
+    if (response.results.length !== ids.length || response.results.some((row, index) => row.sessionId !== ids[index])) {
+        throw new Error('Usage evidence results do not match selected Sessions');
+    }
+    for (const row of projectUsageSessionEvidenceStream(response, true)) yield packUsageWorkEvidenceFrame(row);
+}
+
+function packUsageWorkEvidenceFrame(row: UsageEvidenceFrame): Uint8Array<ArrayBuffer> {
+    const frame = createOpaqueJsonFrameV1();
+    if (!('sessionId' in row)) return frame.finish(row);
+    const { sessionId: _sessionId, workFacts, workFactRevisions, ...rest } = row;
+    if (!workFacts) return frame.finish(rest);
+    const { session, records } = workFacts;
+    const encrypted = session.encryptionMode === 'e2ee';
+    const flags = (session.active ? ACTIVE : 0) | (encrypted ? ENCRYPTED : 0) | (session.viewerRole === 'owner' ? OWNER : 0);
+    const packedSession = [session.seq, session.createdAt, session.updatedAt - session.createdAt,
+        session.metadataVersion, session.agentStateVersion, session.metadataLayoutVersion, flags,
+        frame.cell(session.dataEncryptionKey, encrypted), session.access];
+    const packedRecords = records.map(record => {
+        const content = record.content;
+        if (content?.t !== 'encrypted') return [record.kind, content];
+        const cipher = frame.cell(content.c, true);
+        return [record.kind, typeof cipher === 'number' ? cipher : content];
+    });
+    return frame.finish({ ...rest, w: [packedSession, packedRecords],
+        ...(workFactRevisions && { r: [workFactRevisions.work, workFactRevisions.coach] }) });
+}
+
+function openPackedUsageWorkEvidenceRow(frame: Uint8Array) {
+    return readOpaqueJsonFrameV1(frame, (value, cell) => {
+        if (!value || typeof value !== 'object' || !('w' in value)) return value;
+        const { w: [session, records], r: revisions, ...row } = PackedWorkEvidenceRow.parse(value);
+        const [seq, createdAt, updatedDelta, metadataVersion, agentStateVersion, metadataLayoutVersion, flags, key, access] = session;
+        return { ...row, workFacts: {
+            session: { seq, createdAt, updatedAt: createdAt + updatedDelta, active: Boolean(flags & ACTIVE),
+                metadataVersion, agentStateVersion, metadataLayoutVersion,
+                encryptionMode: flags & ENCRYPTED ? 'e2ee' : 'plain', dataEncryptionKey: cell(key),
+                viewerRole: flags & OWNER ? 'owner' : 'recipient', access },
+            records: records.map(([kind, stored]) => ({
+                kind, content: typeof stored === 'number' ? { t: 'encrypted', c: cell(stored) } : stored,
+            })),
+        }, ...(revisions && { workFactRevisions: { work: revisions[0], coach: revisions[1] } }) };
+    });
+}
+
 export { USAGE_HISTORY_OPERATIONS, UsageHistoryReadInputSchema, UsageHistoryReadProgressSchema,
     UsageHistoryReadStateSchema } from '../inputs/usageQuery.js';
 export type { UsageHistoryReadInput, UsageHistoryReadProgress, UsageHistoryReadState } from '../inputs/usageQuery.js';
 
-/** Admit one NDJSON record at a time; aggregate opaque histories never form one JSON string. */
-export function createUsageSessionEvidenceStreamDecoder(input: Readonly<{
+type StreamReceiver = Readonly<{
     onRequests: (requests: UsageSessionEvidenceResponse['requests']) => void;
     onResult: (result: UsageSessionEvidenceResponse['results'][number]) => void;
-}>): Readonly<{ write: (text: string) => void; finish: () => void }> {
+}>;
+
+function createUsageEvidenceFrameAdmission(input: StreamReceiver) {
     let headerRead = false;
-    let finished = false;
     let accessDictionary: z.infer<typeof SessionEffectiveAccessV1Schema>[] | undefined;
-    const framer = createUsageNdjsonFramer();
-    const readLine = (line: string) => {
-        if (!/\S/.test(line)) return;
-        const value: unknown = JSON.parse(line);
+    const read = (value: unknown) => {
         if (!headerRead) {
             const header = UsageSessionEvidenceHeaderSchema.parse(value);
             if (header.workAccessDictionary) accessDictionary = [];
@@ -145,6 +213,36 @@ export function createUsageSessionEvidenceStreamDecoder(input: Readonly<{
             input.onResult({ ...row, workFacts: { ...workFacts, session: { ...session, id: row.sessionId, access } } });
         }
     };
+    return { read, finish() { if (!headerRead) throw new Error('Missing Usage evidence stream header'); } };
+}
+
+export function createUsageWorkEvidencePackedDecoder(input: StreamReceiver) {
+    let ids: readonly string[] | undefined;
+    let next = 0;
+    const admission = createUsageEvidenceFrameAdmission({ ...input, onRequests(requests) {
+        ids = readUsageSessionEvidenceSessionIds(requests);
+        input.onRequests(requests);
+    } });
+    const framer = createOpaqueJsonFramerV1(frame => {
+        const row = openPackedUsageWorkEvidenceRow(frame);
+        if (!ids) { admission.read(row); return; }
+        const sessionId = ids[next++];
+        if (!sessionId || !row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Invalid positional Usage evidence result');
+        admission.read({ ...row, sessionId });
+    });
+    return { write: framer.write, finish() {
+        framer.finish();
+        admission.finish();
+        if (next !== ids?.length) throw new Error('Missing positional Usage evidence result');
+    } };
+}
+
+/** Admit one NDJSON record at a time; aggregate opaque histories never form one JSON string. */
+export function createUsageSessionEvidenceStreamDecoder(input: StreamReceiver): Readonly<{ write: (text: string) => void; finish: () => void }> {
+    let finished = false;
+    const framer = createUsageNdjsonFramer();
+    const admission = createUsageEvidenceFrameAdmission(input);
+    const readLine = (line: string) => { if (/\S/.test(line)) admission.read(JSON.parse(line)); };
     return {
         write(text) {
             if (finished) throw new Error('Usage evidence stream already finished');
@@ -155,7 +253,7 @@ export function createUsageSessionEvidenceStreamDecoder(input: Readonly<{
             finished = true;
             const line = framer.finish();
             if (line !== undefined) readLine(line);
-            if (!headerRead) throw new Error('Missing Usage evidence stream header');
+            admission.finish();
         },
     };
 }

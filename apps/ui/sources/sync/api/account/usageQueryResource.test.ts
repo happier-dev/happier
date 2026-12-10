@@ -789,10 +789,11 @@ describe('usage query captured Resource adapter', () => {
     }
   });
 
-  it.each(['stream', 'buffered', 'truncated'] as const)('reads %s projected Usage records across UTF-8 boundaries and admits only a complete cohort', async transport => {
+  it.each(['stream', 'buffered', 'truncated', 'packed', 'packed-buffered', 'packed-truncated'] as const)('reads %s projected Usage records across chunk boundaries and admits only a complete cohort', async transport => {
     const ids = ['stream-a', 'stream-b'];
     const turnId = 'turn-🚀';
-    let truncate = transport === 'truncated';
+    const packed = transport.startsWith('packed');
+    let truncate = transport.endsWith('truncated');
     const captured = await context(request => {
       if (request.path === '/v2/usage/query') return Response.json(value);
       if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
@@ -805,21 +806,24 @@ describe('usage query captured Resource adapter', () => {
           inputId: `input-${id}`, workId: JSON.stringify([id, turnId]), acceptedAtMs: 200, deliveryKind: 'steer', turnId,
         }] }, messagesComplete: true } : {}),
       }));
-      const text = [JSON.stringify({ requests: input.requests.map(demand => ({ query: demand.query, sessionIds: ids })) }),
-        ...results.slice(0, truncate ? 1 : 2).map(result => JSON.stringify(result))].join('\r\n');
-      const bytes = new TextEncoder().encode(text);
+      const requests = input.requests.map(demand => ({ query: demand.query, sessionIds: ids }));
+      const frames = packed ? [...usageSessionEvidence.projectPackedUsageWorkEvidenceStream({ requests, results })] : [];
+      const bytes = packed
+        ? Uint8Array.from((truncate ? frames.slice(0, -1) : frames).flatMap(frame => [...frame]))
+        : new TextEncoder().encode([JSON.stringify({ requests }),
+          ...results.slice(0, truncate ? 1 : 2).map(result => JSON.stringify(result))].join('\r\n'));
       let offset = 0;
       const response = new Response(new ReadableStream<Uint8Array>({ pull(controller) {
         if (offset === bytes.length) { controller.close(); return; }
         const end = Math.min(offset + 7, bytes.length);
         controller.enqueue(bytes.subarray(offset, end)); offset = end;
-      } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
-      if (transport === 'buffered') Object.defineProperty(response, 'body', { value: null });
+      } }), { headers: { 'Content-Type': packed ? usageSessionEvidence.USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE : 'application/x-ndjson' } });
+      if (transport.endsWith('buffered')) Object.defineProperty(response, 'body', { value: null });
       return response;
     });
     const input = { queries: [normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeWorkEvidence: false })] };
     let reading = readUiUsageQueryBatch(captured, input);
-    if (transport === 'truncated') {
+    if (truncate) {
       await expect(reading).rejects.toThrow();
       truncate = false;
       reading = readUiUsageQueryBatch(captured, input);
@@ -830,10 +834,10 @@ describe('usage query captured Resource adapter', () => {
     expect(batch.results[0]?.howYouWork?.inputs).toMatchObject({ acceptedCount: 2, steeringCount: 2 });
     expect(home!.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
       .every(request => request.headers.get('Accept') === (UsageSessionEvidenceRequestSchema.parse(request.body).readWorkFacts
-        ? usageSessionEvidence.USAGE_SESSION_EVIDENCE_STREAM_ACCEPT : 'application/x-ndjson'))).toBe(true);
+        ? usageSessionEvidence.USAGE_WORK_EVIDENCE_PACKED_ACCEPT : 'application/x-ndjson'))).toBe(true);
     expect(home!.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
       .flatMap(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests)
-      .filter(demand => demand.sessionIds === undefined)).toHaveLength(transport === 'truncated' ? 2 : 1);
+      .filter(demand => demand.sessionIds === undefined)).toHaveLength(transport.endsWith('truncated') ? 2 : 1);
   });
 
   it('does not cancel completed Usage evidence after EOF', async () => {

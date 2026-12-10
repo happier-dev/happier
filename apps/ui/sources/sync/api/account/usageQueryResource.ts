@@ -67,7 +67,8 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { projectUsageAccountingSessionMembership, readUsageAccountingSessionMembership, projectSessionUsageWorkEvidence, hasUsageActivitySessionPopulation,
     type UsageSessionMessageEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
-    createUsageSessionEvidenceStreamDecoder, USAGE_SESSION_EVIDENCE_STREAM_ACCEPT,
+    createUsageSessionEvidenceStreamDecoder, createUsageWorkEvidencePackedDecoder,
+    USAGE_WORK_EVIDENCE_PACKED_ACCEPT, USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE,
     type UsageSessionEvidenceResponse, type UsageWorkFactRevisions } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { getUsageSessionFactKinds, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
@@ -962,7 +963,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         } : {}), requests: [{ query, ...(sessionIds ? { sessionIds } : {}),
             ...(candidateSessionIds ? { candidateSessionIds } : {}) }] });
         const init = { method: 'POST', headers: { 'Content-Type': 'application/json',
-            Accept: factKinds ? USAGE_SESSION_EVIDENCE_STREAM_ACCEPT : 'application/x-ndjson',
+            Accept: factKinds ? USAGE_WORK_EVIDENCE_PACKED_ACCEPT : 'application/x-ndjson',
             ...(finishedFacts && factKinds ? { [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } : {}) },
             body: JSON.stringify(input), signal: phaseSignal };
         const observeAdmission = sessionInputs.beginDetailAdmission(origin);
@@ -999,31 +1000,38 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                 // hydration owner has queued work. Single-row chunks can overlap.
                 if (schedule.hasWaitingTasks()) await Promise.race(opening);
             };
-            const readStream = async () => {
+            const readStream = async (packed: boolean) => {
                 const pending: UsageSessionEvidenceResponse['results'] = [];
-                const decoder = createUsageSessionEvidenceStreamDecoder({
+                const receiver = {
                     onRequests: admitSelection,
-                    onResult: result => { admitRow(result); pending.push(result); },
-                });
-                const write = (text: string) => {
-                    try { decoder.write(text); } catch { throw new SessionPartsInvalidResponseError(); }
+                    onResult: (result: UsageSessionEvidenceResponse['results'][number]) => { admitRow(result); pending.push(result); },
                 };
+                const packedDecoder = packed ? createUsageWorkEvidencePackedDecoder(receiver) : undefined;
+                const textDecoder = packed ? undefined : createUsageSessionEvidenceStreamDecoder(receiver);
+                const utf8 = textDecoder && new TextDecoder();
                 const consumePending = async () => {
                     for (const row of pending) await queueRow(row);
                     pending.length = 0;
                 };
-                const consumeChunk = async (text: string) => {
+                const consumeChunk = async (write: () => void) => {
                     // A later invalid record can share a network chunk with
                     // already-admitted rows. Save those subjects before failing
                     // the unfinished remainder of this physical stream.
-                    try { write(text); }
-                    catch (error) { await consumePending(); throw error; }
+                    try { write(); }
+                    catch { await consumePending(); throw new SessionPartsInvalidResponseError(); }
                     await consumePending();
                 };
                 const reader = typeof response.body?.getReader === 'function' ? response.body.getReader() : undefined;
-                if (!reader) await consumeChunk(await response.text());
+                if (!reader) {
+                    if (packedDecoder) {
+                        const bytes = new Uint8Array(await response.arrayBuffer());
+                        await consumeChunk(() => packedDecoder.write(bytes));
+                    } else {
+                        const text = await response.text();
+                        await consumeChunk(() => textDecoder?.write(text));
+                    }
+                }
                 else {
-                    const text = new TextDecoder();
                     const startedAt = Date.now();
                     let receivedBytes = 0;
                     let reachedEof = false;
@@ -1034,7 +1042,10 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                             receivedBytes += chunk.value?.byteLength ?? 0;
                             reachedEof = chunk.done;
                             requireCurrent(context, phaseSignal);
-                            await consumeChunk(text.decode(chunk.value, { stream: !chunk.done }));
+                            await consumeChunk(() => {
+                                if (packedDecoder && chunk.value) packedDecoder.write(chunk.value);
+                                if (textDecoder && utf8) textDecoder.write(utf8.decode(chunk.value, { stream: !chunk.done }));
+                            });
                             if (chunk.done) break;
                         }
                     } catch (error) {
@@ -1051,11 +1062,14 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                         reader.releaseLock();
                     }
                 }
-                try { decoder.finish(); } catch { throw new SessionPartsInvalidResponseError(); }
+                try { (packedDecoder ?? textDecoder)?.finish(); } catch { throw new SessionPartsInvalidResponseError(); }
                 await consumePending();
             };
             try {
-                if (response.headers.get('content-type')?.includes('application/x-ndjson')) await readStream();
+                const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim();
+                if (mediaType === USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE || mediaType === 'application/x-ndjson') {
+                    await readStream(mediaType === USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE);
+                }
                 else {
                     const payload: unknown = await response.json().catch(() => null);
                     const parsed = UsageSessionEvidenceResponseSchema.safeParse(payload);

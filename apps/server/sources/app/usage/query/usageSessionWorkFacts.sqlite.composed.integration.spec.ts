@@ -6,7 +6,7 @@ import { z } from 'zod/mini';
 import { StrictJsonValueSchema, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
 import { openSessionDataKeyBundle, sealSessionDataKeyBundleV0, sealSessionMessageDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { createUsageSessionEvidenceStreamDecoder, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { createUsageSessionEvidenceStreamDecoder, createUsageWorkEvidencePackedDecoder, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { persistUsageHistoryFacts } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { getUsageSessionFactRecordAddress, type UsageSessionFactKindV1 } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { createUsageSessionFactRecordsV1, createUsageSessionWorkFactsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -135,6 +135,7 @@ describe('Usage compact work-facts evidence', () => {
                     query: normalizeUsageQuery({ includeSessionEvidence: false, includeWorkEvidence: false }), }] } });
             const legacy = await read('application/x-ndjson');
             const projected = await read('application/x-ndjson; work-access=dictionary');
+            const packed = await read('application/vnd.happier.usage-work-evidence.v1');
             const decode = (body: string) => {
                 const result: UsageSessionEvidenceResponse = { requests: [], results: [] };
                 const decoder = createUsageSessionEvidenceStreamDecoder({ onRequests: requests => { result.requests = requests; },
@@ -151,6 +152,66 @@ describe('Usage compact work-facts evidence', () => {
             expect(decode(projected.body)).toEqual(admitted);
             expect(projected.body.match(/"capabilities":/g)).toHaveLength(1);
             expect(projected.rawPayload.byteLength).toBeLessThan(legacy.rawPayload.byteLength * 0.8);
+            expect(packed.statusCode).toBe(200);
+            expect(packed.rawPayload.byteLength).toBeLessThan(projected.rawPayload.byteLength * 0.8);
+            expect(packed.headers['content-type']).toBe('application/vnd.happier.usage-work-evidence.v1');
+            const result: UsageSessionEvidenceResponse = { requests: [], results: [] };
+            const binary = createUsageWorkEvidencePackedDecoder({ onRequests: requests => { result.requests = requests; },
+                onResult: row => result.results.push(row) });
+            for (let offset = 0; offset < packed.rawPayload.length; offset += 53) binary.write(packed.rawPayload.subarray(offset, offset + 53));
+            binary.finish();
+            expect(result).toEqual(admitted);
+            for (const id of [...subjects.map(subject => subject.id), denied.id]) {
+                const first = packed.rawPayload.indexOf(id);
+                expect(first).toBeGreaterThanOrEqual(0);
+                expect(packed.rawPayload.indexOf(id, first + id.length)).toBe(-1);
+            }
+            console.info('Retained Usage evidence bytes', { legacy: legacy.rawPayload.length,
+                dictionary: projected.rawPayload.length, packed: packed.rawPayload.length });
+        });
+    });
+
+    it('sends retained records and key envelopes only for selected Sessions in the requested window', async () => {
+        const [owner, foreign] = await Promise.all([account(), account()]);
+        const subjects = [250, 300, 10, 400, 250].map((at, index) => ({
+            id: randomUUID(), accountId: index === 4 ? foreign.id : owner.id, tag: randomUUID(),
+            encryptionMode: 'e2ee' as const, metadata: 'opaque', originKind: 'session' as const,
+            createdAt: new Date(at), updatedAt: new Date(at), lastActiveAt: new Date(at),
+            usageTimingV1: { v: 1, metadata: { v: 1, minMs: at, maxMs: at }, agentState: { v: 1, minMs: null, maxMs: null } },
+        }));
+        await db.session.createMany({ data: subjects });
+        const cells = subjects.map(() => ({ key: randomBytes(105), content: randomBytes(384) }));
+        await db.sessionDataKeyEnvelope.createMany({ data: subjects.map(({ id, accountId }, index) => ({
+            sessionId: id, recipientAccountId: accountId, encryptedDataKey: cells[index]!.key,
+        })) });
+        await Promise.all(subjects.map(({ id, accountId }, index) => record(accountId, id,
+            { t: 'encrypted', c: cells[index]!.content.toString('base64') })));
+        const query = normalizeUsageQuery({ period: { startMs: 200, endMs: 400 },
+            includeSessionEvidence: false, includeWorkEvidence: true });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const read = async (candidates: readonly number[] | undefined, admitted: readonly number[]) => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
+                    headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders,
+                        accept: 'application/vnd.happier.usage-work-evidence.v1' },
+                    payload: { nowMs: 400, readWorkFacts: true, requests: [{ query,
+                        ...(candidates && { candidateSessionIds: candidates.map(index => subjects[index]!.id) }) }] } });
+                expect(response.statusCode).toBe(200);
+                const ids = admitted.map(index => subjects[index]!.id).sort();
+                const rows: UsageSessionEvidenceResponse['results'] = [];
+                const decoder = createUsageWorkEvidencePackedDecoder({
+                    onRequests: requests => expect(requests[0]?.sessionIds).toEqual(ids),
+                    onResult: row => rows.push(row),
+                });
+                decoder.write(response.rawPayload);
+                decoder.finish();
+                expect(rows.map(row => row.sessionId)).toEqual(ids);
+                for (const [index, cell] of cells.entries()) {
+                    expect(response.rawPayload.includes(cell.content)).toBe(admitted.includes(index));
+                    expect(response.rawPayload.includes(cell.key)).toBe(admitted.includes(index));
+                }
+            };
+            await read(undefined, [0, 1]);
+            await read([0, 2, 3, 4], [0]);
         });
     });
 

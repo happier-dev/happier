@@ -1,6 +1,7 @@
 import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
-    projectUsageSessionEvidenceStream, readUsageSessionEvidenceStreamFormat,
+    projectPackedUsageWorkEvidenceStream, projectUsageSessionEvidenceStream, readUsageSessionEvidenceSessionIds, readUsageSessionEvidenceStreamFormat,
+    USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE,
     type UsageSessionEvidenceRequest, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { getUsageSessionFactKinds, getUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
@@ -121,18 +122,24 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             return result;
         });
         if (reply.raw.destroyed) { reply.hijack(); return; }
-        const ids = [...new Set(selected.flatMap(row => row.sessionIds))];
+        const ids = readUsageSessionEvidenceSessionIds(selected);
         const sendEvidence = (results: UsageSessionEvidenceResponse['results']) => {
             reply.header('Cache-Control', 'no-store');
             if (reply.raw.destroyed) { reply.hijack(); return; }
             const format = readUsageSessionEvidenceStreamFormat(request.headers.accept);
             if (format) {
+                const evidence = { requests: selected, results };
+                const workFacts = request.body.readWorkFacts === true;
                 // Serialize one admitted Session at a time; opaque histories can exceed one V8 string.
-                async function* lines() {
-                    for (const frame of projectUsageSessionEvidenceStream({ requests: selected, results },
-                        format === 'work-access' && request.body.readWorkFacts === true)) yield JSON.stringify(frame) + '\n';
+                if (format === 'work-packed' && workFacts) {
+                    return reply.type(USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE).send(Readable.from(projectPackedUsageWorkEvidenceStream(evidence)));
                 }
-                return reply.type('application/x-ndjson').send(Readable.from(lines()));
+                function* frames() {
+                    for (const frame of projectUsageSessionEvidenceStream(evidence, format === 'work-access' && workFacts)) {
+                        yield JSON.stringify(frame) + '\n';
+                    }
+                }
+                return reply.type('application/x-ndjson').send(Readable.from(frames()));
             }
             return reply.send({ requests: selected, results });
         };

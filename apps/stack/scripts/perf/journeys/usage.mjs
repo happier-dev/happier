@@ -1770,7 +1770,15 @@ const measuredBudgets = {
         "GET /v3/automations/runs": { encoded: 56, decoded: 29 },
         "GET /v1/discussions/attention": { encoded: 82, decoded: 55 },
         "POST /v2/usage/query-batch": { encoded: 98750, decoded: 2644061 },
-        "POST /v2/usage/session-evidence": { encoded: 501725, decoded: 501213 },
+        // Cold 800-Session retained fixture: 823,311 unique ciphertext bytes plus
+        // 84,000 unique key-envelope bytes. The exact mounted demand with revisions
+        // adds 165,954 bytes of selection, identity, revisions and frame lengths.
+        // Allow identity transfer plus the measured 317 transfer uplift (971,021
+        // CDP bytes vs 965,049 bytes of offline Brotli on the matched response).
+        "POST /v2/usage/session-evidence": {
+          decoded: 823_311 + 84_000 + 165_954,
+          encoded: 823_311 + 84_000 + 165_954 + (971_021 - 965_049),
+        },
         "POST /v1/plugins/availability/materializations/read": { encoded: 672, decoded: 1448 },
         "GET /v2/sessions/metadata-upgrades": { encoded: 45, decoded: 17 },
         "GET /assets/___inputs/artifacts/triage/:id/react-native/triage-entity-drag-drop-native/entry.cjs.b083acaeac44e1ee522ac8e0d71493ea.bundle": { encoded: 0, decoded: 173152 },
