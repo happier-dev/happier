@@ -75,7 +75,7 @@ export type { SessionTerminalLayoutV1, QualifiedAudienceSelection, SessionAudien
 export type { ProviderCatalogParserV1, VoiceProviderSettingsJsonValueV1 } from './dtos/pluginActionDtoSupport.generated.js';
 export type { ExternalSessionsSource } from './dtos/pluginActionDtoSupport.generated.js';
 export type { ManagedSessionMcpPortabilityV1, ManagedSessionMcpReasonCodeV1 } from './dtos/pluginActionDtoSupport.generated.js';
-export type { AccountCreationOperand, AccountOperand, BoundedLegacyJsonValue, PluginSettingFieldSchemaV2, SystemTaskJsonArray, SystemTaskJsonObject, SystemTaskJsonPrimitive, SystemTaskJsonValue, WorkflowSelectionEdit } from './dtos/pluginActionDtoSupport.generated.js';
+export type { AccountCreationOperand, AccountOperand, BoundedLegacyJsonValue, SystemTaskJsonArray, SystemTaskJsonObject, SystemTaskJsonPrimitive, SystemTaskJsonValue, WorkflowSelectionEdit } from './dtos/pluginActionDtoSupport.generated.js';
 export type { BuiltinWidgetIdV1, WidgetDefinitionBodyV1, WidgetDefinitionBodyV1Input, SessionBoardItemUpsertSchemaInputV1 } from './dtos/pluginActionDtoSupport.generated.js';
 /** Named dependencies of the canonical host Action input/result maps. */
 export type * from './dtos/familyExports.generated.js';

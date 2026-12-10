@@ -790,7 +790,6 @@
 | `./actions` | `PluginPermissionGrantsActionInputById` | type | any |
 | `./actions` | `PluginPermissionGrantsActionResultById` | type | any |
 | `./actions` | `PluginPolicyExpressionV2` | type | any |
-| `./actions` | `PluginSettingFieldSchemaV2` | type | any |
 | `./actions` | `PluginSettingsAdministrationActionInputById` | type | any |
 | `./actions` | `PluginSettingsAdministrationActionResultById` | type | any |
 | `./actions` | `PluginWebhooksActionInputById` | type | any |
