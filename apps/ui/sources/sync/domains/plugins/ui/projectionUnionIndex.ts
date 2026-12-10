@@ -471,7 +471,8 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
     const changedFamilies: UnionMapKey[] = [];
     for (let i = 0; i < UNION_MAP_KEYS.length; i += 1) {
         const key = UNION_MAP_KEYS[i]!;
-        if (!previousModel || model[key] !== previousModel[key]) changedFamilies.push(key);
+        // A prior raw model can precede its first index. It has no slices to reuse.
+        if (!previous || !previousModel || model[key] !== previousModel[key]) changedFamilies.push(key);
     }
     if (previous && previousModel && changedFamilies.length === 0) return previous;
     const changedPluginIds = previous && previousModel ? new Set<string>() : null;

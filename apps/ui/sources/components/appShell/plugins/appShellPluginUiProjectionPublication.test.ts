@@ -4,9 +4,10 @@ import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginMachineMaterializationV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { createPluginAccountAvailabilityReader, createPluginAccountAvailabilityReaderStore } from '@/sync/domains/plugins/availability/reader';
 
-import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginInstalledUiDeclarations, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
 import * as projectionUnion from '@/sync/domains/plugins/ui/projectionUnion';
@@ -926,6 +927,45 @@ describe('AppShell projection source publication', () => {
             expect(owner.getSnapshot().pluginUiProjection?.translationsByPluginId['acme.publication']).toBeUndefined();
             expect(owner.getSnapshot().pluginUiProjection?.registrySourcesById['acme.publication/skills'])
                 .toMatchObject({ definition: { id: 'skills' } });
+        } finally { owner.dispose(); }
+    });
+
+    it('retains the installed package with its development Widget when the Account inventory arrives', () => {
+        const owner = createAppShellPluginUiProjectionPublication();
+        const scope = { serverId: 'server-1', accountId: 'account-1' };
+        const pluginId = 'acme.outside-widget';
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Outside Widgets', runtime: { apiVersion: 1 },
+            contributes: { ui: {
+                views: [{ id: 'forecast', title: 'Forecast', renderer: 'forecast', container: 'widget', target: { kind: 'app' },
+                    sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' } }],
+                renderers: [{ id: 'forecast', kind: 'declarative', root: { kind: 'text', text: 'Forecast' } }],
+            } },
+        });
+        const materialization = PluginMachineMaterializationV1Schema.parse({ serverIdentityId: 'srv_test', machineId: 'machine',
+            materializationId: 'machine:development:forecast', pluginId, version: manifest.version, sourceClass: 'localPath',
+            portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1 });
+        const installations = [materialization];
+        const reader = createPluginAccountAvailabilityReader({ scope, snapshot: { availabilityCursor: 1,
+            intentReads: [], materializations: installations, snapshots: [{ serverIdentityId: materialization.serverIdentityId,
+                machineId: materialization.machineId, materializations: installations }] } });
+        const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), 'web', {
+            id: pluginId, displayName: 'Outside Widgets', version: manifest.version, enabled: true,
+            source: { kind: 'localPath', locator: materialization.materializationId },
+        });
+        const sources = { accountLifetime: null, hostBundledUiEnabled: true,
+            activeServerId: scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
+            onlineMachineIds: ['machine'], selectableMachineIds: ['machine'] };
+        try {
+            owner.publishSources({ ...sources, availabilityInputs: null });
+            owner.publishMachineCurrentness('machine', null, { ...currentness({ ...projection, generation: 1 }),
+                serverId: scope.serverId, interactionEnabled: false });
+            expect(owner.getSnapshot().pluginUiProjection?.installedPackagesById[pluginId]).toBeDefined();
+
+            owner.publishSources({ ...sources, availabilityInputs: reader.readUiProjectionInputs() });
+            const published = owner.getSnapshot().pluginUiProjection;
+            expect(published?.surfacePlacementsById[`surfacePlacement:${pluginId}:forecast`]?.pluginId).toBe(pluginId);
+            expect(published?.installedPackagesById[pluginId]).toMatchObject({ displayName: 'Outside Widgets', version: '1.0.0' });
         } finally { owner.dispose(); }
     });
 
