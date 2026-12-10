@@ -1,26 +1,39 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
-const { fetchTodos, applyTodoSessionLinkIntent, reorderTodos } = await import('./todoOps');
+const { fetchTodos, initializeTodoSync, applyTodoSessionLinkIntent, reorderTodos } = await import('./todoOps');
 
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
-afterEach(async () => { await connection?.dispose(); });
+afterEach(async () => {
+    await connection?.dispose();
+    setSocketInitialCurrentnessBoundary(() => undefined);
+});
 
 describe('Todo reads through Account currentness', () => {
     it.each(['list', 'internal-task', 'link', 'reorder'] as const)('reuses the warm Account socket through the %s front door, then refuses disconnected disclosure', async frontDoor => {
+        const serverUrl = 'https://todo-observation.example.test';
+        const accountId = 'todo-observation-account';
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+        const currentness = createPlainAccountEncryptionCurrentnessFixture();
         let refuseCurrentness = false;
         let currentnessReads = 0;
         let todoReads = 0;
         let connectedSocket: Parameters<typeof configureConnectedServerSocketBoundary>[0] | undefined;
+        setSocketInitialCurrentnessBoundary((url, token) =>
+            new URL(url).origin === serverUrl && token === credentials.token && !refuseCurrentness ? currentness : undefined);
         connection = await restoreServerAccountForTest({
-            serverUrl: 'https://todo-observation.example.test', accountId: 'todo-observation-account',
+            serverUrl, accountId, credentials,
             configureSocket: socket => { configureConnectedServerSocketBoundary(socket); connectedSocket = socket; },
             request: async input => {
                 const path = new URL(String(input)).pathname;
@@ -28,7 +41,7 @@ describe('Todo reads through Account currentness', () => {
                 if (path === '/v1/account/encryption/currentness') {
                     currentnessReads += 1;
                     return refuseCurrentness ? Response.json({ error: 'forbidden' }, { status: 403 })
-                        : Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                        : Response.json(currentness);
                 }
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'todo-observation-account' });
@@ -51,6 +64,7 @@ describe('Todo reads through Account currentness', () => {
         // Observe the real producer's bootstrap, without manually binding a
         // request or calling a mode helper to qualify these unrelated readers.
         await expect.poll(() => apiSocket.getAccountEncryptionObservationBinding(connection!.credentials)?.peek()?.mode).toBe('plain');
+        await initializeTodoSync(connection.credentials);
         const { executeInternalTaskHostAction } = await import('@/sync/ops/actions/internalTaskAction');
         const { executeListReorderAction } = await import('@/sync/ops/actions/listReorderAction');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -60,7 +74,7 @@ describe('Todo reads through Account currentness', () => {
         const capturedRequest = createServerFetchForActiveServer(undefined, {
             credentials: connection.credentials, isCurrent: lifetime.isCurrent,
         });
-        const scope = { serverId: connection.serverId, accountId: 'todo-observation-account' };
+        const scope = { serverId: connection.serverId, accountId };
         const linkIntent = { source: { scope, taskId: 'deleted' }, session: { scope, sessionId: 'accepted-session' } };
         const warmReads = currentnessReads;
         for (let read = 0; read < 3; read += 1) {
