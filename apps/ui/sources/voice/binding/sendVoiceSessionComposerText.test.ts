@@ -47,9 +47,10 @@ const { sync } = await import('@/sync/sync');
 const { removePendingOutboxMessage, markPendingOutboxMessageCancelRequested, loadPendingOutboxForSession } = await import('@/sync/domains/state/pendingOutboxPersistence');
 const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
 const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
-const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
 const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
+const { answerElevenLabsProviderApi, createElevenLabsByoServerSettings } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
+const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
 const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
 const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
@@ -57,10 +58,6 @@ const { sendVoiceSessionComposerText } = await import('./sendVoiceSessionCompose
 
 const initialStorageState = getStorage().getState();
 const initialRegisteredAdapters = getVoiceAdapterRegistry().list();
-const composerVoiceSettings = voiceSettingsParse({ providerId: 'happier.voice.elevenlabs/realtime-elevenlabs',
-    providers: { 'happier.voice.elevenlabs/realtime-elevenlabs': { schemaVersion: 1, config: { billingMode: 'happier' } } },
-});
-
 // These are HTTP payloads, not a second Pending owner. The actual Sync codecs,
 // durable outbox and row projections consume the response below.
 const pendingPostSchema = z.strictObject({
@@ -87,6 +84,8 @@ let rejectBlock = false;
 let providerSendFailure: Error | null = null;
 let composerAssembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>> | null = null;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+let restoreRuntimeFetch: (() => void) | null = null;
+let byoSettingsDocument: Awaited<ReturnType<typeof createElevenLabsByoServerSettings>> | null = null;
 const currentnessHttpStatuses: number[] = [];
 const httpEvents: string[] = [];
 let homeSequence = 0;
@@ -115,6 +114,7 @@ vi.doMock('@elevenlabs/client/web', () => ({ Conversation: {
 
 async function restorePendingHttpAccount() {
     actionBoundaries = [];
+    byoSettingsDocument = null;
     network.resetRequests();
     enqueued = null;
     deliveryStatus = null;
@@ -163,7 +163,15 @@ async function restorePendingHttpAccount() {
                 currentnessHttpStatuses.push(200);
                 return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }));
             }
-            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: { voice: composerVoiceSettings } }, version: 1 });
+            // The generated ElevenLabs runtime is bring-your-own: hosted conversation is authorized only for the Happier entry.
+            if (path === '/v2/account/settings') {
+                // Restoration reads the Home's Settings before this Account handle exists; the case's own refresh reads the saved key.
+                if (!account) return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+                // The Home stores that one saved key; later reads return it unchanged rather than saving it again.
+                byoSettingsDocument ??= await createElevenLabsByoServerSettings({ serverId: account.serverId,
+                    accountId: 'composer-account', hydrated: getStorage().getState().settings, settingsVersion: 1 });
+                return Response.json({ content: { t: 'plain', v: byoSettingsDocument }, version: 1 });
+            }
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
             if (path === '/v1/machines') return Response.json([machine]);
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
@@ -172,9 +180,6 @@ async function restorePendingHttpAccount() {
             if (path.endsWith('/messages')) return Response.json({ messages: [], hasMore: false });
             const promptResponse = await promptCatalog.handle(path, init);
             if (promptResponse) return promptResponse;
-            if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'composer-token', leaseId: 'composer-lease',
-                bindingNonce: 'composer-binding', expiresAtMs: Date.now() + 60_000 } satisfies import('@/sync/api/voice/apiVoice').VoiceTokenResponse);
-            if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ success: true });
             const pending = '/v2/sessions/carrier-s1/pending';
             if (path === pending && init?.method === 'POST') {
                 enqueued = pendingPostSchema.parse(JSON.parse(String(init.body)));
@@ -267,6 +272,8 @@ describe('Voice composer through Sync HTTP custody', () => {
         if (!account) throw new Error('Actual composer Account fixture is unavailable');
         const settingsScope = getStorage().getState().settingsScope;
         if (!settingsScope || settingsScope.accountId !== 'composer-account') throw new Error('Restored composer settings Account is unavailable');
+        // Only the ElevenLabs API edge is answered; every other request keeps the Account's own Home transport.
+        restoreRuntimeFetch = pushRuntimeFetchOverlay(next => async (input, init) => await answerElevenLabsProviderApi(input, init) ?? await next(input, init));
         await sync.refreshAccountSettingsFromServer(1, settingsScope);
         composerAssembly = (await createBuiltinVoiceAdapterAssembly());
         registerVoiceAdapters(composerAssembly.adapters);
@@ -282,6 +289,8 @@ describe('Voice composer through Sync HTTP custody', () => {
     afterEach(async () => {
         await composerAssembly?.dispose();
         composerAssembly = null;
+        restoreRuntimeFetch?.();
+        restoreRuntimeFetch = null;
         registerVoiceAdapters(initialRegisteredAdapters);
         if (account && enqueued) await removePendingOutboxMessage('carrier-s1', enqueued.localId,
             { serverId: account.serverId, accountId: 'composer-account' });
@@ -349,7 +358,9 @@ describe('Voice composer through Sync HTTP custody', () => {
         expect(providerMessages).toEqual(['hello']);
         expect(httpEvents).toEqual(['enqueue:voice-http-1', 'provider:hello', 'settle:voice-http-1']);
         expect(pendingRows()).toEqual([]);
-        expect(currentnessHttpStatuses.slice(beforeTransition)).toEqual(transition === 'healthy' ? [] : [200]);
+        // The bring-your-own runtime makes no Home request that reads the Account observation (hosted token minting was
+        // the one that did); the replaced observation's HTTP read is asserted by the accepted-after-* cases.
+        expect(currentnessHttpStatuses.slice(beforeTransition)).toEqual([]);
         expect(enqueued).toMatchObject({ localId: 'voice-http-1', deliveryMode: 'external_handoff', requestedAction: { v: 1, kind: 'send_now' },
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hello' }, meta: {
                 happierProvenanceV1: { v: 1, kind: 'voice' },

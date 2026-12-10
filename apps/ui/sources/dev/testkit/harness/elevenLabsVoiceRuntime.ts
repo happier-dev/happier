@@ -16,6 +16,79 @@ const ELEVENLABS_QA_AGENT_ID = 'qa-elevenlabs-agent';
 const ELEVENLABS_QA_API_KEY = 'qa-elevenlabs-api-key';
 const ELEVENLABS_API_ORIGIN = 'https://api.elevenlabs.io';
 
+/** The ElevenLabs HTTP API is the external provider; answer only its edge. `null` leaves any other origin to the caller. */
+export async function answerElevenLabsProviderApi(input: RequestInfo | URL, init?: RequestInit): Promise<Response | null> {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== ELEVENLABS_API_ORIGIN) return null;
+    expect(new Headers(init?.headers).get('xi-api-key')).toBe(ELEVENLABS_QA_API_KEY);
+    if (url.pathname === `/v1/convai/agents/${ELEVENLABS_QA_AGENT_ID}`) {
+        const { ELEVENLABS_AGENT_CLIENT_EVENTS } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/operations');
+        return Response.json({
+            agent_id: ELEVENLABS_QA_AGENT_ID,
+            tags: ['happier_voice_config_v2'],
+            conversation_config: { conversation: { client_events: ELEVENLABS_AGENT_CLIENT_EVENTS } },
+            platform_settings: {
+                auth: { enable_auth: true },
+                overrides: { conversation_config_override: {
+                    agent: { first_message: true, language: true, prompt: { prompt: true } },
+                    conversation: { text_only: true },
+                    tts: { voice_id: true },
+                } },
+            },
+        });
+    }
+    expect(url.searchParams.get('agent_id')).toBe(ELEVENLABS_QA_AGENT_ID);
+    if (url.pathname === '/v1/convai/conversation/token') return Response.json({ token: 'qa-conversation-token' });
+    if (url.pathname === '/v1/convai/conversation/get-signed-url') {
+        return Response.json({ signed_url: 'wss://api.elevenlabs.io/v1/convai/conversation' });
+    }
+    throw new Error(`Unexpected ElevenLabs operation: ${url.pathname}`);
+}
+
+/**
+ * The Home's stored Settings for a bring-your-own ElevenLabs Account: the saved API key
+ * selected through the canonical Account credential owner, plus the agent id.
+ */
+export async function createElevenLabsByoServerSettings(input: Readonly<{
+    serverId: string; accountId: string; hydrated: import('@/sync/domains/settings/settings').Settings; settingsVersion: number;
+}>) {
+    const [{ BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES }, { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS },
+        { applySettings }, { voiceSettingsParse, writeVoiceProviderSettingsConfig },
+        { normalizeVoiceSettingsLocalDelta, normalizeVoiceSettingsServerDelta }, { saveAndUseAccountVoiceCredential },
+        { normalizeAccountSettingsForServerStorage }, { resolveDeviceLocalSettingsSecretsKey }] = await Promise.all([
+        import('@/voice/registry/generatedBundledVoiceRuntimeEntries'),
+        import('../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index'),
+        import('@/sync/domains/settings/settings'),
+        import('@/sync/domains/settings/voiceSettings'),
+        import('@/sync/domains/settings/voiceSettingsPersistence'),
+        import('@/voice/credentials/accountVoiceCredential'),
+        import('@/sync/domains/settings/accountSettingsNormalization'),
+        import('@/auth/storage/deviceLocalSecretKey'),
+    ]);
+    const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.pluginId === 'happier.voice.elevenlabs');
+    const credentialSlot = entry?.declaration.credentials?.slot;
+    if (!entry || !credentialSlot) throw new Error('Missing generated ElevenLabs credential contribution');
+    const settingsSecretsKey = await resolveDeviceLocalSettingsSecretsKey({ serverId: input.serverId, accountId: input.accountId });
+    if (!settingsSecretsKey) throw new Error('ElevenLabs fixture could not initialize device-local secret custody');
+    const { hydrated } = input;
+    const byoSettings = applySettings(hydrated, normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({
+        ...writeVoiceProviderSettingsConfig(hydrated.voice, entry.providerId, {
+            ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, billingMode: 'byo', agentId: ELEVENLABS_QA_AGENT_ID,
+        }),
+        providerId: entry.providerId,
+    }) }, hydrated));
+    const credentialSettings = saveAndUseAccountVoiceCredential({
+        settings: byoSettings,
+        contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
+        credentialSlotId: credentialSlot.id, currentDeclaration: entry.declaration,
+        expectedSettingsVersion: input.settingsVersion, value: ELEVENLABS_QA_API_KEY,
+        generateId: () => 'qa-elevenlabs-secret', now: 1, expectedSecretId: null, expectedSecretUpdatedAt: null,
+    }).settings;
+    return normalizeAccountSettingsForServerStorage({
+        raw: credentialSettings, mode: 'plain', settingsSecretsKey, normalizeServerRaw: normalizeVoiceSettingsServerDelta,
+    }).value;
+}
+
 /**
  * The existing generated ElevenLabs recipe, on the supported bring-your-own
  * path: a saved API key in the Account Settings, an agent id, and the host's
@@ -44,16 +117,8 @@ export async function withGeneratedElevenLabsVoiceRuntime(
     const { createConnectedPurposeCatalogHttpBoundary } = await import('./connectedAccountCatalogBoundary');
     const { answerVoiceRealtimePreparationHttpRequest } = await import('./voiceRealtimePreparationHttpBoundary');
     const { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } = await import('@/voice/registry/generatedBundledVoiceRuntimeEntries');
-    const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
     const { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } = await import('../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index');
-    const { ELEVENLABS_AGENT_CLIENT_EVENTS } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/operations');
-    const { applySettings } = await import('@/sync/domains/settings/settings');
-    const { voiceSettingsParse, writeVoiceProviderSettingsConfig } = await import('@/sync/domains/settings/voiceSettings');
-    const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
-    const { saveAndUseAccountVoiceCredential } = await import('@/voice/credentials/accountVoiceCredential');
-    const { normalizeAccountSettingsForServerStorage } = await import('@/sync/domains/settings/accountSettingsNormalization');
-    const { normalizeVoiceSettingsServerDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
-    const { resolveDeviceLocalSettingsSecretsKey } = await import('@/auth/storage/deviceLocalSecretKey');
+    const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
     const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
@@ -140,31 +205,7 @@ export async function withGeneratedElevenLabsVoiceRuntime(
         // The ElevenLabs API is the external provider: only its HTTP edge is
         // answered here. Credential selection, Account operation admission and
         // artifact parsing stay real, and the Home transport is composed, not replaced.
-        const providerAuth = { token: 'qa-conversation-token', signedUrl: 'wss://api.elevenlabs.io/v1/convai/conversation' };
-        setRuntimeFetch(async (input, init) => {
-            const url = new URL(input instanceof Request ? input.url : String(input));
-            if (url.origin !== ELEVENLABS_API_ORIGIN) return await home.fetch(input, init);
-            expect(new Headers(init?.headers).get('xi-api-key')).toBe(ELEVENLABS_QA_API_KEY);
-            if (url.pathname === `/v1/convai/agents/${ELEVENLABS_QA_AGENT_ID}`) {
-                return Response.json({
-                    agent_id: ELEVENLABS_QA_AGENT_ID,
-                    tags: ['happier_voice_config_v2'],
-                    conversation_config: { conversation: { client_events: ELEVENLABS_AGENT_CLIENT_EVENTS } },
-                    platform_settings: {
-                        auth: { enable_auth: true },
-                        overrides: { conversation_config_override: {
-                            agent: { first_message: true, language: true, prompt: { prompt: true } },
-                            conversation: { text_only: true },
-                            tts: { voice_id: true },
-                        } },
-                    },
-                });
-            }
-            expect(url.searchParams.get('agent_id')).toBe(ELEVENLABS_QA_AGENT_ID);
-            if (url.pathname === '/v1/convai/conversation/token') return Response.json({ token: providerAuth.token });
-            if (url.pathname === '/v1/convai/conversation/get-signed-url') return Response.json({ signed_url: providerAuth.signedUrl });
-            throw new Error(`Unexpected ElevenLabs operation: ${url.pathname}`);
-        });
+        setRuntimeFetch(async (input, init) => await answerElevenLabsProviderApi(input, init) ?? await home.fetch(input, init));
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.qa!.serverUrl);
         if (!credentials || JSON.stringify(await TokenStorage.getCredentials()) !== JSON.stringify(credentials)) {
             throw new Error('Missing current admitted ElevenLabs Account');
@@ -176,28 +217,10 @@ export async function withGeneratedElevenLabsVoiceRuntime(
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
         // Select the saved API key through the canonical Account settings owner, then
         // publish it like any other Settings write so Sync hydrates the real document.
-        const credentialSlot = entry.declaration.credentials?.slot;
         const { settingsVersion } = storage.getState();
-        if (!credentialSlot || settingsVersion === null) throw new Error('ElevenLabs credential custody is not hydrated');
-        const settingsSecretsKey = await resolveDeviceLocalSettingsSecretsKey({ serverId: home.homes.qa!.id, accountId: 'qa-account' });
-        if (!settingsSecretsKey) throw new Error('ElevenLabs fixture could not initialize device-local secret custody');
-        const hydrated = storage.getState().settings;
-        const byoSettings = applySettings(hydrated, normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({
-            ...writeVoiceProviderSettingsConfig(hydrated.voice, entry.providerId, {
-                ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, billingMode: 'byo', agentId: ELEVENLABS_QA_AGENT_ID,
-            }),
-            providerId: entry.providerId,
-        }) }, hydrated));
-        const credentialSettings = saveAndUseAccountVoiceCredential({
-            settings: byoSettings,
-            contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
-            credentialSlotId: credentialSlot.id, currentDeclaration: entry.declaration,
-            expectedSettingsVersion: settingsVersion, value: ELEVENLABS_QA_API_KEY,
-            generateId: () => 'qa-elevenlabs-secret', now: 1, expectedSecretId: null, expectedSecretUpdatedAt: null,
-        }).settings;
-        home.replaceAccountSettings('qa', { version: settingsVersion + 1, settings: normalizeAccountSettingsForServerStorage({
-            raw: credentialSettings, mode: 'plain', settingsSecretsKey, normalizeServerRaw: normalizeVoiceSettingsServerDelta,
-        }).value });
+        if (settingsVersion === null) throw new Error('ElevenLabs credential custody is not hydrated');
+        home.replaceAccountSettings('qa', { version: settingsVersion + 1, settings: await createElevenLabsByoServerSettings({
+            serverId: home.homes.qa!.id, accountId: 'qa-account', hydrated: storage.getState().settings, settingsVersion }) });
         await sync.refreshAccountSettingsFromServer(settingsVersion + 1, storage.getState().settingsScope);
         storage.setState({ sessions: {} });
         await sync.ensureHostedSystemSession({
