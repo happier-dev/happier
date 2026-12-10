@@ -118,32 +118,36 @@ describe('SCM write confirmation from the app', () => {
     expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
   });
 
-  // An explicit Ask first is the Action policy's own approval request. It is the only prompt: the
-  // preference adds no dialog in front of it, and nothing is dispatched until someone approves.
+  // An explicit Ask is the person's native confirmation. The remote preference adds no prompt.
   it.each(['never', 'always'] as const)('with scmRemoteConfirmPolicy %s and Ask first on the push Action the executor asks once and no dialog stacks', async (policy) => {
     setRemoteConfirmPolicy(policy);
     await harness.requireUiApproval(homeServerId, 'scm.remote.push');
+    confirm.mockResolvedValueOnce(false);
     const { reportOperation } = await runRemote('push');
-    expect(confirm).not.toHaveBeenCalled();
-    // A requested approval is a pending state, not a failure: no alert, no failed log entry.
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0]?.[1]).toContain('origin/main');
     expect(alert).not.toHaveBeenCalled();
     expect(reportOperation).not.toHaveBeenCalled();
-    expect(harness.artifacts(homeServerId).list()).toHaveLength(1);
+    expect(harness.artifacts(homeServerId).list()).toHaveLength(0);
     expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
   });
 
-  it('Ask first on any SCM write is a quiet pending result with a neutral Review notice, never an unsupported-feature failure', async () => {
+  it('canceling an explicit SCM Ask is quiet and sends no write or approval request', async () => {
     const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
     const { isScmActionNotRun } = await import('@/sync/ops/scm/scmActionInvocation');
     const machineScm = await import('@/sync/ops/scm/machineScm');
     await harness.requireUiApproval(homeServerId, 'scm.change.include');
     retirePresentationNotice();
+    confirm.mockResolvedValueOnce(false);
     const response = await machineScm.machineScmChangeInclude('machine-1', { cwd: '/repo', paths: ['a.ts'] });
     expect(isScmActionNotRun(response)).toBe(true);
-    expect(response).toMatchObject({ awaitingApproval: true, approvalArtifactId: expect.any(String) });
+    expect(response).toMatchObject({ success: false, declined: true });
     expect(response).not.toMatchObject({ errorCode: 'FEATURE_UNSUPPORTED' });
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
-    expect(readPresentationNotice()).toMatchObject({ severity: 'info', message: 'Waiting for your approval', undo: { label: 'Review' } });
+    expect(harness.artifacts(homeServerId).list()).toHaveLength(0);
+    expect(alert).not.toHaveBeenCalled();
+    expect(readPresentationNotice()).toBeFalsy();
     retirePresentationNotice();
   });
 
@@ -185,12 +189,14 @@ describe('SCM write confirmation from the app', () => {
     expect(order.filter(event => event !== 'busy:false')).toEqual(['busy:true', 'rpc']);
   });
 
-  it('a declined or approval-pending press never marks the pane busy', async () => {
+  it('declining either the remote preference or explicit Ask never marks the pane busy', async () => {
     setRemoteConfirmPolicy('always');
     confirm.mockResolvedValueOnce(false);
     await runRemote('push');
     await harness.requireUiApproval(homeServerId, 'scm.remote.push');
+    confirm.mockResolvedValueOnce(false);
     await runRemote('push');
+    expect(confirm).toHaveBeenCalledTimes(2);
     expect(order).not.toContain('busy:true');
     expect(order).not.toContain('rpc');
   });
@@ -208,9 +214,11 @@ describe('SCM write confirmation from the app', () => {
   it('a force push with lease plus Ask first is still one prompt', async () => {
     setRemoteConfirmPolicy('always');
     await harness.requireUiApproval(homeServerId, 'scm.remote.push');
+    confirm.mockResolvedValueOnce(false);
     await runRemote('push', { policy: { pushMode: 'force_with_lease', expectedRemoteOid: 'a'.repeat(40) } });
-    expect(confirm).not.toHaveBeenCalled();
-    expect(harness.artifacts(homeServerId).list()).toHaveLength(1);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0]?.[1]).toContain('aaaaaaa');
+    expect(harness.artifacts(homeServerId).list()).toHaveLength(0);
     expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
   });
 
@@ -232,6 +240,7 @@ describe('SCM write confirmation from the app', () => {
     }
 
     it('keeps a confirmed merge queued behind its dialog and running only once it is dispatched', async () => {
+      await harness.requireUiApproval(homeServerId, 'scm.branch.merge');
       const seen: string[] = [];
       confirm.mockImplementation(async () => { seen.push(`confirm:${await phase()}`); return true; });
       machineRpcWithServerScopeMock.mockImplementation(async () => { seen.push(`rpc:${await phase()}`); return { success: true }; });
@@ -241,18 +250,15 @@ describe('SCM write confirmation from the app', () => {
       expect(await phase()).toBeUndefined();
     });
 
-    it('never runs, shows busy or logs a failure for a declined merge or one waiting for approval', async () => {
+    it('never runs, shows busy or logs a failure when the person declines a merge confirmation', async () => {
       const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
       const { isScmActionNotRun } = await import('@/sync/ops/scm/scmActionInvocation');
       const phases: Array<string | undefined> = [];
       confirm.mockImplementation(async () => { phases.push(await phase()); return false; });
-      const declined = await merge();
       await harness.requireUiApproval(homeServerId, 'scm.branch.merge');
-      const pending = await merge();
-      for (const { result, setScmOperationBusy } of [declined, pending]) {
-        expect(result.started && isScmActionNotRun(result.response)).toBe(true);
-        expect(setScmOperationBusy).not.toHaveBeenCalledWith(true);
-      }
+      const { result, setScmOperationBusy } = await merge();
+      expect(result.started && isScmActionNotRun(result.response)).toBe(true);
+      expect(setScmOperationBusy).not.toHaveBeenCalledWith(true);
       expect(phases).toEqual(['queued']);
       expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
       expect(projectManager.getWorkspaceScmOperationLog(scope)).toEqual([]);
@@ -260,19 +266,20 @@ describe('SCM write confirmation from the app', () => {
     });
   });
 
-  // Callers that run an SCM Action outside the runner present a waiting approval as the neutral notice, not an alert.
-  it('a workspace commit waiting for approval is not logged, alerted or reported as failed', async () => {
+  it('canceling a workspace commit confirmation is not logged, alerted or reported as failed', async () => {
     const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
     const { executeWorkspaceScmCommit } = await import('@/components/projects/scm/executeWorkspaceScmCommit');
     const scope = { serverId: 'srv_scm', machineId: 'machine-1', rootPath: '/repo' };
     projectManager.clear();
     await harness.requireUiApproval(homeServerId, 'scm.commit.create');
+    confirm.mockResolvedValueOnce(false);
     const refreshScmData = vi.fn(async () => {});
     const result = await executeWorkspaceScmCommit({
       scope, commitMessage: 'fix: a', scmCommitStrategy: 'atomic', commitSelectionPaths: ['a.ts'], commitSelectionPatches: [],
       refreshScmData, setScmOperationBusy: vi.fn(), setScmOperationStatus: vi.fn(), tracking: null,
     });
     expect(result).toEqual({ ok: false });
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
     expect(alert).not.toHaveBeenCalled();
     expect(refreshScmData).not.toHaveBeenCalled();
@@ -315,10 +322,11 @@ describe('SCM write confirmation from the app', () => {
   });
 
   it.each([
-    ['discard', 'machineScmChangeDiscard', { cwd: '/repo', entries: [{ path: 'a.ts', kind: 'modified' }] }],
-    ['merge', 'machineScmBranchMerge', { cwd: '/repo', sourceRef: 'topic' }],
-    ['worktree removal', 'machineScmWorktreeRemove', { cwd: '/repo', worktreePath: '/repo/wt', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN }],
-  ] as const)('a declined %s confirmation sends nothing and is a quiet decline, not an unsupported feature', async (_name, facade, request) => {
+    ['discard', 'machineScmChangeDiscard', { cwd: '/repo', entries: [{ path: 'a.ts', kind: 'modified' }] }, undefined],
+    ['merge', 'machineScmBranchMerge', { cwd: '/repo', sourceRef: 'topic' }, 'scm.branch.merge'],
+    ['worktree removal', 'machineScmWorktreeRemove', { cwd: '/repo', worktreePath: '/repo/wt', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN }, undefined],
+  ] as const)('a declined %s confirmation sends nothing and is a quiet decline, not an unsupported feature', async (_name, facade, request, explicitAsk) => {
+    if (explicitAsk) await harness.requireUiApproval(homeServerId, explicitAsk);
     confirm.mockResolvedValueOnce(false);
     const machineScm = await import('@/sync/ops/scm/machineScm');
     const { isScmActionNotRun } = await import('@/sync/ops/scm/scmActionInvocation');
@@ -342,14 +350,15 @@ describe('SCM write confirmation from the app', () => {
   });
 
   it.each([
-    ['merge', 'machineScmBranchMerge', { cwd: '/repo', sourceRef: 'topic' }, ['topic']],
-    ['rebase', 'machineScmBranchRebase', { cwd: '/repo', sourceRef: 'topic' }, ['topic', 'rewrites']],
-    ['skip a step', 'machineScmBranchOperationSkip', { cwd: '/repo', operation: 'rebase' }, ['rebase']],
-    ['worktree removal', 'machineScmWorktreeRemove', { cwd: '/repo', worktreePath: '/repo/wt', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN }, ['/repo/wt', 'can’t be undone']],
-    ['worktree pruning', 'machineScmWorktreePrune', { cwd: '/repo' }, ['no longer exist']],
-    ['abort a merge or rebase', 'machineScmBranchOperationAbort', { cwd: '/repo', operation: 'merge' }, ['merge in progress', 'thrown away']],
-    ['stash drop', 'machineScmStashDrop', { cwd: '/repo', stashRef: 'stash@{0}' }, ['stash@{0}', 'can’t be undone']],
-  ] as const)('the %s confirmation is asked once and explains itself rather than repeating its title', async (_name, facade, request, named) => {
+    ['merge', 'machineScmBranchMerge', { cwd: '/repo', sourceRef: 'topic' }, ['topic'], 'scm.branch.merge'],
+    ['rebase', 'machineScmBranchRebase', { cwd: '/repo', sourceRef: 'topic' }, ['topic', 'rewrites'], 'scm.branch.rebase'],
+    ['skip a step', 'machineScmBranchOperationSkip', { cwd: '/repo', operation: 'rebase' }, ['rebase'], 'scm.branch.operation.skip'],
+    ['worktree removal', 'machineScmWorktreeRemove', { cwd: '/repo', worktreePath: '/repo/wt', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN }, ['/repo/wt', 'can’t be undone'], undefined],
+    ['worktree pruning', 'machineScmWorktreePrune', { cwd: '/repo' }, ['no longer exist'], 'scm.worktree.prune'],
+    ['abort a merge or rebase', 'machineScmBranchOperationAbort', { cwd: '/repo', operation: 'merge' }, ['merge in progress', 'thrown away'], 'scm.branch.operation.abort'],
+    ['stash drop', 'machineScmStashDrop', { cwd: '/repo', stashRef: 'stash@{0}' }, ['stash@{0}', 'can’t be undone'], undefined],
+  ] as const)('the %s confirmation is asked once and explains itself rather than repeating its title', async (_name, facade, request, named, explicitAsk) => {
+    if (explicitAsk) await harness.requireUiApproval(homeServerId, explicitAsk);
     const machineScm = await import('@/sync/ops/scm/machineScm');
     await (machineScm[facade] as (machineId: string, request: unknown) => Promise<unknown>)('machine-1', request);
     expect(confirm).toHaveBeenCalledTimes(1);
