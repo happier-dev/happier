@@ -241,11 +241,11 @@ export async function readEffectiveAccountPlanPageInTx(tx: Tx, input: AccountEnt
 }>): Promise<Readonly<{ ok: true; rows: readonly Readonly<{
     accountId: string; effectivePlanId: string | null; effectivePlanSource: string | null;
     effectivePlanEndsAt: Date | null;
-}>[] }> | Readonly<{ ok: false; error: 'plan_config_unavailable' }>> {
+}>[]; planOrder: readonly string[] }> | Readonly<{ ok: false; error: 'plan_config_unavailable' }>> {
     const table = resolveLimitTable(input.env, input.now);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
     const rows = await readAccountEntitlementSqlRowsInTx(tx, { table, ...input });
-    return { ok: true, rows: rows.map(row => ({ accountId: row.accountId,
+    return { ok: true, planOrder: table.planOrder, rows: rows.map(row => ({ accountId: row.accountId,
         effectivePlanId: row.effectivePlanId, effectivePlanSource: row.effectivePlanSource,
         effectivePlanEndsAt: row.effectivePlanEndsAt })) };
 }

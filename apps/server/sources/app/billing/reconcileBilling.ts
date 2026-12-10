@@ -248,17 +248,16 @@ function deriveQueueProviderFacts(input: Readonly<{
     return { polar, revenueCat };
 }
 
-/**
- * The next plan columns for an Account from derived facts. Never writes `plan = null`: with no live
- * source, an existing provider plan ends now (`planEndsAt = min(existing, now)`, not renewing) so
- * grace and notice apply. Team-derived plans remain with the Team owner.
- */
-async function readActivePlanGrantInTx(tx: Tx, accountId: string, planOrder: readonly string[], now: Date): Promise<DerivedPlanFacts | null> {
+export function activePlanGrantWhere(accountId: string, now: Date) {
+    return {
+        accountId, revokedAt: null, startsAt: { lte: now },
+        OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+    };
+}
+
+export async function readActivePlanGrantInTx(tx: Tx, accountId: string, planOrder: readonly string[], now: Date): Promise<DerivedPlanFacts | null> {
     const grants = await tx.planGrant.findMany({
-        where: {
-            accountId, revokedAt: null, startsAt: { lte: now },
-            OR: [{ endsAt: null }, { endsAt: { gt: now } }],
-        },
+        where: activePlanGrantWhere(accountId, now),
         select: { planId: true, endsAt: true },
     });
     return pickBillingPlan(grants.filter(grant => planOrder.includes(grant.planId)).map(grant => ({
@@ -266,6 +265,11 @@ async function readActivePlanGrantInTx(tx: Tx, accountId: string, planOrder: rea
     })), planOrder);
 }
 
+/**
+ * The next plan columns for an Account from derived facts. Never writes `plan = null`: with no live
+ * source, an existing provider plan ends now (`planEndsAt = min(existing, now)`, not renewing) so
+ * grace and notice apply. Team-derived plans remain with the Team owner.
+ */
 function nextPlanColumns(current: Readonly<{ plan: string | null; planSource: string | null; planEndsAt: Date | null }>, plan: DerivedPlanFacts | null, now: Date): Partial<AccountPlanColumns> | null {
     if (plan) return { plan: plan.planId, planSource: plan.source, planEndsAt: plan.endsAt, planRenews: plan.renews,
         planVoiceBillingBlocked: plan.voiceBillingBlocked };

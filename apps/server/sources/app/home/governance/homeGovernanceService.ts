@@ -39,7 +39,7 @@ import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/a
 import { countEffectiveAccountPlansInTx, readEffectiveAccountPlanPageInTx } from "@/app/plans/accountEntitlementSql";
 import { readAccountQuotaSnapshotInTx, resolveAccountQuotaOwner } from "@/app/plans/planQuotaSnapshot";
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
-import { reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
+import { activePlanGrantWhere, readActivePlanGrantInTx, reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
 import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
 import { readBillingQueueFactsInTx, readBillingQueueIssueFactsInTx } from "@/app/billing/billingQueueFacts";
 import { readPlansConfig } from "@/app/plans/plansConfig";
@@ -259,14 +259,16 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
     if (!effective.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
     const account = effective.rows[0];
     if (!account) return { status: "rejected", code: "home_account_not_found" } as const;
-    const provider = await readProviderPlanCandidatesInTx(tx, account.accountId, input.now);
-    const quota = await readAccountQuotaSnapshotInTx(tx, {
-        accountId: account.accountId, env: input.env, now: input.now,
-    });
+    const [provider, manualGrant, quota] = await Promise.all([
+        readProviderPlanCandidatesInTx(tx, account.accountId, input.now),
+        readActivePlanGrantInTx(tx, account.accountId, effective.planOrder, input.now),
+        readAccountQuotaSnapshotInTx(tx, { accountId: account.accountId, env: input.env, now: input.now }),
+    ]);
     return { status: "ok", result: {
         accountId: account.accountId,
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
+        manualGrant: manualGrant ? { planId: manualGrant.planId, endsAt: manualGrant.endsAt?.getTime() ?? null } : null,
         providerFactsVerified: provider.verified,
         providerPlans: provider.verified ? provider.candidates.map((candidate) => ({
             planId: candidate.planId, source: candidate.source,
@@ -521,8 +523,7 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
         && (target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id, input.now))) {
         return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
     }
-    const active = await tx.planGrant.count({ where: { accountId: target.id, revokedAt: null,
-        startsAt: { lte: input.now }, OR: [{ endsAt: null }, { endsAt: { gt: input.now } }] } });
+    const active = await tx.planGrant.count({ where: activePlanGrantWhere(target.id, input.now) });
     if (active === 0 && target.planSource !== "manual") {
         return { status: "rejected", code: "home_billing_provider_managed" };
     }

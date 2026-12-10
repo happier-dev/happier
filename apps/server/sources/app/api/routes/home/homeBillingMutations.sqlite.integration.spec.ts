@@ -489,6 +489,15 @@ describe("Home billing mutations", () => {
                 kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
             });
+            const readBillingPerson = () => app.inject({ method: "POST", url: "/v1/home/billing/people/get",
+                headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id },
+            });
+            const billingPerson = await readBillingPerson();
+            expect(billingPerson.statusCode, billingPerson.body).toBe(200);
+            expect(billingPerson.json()).toMatchObject({
+                effective: { planId: "pro", source: hasPolar ? "polar" : "manual" },
+                manualGrant: { planId: hasPolar ? "plus" : "pro", endsAt: null },
+            });
             const unsupportedRefund = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${token}` },
                 payload: { accountId: target.id, target: "grant", refundLastOrder: true },
@@ -502,6 +511,9 @@ describe("Home billing mutations", () => {
             });
             expect(response.statusCode).toBe(200);
             expect(await db.planGrant.count({ where: { accountId: target.id, revokedAt: null } })).toBe(0);
+            const billingPersonAfterCancellation = await readBillingPerson();
+            expect(billingPersonAfterCancellation.statusCode, billingPersonAfterCancellation.body).toBe(200);
+            expect(billingPersonAfterCancellation.json()).toMatchObject({ manualGrant: null });
             const effective = await db.account.findUniqueOrThrow({ where: { id: target.id } });
             expect(effective.planEndsAt).not.toBeNull();
             if (hasPolar) expect(effective).toMatchObject({ plan: "pro", planSource: "polar", planRenews: true, planEndsAt: target.planEndsAt });

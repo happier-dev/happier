@@ -190,6 +190,10 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
     planId: z.nullable(z.string()), source: z.nullable(z.string()),
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
   }),
+  manualGrant: z.optional(z.nullable(z.strictObject({
+    planId: z.string(),
+    endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
+  }))),
   providerFactsVerified: z.boolean(),
   providerPlans: z.array(z.strictObject({
     planId: z.string(), source: z.string(),
