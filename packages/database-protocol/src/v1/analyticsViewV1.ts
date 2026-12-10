@@ -81,7 +81,7 @@ function resolveViewDefinition({ source, presentation, parameters }: ViewDefinit
 export type SavedAnalyticsViewV1 = Readonly<ReturnType<typeof resolveViewDefinition> & ArtifactFacts & {
     v: 1;
     title: string;
-    hostedDataViewId?: string;
+    hostedDataViewId?: string | undefined;
 }>;
 
 const ViewArtifactBodyV1Schema = analyticsViewSchema({
