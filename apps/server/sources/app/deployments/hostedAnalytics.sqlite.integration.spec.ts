@@ -700,6 +700,38 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
     });
 
+    it('refunds the original billing period when a recovered write is confirmed absent', async () => {
+        await start();
+        const f = await fixture();
+        const events = [{ id: 'absent-insert-response', name: 'purchase', actorId }];
+        const bucket = (period: string) => db.hostedUsageBucket.findFirst({
+            where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events', period },
+        });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(new Date('2026-04-30T23:59:50Z'));
+            clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+            failInsert = true;
+            expect((await ingest(f, { origin }, events)).statusCode).toBe(503);
+            expect(await bucket('2026-04')).toMatchObject({ settled: 1 });
+
+            terminalInsertIds.add(lastInsertId);
+            vi.setSystemTime(new Date('2026-05-01T00:01:00Z'));
+            clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+            failInsert = false;
+            expect((await ingest(f, { origin }, [{ name: 'unrelated', actorId }])).statusCode).toBe(200);
+            failInsert = true;
+            onInsert = async () => { terminalInsertIds.add(lastInsertId); };
+            const retry = await ingest(f, { origin }, events);
+            expect(retry.statusCode, retry.body).toBe(503);
+            expect(writes).toEqual([[expect.objectContaining({ name: 'unrelated' })]]);
+            expect(await bucket('2026-04')).toMatchObject({ settled: 0 });
+            expect(await bucket('2026-05')).toMatchObject({ settled: 1 });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('deduplicates retried batches durably across fresh service instances without double-charging HostedUsageBucket', async () => {
         await start();
         const f = await fixture();

@@ -253,10 +253,10 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         const claimEvents = (quiescent?: ReadonlySet<string>) => inTx(async tx => {
             const refusal = await lockActivePartition(tx);
             if (refusal) return { response: refusal } as const;
-            const previousClaims: Array<{ key: string; value: string }> = [];
+            const previousClaims: Array<{ key: string; value: string; createdAt: Date }> = [];
             for (const keyChunk of portableQueryChunks({ values: claimKeys, bindingsPerValue: 1, fixedBindings: 1 })) {
                 previousClaims.push(...await tx.simpleCache.findMany({
-                    where: { key: { in: [...keyChunk] } }, select: { key: true, value: true },
+                    where: { key: { in: [...keyChunk] } }, select: { key: true, value: true, createdAt: true },
                 }));
             }
             const waiting = new Set(previousClaims.flatMap(({ value }) =>
@@ -264,14 +264,15 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             if (waiting.size) return { waiting } as const;
             // Keep each quiescent submission as proof of its existing charge until a retry replaces it.
             const prepaidClaims = new Map(previousClaims.filter(({ value }) => quiescent?.has(value))
-                .map(({ key, value }) => [key, value] as const));
+                .map(claim => [claim.key, claim] as const));
             const unchargedKeys = claimKeys.filter(key => !prepaidClaims.has(key));
             if (unchargedKeys.length) {
                 for (const keyChunk of portableQueryChunks({ values: unchargedKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
                     await tx.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] }, value: { startsWith: preparedInsertPrefix } } });
                 }
-                for (const keyChunk of portableQueryChunks({ values: unchargedKeys, bindingsPerValue: 2, fixedBindings: 1 })) {
-                    await tx.simpleCache.createMany({ data: keyChunk.map(key => ({ key, value: prepared })) });
+                for (const keyChunk of portableQueryChunks({ values: unchargedKeys, bindingsPerValue: 3, fixedBindings: 1 })) {
+                    // Keep the reservation clock across replays, including a retry in a later billing period.
+                    await tx.simpleCache.createMany({ data: keyChunk.map(key => ({ key, value: prepared, createdAt: now })) });
                 }
             }
             return { prepaidClaims } as const;
@@ -292,7 +293,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         const submittedClaims = (selected: readonly string[]) => {
             const groups = new Map<string, string[]>();
             for (const key of selected) {
-                const value = prepaidClaims.get(key);
+                const value = prepaidClaims.get(key)?.value;
                 if (!value) continue;
                 const keys = groups.get(value);
                 if (keys) keys.push(key);
@@ -378,13 +379,24 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                 await inTx(async tx => {
                     await lockDeploymentEnvironmentInTx(tx, environmentId);
                     // A late completion may refund only claims it still owns.
-                    let releasedCount = 0;
-                    for (const keyChunk of portableQueryChunks({ values: chargeKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
-                        const released = await tx.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] }, value: submission } });
-                        releasedCount += released.count;
+                    const byPeriod = new Map<string, string[]>();
+                    for (const claimKey of chargeKeys) {
+                        const original = prepaidClaims.get(claimKey);
+                        const period = original ? formatUtcUsagePeriod(original.createdAt) : key.period;
+                        const keys = byPeriod.get(period);
+                        if (keys) keys.push(claimKey);
+                        else byPeriod.set(period, [claimKey]);
                     }
-                    if (!releasedCount) return;
-                    await releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta: releasedCount, now });
+                    for (const [period, keys] of byPeriod) {
+                        let releasedCount = 0;
+                        for (const keyChunk of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 2 })) {
+                            const released = await tx.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] }, value: submission } });
+                            releasedCount += released.count;
+                        }
+                        if (releasedCount) {
+                            await releaseSettledHostedUsageBucketInTx(tx, { ...key, period, accountId, delta: releasedCount, now });
+                        }
+                    }
                 }, usageTx);
             };
 
@@ -405,7 +417,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                     const written = await clickhouse.existingEventIds(partition, fresh.map(claim => claim.event.id));
                     cleanup.push({ key: { in: fresh.filter(claim => written.has(claim.event.id)).map(claim => claim.key) },
                         value: submission });
-                    await refund(newCharges.filter(claim => !written.has(claim.event.id)).map(claim => claim.key));
+                    await refund(fresh.filter(claim => !written.has(claim.event.id)).map(claim => claim.key));
                 } catch {
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
                 }
