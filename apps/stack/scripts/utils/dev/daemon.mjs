@@ -23,6 +23,18 @@ import { resolveHappyCliRuntimeInputGroups } from '../proc/cli_runtime_inputs.mj
 
 const inFlightDevDaemonStarts = new Map();
 
+async function withDevDaemonLaunchRetention(sourceRuntimeOptions, launch) {
+  try {
+    return await launch();
+  } finally {
+    const { stackBaseDir, repoDir } = sourceRuntimeOptions ?? {};
+    if (stackBaseDir) {
+      const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
+      await retainAfterSourcePublication({ stackBaseDir, repoDir });
+    }
+  }
+}
+
 /**
  * The dev daemon runs the same moving-source bundle the Stack source runtime uses
  * (`buildSourceRuntimeBundle`, esbuild, no whole-package typecheck, no CLI dist
@@ -243,15 +255,14 @@ export async function startDevDaemon({
       let active = inFlightDevDaemonStarts.get(scope);
       if (!active) {
         const start = Promise.resolve().then(async () => {
-          // Startup and recovery boot the retained generation. An explicit
-          // restart prepares current source before the canonical lifecycle
-          // owner replaces the daemon, including stale installed dependencies.
+          // Recovery boots the selected generation. Live startup and explicit
+          // restart prepare current source, including stale installed dependencies.
           const sourceRuntimeLaunchUpdate = await prepareDevDaemonSourceRuntimeImpl({
             sourceRuntimeOptions,
             env,
-            reuseSelected: !restart,
+            reuseSelected: !restart && (preserveExistingRunning ? 'recovery' : true),
           });
-          return await startLocalDaemonWithAuthImpl({
+          return await withDevDaemonLaunchRetention(sourceRuntimeOptions, () => startLocalDaemonWithAuthImpl({
             cliBin,
             cliHomeDir,
             internalServerUrl,
@@ -264,7 +275,7 @@ export async function startDevDaemon({
             stackName,
             cliIdentity,
             sourceRuntimeLaunchUpdate,
-          });
+          }));
         }).finally(() => {
           if (inFlightDevDaemonStarts.get(scope)?.start === start) inFlightDevDaemonStarts.delete(scope);
         });
@@ -360,68 +371,68 @@ export function createHappyCliReloadExecutor({
       if (!startDaemon || isShuttingDown?.()) return { skipped: true, reason: 'daemon-disabled' };
       if (!successor) return { skipped: true, reason: 'no-prepared-source' };
 
-      const skipped = [];
-      const identities = runtimeStatePath && cliIdentity === 'default'
-        ? await readRunningStackIdentityDaemons({
-          runtimeState: await readStackRuntimeStateFileImpl(runtimeStatePath), cliHomeDir, skipped,
-          stackName, serverUrl: internalServerUrl, env,
-        }) : [];
-      const settleReplacement = async result => {
-        const { started } = await restartStackIdentityDaemons({ stackName, identities, skipped,
-          stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
-          startIdentityDaemonImpl: identity => launchSuccessor({
-            cliHomeDir: resolveCliHomeDirForIdentity({ cliHomeDir, identity }),
-            cliIdentity: identity,
-            env: { ...env, HAPPIER_STACK_CLI_IDENTITY: identity },
-            forceRestart: true, preserveSessionsOnRestart: true,
-            refreshSelectedSource: true,
-          }),
-        });
-        if (sourceRuntimeOptions && (result.restarted || started.length > 0)) {
-          const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
-          await retainAfterSourcePublication(sourceRuntimeOptions);
-        }
-        return result;
-      };
-      const ping = await pingDaemonImpl({
-        cliHomeDir,
-        serverUrl: internalServerUrl,
-        internalServerUrl,
-        env,
-        stackName,
-      });
-      if (ping?.ok === true) {
-        if (await readLoadedIdentity() === successor.identity) {
-          logger.log('[local] watch: the healthy daemon already runs the current source generation; skipping restart.');
-          return await settleReplacement({ skipped: true, reason: 'daemon-source-already-active' });
-        }
-        try {
-          await launchSuccessor({
-            forceRestart: true,
-            // Session runners survive a source reload. The control restart needs the
-            // Stack runtime state to select and attest the successor launch.
-            preserveSessionsOnRestart: Boolean(runtimeStatePath),
-          });
-        } catch (error) {
-          if (!isDaemonControlRestartUnavailableError(error)) throw error;
-          logger.warn('[local] watch: daemon control /restart is unavailable; keeping the current daemon running.');
-          return { skipped: true, reason: 'daemon-control-restart-unavailable' };
-        }
-        return await settleReplacement({ restarted: true, mode: 'overlap' });
-      }
-
-      const canColdStart = await shouldColdStartAfterDaemonControlMiss(
-        { ping, runtimeStatePath },
-        { readStackRuntimeStateFileImpl, isPidAliveImpl },
-      );
-      if (!canColdStart) {
-        logger.warn(
-          `[local] watch: daemon control is unavailable (${ping?.reason ?? 'unknown'}); keeping the current daemon running.`
-        );
-        return { skipped: true, reason: `daemon-control-unavailable:${ping?.reason ?? 'unknown'}` };
-      }
-      await launchSuccessor({ forceRestart: false, preserveExistingRunning: true });
-      return await settleReplacement({ restarted: true, mode: 'cold-start' });
+      return await withDevDaemonLaunchRetention(sourceRuntimeOptions, launchPreparedDaemon);
     },
   };
+
+  async function launchPreparedDaemon() {
+    const skipped = [];
+    const identities = runtimeStatePath && cliIdentity === 'default'
+      ? await readRunningStackIdentityDaemons({
+        runtimeState: await readStackRuntimeStateFileImpl(runtimeStatePath), cliHomeDir, skipped,
+        stackName, serverUrl: internalServerUrl, env,
+      }) : [];
+    const settleReplacement = async result => {
+      await restartStackIdentityDaemons({ stackName, identities, skipped,
+        stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
+        startIdentityDaemonImpl: identity => launchSuccessor({
+          cliHomeDir: resolveCliHomeDirForIdentity({ cliHomeDir, identity }),
+          cliIdentity: identity,
+          env: { ...env, HAPPIER_STACK_CLI_IDENTITY: identity },
+          forceRestart: true, preserveSessionsOnRestart: true,
+          refreshSelectedSource: true,
+        }),
+      });
+      return result;
+    };
+    const ping = await pingDaemonImpl({
+      cliHomeDir,
+      serverUrl: internalServerUrl,
+      internalServerUrl,
+      env,
+      stackName,
+    });
+    if (ping?.ok === true) {
+      if (await readLoadedIdentity() === successor.identity) {
+        logger.log('[local] watch: the healthy daemon already runs the current source generation; skipping restart.');
+        return await settleReplacement({ skipped: true, reason: 'daemon-source-already-active' });
+      }
+      try {
+        await launchSuccessor({
+          forceRestart: true,
+          // Session runners survive a source reload. The control restart needs the
+          // Stack runtime state to select and attest the successor launch.
+          preserveSessionsOnRestart: Boolean(runtimeStatePath),
+        });
+      } catch (error) {
+        if (!isDaemonControlRestartUnavailableError(error)) throw error;
+        logger.warn('[local] watch: daemon control /restart is unavailable; keeping the current daemon running.');
+        return { skipped: true, reason: 'daemon-control-restart-unavailable' };
+      }
+      return await settleReplacement({ restarted: true, mode: 'overlap' });
+    }
+
+    const canColdStart = await shouldColdStartAfterDaemonControlMiss(
+      { ping, runtimeStatePath },
+      { readStackRuntimeStateFileImpl, isPidAliveImpl },
+    );
+    if (!canColdStart) {
+      logger.warn(
+        `[local] watch: daemon control is unavailable (${ping?.reason ?? 'unknown'}); keeping the current daemon running.`
+      );
+      return { skipped: true, reason: `daemon-control-unavailable:${ping?.reason ?? 'unknown'}` };
+    }
+    await launchSuccessor({ forceRestart: false, preserveExistingRunning: true });
+    return await settleReplacement({ restarted: true, mode: 'cold-start' });
+  }
 }

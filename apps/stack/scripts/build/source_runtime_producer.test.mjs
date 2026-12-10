@@ -7,15 +7,18 @@ import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { startRunningStackOwner } from '../testkit/core/running_stack_owner.mjs';
 import { installSourceAdmissionFixture, installSourcePreparationInputs } from '../testkit/core/source_runtime_fixture.mjs';
 import { markDependencyMutation, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
-import { watch } from 'node:fs';
+import { existsSync, watch } from 'node:fs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { parseSourceReloadRefusalLine } from '../runtime/shared/source_reload_refusal.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
 import { isDevStartupSourceDrift } from '../utils/dev/devReloadCoordinator.mjs';
 import { Writable } from 'node:stream';
+import { prepareDevDaemonSourceRuntime, startDevDaemon } from '../utils/dev/daemon.mjs';
+import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 
 test('reload defaults to last-green adoption and preserves an explicit fix boundary', async () => {
   const { resolveSourceRuntimeReloadArguments } = await import('../runtime/launch/prepareSourceRuntimeReload.mjs');
@@ -70,6 +73,79 @@ async function createProducerFixture(t) {
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-producer' };
   const stacks = ['qa-one', 'qa-two'].map(name => fixture.path(`stacks/${name}`));
   return { fixture, native, repoDir, cliDir, entry, compilers, env, stacks };
+}
+
+test('a producer exit after daemon allocation reclaims the abandoned graph and preserves the retained daemon',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { fixture, native, repoDir, entry, env } = await createProducerFixture(t);
+    const stackBaseDir = fixture.path('stacks/repo-producer');
+    const options = { repoDir, stackBaseDir, component: 'daemon', env, signal: t.signal };
+    const retained = await native.build(options);
+    await writeFile(entry, 'export const value = 2;');
+    const witness = fixture.path('interrupted-allocation');
+    const preload = fixture.path('interrupt-producer.mjs');
+    // End the actual worker at the filesystem boundary, before its JS cleanup.
+    await writeFile(preload, `
+      import fs, { writeFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      if (process.argv[1] === ${JSON.stringify(native.runtimePath)}) {
+        const mkdtemp = fs.promises.mkdtemp;
+        fs.promises.mkdtemp = async (...args) => {
+          const output = await mkdtemp(...args);
+          if (output.includes('/source-bundles/runtime-')) {
+            writeFileSync(${JSON.stringify(witness)}, output);
+            process.exit(130);
+          }
+          return output;
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await assert.rejects(native.build({ ...options, env: {
+      ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(preload).href}`,
+    } }), { code: 'source_runtime_producer_failed', message: /producer exited with 130/ });
+    assert.equal(existsSync(await readFile(witness, 'utf8')), false, 'the producer allocation was retired after the worker exited');
+    assert.ok(existsSync(retained.entrypoint));
+  });
+
+for (const recover of [false, true]) {
+  test(recover ? 'dev daemon recovery launches the selected source across checkout edits without building a replacement'
+    : 'a failed daemon launch reclaims the old bundle after the runtime launch pin moves',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { fixture, native, repoDir, entry, env: producerEnv } = await createProducerFixture(t);
+    const env = {
+      ...sanitizeStackTestRunnerEnv(producerEnv, { isolatedStackRoot: fixture.root, repoDir }),
+      HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
+      HAPPIER_STACK_AUTO_AUTH_SEED: '0',
+    };
+    const stackBaseDir = fixture.path('stacks/repo-producer');
+    const runtimeStatePath = join(stackBaseDir, 'stack.runtime.json');
+    const sourceRuntimeOptions = { repoDir, stackBaseDir, signal: t.signal };
+    const witness = fixture.path('daemon-launch');
+    const daemon = generation => `
+      import { writeFileSync } from 'node:fs';
+      if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
+        writeFileSync(${JSON.stringify(witness)}, ${JSON.stringify(generation)});
+        process.exit(1);
+      }
+    `;
+    await writeFile(entry, daemon('prior'));
+    const prior = await native.build({ ...sourceRuntimeOptions, component: 'daemon', env });
+    await writeFile(runtimeStatePath, JSON.stringify({ ...await startRunningStackOwner(t, stackBaseDir),
+      sourceRuntimeLaunch: { entrypoint: prior.entrypoint, cliDir: prior.cliDir } }));
+    await writeFile(entry, daemon('current'));
+    const result = await startDevDaemon({ startDaemon: true, restart: !recover, preserveExistingRunning: recover,
+      stackName: 'repo-producer', cliHomeDir: join(stackBaseDir, 'cli'), internalServerUrl: 'http://127.0.0.1:1',
+      runtimeStatePath, env, sourceRuntimeOptions }, {
+      prepareDevDaemonSourceRuntimeImpl: options => prepareDevDaemonSourceRuntime(options, { buildSourceRuntimeBundleImpl: native.build }),
+    });
+    assert.deepEqual(result, { started: false, reason: 'daemon-start-failed' });
+    assert.equal(await readFile(witness, 'utf8'), recover ? 'prior' : 'current');
+    const { sourceRuntimeLaunch } = JSON.parse(await readFile(runtimeStatePath, 'utf8'));
+    assert.ok(existsSync(sourceRuntimeLaunch.entrypoint), 'the selected graph is available to recovery');
+    assert.equal(existsSync(prior.entrypoint), recover, 'only a superseded graph is retired at settlement');
+    assert.equal((await readdir(fixture.path('stacks/source-bundles'))).filter(name => name.startsWith('runtime-')).length, 1);
+  });
 }
 
 test('source runtime results survive child writes to inherited stdout through both build paths', { skip: process.platform !== 'linux' }, async t => {

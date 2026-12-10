@@ -1309,7 +1309,14 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
       const failure = readTerminalBuildFailure(response);
       if (failure) throw failure;
       return response;
-    } });
+    } }).catch(async cause => {
+      if (components.some(component => component.component === 'daemon')) {
+        // The worker has settled and released its build locks. Reclaim abandoned
+        // allocations even when the signal that interrupted the build is aborted.
+        await retainAfterSourcePublication({ stackBaseDir: context.producerStackBaseDir, repoDir });
+      }
+      throw cause;
+    });
     return report(response);
   } catch (cause) {
     if (signal?.aborted) throw cause;
@@ -1440,12 +1447,16 @@ async function buildSourceRuntimeBundlePass(options) {
   // the controller daemon prepared for a remotely placed source Stack.
   const readLastGreen = Boolean(options.devStartup && options.preparation && !options.pending && !options.reuseSelected
     && options.sourceCapturedAfter == null);
-  // Dev startup is a current-source demand for both server and daemon. Retained
-  // graphs remain available to pinned QA/recovery consumers through this owner.
+  // Ordinary dev startup demands current source. Recovery starts the selected
+  // daemon, with the same cold-start path when a live checkout has no selection.
   const liveDevStartup = developmentServerStartup && !options.sourceRevision
     && (options.env ?? process.env).HAPPIER_STACK_RUNTIME_MODE !== 'source-snapshot';
-  if (liveDevStartup) options = { ...options, reuseSelected: false };
-  const selection = liveDevStartup ? false : options.reuseSelected || (readLastGreen ? 'if-available' : false);
+  if (options.reuseSelected === 'recovery') {
+    options = { ...options, reuseSelected: liveDevStartup ? 'if-available' : true };
+  } else if (liveDevStartup) {
+    options = { ...options, reuseSelected: false };
+  }
+  const selection = options.reuseSelected || (!liveDevStartup && readLastGreen ? 'if-available' : false);
   if (options.stackBaseDir && selection) {
     const stackBaseDir = resolve(options.stackBaseDir);
     // Recovery and CLI commands read the pinned graph without consulting

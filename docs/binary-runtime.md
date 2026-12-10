@@ -2073,7 +2073,9 @@ Stack reload selects one committed revision plus its declared overlay and
 adopts the completed components on their execution hosts. Daemon-hosted
 processes inherit the selected CLI entrypoint. Repo-dev uses compiled
 development services and continues to follow checkout edits with
-`hstack dev --watch`. Finite source tooling can still execute the authored source.
+`hstack dev --watch`. Local daemon recovery starts the selected bundle, or
+prepares a cold-start bundle when the live checkout has no selection. Finite
+source tooling can still execute the authored source.
 
 The existing rolling repository producer prepares publications when HEAD
 or the dependency installation changes. An explicit reload of a revision
@@ -2266,7 +2268,9 @@ server and daemon products for each service configuration (using their immutable
 not allocation-directory timestamps), and reclaims unreferenced bundles when process visibility is available
 (shared bundles are retained outside Linux, where the descriptor/inode census is unavailable).
 Reload settlement invokes this same owner after releasing its rollback incumbent, including
-reloads that adopt an already published product. Linux reclamation reuses the filesystem
+reloads that adopt an already published product. Local dev daemon launch settlement
+also checks retention on failure, and a failed daemon producer checks it after
+the worker releases build custody. Linux reclamation reuses the filesystem
 owner's open-descriptor, mapping and inode census, with no age boundary. Read-only previews
 do not acquire publication locks or create directories. Emitted code remains unchanged between restarts. The existing
 server can also serve a finite source web export with `--ui=export`. Explicit
