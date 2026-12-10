@@ -1,5 +1,5 @@
 import { HAPPIER_DEFAULT_SURFACE_COLORS, HAPPIER_RADIUS_V1, HAPPIER_SPACE_STEPS, type HappierUiTheme, type HappierUiTypography } from '@happier-dev/plugin-ui/environment';
-import { resolveHappierTypeScale, HAPPIER_TYPE_WEIGHT } from '@happier-dev/plugin-ui/presentation/typeScale';
+import { resolveHappierTypeScale, HAPPIER_TYPE_SCALE, HAPPIER_TYPE_WEIGHT, type HappierTypeRole } from '@happier-dev/plugin-ui/presentation/typeScale';
 import type { PublicProfileAssetPalette } from './publicProfileSvg';
 
 export const PUBLIC_PROFILE_FONT_FAMILY = 'Inter, "Noto Sans Arabic", "Noto Sans CJK SC", "Noto Emoji"';
@@ -8,9 +8,12 @@ function typeRole(name: Parameters<typeof resolveHappierTypeScale>[0]) {
     return { fontSize: value.fontSize, lineHeight: value.lineHeight, fontWeight: HAPPIER_TYPE_WEIGHT[value.weight],
         letterSpacing: value.letterSpacing, fontFamily: PUBLIC_PROFILE_FONT_FAMILY };
 }
+/** Every role of the shared scale, so a role added to the owner reaches the anonymous page without an edit here. */
+const typeRoles = Object.fromEntries(
+    (Object.keys(HAPPIER_TYPE_SCALE) as HappierTypeRole[]).map(role => [role, typeRole(role)]),
+) as Record<HappierTypeRole, ReturnType<typeof typeRole>>; // keys come from the owner's own table
 export const PUBLIC_PROFILE_TYPOGRAPHY: HappierUiTypography = {
-    display: typeRole('display'), title: typeRole('title'), heading: typeRole('heading'), label: typeRole('label'),
-    reading: typeRole('reading'), body: typeRole('body'), meta: typeRole('meta'), micro: typeRole('micro'),
+    ...typeRoles,
     weights: { regular: { fontFamily: PUBLIC_PROFILE_FONT_FAMILY, fontWeight: '400' },
         medium: { fontFamily: PUBLIC_PROFILE_FONT_FAMILY, fontWeight: '500' },
         semiBold: { fontFamily: PUBLIC_PROFILE_FONT_FAMILY, fontWeight: '600' },

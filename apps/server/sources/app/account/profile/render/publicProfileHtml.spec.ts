@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { transform } from 'esbuild';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PublicProfileSnapshotV1Schema } from '@happier-dev/protocol/account/publicProfile';
 import { projectPublicProfile } from '@happier-dev/protocol/account/projectPublicProfile';
-import { PublicProfileLayoutV1Schema, PublicProfileViewV1Schema, PUBLIC_USAGE_CHART_COPY_EN } from '@happier-dev/protocol/account/publicProfilePublication';
+import { PublicProfileLayoutV1Schema, PublicProfileViewV1Schema, PUBLIC_USAGE_CHART_COPY_EN, PUBLIC_USAGE_ORIGINAL_COPY_EN } from '@happier-dev/protocol/account/publicProfilePublication';
 import { renderPublicProfileHtml } from './publicProfileHtml';
 import { publicProfilePageLabels } from './publicProfileLabels';
 
@@ -97,7 +97,7 @@ describe('cold public-profile document', () => {
         if (widgetId === 'usage_daily' || widgetId === 'usage_rhythm') {
             expect(html).toContain('Activity level');
         }
-        if (widgetId === 'usage_footprint') expect(html).toContain('No estimate');
+        if (widgetId === 'usage_footprint') expect(html).toContain(PUBLIC_USAGE_ORIGINAL_COPY_EN.howYouWork.footprintInsufficientTitle);
         if (widgetId === 'usage_outcomes') expect(html).toContain('0');
     });
     it('contains the actual placed shared body and CSS before client layout or hydration, using prefixed server-owned font and metadata URLs', () => {

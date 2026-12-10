@@ -52,7 +52,7 @@ export function publicProfileUsageLabels(view: PublicProfileViewV1): HappierPubl
                 method: method => ({ runtime: original.page.sourceKindMeasured, logs: original.page.sourceKindFromLogs,
                     context_only: charts.coverageContextOnlyShort, mixed: original.widgets.usage_sources, unknown: original.sources.coverageUnknown })[method] },
             footprint: { title: original.howYouWork.footprintInsufficientTitle, reason: original.howYouWork.footprintInsufficientReason,
-                noEstimate: original.howYouWork.footprintNoEstimate, accounted: original.howYouWork.footprintAccounted, tokensUnit: 'tokens',
+                accounted: original.howYouWork.footprintAccounted, tokensUnit: 'tokens',
                 proxy: original.howYouWork.footprintProxy, proxyDetail: original.howYouWork.footprintProxyDetail,
                 methodTitle: original.howYouWork.footprintMethodTitle, methodBody: original.howYouWork.footprintMethodBody },
             period: recordPeriod,
