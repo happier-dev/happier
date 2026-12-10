@@ -1651,7 +1651,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         const parsed = AgentSessionCloudProviderSelectionV1Schema.safeParse(agentOptionState.providerSessionResume);
         return parsed.success ? parsed.data : undefined;
     }, [agentOptionState?.providerSessionResume, hydratedCloudSelection]);
-    const cloudEnvironmentId = cloudSelection && 'savedEnvironmentId' in cloudSelection ? cloudSelection.savedEnvironmentId : '';
+    const cloudEnvironmentId = cloudSelection && 'savedEnvironmentId' in cloudSelection ? cloudSelection.savedEnvironmentId ?? '' : '';
     const setCloudModeForTarget = React.useCallback((targetKey: string, selected: boolean) => {
         setBackendNewSessionOptionStateByTargetKey(previous => previous[targetKey]?.cloudSelected === selected ? previous : ({
             ...previous,

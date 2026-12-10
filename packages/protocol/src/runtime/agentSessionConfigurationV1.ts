@@ -33,7 +33,7 @@ export const AgentSessionCloudProviderSelectionV1Schema = lazyZodSchema(() => z.
   z.strictObject({
     kind: z.literal('provider_session.v1'),
     source: z.literal('cloud'),
-    savedEnvironmentId: ProviderIdSchema,
+    savedEnvironmentId: z.optional(ProviderIdSchema),
   }),
 ]));
 const AgentSessionProviderSelectionV1Schema = lazyZodSchema(() => z.union([

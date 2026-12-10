@@ -60,6 +60,7 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',
   agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
   codex_refresh_free_auth_unsupported: 'Agent startup authentication is unavailable',
+  codex_cloud_github_origin_required: 'Codex Cloud needs a GitHub.com origin on the selected checkout. Choose a GitHub checkout or enter a saved environment ID.',
   plugin_services_managed_provider_authority_unavailable: 'Access to the shared provider is unavailable. Check the Gateway and its machine connection, then retry the session.',
   provider_endpoint_unavailable: 'The provider endpoint is unavailable. Check the Gateway and its machine connection, then retry the session.',
 } as const;

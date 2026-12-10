@@ -93,10 +93,15 @@ For models and MCP configuration, see [Agent and model selection](/agents/model-
 
 ## Codex Cloud in 0.3 development
 
-Start a Session in a saved Codex Cloud environment to run the work on OpenAI's
+Start a Session in Codex Cloud to run the work on OpenAI's
 infrastructure. Choose a Happier Machine to relay messages and live progress.
 That Machine needs a Codex CLI supporting `exec --cloud` and `--env`, with a
 native ChatGPT sign-in eligible for Codex Cloud.
+
+For the default environment, choose an existing checkout on that Machine with
+a GitHub.com origin. Codex uses the repository to create the hosted workspace.
+Plain local folders are unsupported. To use a published Codex environment,
+enter its saved ID.
 
 Send text in Happier to start the Cloud thread or follow up in the same thread.
 Use Codex for approvals, requested input and remote cancellation. If the Happier

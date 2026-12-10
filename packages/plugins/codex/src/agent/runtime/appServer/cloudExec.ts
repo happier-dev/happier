@@ -1,4 +1,4 @@
-import { isPluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   publishAgentSessionInputCustody,
   type AgentSessionOpenRequest,
@@ -6,6 +6,7 @@ import {
   type AgentSessionRuntimeContext,
   type AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
 
 import { CODEX_CLOUD_EXEC_ENVIRONMENT_FLAG, CODEX_CLOUD_EXEC_FLAG, CODEX_CLOUD_EXEC_FLAGS } from '../../cli/cloudExecOptions.js';
 import { readCodexCloudThreadId } from '../../../protocol/runtimeDescriptorV1.js';
@@ -15,8 +16,48 @@ type RuntimeEventInput<Event = AgentSessionRuntimeEvent> = Event extends AgentSe
   ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'> : never;
 
 type CloudSessionTarget =
-  | { kind: 'new'; savedEnvironmentId: string }
+  | { kind: 'new'; savedEnvironmentId?: string }
   | { kind: 'retained'; providerSessionId: string };
+
+const originPorts = new Map([['git', '9418'], ['http', '80'], ['https', '443'], ['ssh', '22']]);
+
+function isCodexGitHubOrigin(value: string): boolean {
+  // Match Codex's raw remote grammar. URL decoding or path normalization can
+  // accept an origin for which Codex would fall back to a project-less thread.
+  const origin = value.trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  const url = /^(git|https?|ssh):\/\/([^/?#]+)\/([^?#]+)/.exec(origin);
+  const scp = url ? null : /^(?:[^/:]+@)?(github\.com):([^?#]+)$/i.exec(origin);
+  if (!url && !scp) return false;
+  const [, scheme = '', authority, urlPath] = url ?? [];
+  const host = (authority?.split('@').at(-1) ?? scp?.[1])?.trim().toLowerCase();
+  if (host !== 'github.com' && host !== `github.com:${originPorts.get(scheme)}`
+    && !(scheme === 'ssh' && host === 'ssh.github.com:443')) return false;
+  const path = (urlPath ?? scp?.[2] ?? '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  const parts = path.split('/').filter(Boolean);
+  return parts.length === 2 && parts.every(part => /^[a-z\d_.-]+$/i.test(part) && part !== '.' && part !== '..');
+}
+
+export async function requireCodexCloudGitHubOrigin(
+  request: AgentSessionOpenRequest,
+  context: AgentSessionRuntimeContext,
+  env: Readonly<Record<string, string>>,
+): Promise<void> {
+  // Match Codex's project discovery in the same cwd and native identity.
+  const result = await context.services.exec.run({
+    executable: { provider: 'path', command: 'git' },
+    cwd: request.cwd,
+    env,
+    args: ['remote', 'get-url', 'origin'],
+  }, { signal: context.signal, nativeLaunch: context.session.services.nativeLaunch });
+  context.signal.throwIfAborted();
+  if (isSuccessfulProcessResult(result) && !result.stdoutTruncated
+    && isCodexGitHubOrigin(new TextDecoder().decode(result.stdout))) {
+    return;
+  }
+  throw new PluginError({
+    code: 'codex_cloud_github_origin_required', retryable: false,
+  });
+}
 
 function diagnostic(code: string, message: string): PluginDiagnosticData {
   return { code, message, severity: 'error' };
@@ -124,9 +165,10 @@ export function createCodexCloudSession(
       }
 
       const selectedTarget = target;
-      const selector = selectedTarget.kind === 'new'
-        ? [CODEX_CLOUD_EXEC_ENVIRONMENT_FLAG, selectedTarget.savedEnvironmentId]
-        : ['resume', selectedTarget.providerSessionId];
+      const selector = selectedTarget.kind === 'retained'
+        ? ['resume', selectedTarget.providerSessionId]
+        : selectedTarget.savedEnvironmentId === undefined
+          ? [] : [CODEX_CLOUD_EXEC_ENVIRONMENT_FLAG, selectedTarget.savedEnvironmentId];
       let observedThreadId: string | null = null;
       let mismatched = false;
       let accepted = false;

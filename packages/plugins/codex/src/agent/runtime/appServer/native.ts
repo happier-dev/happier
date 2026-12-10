@@ -75,7 +75,7 @@ import { readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanit
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.js';
-import { createCodexCloudSession } from './cloudExec.js';
+import { createCodexCloudSession, requireCodexCloudGitHubOrigin } from './cloudExec.js';
 import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE } from '../../../connectedAccounts/workspaceAccessToken.js';
 
 type CodexSharedAppServer = NonNullable<Awaited<ReturnType<typeof createCodexSharedAppServer>>>;
@@ -1032,9 +1032,13 @@ export async function openCodexNativeAppServerSession(
       throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
         message: 'Codex Cloud requires the native Cloud login.' });
     }
-    if (request.kind === 'create' && runtimeDescriptor.savedEnvironmentId && !runtimeDescriptor.providerSessionId) {
+    if (request.kind === 'create' && !runtimeDescriptor.providerSessionId) {
+      const savedEnvironmentId = runtimeDescriptor.savedEnvironmentId;
+      if (savedEnvironmentId === undefined) {
+        await requireCodexCloudGitHubOrigin(request, context, processEnv);
+      }
       return createCodexCloudSession(request, context, processEnv, {
-        kind: 'new', savedEnvironmentId: runtimeDescriptor.savedEnvironmentId,
+        kind: 'new', ...(savedEnvironmentId === undefined ? {} : { savedEnvironmentId }),
       });
     }
     if (request.kind === 'resume') {
@@ -1044,7 +1048,7 @@ export async function openCodexNativeAppServerSession(
       }
     }
     throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
-      message: request.kind === 'create' ? 'Codex Cloud requires a saved environment.' : 'Codex Cloud requires the original thread UUID.' });
+      message: 'Codex Cloud requires the original thread UUID.' });
   }
   const initialProviderBinding = parseCodexProviderBindingEngineConfigV1(
     Object.prototype.hasOwnProperty.call(request, 'providerBinding')

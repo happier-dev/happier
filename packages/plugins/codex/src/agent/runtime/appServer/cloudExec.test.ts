@@ -6,6 +6,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { readSessionStartupFailurePreview } from '@happier-dev/plugin-sdk/sessions';
 import { createCodexAgentRuntime } from '../engine.js';
 
 const threadId = '5db9d20b-19f9-41b8-a786-0f42369fd81d';
@@ -21,7 +22,7 @@ const turnStarted = { type: 'turn.started' };
 const assistantMessage = { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'une rose 🌹' } };
 const turnCompleted = { type: 'turn.completed' };
 
-function createExecFixture(count = 1) {
+function createExecFixture(count = 1, gitOrigin?: string) {
   const children = Array.from({ length: count }, () => {
     const exited = Promise.withResolvers<PluginProcessResult>();
     const rootExited = Promise.withResolvers<PluginProcessResult['termination']>();
@@ -62,6 +63,16 @@ function createExecFixture(count = 1) {
   });
   let next = 0;
   const spawn = vi.fn<ExecService['spawn']>(async () => children[next++]!.handle);
+  const run = vi.fn<ExecService['run']>(async ({ executable }) => {
+    if (executable.provider !== 'path' || executable.command !== 'git') {
+      return await children[next++]!.handle.wait();
+    }
+    return {
+      termination: { observed: { kind: 'exit', exitCode: gitOrigin === undefined ? 1 : 0 }, requestedBy: { kind: 'none' } },
+      stdout: encoder.encode(gitOrigin ?? ''), stderr: new Uint8Array(),
+      stdoutTruncated: false, stderrTruncated: false,
+    };
+  });
   const resolve = vi.fn(async () => ({ executable: { provider: 'path', command: 'codex' }, executablePath: '/fixture/codex' }));
   const signal = new AbortController().signal;
   const context = {
@@ -69,7 +80,7 @@ function createExecFixture(count = 1) {
     services: {
       exec: {
         spawn, systemTools: { resolve }, readEnvironment: () => ({}),
-        async run() { return await children[next++]!.handle.wait(); },
+        run,
       },
     },
   } as unknown as AgentSessionRuntimeContext;
@@ -78,7 +89,7 @@ function createExecFixture(count = 1) {
   const freshDescriptor = runtime.sessions.resolveRetainedSourceDescriptor({ kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'saved-env' })!;
   const request = { sessionId: 'session', cwd: '/private-cwd', sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor } as const;
   return {
-    children, spawn, resolve, runtime, request, context, freshDescriptor,
+    children, spawn, run, resolve, runtime, request, context, freshDescriptor,
     async open(openRequest: AgentSessionOpenRequest = { ...request, kind: 'resume', providerSessionId: threadId }) {
       const session = await runtime.sessions.open(openRequest, context);
       const events: AgentSessionRuntimeEvent[] = [];
@@ -89,6 +100,56 @@ function createExecFixture(count = 1) {
 }
 
 describe('Codex Cloud Session Exec boundary', () => {
+  it.each([
+    'https://github.com/hapier-qa/cloud-fixture.git',
+    'git@github.com:hapier-qa/cloud-fixture.git',
+    'ssh://git@ssh.github.com:443/hapier-qa/cloud-fixture.git',
+    'https://fixture@github.com:443/hapier-qa/cloud-fixture.git?fixture=1',
+  ])('starts through the default GitHub project environment for %s', async origin => {
+    const fixture = createExecFixture(2, origin);
+    const runtimeDescriptorV1 = fixture.runtime.sessions.resolveRetainedSourceDescriptor({
+      kind: 'provider_session.v1', source: 'cloud',
+    });
+    expect(runtimeDescriptorV1).not.toBeNull();
+    const { session } = await fixture.open({
+      ...fixture.request, cwd: '/checkout', sessionDirectoryKind: 'path', kind: 'create',
+      runtimeDescriptorV1: runtimeDescriptorV1!,
+    });
+    const send = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    expect(fixture.spawn.mock.calls[0]?.[0]).toMatchObject({
+      cwd: '/checkout', args: ['exec', '--cloud', '--json', '--skip-git-repo-check', '-'],
+    });
+    fixture.children[0]!.emit(threadStarted, turnStarted, turnCompleted);
+    fixture.children[0]!.exit();
+    await expect(send).resolves.toEqual({ status: 'admitted' });
+
+    const followup = session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'next-turn' } });
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledTimes(2));
+    expect(fixture.spawn.mock.calls[1]?.[0].args).toEqual(['exec', '--cloud', '--json', '--skip-git-repo-check', 'resume', threadId, '-']);
+    fixture.children[1]!.emit(threadStarted, turnStarted, turnCompleted);
+    fixture.children[1]!.exit();
+    await expect(followup).resolves.toEqual({ status: 'admitted' });
+    expect(fixture.run).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, 'github.com/hapier-qa/cloud-fixture', 'https://github.com.example.com/a/b',
+    'https://github.com/a/../b/c', 'https://github.com/a/r%65po', 'ssh://git@ssh.github.com:8443/a/b'])(
+    'refuses a default Cloud environment without a qualifying origin (%s)', async origin => {
+      const fixture = createExecFixture(1, origin);
+      const runtimeDescriptorV1 = fixture.runtime.sessions.resolveRetainedSourceDescriptor({
+        kind: 'provider_session.v1', source: 'cloud',
+      });
+      expect(runtimeDescriptorV1).not.toBeNull();
+      await expect(fixture.open({
+        ...fixture.request, kind: 'create', sessionDirectoryKind: 'path', runtimeDescriptorV1: runtimeDescriptorV1!,
+      })).rejects.toMatchObject({ code: 'codex_cloud_github_origin_required' });
+      expect(readSessionStartupFailurePreview('codex_cloud_github_origin_required')).toMatch(/GitHub\.com origin/);
+      expect(fixture.resolve).not.toHaveBeenCalled();
+      expect(fixture.spawn).not.toHaveBeenCalled();
+    },
+  );
+
   it('starts in the saved environment, streams before child exit and follows up on the same thread', async () => {
     const fixture = createExecFixture(2);
     const { request } = fixture;
@@ -260,12 +321,12 @@ describe('Codex Cloud Session Exec boundary', () => {
     ]);
   });
 
-  it('refuses fresh Cloud without a saved environment before tool resolution', async () => {
+  it('refuses a checkoutless default launch before resolving Codex', async () => {
     const fixture = createExecFixture();
     await expect(fixture.open({
       ...fixture.request, kind: 'create',
       runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
-    })).rejects.toMatchObject({ code: 'agent_startup_transport_failed' });
+    })).rejects.toMatchObject({ code: 'codex_cloud_github_origin_required' });
     expect(fixture.resolve).not.toHaveBeenCalled();
     expect(fixture.spawn).not.toHaveBeenCalled();
   });

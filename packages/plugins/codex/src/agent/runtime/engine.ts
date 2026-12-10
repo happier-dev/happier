@@ -174,9 +174,10 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
       ...controls,
       resolveRetainedSourceDescriptor(selection) {
         if (!('source' in selection) || selection.source !== 'cloud') return null;
-        if ('savedEnvironmentId' in selection) {
+        if (!('providerSessionId' in selection)) {
           return buildCodexAgentRuntimeDescriptorV1({
-            backendMode: 'appServer', appServerTransport: 'cloud', savedEnvironmentId: selection.savedEnvironmentId,
+            backendMode: 'appServer', appServerTransport: 'cloud',
+            ...(selection.savedEnvironmentId === undefined ? {} : { savedEnvironmentId: selection.savedEnvironmentId }),
           });
         }
         const providerSessionId = readCodexCloudThreadId(selection.providerSessionId);

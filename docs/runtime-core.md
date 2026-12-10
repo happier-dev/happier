@@ -58,11 +58,12 @@ over the inherited values. A host lacking this operation reports the existing
 physical process baseline.
 
 In 0.3 development, Codex Cloud uses a native Exec observer on the selected
-Session controller. Cloud placement carries a saved environment or exact
-retained thread ID through the ordinary Session configuration and Codex
-runtime descriptor. The first Send starts the Cloud thread in the saved
-environment. Later sends address the exact thread ID and inherit that thread's
-environment. The normal Session event writer records thread identity, correlated
+Session controller. Cloud placement carries an optional saved environment ID
+or the exact retained thread ID through the ordinary Session configuration and
+Codex runtime descriptor. Without a saved ID, Codex qualifies the selected
+checkout's GitHub.com origin and starts in its default hosted environment. A
+plain local folder is unsupported. Later sends address the exact thread ID
+and inherit that thread's environment. The normal Session event writer records thread identity, correlated
 input custody and the observed transcript. Controller loss ends live
 observation. The vendor owns remote execution and approval state.
 

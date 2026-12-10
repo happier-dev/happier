@@ -64,6 +64,23 @@ describe('SessionSpawnNewInputV2Schema', () => {
     }
   });
 
+  it('carries the default Cloud project checkout without requesting Project files', () => {
+    const schema = sessionSpawnInput.SessionSpawnNewActionInputV2Schema;
+    const cloud = {
+      ...cloudController,
+      directory: input.directory,
+      configuration: { ...cloudConfiguration, providerSessionResume: { kind: 'provider_session.v1', source: 'cloud' } },
+    } as const;
+    expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(schema.parse(cloud))).toEqual(cloud);
+    expect(SessionSpawnNewInputV2Schema.parse(cloud)).toEqual(cloud);
+    expect(schema.safeParse({
+      ...cloud, sessionPlacement: { ...cloudController.sessionPlacement, projectFiles: { kind: 'copy_once' } },
+    }).success).toBe(false);
+    expect(schema.safeParse({
+      ...cloud, configuration: { ...cloudConfiguration, providerSessionResume: freshEnvironment },
+    }).success).toBe(false);
+  });
+
   it('preserves the retained shape on a strict pre-Cloud-creation peer', () => {
     // The configuration carrier in 95d784d17ea before saved environment selection.
     const previousSelection = z.extend(AgentSessionProviderResumeV1Schema, {

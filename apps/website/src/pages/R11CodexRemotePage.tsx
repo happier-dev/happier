@@ -34,7 +34,7 @@ const FAQ_ITEMS = [
     },
     {
         q: 'Can I start a Session in Codex Cloud from Happier?',
-        a: 'In Happier 0.3 development, you can start and continue a Session in a saved Codex Cloud environment. OpenAI runs the work. Your paired Machine uses your eligible Codex sign-in to send messages and relay live output.',
+        a: 'In Happier 0.3 development, you can start a Codex Cloud Session from a GitHub.com checkout or a saved Codex environment. OpenAI runs the work. Your paired Machine uses your eligible Codex sign-in to send messages and relay live output.',
     },
     {
         q: 'How is my Codex session protected in transit and at rest?',

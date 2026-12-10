@@ -181,15 +181,20 @@ function refineSessionPlacementSpawn(input: {
 }
 
 type CloudSessionPlacementInput = Pick<z.infer<typeof SessionSpawnNewInputV2BaseSchema>,
-  'configuration' | 'directory' | 'sessionPlacement' | 'managedTargetPlacement' | 'sourceContext'>;
+  'configuration' | 'directory' | 'sessionPlacement' | 'managedTargetPlacement' | 'sourceContext' | 'checkoutCreationDraft'>;
 
 function refineCloudSessionPlacement(
   input: CloudSessionPlacementInput,
   context: z.core.$RefinementCtx,
 ): void {
-  if (!readAgentSessionCloudProviderSelectionV1(input.configuration?.providerSessionResume)) return;
-  if (input.directory.kind !== 'managed') {
+  const selection = readAgentSessionCloudProviderSelectionV1(input.configuration?.providerSessionResume);
+  if (!selection) return;
+  const defaultEnvironment = !('providerSessionId' in selection) && selection.savedEnvironmentId === undefined;
+  if (input.directory.kind !== 'managed' && !defaultEnvironment) {
     context.addIssue({ code: 'custom', path: ['directory'], message: 'Cloud Sessions require a managed directory' });
+  }
+  if (input.checkoutCreationDraft !== undefined) {
+    context.addIssue({ code: 'custom', path: ['checkoutCreationDraft'], message: 'Cloud Sessions use an existing checkout only as repository context' });
   }
   const placement = input.sessionPlacement;
   if (!placement || placement.kind === 'in_place' || placement.projectFiles?.kind !== 'none' || placement.projectFilesSource) {
@@ -346,7 +351,11 @@ export const SessionServerStartSpawnDraftV1Schema: z.ZodMiniObject<(ReturnType<t
   attestedContext: true,
   authoringOrigin: true,
   sideChatUiRouteV1: true,
-})).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionPlacement),
+})).check(
+  z.superRefine(refineSessionDirectoryIntentCheckoutV1),
+  z.superRefine(refineDiscussionParticipantSpawn),
+  z.superRefine(refineSessionPlacementSpawn),
+  z.superRefine(refineCloudSessionPlacement),
   // Server Start authors a directory string instead of transporting a native selected folder.
   z.overwrite(input => input.directory.kind === 'path'
     ? { ...input, directory: { ...input.directory, path: input.directory.path.trim() } }
