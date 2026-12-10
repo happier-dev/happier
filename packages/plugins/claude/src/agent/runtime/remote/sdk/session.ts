@@ -31,6 +31,7 @@ import type { SessionWorkStateV1 } from '@happier-dev/plugin-sdk/sessions/work-s
 import type { SessionGoalControlFailureV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeRuntimeActivityPublisher } from '../../shared/runtimeActivityPublisher.js';
 import {
+    projectClaudeImageInputRefusal,
     readClaudePendingLocalId,
 } from '../../providerOperations.js';
 import { raceWithTimeout } from '@happier-dev/plugin-sdk/async';
@@ -3013,10 +3014,15 @@ export function createClaudeAgentSdkTurnOperations(
             } catch (error) {
                 turnInFlight = false;
                 if (pendingSubmission === submission) pendingSubmission = null;
+                if (error instanceof AgentInputImageUnavailableError) {
+                    return {
+                        ...projectClaudeImageInputRefusal(error),
+                        failureCause: projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn'),
+                    };
+                }
                 const startupFailure = readClaudeMcpStartupFailure(error);
                 const outcome: ClaudeRuntimePromptSubmissionOutcome = {
                     kind: 'rejected_before_effect',
-                    ...(error instanceof AgentInputImageUnavailableError ? { code: error.code, retryable: error.retryable } : {}),
                     ...startupFailure,
                     failureCause: projectSessionRuntimeFailureCause(error, startupFailure ? 'client_start' : 'turn_start', 'agent.turn'),
                     reason: sanitizeProviderErrorPreview(
@@ -3044,7 +3050,7 @@ export function createClaudeAgentSdkTurnOperations(
             try { content = await resolvePromptContent(message, meta?.structuredInput, params.ctx.agentRuntime.inputFiles); }
             catch (error) {
                 if (!(error instanceof AgentInputImageUnavailableError)) throw error;
-                return { kind: 'rejected_before_effect', code: error.code, reason: error.message, retryable: error.retryable };
+                return projectClaudeImageInputRefusal(error);
             }
             const uuid = await reserveHostPromptEcho();
             if (runtimeDisposed || !turnInFlight || activeQuery !== turnQuery) {

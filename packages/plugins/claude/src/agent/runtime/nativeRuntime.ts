@@ -44,6 +44,7 @@ import type {
 } from './effectiveModelEvidence.js';
 import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
 import { forkClaudeSdkSessionAtMessage } from './remote/sdk/forkAtMessage.js';
+import { projectClaudeImageInputRefusal } from './providerOperations.js';
 import type {
   ClaudeRuntimePromptSendMeta,
   ClaudeRuntimePromptSubmissionOutcome,
@@ -475,7 +476,7 @@ async function submitClaudeProviderInput(
       terminalImages = verifiedImages.map(({ mimeType, base64 }) => ({ mimeType, base64 }));
     } catch (error) {
       if (!(error instanceof AgentInputImageUnavailableError)) throw error;
-      return { kind: 'rejected_before_effect', code: error.code, reason: error.message, retryable: error.retryable };
+      return projectClaudeImageInputRefusal(error);
     }
   }
   const skillReferences: Readonly<{ name: string; path: string }>[] = [];

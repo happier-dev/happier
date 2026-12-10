@@ -1,4 +1,5 @@
 import type {
+  AgentInputImageUnavailableError,
   AgentSessionProviderBinding,
   AgentSessionRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -142,6 +143,11 @@ export type ClaudeRuntimePromptSubmissionOutcome =
     code?: ClaudeMcpStartupFailureCode;
   }>
   | Readonly<{ kind: 'custody_observed' }>;
+
+export function projectClaudeImageInputRefusal(error: AgentInputImageUnavailableError) {
+  const { diagnostic, retryable } = error.toSendResult();
+  return { kind: 'rejected_before_effect' as const, code: diagnostic.code, reason: diagnostic.message, retryable };
+}
 
 export type ClaudeRuntimePromptSendMeta = Readonly<{
   structuredInput?: unknown;

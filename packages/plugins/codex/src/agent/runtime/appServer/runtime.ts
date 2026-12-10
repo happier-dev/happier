@@ -3922,7 +3922,8 @@ export function createCodexAppServerRuntime(
         structuredInput = await resolveCodexBrowserImageStructuredInput(input.structuredInput, params.host.inputFiles, options?.signal);
       } catch (error) {
         if (!(error instanceof AgentInputImageUnavailableError)) throw error;
-        return { status: 'rejected', diagnosticCode: error.code, diagnostic: error.message, retryable: error.retryable };
+        const { status, diagnostic, retryable } = error.toSendResult();
+        return { status, diagnosticCode: diagnostic.code, diagnostic: diagnostic.message, retryable };
       }
       const turnInput: CodexAppServerInput = {
         text,
