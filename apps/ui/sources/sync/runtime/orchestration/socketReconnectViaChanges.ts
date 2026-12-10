@@ -129,7 +129,7 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
         nextCursor: string;
         changes: readonly ChangeEntry[];
     }>): void => {
-        if (!params.onCursorContractAnomaly) return;
+        if (!params.onCursorContractAnomaly || paramsForAnomaly.changes.length === 0) return;
         const seen = new Set<string>();
         const numericAfterCursor = parseNumericCursor(paramsForAnomaly.afterCursor);
         for (const change of paramsForAnomaly.changes) {

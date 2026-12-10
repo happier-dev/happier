@@ -32,6 +32,9 @@ export class InitialChangesCursor {
         isCurrent: () => boolean;
     }>): Promise<string | null> {
         if (!params.isCurrent()) return null;
+        // A durable checkpoint/current replay is stronger than the initial cut; avoid scope-key
+        // canonicalization work on reconnects when no prior initial acquisition is held.
+        if (typeof params.currentCursor === 'string' && this.acquisition === null) return params.currentCursor;
         const scopeKey = JSON.stringify([
             resolveServerProfileScopeIdForIdentifier(params.serverId), canonicalizeServerUrl(params.serverUrl),
             params.accountId, resolveAuthCredentialsScopeKey(params.credentials), params.sessionId ?? null,
@@ -40,7 +43,6 @@ export class InitialChangesCursor {
             this.acquisition = { scopeKey, cursor: null, pending: null };
         }
         const acquisition = this.acquisition;
-        // A durable checkpoint/current replay is stronger than the initial cut.
         if (params.currentCursor !== null) return params.currentCursor;
         if (acquisition.cursor !== null) return acquisition.cursor;
         if (acquisition.pending) return acquisition.pending;

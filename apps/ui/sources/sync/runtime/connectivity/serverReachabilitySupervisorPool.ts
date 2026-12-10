@@ -645,8 +645,8 @@ export async function invalidateServerReachabilitySupervisor(params: Readonly<{
             await entry.invalidateInFlight;
             return;
         }
-        // Coalesce simultaneous transport-failure revalidation.
-        if (now - entry.lastInvalidateAt < 250) {
+        // Coalesce simultaneous transport-failure revalidation, never an explicit recovery signal.
+        if (!params.supersede && now - entry.lastInvalidateAt < 250) {
             return;
         }
     }

@@ -13,6 +13,9 @@ export function createSocketConnectionSupervisor(
 ): ManagedConnectionSupervisor {
     const supervisor = createManagedConnectionSupervisor({
         ...DEFAULT_MANAGED_CONNECTION_POLICY,
+        // Socket supervision only runs while HTTP reachability certifies the Home online;
+        // attempt the single fast retry immediately and preserve exponential backoff on retry >= 2.
+        initialFastRetryDelayMs: 0,
         probeReadiness: async () => ({ status: 'ready' }),
         classifyTransportErrorToProbeResult: error => {
             const { statusCode } = resolveSocketErrorClassification(error);

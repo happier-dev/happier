@@ -304,14 +304,24 @@ export function createManagedConnectionSupervisor(
       }
     }
 
+    let candidateDialStarted = false;
+    const startCandidateDial = () => {
+      if (candidateDialStarted || controller.signal.aborted) return;
+      candidateDialStarted = true;
+      clearTimeout(timer);
+      void dialCandidate();
+    };
+
     cancelVerification = cancel;
     input.signal?.addEventListener('abort', cancel, { once: true });
-    timer = setTimeout(() => { void dialCandidate(); }, input.graceMs);
+    timer = setTimeout(startCandidateDial, input.graceMs);
     void input.verifyIncumbent(controller.signal).then(() => {
       if (!controller.signal.aborted) finish();
     }, () => {
       if (controller.signal.aborted) return;
       incumbentFailed = true;
+      // The incumbent has already failed; cancel the grace wait and dial the replacement immediately.
+      startCandidateDial();
       reportFailure();
     });
   }

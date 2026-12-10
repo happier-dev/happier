@@ -112,6 +112,43 @@ export async function applyPlannedChangeActions(params: {
     });
     if (params.shouldContinue?.() === false) return retiredResult();
 
+    // Fast-path no-op pages (e.g. caught-up reconnects where changes.length === 0) without
+    // allocating Sets, task queues, or concurrency pools.
+    if (
+        planned.changes.length === 0
+        && (planned.workflowRunIdsToRefresh?.length ?? 0) === 0
+        && (planned.sessionIdsToCatchUp?.length ?? 0) === 0
+        && (planned.sessionRowRefreshIds?.length ?? 0) === 0
+        && (planned.sessionTranscriptRepairs?.length ?? 0) === 0
+        && (planned.sessionFolderAssignmentSessionIds?.length ?? 0) === 0
+        && (planned.sessionOrganization === undefined || planned.sessionOrganization.mode === 'none')
+        && (planned.sessionDrafts?.length ?? 0) === 0
+        && (planned.authoringMemoryKeys?.length ?? 0) === 0
+        && (planned.projectAccountRowKeys?.length ?? 0) === 0
+        && (planned.kv === undefined || planned.kv.type === 'none')
+        && !planned.invalidate.sessions
+        && !planned.invalidate.sessionFolderAssignments
+        && !planned.invalidate.machines
+        && !planned.invalidate.machinePools
+        && !planned.invalidate.artifacts
+        && !planned.invalidate.settings
+        && !planned.invalidate.profile
+        && !planned.invalidate.publicProfile
+        && !planned.invalidate.friends
+        && !planned.invalidate.feed
+        && !planned.invalidate.automations
+        && !planned.invalidate.pets
+        && !planned.invalidate.accountPlan
+        && !planned.invalidate.savedSecretResources
+    ) {
+        return {
+            status: 'complete',
+            safeAdvanceCursor: null,
+            processedChanges: 0,
+            blockedChanges: 0,
+        };
+    }
+
     // Fence pre-change material through its canonical loader before publishing
     // the same change. Its awaited task, not the notification, owns this demand.
     let savedSecretResourcesInvalidationFailed = false;
@@ -132,12 +169,18 @@ export async function applyPlannedChangeActions(params: {
     // AccountChange broker or a collection query engine.
     // Runs have an awaited row materialization below. Notify their windows
     // after publication, so they consume its answer instead of racing it.
-    const workflowRunEntities = new Set(planned.workflowRunIdsToRefresh.map(runId => `workflow-run:${runId}`));
-    const isWorkflowRunChange = (change: ApiChangeEntry) => change.kind === 'account' && workflowRunEntities.has(change.entityId);
-    const workflowRunChanges = planned.changes.filter(isWorkflowRunChange);
-    const projectAccountRowKeys = new Set(planned.projectAccountRowKeys);
-    const isProjectRowChange = (change: ApiChangeEntry) => change.kind === 'account' && projectAccountRowKeys.has(change.entityId);
-    const projectRowChanges = planned.changes.filter(isProjectRowChange);
+    const workflowRunEntities = planned.workflowRunIdsToRefresh.length > 0
+        ? new Set(planned.workflowRunIdsToRefresh.map(runId => `workflow-run:${runId}`))
+        : null;
+    const isWorkflowRunChange = (change: ApiChangeEntry) =>
+        workflowRunEntities !== null && change.kind === 'account' && workflowRunEntities.has(change.entityId);
+    const workflowRunChanges = workflowRunEntities !== null ? planned.changes.filter(isWorkflowRunChange) : [];
+    const projectAccountRowKeys = planned.projectAccountRowKeys && planned.projectAccountRowKeys.length > 0
+        ? new Set(planned.projectAccountRowKeys)
+        : null;
+    const isProjectRowChange = (change: ApiChangeEntry) =>
+        projectAccountRowKeys !== null && change.kind === 'account' && projectAccountRowKeys.has(change.entityId);
+    const projectRowChanges = projectAccountRowKeys !== null ? planned.changes.filter(isProjectRowChange) : [];
     const earlyChanges = workflowRunChanges.length || projectRowChanges.length
         ? planned.changes.filter(change => !isWorkflowRunChange(change) && !isProjectRowChange(change))
         : planned.changes;
@@ -486,7 +529,7 @@ export async function applyPlannedChangeActions(params: {
     if (projectRowChanges.length > 0) {
         tasks.push(async () => {
             completedProjectAccountRowKeys = await materializeProjectAccountRowPage(
-                [...projectAccountRowKeys], params.materializeProjectAccountRows,
+                projectAccountRowKeys ? [...projectAccountRowKeys] : [], params.materializeProjectAccountRows,
             );
             // Follow previews read the Project projection from the store.
             // Publish only the rows this pass applied, after they are visible.
