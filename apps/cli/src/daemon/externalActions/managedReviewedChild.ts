@@ -110,9 +110,13 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
   // Home admits the controller's policy or Setup child without opening the
   // preset; that signed child binding is the admitted fact restored here,
   // never a guest-side decision.
+  const presetPrivateChildren: readonly ActionId[] = [
+    ...MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1,
+    MACHINE_SETUP_PLAN_ACTION_ID_V1,
+    MACHINE_SETUP_APPLY_ACTION_ID_V1,
+  ];
   const presetPrivateChild = isManagedPresetAcquireInputV1(acquired.data)
-    ? [...MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1]
-      .find(actionId => actionId === binding.actionId)
+    ? presetPrivateChildren.find(actionId => actionId === binding.actionId)
     : undefined;
   const children = presetPrivateChild && !declared.some(child => child.action === presetPrivateChild)
     ? [...declared, { action: presetPrivateChild, role: presetPrivateChild }] : declared;
