@@ -64,7 +64,11 @@ describe('Environment collector key pins', () => {
     const refused = await readTelemetryCollectorKeyPinsV1(['pinned'], ports, {
       environmentId: 'pinned', environmentContent: { ...reference, contentBodyVersion: contentBodyVersion + 1 },
     }).catch(error => parseActionExecuteFailure(error));
-    expect(refused).toMatchObject({ ok: false, errorCode: 'deployment_content_unavailable' });
+    expect(refused).toMatchObject({
+      ok: false,
+      errorCode: 'deployment_content_unavailable',
+      failureCause: { phase: 'deployment.artifact.revision' },
+    });
   });
 
   it('reads each admitted Environment pin from its private content, and reports an unbound one as absent', async () => {
@@ -83,18 +87,24 @@ describe('Environment collector key pins', () => {
     ]);
   });
 
-  it('refuses with a typed failure when the reader cannot open an admitted Environment', async () => {
+  it('refuses with a typed failure and phase when the reader cannot open an admitted Environment', async () => {
     const row = environment('pinned', pin);
-    for (const ports of [
-      {
-        listEnvironments: async () => [],
-        readArtifacts: async () => [row.artifact],
-      },
-      {
-        listEnvironments: async () => [row.header],
-        readArtifacts: async () => [null],
-      },
-    ]) {
+    for (const [ports, expectedPhase] of [
+      [
+        {
+          listEnvironments: async () => [],
+          readArtifacts: async () => [row.artifact],
+        },
+        'deployment.telemetry.pin.list',
+      ],
+      [
+        {
+          listEnvironments: async () => [row.header],
+          readArtifacts: async () => [null],
+        },
+        'deployment.artifact.missing',
+      ],
+    ] as const) {
       const refused = await readTelemetryCollectorKeyPinsV1(
         ['pinned'],
         ports,
@@ -102,6 +112,7 @@ describe('Environment collector key pins', () => {
       expect(refused).toMatchObject({
         ok: false,
         errorCode: 'deployment_content_unavailable',
+        failureCause: { phase: expectedPhase },
       });
     }
   });

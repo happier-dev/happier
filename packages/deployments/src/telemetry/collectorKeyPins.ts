@@ -1,5 +1,5 @@
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import {
@@ -31,18 +31,28 @@ export async function readTelemetryCollectorKeyPinsV1(
   ports: TelemetryCollectorKeyPinPortsV1,
   admitted?: Readonly<{ environmentId: string; environmentContent?: DeploymentArtifactContentReferenceV1 }>,
 ): Promise<TelemetryCollectorKeyPinV1[]> {
-  const unavailable = () =>
+  const unavailable = (failureCause?: ActionFailureCauseV1) =>
     createActionExecuteFailureError({
       ok: false,
       errorCode: 'deployment_content_unavailable',
       error: 'deployment_content_unavailable',
       effectAttempted: false,
+      ...(failureCause ? { failureCause } : {}),
     });
+  const pinPhase = (phase: string): ActionFailureCauseV1 => ({
+    phase,
+    errorClass: 'Error',
+    errorCode: 'deployment_content_unavailable',
+    httpStatus: null,
+  });
   const reference = admitted?.environmentContent;
   if (reference) {
     const artifact = await ports.readArtifactWithKey?.(reference.contentArtifactId);
     const opened = readDeploymentEnvironmentArtifactV1(reference, artifact ?? null);
-    if (!opened.ok || !artifact || (artifact.encryptionMode === 'e2ee') !== (artifact.dataKey !== null)) throw unavailable();
+    if (!opened.ok) throw unavailable(opened.failureCause);
+    if (!artifact || (artifact.encryptionMode === 'e2ee') !== (artifact.dataKey !== null)) {
+      throw unavailable(pinPhase('deployment.telemetry.pin.key'));
+    }
     const collector = opened.content.telemetryCollector;
     return [{ environmentId: admitted.environmentId, ...(collector ? { collector } : {}),
       environmentContent: { reference, contentKey: artifact.dataKey } }];
@@ -56,7 +66,7 @@ export async function readTelemetryCollectorKeyPinsV1(
   const selected = environmentIds.map((environmentId) =>
     headers.get(environmentId),
   );
-  if (selected.some((header) => !header)) throw unavailable();
+  if (selected.some((header) => !header)) throw unavailable(pinPhase('deployment.telemetry.pin.list'));
   const artifacts = await ports.readArtifacts(
     selected.map((header) => header!.contentArtifactId),
   );
@@ -65,7 +75,7 @@ export async function readTelemetryCollectorKeyPinsV1(
       header!,
       artifacts[index] ?? null,
     );
-    if (!content.ok) throw unavailable();
+    if (!content.ok) throw unavailable(content.failureCause);
     const collector = content.content.telemetryCollector;
     return { environmentId: header!.id, ...(collector ? { collector } : {}) };
   });

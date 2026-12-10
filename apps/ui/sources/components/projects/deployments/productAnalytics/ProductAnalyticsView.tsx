@@ -77,7 +77,7 @@ export type ProductAnalyticsViewProps = Readonly<{
   /** Null while the first read is in flight. */
   data: ProductAnalyticsData | null;
   /** The owner's typed failure, passed through unchanged (plan P02). */
-  failure: Readonly<{ code: string; message?: string }> | null;
+  failure: Readonly<{ code: string; message?: string; detail?: string }> | null;
   onRetry?: () => void;
   environmentName: string;
   collectorName: string;
@@ -367,6 +367,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           kind="unavailable"
           title={t('deploymentTelemetry.product.unavailable')}
           diagnosticCode={props.failure.code}
+          diagnosticDetail={props.failure.detail}
           {...(props.onRetry
             ? { action: { label: t('common.retry'), onPress: props.onRetry } }
             : {})}

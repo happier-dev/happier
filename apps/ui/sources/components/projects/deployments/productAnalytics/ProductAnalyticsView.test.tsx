@@ -686,9 +686,11 @@ describe('ProductAnalyticsView', () => {
 
   it('passes a typed read failure through to the page', async () => {
     const screen = await renderScreen(
-      view({ data: null, failure: { code: 'analytics_store_unavailable' } }),
+      view({ data: null, failure: { code: 'analytics_store_unavailable', detail: 'phase=deployment.artifact.missing' } }),
     );
-    expect(screen.findAll(node => node.props.testID === `${TEST_ID}.unavailable` && node.props.diagnosticCode === 'analytics_store_unavailable')).not.toHaveLength(0);
+    expect(screen.findAll(node => node.props.testID === `${TEST_ID}.unavailable`
+      && node.props.diagnosticCode === 'analytics_store_unavailable'
+      && node.props.diagnosticDetail === 'phase=deployment.artifact.missing')).not.toHaveLength(0);
   });
 
   it.each(['shared', 'shared with cleanup failure', 'sink failed', 'sharing unavailable', 'canceled'] as const)('reports the native export outcome when %s', async (outcome) => {

@@ -5,6 +5,7 @@ import { createCoalescedScheduler, type CoalescedScheduler } from '@happier-dev/
 import { useMachineServiceResource, type MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { NativeCacheFileShareResult } from '@/sync/runtime/files/nativeCacheFileSink';
+import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import type { TelemetryCaptureReads } from '../telemetryCaptureReads';
 import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
@@ -143,6 +144,7 @@ export function ProductAnalyticsTab(
   const [funnelFailure, setFunnelFailure] = React.useState<Readonly<{ code: string }> | null>(null);
   const [failure, setFailure] = React.useState<Readonly<{
     code: string;
+    detail?: string;
   }> | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const [funnelAttempt, setFunnelAttempt] = React.useState(0);
@@ -192,7 +194,11 @@ export function ProductAnalyticsTab(
       setRead({ ...next, selection: query });
       setFailure(null);
     } catch (error) {
-      if (!signal.aborted) setFailure({ code: telemetryCaptureFailure(error).code });
+      if (!signal.aborted) {
+        const diagnosed = telemetryCaptureFailure(error);
+        const detail = formatActionFailureDetails(diagnosed);
+        setFailure(detail ? { code: diagnosed.code, detail } : { code: diagnosed.code });
+      }
     }
   }, [reads, selection]));
   useProductAnalyticsRead(presentedRefreshKey, React.useCallback(async (_lastEventAt, signal) => {
