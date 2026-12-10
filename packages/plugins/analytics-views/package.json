@@ -20,7 +20,8 @@
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
-    }
+    },
+    "./happier-plugin-ui/saved-view-native": "./src/SavedViewSurface.tsx"
   },
   "files": [
     "src",
@@ -40,10 +41,13 @@
   },
   "dependencies": {
     "@happier-dev/database-protocol": "0.0.0",
-    "@happier-dev/plugin-sdk": "0.0.0"
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/plugin-ui": "0.0.0"
   },
   "devDependencies": {
     "@happier-dev/protocol": "0.0.0",
+    "@types/react": "19.2.0",
+    "react": "19.3.0",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   }
