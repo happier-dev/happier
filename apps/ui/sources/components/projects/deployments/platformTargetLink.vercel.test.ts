@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
-import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import * as entry from '../../../../../../packages/plugins/deploy-vercel/src/index';
 import { activateAccount } from '../../../../../../packages/plugins/deploy-vercel/src/account';
+import { createVercelPluginTestkit } from '../../../../../../packages/plugins/deploy-vercel/src/platform/fixtures/connectedTeam';
 import { patchHappierActionInputPath } from '@happier-dev/plugin-ui/presentation';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -17,8 +18,8 @@ it.each(['daemon-root', 'portable-account'] as const)('admits pre-Save sheet cho
     requests.push(request);
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(project)) };
   } });
-  const kit = await createPluginTestkit({ manifest: entry.manifest,
-    module: target === 'daemon-root' ? entry : { ...entry, activateAccount }, services: { http } });
+  const kit = await createVercelPluginTestkit({ manifest: entry.manifest,
+    module: target === 'daemon-root' ? entry : { ...entry, activateAccount }, services: { http } }, project.accountId);
   try {
     // The UI consumes this same plugin declaration through its portable projection.
     const [platform] = readDeploymentPlatformTargets([{ manifest: entry.manifest as unknown as PluginPortableReleaseManifestV1 }]);
