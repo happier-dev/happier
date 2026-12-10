@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -36,6 +37,22 @@ test('heartbeat identifies a command terminated by a signal', { skip: process.pl
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /compiler-fixture/u);
     assert.match(result.stderr, /SIGTERM/u);
+});
+
+test('heartbeat reports caller cancellation after a graceful command exit', { skip: process.platform === 'win32' }, async (t) => {
+    const command = "process.on('SIGTERM', () => { console.log('reaped'); process.exit(0); }); console.log('ready'); setInterval(() => {}, 1000);";
+    const child = spawn(process.execPath, [heartbeat, '--', process.execPath, '-e', command], { stdio: ['ignore', 'pipe', 'pipe'] });
+    t.after(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    });
+    const closed = once(child, 'close');
+    let stdout = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.resume();
+    await once(child.stdout, 'data');
+    child.kill('SIGTERM');
+    assert.deepEqual(await closed, [null, 'SIGTERM']);
+    assert.match(stdout, /reaped/u);
 });
 
 test('heartbeat annotates the actual failed command status in GitHub Actions', () => {

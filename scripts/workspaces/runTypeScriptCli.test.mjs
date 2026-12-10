@@ -6,7 +6,7 @@ import { watch } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -31,6 +31,9 @@ const procModule = new URL('../../apps/stack/scripts/utils/proc/proc.mjs', impor
 const rootTypecheckModule = new URL('../testing/runTypecheck.ts', import.meta.url).href;
 const measurementLeaf = fileURLToPath(new URL('./measureTypeScriptCompiler.py', import.meta.url));
 const measuredEnv = { CI: 'true', HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS: '1' };
+// Exercise the compiler's own terminal status without a native admission
+// shell in fixtures whose subject is project ordering or signal custody.
+const directCompilerEnv = { CI: 'true', HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED: '' };
 const repositoryPackageManager = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).packageManager;
 
 async function waitUntil(predicate, message) {
@@ -95,6 +98,7 @@ esac
   await chmod(join(root, 'bin', 'systemctl'), 0o755);
   // The compiler process is the OS boundary. Keep the runner and selection owner real.
   await writeFile(preload, `
+    ${windows ? `require('node:os').tmpdir = () => ${JSON.stringify(root)};` : ''}
     ${windows || platform ? `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(windows ? 'win32' : platform)} });` : ''}
     ${withoutWorkspaceDist ? `require('node:module').registerHooks({ resolve(specifier, context, nextResolve) {
       if (specifier === '@happier-dev/cli-common/process') throw new Error('workspace dist has not been compiled yet');
@@ -442,8 +446,9 @@ for (const scenario of ['stale', 'current', 'pass']) {
       const fs = require('node:fs');
       const original = fs.readFileSync;
       fs.readFileSync = function(path, ...args) {
-        if (String(path).includes('/packages/') && String(path).includes('/src/')) {
-          fs.appendFileSync(${JSON.stringify(probePath)}, JSON.stringify(String(path)) + '\\n');
+        const portable = String(path).replaceAll('\\\\', '/');
+        if (portable.startsWith(${JSON.stringify(join(setup.root, 'packages').split(sep).join('/') + '/')}) && portable.includes('/src/')) {
+          fs.appendFileSync(${JSON.stringify(probePath)}, JSON.stringify(portable) + '\\n');
         }
         return original.call(this, path, ...args);
       };
@@ -462,9 +467,9 @@ for (const scenario of ['stale', 'current', 'pass']) {
       const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
       const buildArgs = parseWorkspaceBuildArgs([...manifest.scripts['build:packages'].split(/\s+/).slice(2), '@fixture/producer']);
       assert.ok(hints[0].endsWith('./apps/stack/bin/hstack-exec -- pnpm run build:packages @fixture/producer'));
-      const rebuilt = await ensureWorkspacePackagesBuiltByName(setup.root, buildArgs.packageNames, buildOptions);
-      assert.ok(rebuilt.built.includes('@fixture/producer'));
-      assert.equal(isWorkspacePackageOutputCurrent(producerDir), true, 'the named producer can be rebuilt by the canonical publisher');
+      await ensureWorkspacePackagesBuiltByName(setup.root, buildArgs.packageNames, buildOptions);
+      assert.equal(isWorkspacePackageOutputCurrent(producerDir, { buildMode: 'strict' }), true,
+        'the named producer can be made current by the canonical publisher');
     } else {
       assert.deepEqual(hints, []);
       if (scenario === 'pass') assert.equal(reads, '', 'passing checks do not inspect producer sources');
@@ -695,7 +700,8 @@ for (const windows of [false, true]) {
       await writeFile(snapshot, previous);
       const { child, stderr } = setup.start([runner, '--singleThreaded',
         '--project', join(cliDir, 'tsconfig.source.json'), '--project', join(cliDir, 'tsconfig.test.json')], {
-        env: { DECLARATION_FIXTURE_ROOT: setup.root, FAIL_DECLARATION_PREPARATION: failPreparation ? '1' : '', PRODUCER_OUTCOME: outcome },
+        env: { ...directCompilerEnv, DECLARATION_FIXTURE_ROOT: setup.root,
+          FAIL_DECLARATION_PREPARATION: failPreparation ? '1' : '', PRODUCER_OUTCOME: outcome },
       });
       assert.deepEqual(await once(child, 'exit'), outcome === 'signal' ? (windows ? [143, null] : [null, 'SIGTERM'])
         : [failPreparation ? 23 : outcome === 'diagnostics-missing' ? 24
@@ -745,7 +751,7 @@ test('actual CLI and Plugin SDK direct finite Pnpm entries refuse before compila
 for (const explicitLocal of [false, true]) {
   test(`public Pnpm typecheck reaches its finite compiler (${explicitLocal ? '--local' : 'already routed'})`, { skip: process.platform === 'win32' }, async (t) => {
     const setup = await fixture(t, { exitCode: 0 });
-    const launcher = fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url));
+    const launcher = setup.admission.launcher;
     const cliPackage = JSON.parse(await readFile(new URL('../../apps/cli/package.json', import.meta.url), 'utf8'));
     const compilerArgs = cliPackage.scripts['typecheck:source:finite'].trim().split(/\s+/u);
     const projects = compilerArgs.filter((arg, index) => compilerArgs[index - 1] === '--project');
@@ -826,12 +832,13 @@ test('package build cancellation while queued releases its waiter and preserves 
         exitWithCommandResult({ status: error.exitCode, signal: error.signal });
       }`;
     const { child, stderr, stdout } = setup.start(['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await waitUntil(() => stderr().includes('workspace-lease-busy'), () => `build did not queue: ${stderr()}`);
+    await waitUntil(async () => (await setup.admission.brokerStatus()).waitingCount === 1,
+      () => `build did not queue: ${stderr()}`);
     const exited = once(child, 'exit');
     child.kill('SIGTERM');
     assert.deepEqual(await exited, [null, 'SIGTERM']);
     assert.deepEqual(JSON.parse(stdout().toString()), { status: null, signal: 'SIGTERM' });
-    assert.deepEqual(await readdir(join(setup.root, 'host-admission', 'waiters')), []);
+    assert.equal((await setup.admission.brokerStatus()).waitingCount, 0);
     assert.equal(callerHoldsWorkspaceBundleLock(lockPath, heldLockValue), true);
     await assert.rejects(readFile(setup.pidFile), { code: 'ENOENT' });
     assert.equal(await readFile(join(setup.root, 'dist', 'index.js'), 'utf8'), 'last-green');
@@ -1054,7 +1061,7 @@ for (const target of ['compiler leaf', 'outer heartbeat']) {
       },
     }));
     const pnpm = resolvePnpmCommandInvocation(['--silent', 'run', 'root-suite']);
-    const { child, stderr } = setup.start([heartbeatRunner, '--', pnpm.command, ...pnpm.args]);
+    const { child, stderr } = setup.start([heartbeatRunner, '--', pnpm.command, ...pnpm.args], { env: directCompilerEnv });
     // The marker belongs only to the substituted compiler, before any signal is sent.
     await waitUntil(() => readFile(setup.pidFile).then(() => true, () => false), () => `fake compiler did not start: ${stderr()}`);
     assert.equal(JSON.parse(await readFile(suiteStartedFile, 'utf8')).pnpm.split(' ')[0],
@@ -1129,7 +1136,7 @@ test('compiler projects run serially with their own emission modes and retain al
   for (const [name, noEmit, fixtureStatus] of [['source', false, 7], ['test', true, 2], ['last', true, 0]]) {
     await writeFile(join(setup.root, `${name}.json`), JSON.stringify({ compilerOptions: { noEmit }, fixtureStatus }));
   }
-  const { child, stderr } = setup.start([runner, '-p', 'source.json', '--pretty', 'false', '--project', 'test.json', '--project=last.json']);
+  const { child, stderr } = setup.start([runner, '-p', 'source.json', '--singleThreaded', '--pretty', 'false', '--project', 'test.json', '--project=last.json']);
   assert.deepEqual(await once(child, 'exit'), [2, null], stderr());
   const executions = (await readFile(join(setup.root, 'executions.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(executions.map(({ project, noEmit }) => ({ project, noEmit })), [
@@ -1137,7 +1144,7 @@ test('compiler projects run serially with their own emission modes and retain al
   ]);
   assert.equal(new Set(executions.map(({ pid }) => pid)).size, 3, 'each program gets a fresh compiler process');
   for (const execution of executions) {
-    assert.deepEqual(execution.args, ['--pretty', 'false', '--project', execution.project]);
+    assert.deepEqual(execution.args, ['--singleThreaded', '--pretty', 'false', '--project', execution.project]);
   }
   // Partitions print nothing until they finish, so an earlier partition's verdict must not
   // read as the run's last word while a later one is still compiling (P03-TC-HANG).
@@ -1153,14 +1160,14 @@ test('compiler projects run serially with their own emission modes and retain al
 test('compiler single-project argv keeps original spelling and ordering', async (t) => {
   const setup = await fixture(t, { compilerBody: recordingCompiler });
   await writeFile(join(setup.root, 'one.json'), JSON.stringify({ compilerOptions: { noEmit: true } }));
-  const args = ['--project=one.json', '--pretty', 'false'];
+  const args = ['--project=one.json', '--singleThreaded', '--pretty', 'false'];
   const { child, stderr } = setup.start([runner, ...args]);
   assert.deepEqual(await once(child, 'exit'), [0, null], stderr());
   assert.deepEqual(JSON.parse((await readFile(join(setup.root, 'executions.jsonl'), 'utf8')).trim()).args, args);
 });
 
-for (const env of [{}, measuredEnv]) {
-  test(`compiler projects stop after graceful outer cancellation (${env.CI ? 'measured' : 'unmeasured'})`, async (t) => {
+for (const [mode, env] of [['unmeasured', directCompilerEnv], ['measured', measuredEnv]]) {
+  test(`compiler projects stop after graceful outer cancellation (${mode})`, async (t) => {
     const setup = await fixture(t, { compilerBody: `
       const fs = require('node:fs');
       if (process.argv.includes('never.json')) { fs.writeFileSync('unexpected-project', 'started'); process.exit(0); }
@@ -1171,7 +1178,7 @@ for (const env of [{}, measuredEnv]) {
     await waitUntil(() => readFile(join(setup.root, 'ready')).then(() => true, () => false), () => `fake compiler did not start: ${stderr()}`);
     const exited = once(child, 'exit');
     child.kill('SIGTERM');
-    assert.deepEqual(await exited, [0, null], stderr());
+    assert.deepEqual(await exited, [null, 'SIGTERM'], stderr());
     assert.equal(await readFile(join(setup.root, 'unexpected-project'), 'utf8').catch((error) => {
       if (error.code === 'ENOENT') return null;
       throw error;
@@ -1185,7 +1192,7 @@ test('compiler measurement cancellation during filesystem setup never starts a c
   await waitUntil(() => readFile(join(setup.root, 'measurement-setup-ready')).then(() => true, () => false), () => `measurement setup did not start: ${stderr()}`);
   const exited = once(child, 'exit');
   child.kill('SIGTERM');
-  assert.deepEqual(await exited, [0, null], stderr());
+  assert.deepEqual(await exited, [null, 'SIGTERM'], stderr());
   assert.equal(await readFile(setup.pidFile, 'utf8').catch((error) => {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -1255,7 +1262,7 @@ for (const delayed of [false, true]) {
       assert.equal(measurements(stderr()).length, 0, 'no premature terminal measurement');
       process.kill(pid, 'SIGUSR1');
     }
-    assert.deepEqual(await exited, [0, null], stderr());
+    assert.deepEqual(await exited, [null, 'SIGTERM'], stderr());
     assert.equal(await readFile(join(setup.root, 'completed'), 'utf8'), 'yes');
     assert.deepEqual(measurements(stderr()).map(({ status, signal }) => ({ status, signal })), [{ status: 0, signal: null }]);
   });
@@ -1355,12 +1362,15 @@ for (const [label, entry, signal] of [['compiler', runner, 'SIGTERM'], ['compile
     const entryArgs = entry === cliBuildRunner
       ? ['--input-type=module', '-e', `import { buildCliDist } from ${JSON.stringify(new URL('../../apps/cli/scripts/build.mjs', import.meta.url).href)}; import { exitWithCommandResult } from ${JSON.stringify(procModule)}; await buildCliDist({ packageRoot: process.cwd(), repoRoot: process.cwd(), skipLock: true }).catch(error => { console.error(error); exitWithCommandResult({ status: 1, signal: error.signal }); });`]
       : entry === heartbeatRunner
-        ? (() => { const invocation = resolveTypeScriptCliInvocation({}); return [entry, '--', invocation.command, ...invocation.argsPrefix]; })()
+        ? (() => {
+          const invocation = resolveTypeScriptCliInvocation({ env: directCompilerEnv });
+          return [entry, '--', invocation.command, ...invocation.argsPrefix];
+        })()
         : [entry];
     // This case owns cancellation of the strict build's semantic compiler;
     // AUTO's source-test preparation may otherwise select runtime-only output.
     const { child, stderr } = setup.start(entryArgs, entry === cliBuildRunner
-      ? { env: { [WORKSPACE_BUILD_MODE_ENV]: 'strict' } } : {});
+      ? { env: { ...directCompilerEnv, [WORKSPACE_BUILD_MODE_ENV]: 'strict' } } : {});
     await waitUntil(() => readFile(setup.pidFile).then(() => true, () => false), () => `compiler did not start: ${stderr()}`);
     const pid = Number(await readFile(setup.pidFile, 'utf8'));
     const exited = once(child, 'exit');

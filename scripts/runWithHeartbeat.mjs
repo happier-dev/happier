@@ -51,12 +51,18 @@ if (!cmd) {
 
 const startedAtMs = Date.now();
 let lastOutputAtMs = startedAtMs;
+let callerSignal;
 
 const child = spawnForegroundCommand(cmd, cmdArgs, {
     ownedProcessGroup: true,
     stdio: ['inherit', 'pipe', 'pipe'],
     env: process.env,
 });
+
+const signalHandlers = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => [signal, () => {
+    callerSignal ??= signal;
+}]));
+for (const [signal, handler] of signalHandlers) process.on(signal, handler);
 
 const markOutput = () => { lastOutputAtMs = Date.now(); };
 child.stdout.on('data', (chunk) => {
@@ -75,20 +81,27 @@ const interval = setInterval(() => {
     process.stderr.write(`[${label}] still running (elapsed ${elapsed})\n`);
 }, intervalMs);
 interval.unref();
+const dispose = () => {
+    clearInterval(interval);
+    for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+};
 
 child.on('close', (nativeCode, nativeSignal) => {
-    const { status: code, signal } = getForegroundCommandResult(child, nativeCode, nativeSignal);
-    clearInterval(interval);
+    dispose();
+    const result = callerSignal
+        ? { status: null, signal: callerSignal }
+        : getForegroundCommandResult(child, nativeCode, nativeSignal);
+    const { status: code, signal } = result;
     const diagnosticPrefix = process.env.GITHUB_ACTIONS === 'true' ? '::error::' : '';
     if (signal) {
         process.stderr.write(`${diagnosticPrefix}[${label}] command terminated with signal ${signal}\n`);
     } else if (code !== 0) {
         process.stderr.write(`${diagnosticPrefix}[${label}] command exited with status ${code ?? 1}\n`);
     }
-    exitWithCommandResult({ status: code, signal });
+    exitWithCommandResult(result);
 });
 child.on('error', (err) => {
-    clearInterval(interval);
+    dispose();
     // eslint-disable-next-line no-console
     console.error(`[${label}] failed to spawn: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);

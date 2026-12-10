@@ -70,6 +70,7 @@ function workspaceDeclarationPaths(options, configPath, sources) {
     // The manifest owns declaration routes even before publication creates dist.
     fileExists: file => declarationTargets.has(resolve(file)),
     readFile: () => undefined,
+    getCurrentDirectory: () => base,
   };
   return Object.fromEntries(Object.entries(options.paths ?? {})
     .filter(([name, targets]) => {
