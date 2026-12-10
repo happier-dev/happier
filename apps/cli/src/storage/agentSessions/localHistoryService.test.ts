@@ -16,6 +16,7 @@ describe('Local History native keep', () => {
             const old = new Date('2025-01-01T00:00:00.000Z');
             const initial = old.getTime() + 90 * dayMs;
             let time = initial;
+            let sourceAvailable = true;
             await writeFile(logPath, '{"fixture":true}\n');
             await utimes(logPath, old, old);
             const notices: Array<number | null> = [];
@@ -44,7 +45,7 @@ describe('Local History native keep', () => {
             };
             const deps = {
                 machineId: 'machine', activeServerDir: directory, now: () => time,
-                discover: async () => [source],
+                discover: async () => sourceAvailable ? [source] : [],
                 publishKeptDueAtMs: async (notice: number | null) => { notices.push(notice); },
             };
             const service = createLocalHistoryService(deps);
@@ -55,6 +56,11 @@ describe('Local History native keep', () => {
             const restarted = createLocalHistoryService({ ...deps, initialKeptDueAtMs: expectedNotice });
             expect(await restarted.due()).toEqual({ rows: [] });
             time = expectedNotice;
+            sourceAvailable = false;
+            expect(await restarted.due()).toEqual({ rows: [] });
+            expect((await restarted.status({})).keptDueAtMs).toBe(expectedNotice);
+            sourceAvailable = true;
+            expect((await restarted.status({})).keptDueAtMs).toBe(expectedNotice);
             expect(await restarted.due()).toMatchObject({ rows: [{
                 remoteSessionId: 'session', kept: true, updatedAtMs: old.getTime(), leavesAtMs: initial + 30 * dayMs,
             }] });

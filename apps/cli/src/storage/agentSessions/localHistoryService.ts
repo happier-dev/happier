@@ -29,7 +29,8 @@ type ProjectItems = (rows: readonly AgentSessionInventoryItem[]) => Promise<read
     item: StorageItemV1;
     ref: StorageItemRefV1;
 }> | null)[]>;
-type Periods = ReadonlyMap<string, number>;
+/** A null period is an explicit Never. An absent source has no current fact. */
+type Periods = ReadonlyMap<string, number | null>;
 
 const sameSource = (a: LocalHistorySourceV1, b: LocalHistorySourceV1) =>
     localHistorySourceKey(a) === localHistorySourceKey(b);
@@ -41,16 +42,18 @@ function leavesAt(
     kept?: KeptSession,
 ): number | null {
     const days = periods.get(localHistorySourceKey(source));
-    if (days === undefined) return null;
+    if (days == null) return null;
     return Math.floor((kept?.touchedMtimeMs ?? activityMs) + days * dayMs);
 }
 
-function earliestNotice(records: readonly KeptSession[], periods: Periods): number | null {
+function earliestNotice(records: readonly KeptSession[], periods: Periods, previousDueAtMs: number | null): number | null {
     let earliest: number | null = null;
     for (const record of records) {
         const date = leavesAt(periods, record, record.activityMs, record);
-        if (date === null) continue;
-        const notice = Math.max(0, date - noticeMs);
+        // A temporary source omission cannot withdraw an already published reminder.
+        const notice = date !== null ? Math.max(0, date - noticeMs)
+            : periods.has(localHistorySourceKey(record)) ? null : previousDueAtMs;
+        if (notice === null) continue;
         earliest = earliest === null ? notice : Math.min(earliest, notice);
     }
     return earliest;
@@ -99,10 +102,11 @@ export function createLocalHistoryService(deps: Readonly<{
     }
 
     function periodsFromRows(rows: Awaited<ReturnType<typeof readRetentionRows>>): Periods {
-        const periods = new Map<string, number>();
+        const periods = new Map<string, number | null>();
         for (const { source, retention } of rows) {
-            if (retention && !retention.never && retention.currentDays !== null) {
-                periods.set(localHistorySourceKey(source.key), retention.currentDays);
+            if (retention) {
+                if (retention.never) periods.set(localHistorySourceKey(source.key), null);
+                else if (retention.currentDays !== null) periods.set(localHistorySourceKey(source.key), retention.currentDays);
             }
         }
         return periods;
@@ -122,7 +126,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 if (current.length === records.length) return { records, dueAtMs: kept.dueAtMs(), value: undefined };
                 const sources = current.length ? await discover([...new Set(current.map(record => record.agentId))], signal) : [];
                 const periods = await periodsForRecords(current, sources, signal);
-                return { records: current, dueAtMs: earliestNotice(current, periods), value: undefined };
+                return { records: current, dueAtMs: earliestNotice(current, periods, kept.dueAtMs()), value: undefined };
             });
         },
         async prepareDates(sources, signal) {
@@ -193,7 +197,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 }
             }
             const current = records.filter(record => !removed.has(record));
-            return { records: current, dueAtMs: earliestNotice(current, periods), value: result };
+            return { records: current, dueAtMs: earliestNotice(current, periods, kept.dueAtMs()), value: result };
         });
         return { rows: rows.sort((a, b) => a.leavesAtMs! - b.leavesAtMs!) };
     }
@@ -249,7 +253,7 @@ export function createLocalHistoryService(deps: Readonly<{
                     signal?.throwIfAborted();
                     const source = sources.find(candidate => sameSource(candidate.key, item.source));
                     if (!source) nativeFailure('not_found', 'Local History source could not be resolved');
-                    if (!periods.has(localHistorySourceKey(source.key)) || !source.keep) {
+                    if (periods.get(localHistorySourceKey(source.key)) == null || !source.keep) {
                         nativeFailure('unsupported', 'This provider cannot keep the requested session');
                     }
                     const key = keptSessionKey({ ...item.source, remoteSessionId: item.remoteSessionId });
@@ -269,7 +273,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 }
             }
             const current = [...changes.values()];
-            return { records: current, dueAtMs: earliestNotice(current, periods), value: { changed, failure } };
+            return { records: current, dueAtMs: earliestNotice(current, periods, kept.dueAtMs()), value: { changed, failure } };
         }).then(({ changed, failure }) => {
             if (failure) throw failure;
             return { changed };
@@ -282,7 +286,7 @@ export function createLocalHistoryService(deps: Readonly<{
             const current = records.filter(record => !keys.has(keptSessionKey(record)));
             const sources = current.length > 0 ? await discover([...new Set(current.map(record => record.agentId))], signal) : [];
             const periods = await periodsForRecords(current, sources, signal);
-            return { records: current, dueAtMs: earliestNotice(current, periods), value: { changed: records.length - current.length } };
+            return { records: current, dueAtMs: earliestNotice(current, periods, kept.dueAtMs()), value: { changed: records.length - current.length } };
         });
     }
 
