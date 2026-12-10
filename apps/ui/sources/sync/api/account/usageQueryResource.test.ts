@@ -9553,6 +9553,53 @@ describe('usage query captured Resource adapter', () => {
     } finally { releaseResponse.resolve(); releaseFirst(); releaseSecond(); }
   });
 
+  it('carries a shared transcript timeout to every accounting query that borrowed the read', async () => {
+    const id = 'shared-transcript-timeout';
+    const transcript = createDeferred<void>();
+    let transcriptReads = 0;
+    const transcriptEntered = createDeferred<void>();
+    const captured = await context(async request => {
+      if (request.path === '/v2/usage/query') return Response.json(value);
+      if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
+      const input = UsageSessionEvidenceRequestSchema.parse(request.body);
+      const readsTranscript = input.requests.some(demand => demand.query.includeTranscriptEvidence);
+      if (readsTranscript) {
+        transcriptReads += 1;
+        transcriptEntered.resolve();
+        await transcript.promise;
+      }
+      return Response.json({
+        requests: input.requests.map(demand => ({ query: demand.query, sessionIds: [id] })),
+        results: [{ sessionId: id,
+          detail: { status: 200, body: { session: createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1,
+            active: false, createdAt: 1, updatedAt: 900 }) } },
+          turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: 900, turns: [
+            { turnId: 'turn', agentId: 'codex', status: 'completed', startedAt: 100, terminalAt: 400, updatedAt: 900 },
+          ] } },
+          ...(readsTranscript ? { messages: { status: 503, body: { error: 'database_transaction_timeout' } } } : {}),
+        }],
+      } satisfies UsageSessionEvidenceResponse);
+    });
+    const queries = (['tokens', 'cost'] as const).map(metric => normalizeUsageQuery({
+      period: { startMs: 0, endMs: 1000 }, session: id, metric, includeCoach: false, includeComparison: false,
+      includeQuota: false, includeWorkEvidence: false, includeSessionEvidence: true, includeTranscriptEvidence: true,
+    }));
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries }) });
+    const release = entry.subscribe(() => {}, false);
+    const read = entry.refresh();
+    try { await transcriptEntered.promise; }
+    finally { transcript.resolve(); await read; release(); }
+    expect(transcriptReads).toBe(1);
+    const settled = decodeUsageQueryResource(entry.getSnapshot().value!).results;
+    for (const row of settled) {
+      expect.soft(row.accounting?.totals.tokens.total).toBe(15);
+      expect.soft(row.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work:transcripts', status: 'partial',
+        errorCode: 'database_transaction_timeout' }));
+      expect.soft(row.pending).toBe(false);
+    }
+  });
+
   it('reads only the unconverted seven-day Session for Coach and a Session drill', async () => {
     const nowMs = 1_710_000_000_000;
     vi.spyOn(Date, 'now').mockReturnValue(nowMs);

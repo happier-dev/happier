@@ -27,6 +27,7 @@ export type SessionInputEvidence = Readonly<{
     detail: ReturnType<typeof projectSessionUsageWorkEvidence>;
     messageEvidence?: UsageSessionMessageEvidence;
     completeMessageCoverage: boolean;
+    transcriptReadFailure?: ReturnType<typeof readUsageHistoryFailure>;
     workFactRevisions?: UsageWorkFactRevisions;
     /** The compact read witnessed these facts missing or stale. */
     workFactWriteKinds?: readonly UsageSessionFactKindV1[];

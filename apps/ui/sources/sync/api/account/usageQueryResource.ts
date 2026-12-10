@@ -1229,15 +1229,22 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     let updateRequired: UsageQuerySourceState['updateRequired'];
     let projectedReadFailure: SessionPartsHttpError | undefined;
     let sessionReadFailure: ReturnType<typeof readUsageHistoryFailure> | undefined;
-    const recordReadFailure = (sessionId: string, error: unknown) => {
-        const failure = readUsageHistoryFailure(error);
+    const recordFailure = (failure: ReturnType<typeof readUsageHistoryFailure>, sessionId: string | undefined) => {
         if (!sessionReadFailure || failure.retryable) sessionReadFailure = failure;
-        history?.failed(failure.errorCode, error instanceof SessionEvidenceBatchReadError ? undefined : sessionId, failure.retryable);
+        history?.failed(failure.errorCode, sessionId, failure.retryable);
+    };
+    const readSessionEvidenceFailure = (error: unknown) => {
+        const failure = readUsageHistoryFailure(error);
         if ((typeof __DEV__ !== 'undefined' && __DEV__)
             || ['1', 'true'].includes(String(process.env.EXPO_PUBLIC_DEBUG ?? '').trim().toLowerCase())) {
             // The diagnostic contains typed failure facts only, never Session identity or content.
             console.info('[usageHistory] Session evidence failure', failure);
         }
+        return failure;
+    };
+    const recordReadFailure = (sessionId: string, error: unknown) => {
+        const failure = readSessionEvidenceFailure(error);
+        recordFailure(failure, error instanceof SessionEvidenceBatchReadError ? undefined : sessionId);
         if (error instanceof SessionPartsHttpError) updateRequired ??= error.updateRequired;
         return failure;
     };
@@ -1264,6 +1271,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                 assertCurrent();
                 requireCurrent(context, signal);
                 let { session, callerDataKeyEnvelope } = admitted;
+                let transcriptReadFailure: SessionInputEvidence['transcriptReadFailure'];
                 let sessionContextComplete = admitted.sessionContextComplete !== false;
                 requireCurrent(context, signal);
                 // Admitted interval facts remain available while private pages read.
@@ -1334,7 +1342,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                                 const unavailablePart = error instanceof SessionPartsHttpError
                                     && error.httpStatus >= 500 && !error.updateRequired;
                                 if (!unavailablePart && !isTransientConnectivityError(error)) throw error;
-                                recordReadFailure(sessionId, error);
+                                transcriptReadFailure = readSessionEvidenceFailure(error);
                             }
                             if (page === null || session.encryptionMode !== 'e2ee') return { complete: false, detail: undefined };
                             // Summary admission and transcript demand can use different
@@ -1379,7 +1387,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                 await accountCurrentnessSource.ensureCurrent();
                 requireCurrent(context, signal);
                 assertCurrent();
-                const value = { session, callerDataKeyEnvelope, detail, messageEvidence, completeMessageCoverage, sessionContextComplete };
+                const value: SessionInputEvidence = { session, callerDataKeyEnvelope, detail, messageEvidence, completeMessageCoverage, sessionContextComplete,
+                    ...(transcriptReadFailure ? { transcriptReadFailure } : {}) };
                 if (!saveHistory || !completeMessageCoverage) {
                     if (finishedFacts && admitted.workFactRevisions && admitted.workFactWriteKinds?.length && completeMessageCoverage && !session.active) {
                         finishedFacts.set(sessionId, { value, revisions: admitted.workFactRevisions, kinds: admitted.workFactWriteKinds });
@@ -1462,6 +1471,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             const availability = readUsageSessionInputAvailability(value.session);
             if (availability !== 'ready') {
                 if (availability !== null) recordReadFailure(sessionId, { errorCode: availability });
+            } else if (complete && value.transcriptReadFailure) {
+                recordFailure(value.transcriptReadFailure, sessionId);
             } else if (complete && value.completeMessageCoverage && value.workFactsPersisted !== false) history?.succeeded(sessionId);
         }
         const changed = evidencePhase.select(sessionId, value, complete);
