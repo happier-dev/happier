@@ -39,7 +39,8 @@ export function RightSidebarIconTabBar<TTabId extends string>(props: Readonly<{
     const presented = useLayoutPresentationActive();
     const focusBoundary = usePaneRegionFocusBoundary('rightTabs', Platform.OS === 'web' && presented && !hasActionRail);
     const testIDPrefix = props.testIDPrefix ?? 'right-sidebar-tab';
-    const controls = React.useRef(new Map<string, { focus: () => void }>());
+    const [controlsMap] = React.useState(() => new Map<string, { focus: () => void }>());
+    const controls = React.useRef(controlsMap);
     const keyTabs = React.useMemo(() => props.tabs.map((tab) => ({ ...tab, disabled: Boolean(tab.disabledReason) })), [props.tabs]);
     const activeIndex = props.tabs.findIndex((tab) => tab.id === props.activeTabId && !tab.disabledReason);
     const focusIndex = activeIndex < 0 ? keyTabs.findIndex((tab) => !tab.disabled) : activeIndex;

@@ -849,7 +849,8 @@ export function DeclarativePluginSurface(props: Readonly<{
         [daemonSettings.fieldModels],
     );
     const scopeSequenceRef = React.useRef(0);
-    const pendingActionIdsRef = React.useRef(new Set<string>());
+    const [pendingActionIdsSet] = React.useState(() => new Set<string>());
+    const pendingActionIdsRef = React.useRef(pendingActionIdsSet);
     // The smallest DRAWN row of a plugin surface: the WCAG pointer floor under every pointer, so a phone
     // draws the rows a desktop draws. Buttons draw at the control height (DECLARATIVE_BUTTON_GEOMETRY) and
     // fields draw their own chrome; a finger's 44 is the hit area the shared pressables reach for themselves.

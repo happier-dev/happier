@@ -96,11 +96,14 @@ export function WorkflowRolesEditor(props: Readonly<{
         {!editable ? null : <DropdownMenu testID={`${props.prefix}-add-role`} open={adding} onOpenChange={setAdding} search
             trigger={({ toggle }) => <RoundButton size="small" display="inverted" title={t('roles.session.addRoleConfirm')}
                 testID={`${props.prefix}-add-role-trigger`} onPress={toggle} />}
-            items={[
-                ...catalog.entries.filter((entry) => !roles.some((role) => role.roleId === entry.roleId))
-                    .map((entry) => ({ id: `catalog:${entry.roleId}`, title: roleDisplayName({ roleId: entry.roleId, name: entry.role.name }) })),
-                { id: 'new-inline-role', title: t('roles.settings.newRole'), testID: `${props.prefix}-add-role-inline` },
-            ]}
+            items={(() => {
+                const existingRoleIds = new Set(roles.map((role) => role.roleId));
+                return [
+                    ...catalog.entries.filter((entry) => !existingRoleIds.has(entry.roleId))
+                        .map((entry) => ({ id: `catalog:${entry.roleId}`, title: roleDisplayName({ roleId: entry.roleId, name: entry.role.name }) })),
+                    { id: 'new-inline-role', title: t('roles.settings.newRole'), testID: `${props.prefix}-add-role-inline` },
+                ];
+            })()}
             onSelect={(choiceId) => {
                 setAdding(false);
                 if (choiceId === 'new-inline-role') addInline();

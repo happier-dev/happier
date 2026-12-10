@@ -289,9 +289,13 @@ export function useApprovalDecisionHandler(
     const mounted = React.useRef(true);
     // Callers already observe this Artifact. Join that observation rather than
     // treating an early readback as settlement or starting another reader.
-    const observedApproval = React.useRef({ artifactId: artifact.id, serverId, approval });
-    observedApproval.current = { artifactId: artifact.id, serverId, approval };
-    const settlementWaiters = React.useRef(new Set<(request: ApprovalHomeRequest | null) => void>());
+    const [observedApprovalBox] = React.useState(() => ({ artifactId: artifact.id, serverId, approval }));
+    observedApprovalBox.artifactId = artifact.id;
+    observedApprovalBox.serverId = serverId;
+    observedApprovalBox.approval = approval;
+    const observedApproval = React.useRef(observedApprovalBox);
+    const [settlementWaitersSet] = React.useState(() => new Set<(request: ApprovalHomeRequest | null) => void>());
+    const settlementWaiters = React.useRef(settlementWaitersSet);
     React.useEffect(() => {
         if (approval && !isApprovalRequestV2TerminalStatus(approval.status)) return;
         for (const settle of settlementWaiters.current) settle(approval);

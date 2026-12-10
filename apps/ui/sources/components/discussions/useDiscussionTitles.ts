@@ -81,7 +81,8 @@ export function useDiscussionTitleReadings(input: Readonly<{
         }));
     }, [discussionIds, projected, repository]);
 
-    const requested = React.useRef(new Set<string>());
+    const [requestedSet] = React.useState(() => new Set<string>());
+    const requested = React.useRef(requestedSet);
     // The repository whose reads settled these ids: a replaced repository starts with none settled.
     const [settled, setSettled] = React.useState<Readonly<{ repository: typeof repository; ids: ReadonlySet<string> }>>({ repository, ids: NO_IDS });
     React.useEffect(() => {

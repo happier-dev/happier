@@ -11,10 +11,10 @@ import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/
 import type { DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import * as React from 'react';
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
-import { ScrollView, View, useWindowDimensions } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
@@ -974,8 +974,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // phone the composer's rail scrolls and shows whole chips only, so a chip with a long label
     // sits past its edge: there the chip keeps just its glyph and the words move beside "Starts
     // when you send". A wide window has room for the labelled chip and says it once.
-    const { width: windowWidth } = useWindowDimensions();
-    const routeInFoot = isMobileLayoutWidth(windowWidth);
+    const routeInFoot = useIsMobileLayoutWidth();
     const routeFollowed = options.inheritedDraftRoutePresentation !== null;
     const hasSelectedBackend = options.selectedBackendChoice !== null;
     const routeChoice = React.useMemo(() => intent !== 'review' && hasSelectedBackend

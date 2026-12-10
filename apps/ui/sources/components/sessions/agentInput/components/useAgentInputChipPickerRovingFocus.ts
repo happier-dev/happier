@@ -27,7 +27,8 @@ export function useAgentInputChipPickerRovingFocus(
     currentOptionId: string | null;
   }>,
 ): AgentInputChipPickerRovingFocus {
-  const targets = React.useRef(new Map<number, HappierFocusable>());
+  const [targetsMap] = React.useState(() => new Map<number, HappierFocusable>());
+  const targets = React.useRef(targetsMap);
   const entries = React.useMemo(
     () =>
       params.options.map((option) => ({ disabled: option.disabled === true })),

@@ -15,6 +15,7 @@ import { type NavigationPlacementAddress, type NavigationPlacementPreferences } 
 import { useSetting } from '@/sync/domains/state/storage';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { Modal } from '@/modal';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { CockpitTabBarAction, type CockpitTabBarTabDefinition } from './CockpitTabBar';
 import { sfSymbolForCockpitTabIcon } from './cockpitTabSymbols';
@@ -38,6 +39,7 @@ const styles = StyleSheet.create((theme) => ({
     markSlot: { width: 18, height: 18 },
     // A row's quiet fact and its pin share one line.
     rowEnd: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+    nativeAnchor: { width: 0, height: 0 },
 }));
 
 export type DetailPhonePreviewMetrics = Readonly<{ metrics: ReturnType<typeof resolveTabBarMetrics>; slotCount: number | null }>;
@@ -81,14 +83,25 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     const { preferences, placements } = input.placement;
     const [moreOpen, setMoreOpen] = React.useState(false);
     const width = useWindowDimensions().width;
-    const metrics = resolveTabBarMetrics(useSetting('tabBarSize'), useSetting('tabBarShowLabels'));
+    const tabBarSize = useSetting('tabBarSize');
+    const tabBarShowLabels = useSetting('tabBarShowLabels');
+    const metrics = React.useMemo(
+        () => resolveTabBarMetrics(tabBarSize, tabBarShowLabels),
+        [tabBarShowLabels, tabBarSize],
+    );
     const slotCount = input.native ? null : resolveFloatingTabBarSlotCount({ windowWidth: width, maxWidth: layout.maxWidth, tabMinWidth: metrics.tabMinWidth });
     // More also opens Customize, so it occupies one measured slot even before any item overflows.
     // Folded into a page's own bar, More is the bar: it lists every item, and nothing can be pinned to a bar not shown.
     const folded = React.useContext(CockpitBarFoldedContext);
     // More is never replaced (owner 11-10): an open item from More rides the bar just before it.
-    const fit = resolveDetailPhoneBarFit(input.placement, slotCount, input.overflowBehavior, { activeId: folded ? null : input.activeId });
-    const behindMore = folded ? placements.ordered.filter(item => placements.effectivePlacements[item.id] !== 'hidden') : fit.behindMore;
+    const fit = React.useMemo(
+        () => resolveDetailPhoneBarFit(input.placement, slotCount, input.overflowBehavior, { activeId: folded ? null : input.activeId }),
+        [folded, input.activeId, input.overflowBehavior, input.placement, slotCount],
+    );
+    const behindMore = React.useMemo(
+        () => (folded ? placements.ordered.filter(item => placements.effectivePlacements[item.id] !== 'hidden') : fit.behindMore),
+        [fit.behindMore, folded, placements.effectivePlacements, placements.ordered],
+    );
     // Only a folded bar has no tabs, so only there does More name the open item.
     const foldedActive = folded ? behindMore.find(item => item.id === input.activeId)
         ?? input.items.find(item => item.id === input.activeId && item.phonePlacement === 'none') : undefined;
@@ -96,19 +109,25 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     const retained = folded || fit.visitor || input.placement.topPages.length > 0 ? undefined
         : input.items.find(item => item.id === input.activeId && item.phonePlacement === 'none'
             && !fit.shown.some(entry => entry.id === item.id));
-    const shown = retained ? [...fit.shown, retained] : fit.shown;
+    const shown = React.useMemo(
+        () => (retained ? [...fit.shown, retained] : fit.shown),
+        [fit.shown, retained],
+    );
     // What is on the bar comes back last in More, under Pinned, where it can be taken off.
-    const onBar = folded ? [] : fit.shown.filter(item => item !== fit.visitor
-        && (item.allowedPlacements === undefined || item.allowedPlacements.includes('overflow')));
+    const onBar = React.useMemo(
+        () => (folded ? EMPTY_ON_BAR as readonly T[] : fit.shown.filter(item => item !== fit.visitor
+            && (item.allowedPlacements === undefined || item.allowedPlacements.includes('overflow')))),
+        [fit.shown, fit.visitor, folded],
+    );
     const openMore = React.useCallback(() => setMoreOpen(true), []);
-    const customize = () => {
+    const customize = useEventCallback(() => {
         setMoreOpen(false);
         if (input.onCustomize) { input.onCustomize({ metrics, slotCount }); return; }
         const customizer = input.customizer;
         fireAndForget(import('@/components/ui/navigation/NavigationPlacementCustomizer').then(({ DetailNavigationCustomizer }) => {
             Modal.show({ component: DetailNavigationCustomizer, props: customizer });
         }), { tag: 'DetailPhoneNavigation.customize' });
-    };
+    });
     // A held tab's menu: which tab, and whether it is open, kept apart so a late selection still has its tab.
     const [tabMenu, setTabMenu] = React.useState<Readonly<{ id: string; open: boolean }> | null>(null);
     const tabAnchor = React.useRef<unknown>(null);
@@ -155,11 +174,21 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
         }) : EMPTY_MORE_ENTRIES),
         [behindMore, folded, heldIds, input.heldSubtitle, moreOpen, placements.effectivePlacements],
     );
+    const foldedActiveTitle = foldedActive?.title;
+    const foldedActiveCount = foldedActive?.count;
+    const foldedActiveIcon = foldedActive?.icon;
+    const activeTrigger = React.useMemo(
+        () => (foldedActiveTitle !== undefined && foldedActiveIcon !== undefined ? {
+            title: foldedActiveCount ? `${foldedActiveTitle}, ${foldedActiveCount}` : foldedActiveTitle,
+            name: foldedActiveTitle,
+            icon: foldedActiveIcon,
+        } : null),
+        [foldedActiveCount, foldedActiveIcon, foldedActiveTitle],
+    );
     const more = <DetailPhoneMoreMenu testIDPrefix={`${input.pageKind}-cockpit`} nativeAnchorTestID={`${input.pageKind}-native-more-anchor`}
         native={input.native} surfaceId={input.address} preferences={preferences} activeId={input.activeId}
         open={moreOpen} onOpenChange={setMoreOpen} onSelect={input.select} onCustomize={customize} pageActions={pageActions}
-        activeTrigger={foldedActive ? { title: foldedActive.count ? `${foldedActive.title}, ${foldedActive.count}` : foldedActive.title,
-            name: foldedActive.title, icon: foldedActive.icon } : null}
+        activeTrigger={activeTrigger}
         pinnedEntries={pinnedEntries}
         entries={entries} />;
     // Native bars keep UIKit's own capacity; the floating bar scrolls when its Bar items do not fit.
@@ -177,6 +206,7 @@ const PAGE_ACTION_PREFIX = 'page-action:';
 const NO_PAGE_ACTIONS: readonly PageHeaderMenuAction[] = Object.freeze([]);
 const EMPTY_MORE_ENTRIES: readonly DetailPhoneMoreEntry[] = Object.freeze([]);
 const EMPTY_MORE_ITEMS: readonly DropdownMenuItem[] = Object.freeze([]);
+const EMPTY_ON_BAR: readonly never[] = Object.freeze([]);
 
 export type DetailPhoneMoreEntry = Readonly<{
     id: string;
@@ -253,23 +283,26 @@ export const DetailPhoneMoreMenu = React.memo(function DetailPhoneMoreMenu(props
             selectedId: rows.some(({ entry }) => entry.id === props.activeId) ? props.activeId : null,
         };
     }, [entries, open, pageActions, prefix, props.activeId, props.pinnedEntries, props.preferences, props.surfaceId]);
+    const handleMenuSelect = useEventCallback((id: string) => {
+        props.onOpenChange(false);
+        if (id === 'customize') { props.onCustomize(); return; }
+        if (id.startsWith(PAGE_ACTION_PREFIX)) {
+            void pageActions.find(action => `${PAGE_ACTION_PREFIX}${action.id}` === id)?.onSelect();
+            return;
+        }
+        props.onSelect(id);
+    });
+    const renderTrigger = React.useCallback(({ open: expanded, toggle }: Readonly<{ open: boolean; toggle: () => void }>) => (props.native
+        ? <View collapsable={false} testID={props.nativeAnchorTestID} style={styles.nativeAnchor} />
+        : <CockpitTabBarAction testID={`${prefix}-tab-more`} label={props.activeTrigger?.title ?? t('common.more')}
+            // Folded into a page's own bar, More stands for the open tab: with labels on it names it, as a tab does.
+            {...(props.activeTrigger === null ? {} : { visibleLabel: props.activeTrigger.name })}
+            icon={props.activeTrigger?.icon ?? 'dots-three'} selected={props.activeTrigger !== null} expanded={expanded} onPress={toggle} />),
+        [prefix, props.activeTrigger, props.native, props.nativeAnchorTestID]);
     // The page's operations read as their own group: a hairline sets them apart from the tabs (DESIGN-9 N46 menus).
     return <DropdownMenu open={open} onOpenChange={props.onOpenChange} items={items} categoryTitles={categoryTitles}
         separateCategories={pageActions.length > 0}
         selectedId={selectedId}
-        onSelect={id => {
-            props.onOpenChange(false);
-            if (id === 'customize') { props.onCustomize(); return; }
-            if (id.startsWith(PAGE_ACTION_PREFIX)) {
-                void pageActions.find(action => `${PAGE_ACTION_PREFIX}${action.id}` === id)?.onSelect();
-                return;
-            }
-            props.onSelect(id);
-        }}
-        matchTriggerWidth={false} placement="top" trigger={({ open: expanded, toggle }) => props.native
-            ? <View collapsable={false} testID={props.nativeAnchorTestID} style={{ width: 0, height: 0 }} />
-            : <CockpitTabBarAction testID={`${prefix}-tab-more`} label={props.activeTrigger?.title ?? t('common.more')}
-                // Folded into a page's own bar, More stands for the open tab: with labels on it names it, as a tab does.
-                {...(props.activeTrigger === null ? {} : { visibleLabel: props.activeTrigger.name })}
-                icon={props.activeTrigger?.icon ?? 'dots-three'} selected={props.activeTrigger !== null} expanded={expanded} onPress={toggle} />} />;
+        onSelect={handleMenuSelect}
+        matchTriggerWidth={false} placement="top" trigger={renderTrigger} />;
 });

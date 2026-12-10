@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions } from 'react-native';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 
 /** Phone-sized status rows use icon actions, including a narrow pane on a wide window. */
 const COMPACT_ACTIONS_MAX_WIDTH = 560;
@@ -12,6 +12,6 @@ export function shouldCompactStatusRowActions(width: number): boolean {
 
 export function useCompactStatusRowActions(): boolean {
     const measuredCompact = React.useContext(StatusRowCompactActionsContext);
-    const { width } = useWindowDimensions();
-    return measuredCompact ?? shouldCompactStatusRowActions(width);
+    const windowCompact = !useWindowWidthAtLeast(COMPACT_ACTIONS_MAX_WIDTH);
+    return measuredCompact ?? windowCompact;
 }

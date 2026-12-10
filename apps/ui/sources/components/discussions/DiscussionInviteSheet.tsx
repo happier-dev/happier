@@ -165,7 +165,8 @@ function useDiscussionInviteController(
   const [query, setQuery] = React.useState('');
   const [notice, setNotice] = React.useState<ShareUiReason | undefined>();
   const [revision, setRevision] = React.useState(0);
-  const lastMutation = React.useRef(new Map<string, Mutation>());
+  const [lastMutationMap] = React.useState(() => new Map<string, Mutation>());
+  const lastMutation = React.useRef(lastMutationMap);
   const current = React.useRef<string | null>(identity);
   current.current = identity;
   const onChangedRef = React.useRef(input.onChanged);

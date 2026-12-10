@@ -1,13 +1,12 @@
 import * as React from 'react';
 import { router as appRouter, type Href, type Router } from 'expo-router';
-import { useWindowDimensions } from 'react-native';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSetting, useActiveServerAccountScope } from '@/sync/store/hooks';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { useResolveNewSessionOrdinaryEntryRoute } from './newSessionOrdinaryEntryRoute';
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { useNewSessionEmbeddedHostState } from './useNewSessionEmbeddedHostState';
@@ -189,8 +188,8 @@ export function useNewSessionDockBlocksComposerFocus(): boolean {
 /** The phone dock covers the page's faces. The desktop dock leaves them in view. */
 export function useNewSessionDockCoversHomeFaces(): boolean {
     const interactive = React.useContext(DockInteractiveContext);
-    const { width } = useWindowDimensions();
-    return interactive && isMobileLayoutWidth(width);
+    const isMobileLayout = useIsMobileLayoutWidth();
+    return interactive && isMobileLayout;
 }
 
 export function useNewSessionPickerReturnHost(): NewSessionShellHost['returnToHost'] | null {

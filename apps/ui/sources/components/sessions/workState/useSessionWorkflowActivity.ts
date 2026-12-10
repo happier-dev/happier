@@ -79,15 +79,17 @@ export function useSessionWorkflowActivity(params: Readonly<{
         [activeRuns],
     );
 
-    const [detailByRunId, setDetailByRunId] = React.useState<ReadonlyMap<string, WorkflowRunDetailEntry>>(new Map());
-    const observers = React.useRef(new Map<string, Readonly<{ fetchKey: string; ownerKey: string; unsubscribe: () => void }>>());
+    const [detailByRunId, setDetailByRunId] = React.useState<ReadonlyMap<string, WorkflowRunDetailEntry>>(() => new Map());
+    const [observersMap] = React.useState(() => new Map<string, Readonly<{ fetchKey: string; ownerKey: string; unsubscribe: () => void }>>());
+    const observers = React.useRef(observersMap);
     React.useEffect(() => () => {
         for (const observer of observers.current.values()) observer.unsubscribe();
         observers.current.clear();
     }, []);
     React.useEffect(() => {
+        const activeRunsById = new Map(activeRuns.map((candidate) => [candidate.runId, candidate]));
         for (const [runId, observer] of observers.current) {
-            const run = activeRuns.find((candidate) => candidate.runId === runId);
+            const run = activeRunsById.get(runId);
             if (!enabled || !run || observer.ownerKey !== ownerKey || observer.fetchKey !== runFetchKey(run)) {
                 observer.unsubscribe();
                 observers.current.delete(runId);

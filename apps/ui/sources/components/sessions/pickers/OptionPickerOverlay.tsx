@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { SurfaceAddress } from '@happier-dev/plugin-ui';
 import type { CapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
 import type { ThemeSelectionSurfaceBinding } from '@happier-dev/plugin-ui/presentation';
-import { Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
@@ -29,7 +29,7 @@ import type {
 } from '@/sync/domains/sessionControl/configOptionsControl';
 import { t } from '@/text';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { OptionPickerPaneRow, OptionPickerPaneRowContent, optionPickerPaneRowStyles } from './OptionPickerPaneRow';
 import { OptionPickerPaneSlotsContext } from './optionPickerPaneSlots';
@@ -369,8 +369,8 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     const { theme } = useUnistyles();
     // Phones recompose: a two-up grid on a phone sheet cuts the descriptions that tell models apart,
     // so the grid is a wide-surface layout only, whatever a phone's measured pane would fit.
-    const { width: windowWidth } = useWindowDimensions();
-    const multiColumn = props.multiColumn === true && !isMobileLayoutWidth(windowWidth);
+    const isMobileLayout = useIsMobileLayoutWidth();
+    const multiColumn = props.multiColumn === true && !isMobileLayout;
     const getValueKey = props.getValueKey ?? defaultValueKey<TValue>;
     const selectedValueKey = getValueKey(props.selectedValue);
     const selectedValueKeys = React.useMemo(

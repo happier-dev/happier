@@ -110,6 +110,18 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
     const emptyTitle = picker
         ? text('plugins.telemetry.insights.noEnvironmentsToEnable', 'No environments ready to enable')
         : text('plugins.telemetry.insights.noEnabledEnvironments', 'No environments with Insights yet');
+    const listFooter = React.useMemo(() => {
+        const stateRow = pending || unavailable || rows.length === 0 ? (
+            <SurfaceStateCard size="line" kind={pending ? 'loading' : unavailable ? (state.status === 'denied' ? 'denied' : 'unavailable') : 'empty'}
+                title={pending ? t('common.loading') : unavailable ? t('projects.deployments.allLoadErrorTitle') : emptyTitle}
+                diagnosticCode={unavailable ? state.reason : undefined}
+                action={state.status === 'unavailable' && state.retryable ? { label: t('common.retry'), onPress: state.retry } : undefined} />
+        ) : null;
+        return (<>
+            {stateRow}
+            <ServicesPaging testID="telemetry-insights.pages" page={read} onNewer={read.previousPage} onOlder={read.nextPage} />
+        </>);
+    }, [emptyTitle, pending, read, rows.length, state, unavailable]);
     if (!column && !pending && !unavailable && rows.length === 0 && !read.hasPreviousPage && !read.hasNextPage) {
         return (
             <EmptyState
@@ -133,23 +145,13 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
             />
         );
     }
-    const stateRow = pending || unavailable || rows.length === 0 ? (
-        <SurfaceStateCard size="line" kind={pending ? 'loading' : unavailable ? (state.status === 'denied' ? 'denied' : 'unavailable') : 'empty'}
-            title={pending ? t('common.loading') : unavailable ? t('projects.deployments.allLoadErrorTitle') : emptyTitle}
-            diagnosticCode={unavailable ? state.reason : undefined}
-            action={state.status === 'unavailable' && state.retryable ? { label: t('common.retry'), onPress: state.retry } : undefined} />
-    ) : null;
-
     return <CollectionList testID="telemetry-insights.inventory" surface={surface}
         title={picker ? text('plugins.telemetry.insights.chooseEnvironment', 'Choose an environment') : t('projects.deployments.environments')}
         count={complete && !unavailable ? rows.length : null}
         create={picker ? null : { label: t('common.enable'), testID: 'telemetry-insights.enable', onPress: () => open('enable') }}
         scrollContent={<VirtualizedList testID="telemetry-insights.environments" data={state.items}
             keyExtractor={environmentKey} renderItem={renderEnvironment}
-            ListFooterComponent={<>
-                {stateRow}
-                <ServicesPaging testID="telemetry-insights.pages" page={read} onNewer={read.previousPage} onOlder={read.nextPage} />
-            </>} />}
+            ListFooterComponent={listFooter} />}
     />;
 }
 

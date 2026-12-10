@@ -286,7 +286,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     );
     if (legacy && props.set) {
         const set = props.set;
-        const retained = set.triggers.filter((trigger) => !props.draft.removes.includes(trigger.id));
+        const removedTriggerIds = new Set(props.draft.removes);
+        const retained = set.triggers.filter((trigger) => !removedTriggerIds.has(trigger.id));
         return (
             <ItemGroup header="none" surface="none">
                 {readState}

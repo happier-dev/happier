@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { NewSessionLaunchApprovalNoticeState } from '@/components/sessions/new/components/NewSessionLaunchApprovalNotice';
 import type { ViewStyle } from 'react-native';
-import { Platform, Pressable, StyleSheet as RNStyleSheet, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, StyleSheet as RNStyleSheet, View } from 'react-native';
 import { dismissKeyboard } from '@/components/ui/keyboardAvoidance/dismissKeyboard';
 import { useNavigation, useRouter } from 'expo-router';
 import Animated, { type SharedValue } from 'react-native-reanimated';
@@ -30,7 +30,7 @@ import { PopoverBoundaryProvider } from '@/components/ui/popover';
 import type { AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { HandleCreateSessionOptions } from '../hooks/useCreateNewSession';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { layout } from '@/components/ui/layout/layout';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
 import {
@@ -216,9 +216,9 @@ function NewSessionFloatingBand(props: Readonly<{ progress: SharedValue<number>;
 }
 
 export function NewSessionSimplePanel(props: NewSessionSimplePanelProps): React.ReactElement {
-    const { width: windowWidth } = useWindowDimensions();
+    const isMobileLayout = useIsMobileLayoutWidth();
     const shouldBottomAnchor =
-        props.shouldBottomAnchor ?? (Platform.OS !== 'web' || isMobileLayoutWidth(windowWidth));
+        props.shouldBottomAnchor ?? (Platform.OS !== 'web' || isMobileLayout);
     const minimumTopGap = shouldBottomAnchor ? Math.min(props.newSessionTopPadding, SIMPLE_NEW_SESSION_MIN_TOP_GAP) : 0;
 
     // This screen is presented as a transparent modal, so it owns its own ground, its own entrance

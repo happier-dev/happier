@@ -126,10 +126,11 @@ export function useNewSessionAgentPickerEngineSelectionState(
     selectBackendTarget: (entry: ResolvedBackendCatalogEntry) => void;
     selectEngineSelection: (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => void;
 }> {
-    const engineSelectionByTargetKeyRef = React.useRef(new Map<string, {
+    const [engineSelectionByTargetKeyMap] = React.useState(() => new Map<string, {
         selection: SessionAgentPickerSelection;
         modelIsExplicit: boolean;
     }>());
+    const engineSelectionByTargetKeyRef = React.useRef(engineSelectionByTargetKeyMap);
     const pendingAppliedSelectionRef = React.useRef<{
         targetKey: string;
         selection: SessionAgentPickerSelection;

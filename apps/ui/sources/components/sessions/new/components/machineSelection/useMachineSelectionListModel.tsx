@@ -740,14 +740,14 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
 
     // A real arrival for one Machine rebuilds this model; every row whose facts stand keeps its option, so the
     // list redraws only the rows that changed (its row retention compares options by identity).
-    const rowOptionsRef = React.useRef(new Map<string, RetainedMachineOption>());
+    const rowOptionsRef = React.useRef<Map<string, RetainedMachineOption> | null>(null);
     const model = React.useMemo(() => {
         // Only existing Machine drafts and managed configuration/draft offers are presentation.
         // Pool resolution, enrollment, acquisition and favourite accessories stay outside this set.
         const presentationOptionIds = new Set<string>();
         const lazyFoldedBySectionId = new Map<string, LazyFoldedOfflineSection>();
         const deferredSelectedOption: { resolve: (() => SelectionListOption) | null } = { resolve: null };
-        const previousRowOptions = rowOptionsRef.current;
+        const previousRowOptions = rowOptionsRef.current ?? (rowOptionsRef.current = new Map<string, RetainedMachineOption>());
         const nextRowOptions = new Map<string, RetainedMachineOption>();
         rowOptionsRef.current = nextRowOptions;
         const inputPlaceholder = params.showSearch

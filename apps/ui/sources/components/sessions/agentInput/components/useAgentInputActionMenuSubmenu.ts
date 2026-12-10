@@ -33,7 +33,8 @@ export function useAgentInputActionMenuSubmenu(
   submenu: AgentInputActionMenuSubmenu;
 }> {
   const { rowAnchorRef } = params;
-  const rowElementsRef = React.useRef(new Map<string, View>());
+  const [rowElementsMap] = React.useState(() => new Map<string, View>());
+  const rowElementsRef = React.useRef(rowElementsMap);
   const openRowIdRef = React.useRef<string | null>(null);
   const [openRowTitle, setOpenRowTitle] = React.useState<string | undefined>(undefined);
   const hover = useSubmenuHoverIntent({

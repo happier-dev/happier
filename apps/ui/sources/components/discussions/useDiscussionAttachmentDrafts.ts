@@ -83,7 +83,8 @@ type MutationFacts = Pick<DiscussionRepositoryMutation, 'status' | 'errorCode'>;
  * (a Retry that succeeds, a checking send that turns out committed). Returns `track(localId, submission, mutation)`.
  */
 export function useDiscussionAttachmentSettlement(mutations: Readonly<Record<string, MutationFacts | undefined>>) {
-    const tracked = React.useRef(new Map<string, { settle: DiscussionAttachmentSendSubmission['settle']; seen: string | null }>());
+    const [trackedMap] = React.useState(() => new Map<string, { settle: DiscussionAttachmentSendSubmission['settle']; seen: string | null }>());
+    const tracked = React.useRef(trackedMap);
     const apply = React.useCallback((current: Readonly<Record<string, MutationFacts | undefined>>) => {
         for (const [localId, entry] of tracked.current) {
             const mutation = current[localId];

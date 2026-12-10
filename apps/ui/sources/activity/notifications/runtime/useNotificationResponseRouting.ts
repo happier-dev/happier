@@ -157,7 +157,8 @@ export function useNotificationResponseRouting(params: Readonly<{
 }>): void {
     const navigateExplicit = usePluginPageExplicitNavigation();
     usePluginNotificationCategories(params.enabled);
-    const handledNavigationResponses = React.useRef(new Set<string>());
+    const [handledNavigationResponsesSet] = React.useState(() => new Set<string>());
+    const handledNavigationResponses = React.useRef(handledNavigationResponsesSet);
     const refreshAuthRef = React.useRef(params.refreshAuth);
 
     React.useEffect(() => {

@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
-import { Platform, useWindowDimensions, View } from 'react-native';
+import { Platform, View } from 'react-native';
 
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { resolveAgentInputActionBarLayout } from '@/components/sessions/agentInput/layout/actionBarLogic';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -437,7 +437,7 @@ export const ComposerActionBarPreview = React.memo(function ComposerActionBarPre
     layout: 'auto' | 'wrap' | 'scroll';
 }>) {
     // Auto shows the flow it resolves to on this device, through the live composer's own rule.
-    const isMobileLayout = isMobileLayoutWidth(useWindowDimensions().width);
+    const isMobileLayout = useIsMobileLayoutWidth();
     const layout = resolveAgentInputActionBarLayout({ configuredLayout: props.layout, platform: Platform.OS, isMobileLayout });
     return <SessionComposerSample layout={layout} labels="all" />;
 });

@@ -37,8 +37,9 @@ export function resolveDetailPhoneBarFit<T extends PhonePlacementItem>(
     const fitAt = (availableSize: number | null) => {
         const fit = resolveHappierBarFit(placement.bottom, placement.placements.overflow,
             { availableSize, itemSize: 1, reserveOverflowSlot: true, overflowBehavior });
+        const overflowIds = new Set(fit.overflow.map(entry => entry.id));
         return { shown: fit.shown, held: placement.bottom.slice(fit.shown.length),
-            behindMore: placement.placements.ordered.filter(item => fit.overflow.some(entry => entry.id === item.id)),
+            behindMore: placement.placements.ordered.filter(item => overflowIds.has(item.id)),
             mode: fit.mode };
     };
     const visitorOf = (shown: readonly T[]): T | null => {

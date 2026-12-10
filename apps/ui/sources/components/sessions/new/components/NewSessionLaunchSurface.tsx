@@ -77,7 +77,8 @@ function useTemporaryComputerLaunchSurface(options: NewSessionTemporaryComputerL
         status: 'idle' | 'exporting' | 'failed'; activationId: string | null; error: unknown;
     }>({ status: 'idle', activationId: null, error: null });
     const exportInFlight = React.useRef<Promise<void> | null>(null);
-    const exported = React.useRef(new Set<string>());
+    const [exportedSet] = React.useState(() => new Set<string>());
+    const exported = React.useRef(exportedSet);
     const exportPackage = options?.exportPackage;
     const requestExport = React.useCallback(async () => {
         if (exportInFlight.current) return exportInFlight.current;

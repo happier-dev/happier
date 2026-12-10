@@ -32,8 +32,10 @@ export function useEventComposerPickerDisclosure(params: Readonly<{
     anyPickerOpen: boolean;
     collapseAllPickers: () => void;
 }>) {
-    const triggerNodesRef = React.useRef(new Map<string, FocusReturnTarget>());
-    const triggerRefCallbacksRef = React.useRef(new Map<string, (node: FocusReturnTarget) => void>());
+    const [triggerNodesMap] = React.useState(() => new Map<string, FocusReturnTarget>());
+    const triggerNodesRef = React.useRef(triggerNodesMap);
+    const [triggerRefCallbacksMap] = React.useState(() => new Map<string, (node: FocusReturnTarget) => void>());
+    const triggerRefCallbacksRef = React.useRef(triggerRefCallbacksMap);
     const lastExpandedPickerKeyRef = React.useRef<string | null>(null);
     const pendingFocusReturnKeyRef = React.useRef<string | null>(null);
     const collapseAllPickersRef = React.useRef(params.collapseAllPickers);

@@ -2,13 +2,13 @@ import type { AIBackendProfile} from '@happier-dev/protocol/profiles/backendProf
 import type { AiLaunchProfile, AiLaunchProfileSourceV1} from '@happier-dev/protocol/profiles/read';
 import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { ConnectSheetContent } from '@/components/settings/connectedServices/setup/ConnectSheetContent';
 import { presentConnectSheet, type ConnectSheetKeyRequest, type ConnectSheetResult } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { useMachineEnvPresence } from '@/hooks/machine/useMachineEnvPresence';
@@ -70,7 +70,7 @@ export const ExecutionRunSecretReferenceOverlayField = React.memo((props: Readon
     onChange: (state: ExecutionRunSecretReferenceOverlayState) => void;
 }>) => {
     const { theme } = useUnistyles();
-    const phone = isMobileLayoutWidth(useWindowDimensions().width);
+    const phone = useIsMobileLayoutWidth();
     const catalog = useSavedSecretCatalog({
         sharedEnabled: props.sharedEnabled,
         scope: props.accountScope,

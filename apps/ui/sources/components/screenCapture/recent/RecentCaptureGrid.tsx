@@ -23,6 +23,7 @@ export type { RecentCaptureThumbnail, RecentCaptureThumbnailReader } from './thu
 /** Lab `rc` REC: three tiles across; a tile's picture is 96 pt tall. */
 const COLUMNS = 3;
 const THUMBNAIL_HEIGHT = 96;
+const recentCaptureRowKey = (row: readonly NativeRecentCaptureEntry[]) => row[0]!.path;
 
 const Tile = React.memo(function Tile(props: Readonly<{
     entry: NativeRecentCaptureEntry;
@@ -128,6 +129,7 @@ export function RecentCaptureGridView(props: Readonly<{
         for (let index = 0; index < entries.length; index += COLUMNS) groups.push(entries.slice(index, index + COLUMNS));
         return groups;
     }, [entries]);
+    const listStyle = React.useMemo(() => [styles.body, { height: props.maxHeight }], [props.maxHeight]);
     const renderRow = React.useCallback<VirtualizedListRenderItem<readonly NativeRecentCaptureEntry[]>>(({ item, index }) => (
         <View style={styles.rows}>
             {item.map((entry, column) => (
@@ -182,8 +184,8 @@ export function RecentCaptureGridView(props: Readonly<{
             ) : (
                 <VirtualizedList ref={list} data={rows} renderItem={renderRow} extraData={selected}
                     recycleItems={false}
-                    keyExtractor={row => row[0]!.path} estimatedItemSize={THUMBNAIL_HEIGHT + 54}
-                    style={[styles.body, { height: props.maxHeight }]} />
+                    keyExtractor={recentCaptureRowKey} estimatedItemSize={THUMBNAIL_HEIGHT + 54}
+                    style={listStyle} />
             )}
             <View style={styles.footer}>
                 {entries.length > 0 ? <View style={styles.key}><KeyHint label="↩" /><Text variant="meta" style={styles.age}>{t('screenCapture.recent.attach')}</Text></View> : null}

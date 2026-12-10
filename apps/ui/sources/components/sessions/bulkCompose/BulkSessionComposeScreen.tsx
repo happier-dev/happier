@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Platform, View } from 'react-native';
 import { resolveHappierTypeScale } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
@@ -26,7 +26,7 @@ import {
 } from '@/components/sessions/authoring/bulk/bulkSessionComposerHandoff';
 import { useBulkSessionComposer } from '@/components/sessions/authoring/bulk/useBulkSessionComposer';
 import { useHydratedBulkSessionAuthoringFacts } from '@/components/sessions/authoring/bulk/useHydratedBulkSessionAuthoringFacts';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -122,8 +122,7 @@ export function BulkSessionComposeRoute() {
 function BulkSessionComposer(
   props: Readonly<{ seed: BulkSessionComposerSeed }>,
 ) {
-  const { width } = useWindowDimensions();
-  const phone = isMobileLayoutWidth(width);
+  const phone = useIsMobileLayoutWidth();
   const router = useRouter();
   const navigation = useNavigation();
   const { targets, editToTargets } = useFrozenBulkSessionTargets(

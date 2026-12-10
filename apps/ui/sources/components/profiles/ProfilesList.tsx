@@ -1,7 +1,8 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import React from 'react';
-import { View, Platform, useWindowDimensions } from 'react-native';
+import { View, Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -251,7 +252,7 @@ export function ProfilesList(props: ProfilesListProps) {
 
     const ignoreRowPressRef = React.useRef(false);
     const selectedIndicatorColor = rt.themeName === 'dark' ? theme.colors.text.primary : theme.colors.button.primary.background;
-    const isMobile = useWindowDimensions().width < 580;
+    const isMobile = !useWindowWidthAtLeast(580);
     const selectionStore = props.selection?.multiple.store;
     React.useEffect(() => {
         if (!selectionStore) return;

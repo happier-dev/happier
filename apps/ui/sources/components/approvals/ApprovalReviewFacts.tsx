@@ -155,8 +155,13 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     ? describeApprovalRequestFields(request).rows.flatMap(row => row.kind === 'value' ? [{ ...row, technical: true as const }] : [])
     : undefined, [deployment, environmentUpdate, previewCreate, request]);
   const reboot = readRecord(readRecord(preview).machineRebootReview);
-  const accountErasure = actionId === ACCOUNT_DELETE_ACTION_ID_V1
-    ? AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure) : null;
+  const accountErasure = React.useMemo(() => (actionId === ACCOUNT_DELETE_ACTION_ID_V1
+    ? AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure) : null), [actionId, preview]);
+  const hasPreviewSummary = React.useMemo(
+    () => props.summaryPlacement !== 'host' && !deployment && !environmentUpdate && !previewCreate && !template && !computer
+      && Boolean(readApprovalPreviewSummary(preview, request)),
+    [computer, deployment, environmentUpdate, preview, previewCreate, props.summaryPlacement, request, template],
+  );
   const storeCancellations = accountErasure?.success ? accountErasure.data.storeCancellations : undefined;
   return <>
     {botRelease ? <BotTemplatePreview content={botRelease.content} /> : null}
@@ -181,7 +186,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     {sessionHookInstallReview ? <ItemGroup><SectionContentRow testID={`${testID}.session-hook-install`}>
       <CodeBlockView code={formatSessionHookInstallPreview(sessionHookInstallReview)} wrap />
     </SectionContentRow></ItemGroup> : null}
-    {props.summaryPlacement !== 'host' && !deployment && !environmentUpdate && !previewCreate && !template && !computer && readApprovalPreviewSummary(preview, request) ? (
+    {hasPreviewSummary ? (
       <ItemGroup><SectionContentRow testID={`${testID}.preview`}>
         <ApprovalPreviewSummary preview={preview} request={request} serverId={serverId} />
       </SectionContentRow></ItemGroup>
@@ -481,8 +486,14 @@ function DeploymentTemplateFacts(props: Readonly<{
 /** The reboot owner already gathered these facts. Reading them never re-probes or re-admits the Machine. */
 function PreparedMachineRebootFacts(props: Readonly<{ review: Readonly<Record<string, unknown>>; serverId: string | null; testID: string }>) {
   const { review } = props;
-  const references = MachineDeploymentReferencesResultV1Schema.safeParse(review.deploymentReferences);
-  const services = MachineServicesListResultV1Schema.safeParse(review.services);
+  const references = React.useMemo(
+    () => MachineDeploymentReferencesResultV1Schema.safeParse(review.deploymentReferences),
+    [review.deploymentReferences],
+  );
+  const services = React.useMemo(
+    () => MachineServicesListResultV1Schema.safeParse(review.services),
+    [review.services],
+  );
   const machine = useServerScopedMachineLabel(props.serverId,
     typeof review.machineId === 'string' ? review.machineId : null) ?? t('common.unknown');
   return <>

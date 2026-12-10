@@ -10,6 +10,7 @@ import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
 import { areAgentRegistryChecksumsPublished } from '@/agents/registry/agentRegistryChecksums';
+import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -54,7 +55,7 @@ function launchVersion(definition: AcpBackendDefinitionV1): string | null {
 }
 
 function formatClock(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, {
+  return formatCachedMachineDateTime(ms, undefined, {
     hour: '2-digit',
     minute: '2-digit',
   });

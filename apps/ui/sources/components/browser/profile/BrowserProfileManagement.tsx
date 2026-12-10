@@ -155,6 +155,9 @@ export function BrowserProfileManagement(props: Readonly<{
     // The list asks for the room its rows need and shrinks to what the panel has left: no empty tail, and it
     // scrolls once the panel is full.
     const [contentHeight, setContentHeight] = React.useState<number | null>(null);
+    const listHeight = contentHeight || profiles.length * PROFILE_ROW_ESTIMATE_PX;
+    const listStyle = React.useMemo(() => [stylesheet.list, { height: listHeight, flexGrow: 0, flexBasis: 'auto' as const }], [listHeight]);
+    const handleContentSizeChange = React.useCallback((_width: number, height: number) => setContentHeight(height), []);
     return <View testID={`${props.testID}-management`} style={stylesheet.root}>
         <ItemGroup title={t('browserShell.profile.management.savedProfiles')}
             style={stylesheet.group} containerStyle={stylesheet.group}>
@@ -165,11 +168,9 @@ export function BrowserProfileManagement(props: Readonly<{
                 title={t('approvals.technicalDetails')} lines={failed.technicalDetails} /> : null}
             <VirtualizedList data={profiles} keyExtractor={profileKey} renderItem={renderProfile}
                 // Legend lays rows out inside a measured viewport: start from the rows' estimate, then take their real height.
-                style={[stylesheet.list, { height: contentHeight || profiles.length * PROFILE_ROW_ESTIMATE_PX,
-                    // This content-sized group has no free flex space; keep the rows' measured basis.
-                    flexGrow: 0, flexBasis: 'auto' }]}
+                style={listStyle}
                 estimatedItemSize={PROFILE_ROW_ESTIMATE_PX}
-                onContentSizeChange={(_width, height) => setContentHeight(height)}
+                onContentSizeChange={handleContentSizeChange}
                 extraData={renderProfile} recycleItems={false} />
             <ItemAddRow testID={`${props.testID}-profile-create`} title={t('browserShell.profile.management.createProfile')}
                 disabled={busy || !ready} onPress={() => { void create(); }} />

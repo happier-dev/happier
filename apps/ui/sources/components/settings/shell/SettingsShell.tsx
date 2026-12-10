@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { AppShellMaterialPlane } from '@/components/navigation/shell/appShellMaterialPlane';
@@ -9,7 +9,7 @@ import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShel
 import { appShellColumnPlaneColor, appShellColumnSurface } from '@/components/navigation/shell/appRail/appShellColumnSurface';
 import { isRenderableElementType } from '@/components/ui/icons/isRenderableElementType';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
-import { resolveViewportMinEdgePx, VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } from '@/utils/platform/viewportClass';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { usePaneGeometry, writePaneGeometry } from '@/sync/domains/state/paneGeometryUiState';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 
@@ -90,6 +90,14 @@ const stylesheet = StyleSheet.create((theme) => ({
  * also the more restrained separator between a white rail and a grey content field.
  */
 
+const handleCommitSettingsSidebarWidthPx = (nextWidthPx: number) => {
+    writePaneGeometry('settingsNavSidebarWidthPx', nextWidthPx);
+};
+
+const handleResetSettingsSidebarWidthPx = () => {
+    writePaneGeometry('settingsNavSidebarWidthPx', SETTINGS_NAV_SIDEBAR_DEFAULT_WIDTH_PX);
+};
+
 export const SettingsShell = React.memo(function SettingsShell(props: Readonly<{
     children: React.ReactNode;
     showAccountNavigation?: boolean;
@@ -100,9 +108,9 @@ export const SettingsShell = React.memo(function SettingsShell(props: Readonly<{
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
     const containingMaterial = useContainingHappierMaterialRole();
-    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+    const viewportClass = useViewportClass();
     const settingsNavSidebarEnabled = useLocalSetting('settingsNavSidebarEnabled');
-    const isTabletViewport = resolveViewportMinEdgePx({ width: windowWidth, height: windowHeight }) >= VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin;
+    const isTabletViewport = viewportClass !== 'compact';
     const enabled = props.showAccountNavigation !== false && isTabletViewport && settingsNavSidebarEnabled !== false;
     const [sidebarFallbackActive, setSidebarFallbackActive] = React.useState(false);
     const sidebarWidthPx = usePaneGeometry('settingsNavSidebarWidthPx');
@@ -142,12 +150,8 @@ export const SettingsShell = React.memo(function SettingsShell(props: Readonly<{
                         minWidthPx={SETTINGS_NAV_SIDEBAR_MIN_WIDTH_PX}
                         maxWidthPx={SETTINGS_NAV_SIDEBAR_MAX_WIDTH_PX}
                         resizeEdge="right"
-                        onCommitWidthPx={(nextWidthPx) => {
-                            writePaneGeometry('settingsNavSidebarWidthPx', nextWidthPx);
-                        }}
-                        onResetRequest={() => {
-                            writePaneGeometry('settingsNavSidebarWidthPx', SETTINGS_NAV_SIDEBAR_DEFAULT_WIDTH_PX);
-                        }}
+                        onCommitWidthPx={handleCommitSettingsSidebarWidthPx}
+                        onResetRequest={handleResetSettingsSidebarWidthPx}
                     >
                         <AppShellMaterialPlane group="sidebar" color={appShellColumnPlaneColor(theme.colors)} translucentColor={theme.colors.surface.selected} style={[appShellColumnSurface.column, styles.sidebarColumn, { paddingLeft: insetSplit.sidebar.padding }]}>
                             <ScreenBackdropBoundary><SettingsSidebarComponent /></ScreenBackdropBoundary>

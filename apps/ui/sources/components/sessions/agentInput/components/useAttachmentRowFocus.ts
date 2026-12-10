@@ -16,7 +16,8 @@ function neighborKeys(items: readonly AttachmentKey[], key: string): readonly st
 
 /** The row owns the same neighbor → Composer return for direct and picker removals. */
 export function useAttachmentRowFocus(items: readonly AttachmentKey[], onRequestComposerFocus?: () => void) {
-    const targets = React.useRef(new Map<string, HappierFocusable>());
+    const [targetsMap] = React.useState(() => new Map<string, HappierFocusable>());
+    const targets = React.useRef(targetsMap);
     const pending = React.useRef<PendingAttachmentFocus | null>(null);
     const restore = useEventCallback((neighbors: readonly string[]) => {
         for (const key of neighbors) {

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
@@ -7,7 +7,7 @@ import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar'
 import { CapabilityFacts, type CapabilityCost } from '@/components/capabilities/facts/CapabilityFacts';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -172,7 +172,7 @@ export const CapabilityEnableApprovalView = React.memo(
   ) {
     const { theme } = useUnistyles();
     // A phone stacks the decisions full width (lab xi Qp).
-    const phone = isMobileLayoutWidth(useWindowDimensions().width);
+    const phone = useIsMobileLayoutWidth();
     const { model } = props;
     if (model.settled) return <CapabilityEnableSettledLine settled={model.settled} />;
     const choose = props.onChoose;

@@ -6,17 +6,50 @@ import type { MachineVitalsRange } from '@/sync/domains/machines/resources/machi
 
 import { resolveMachineUptimeParts, type MachineVitalsTimeline } from './machineVitalsPresentation';
 
+let cachedNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+let cachedWholeNumberFormat: Intl.NumberFormat | undefined;
+let cachedOneDecimalNumberFormat: Intl.NumberFormat | undefined;
+let cachedTwoDecimalNumberFormat: Intl.NumberFormat | undefined;
+
+function getCachedVitalsNumberFormat(kind: 'whole' | 'oneDecimal' | 'twoDecimal'): Intl.NumberFormat | null {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') return null;
+  if (cachedNumberFormatCtor !== Ctor) {
+    cachedNumberFormatCtor = Ctor;
+    cachedWholeNumberFormat = undefined;
+    cachedOneDecimalNumberFormat = undefined;
+    cachedTwoDecimalNumberFormat = undefined;
+  }
+  if (kind === 'whole') {
+    cachedWholeNumberFormat ??= new Ctor();
+    return cachedWholeNumberFormat;
+  }
+  if (kind === 'oneDecimal') {
+    cachedOneDecimalNumberFormat ??= new Ctor(undefined, { maximumFractionDigits: 1 });
+    return cachedOneDecimalNumberFormat;
+  }
+  cachedTwoDecimalNumberFormat ??= new Ctor(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return cachedTwoDecimalNumberFormat;
+}
+
 /** "12", "0.4": whole percent from one, one decimal below it, so an idle machine never reads "0". */
 export function formatVitalsPercent(value: number): string {
-  if (value > 0 && value < 1)
-    return (Math.round(value * 10) / 10).toLocaleString(undefined, {
-      maximumFractionDigits: 1,
-    });
-  return Math.round(value).toLocaleString();
+  if (value > 0 && value < 1) {
+    const rounded = Math.round(value * 10) / 10;
+    const formatter = getCachedVitalsNumberFormat('oneDecimal');
+    return formatter ? formatter.format(rounded) : rounded.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  }
+  const rounded = Math.round(value);
+  const formatter = getCachedVitalsNumberFormat('whole');
+  return formatter ? formatter.format(rounded) : rounded.toLocaleString();
 }
 
 export function formatVitalsLoad(value: number): string {
-  return value.toLocaleString(undefined, {
+  const formatter = getCachedVitalsNumberFormat('twoDecimal');
+  return formatter ? formatter.format(value) : value.toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });

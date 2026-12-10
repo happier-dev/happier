@@ -1,9 +1,9 @@
 import * as React from 'react';
-import { StyleSheet as RNStyleSheet, View, useWindowDimensions } from 'react-native';
+import { StyleSheet as RNStyleSheet, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SelectableRow } from '@/components/ui/lists/SelectableRow';
@@ -80,8 +80,8 @@ export function RemoteWorkspaceWherePopoverContent(
     }>,
 ): React.ReactElement {
     const { theme } = useUnistyles();
-    const { width: windowWidth } = useWindowDimensions();
-    const isPhoneHeader = props.presentation === 'sheet' || isMobileLayoutWidth(windowWidth);
+    const isMobileLayout = useIsMobileLayoutWidth();
+    const isPhoneHeader = props.presentation === 'sheet' || isMobileLayout;
     const workspaceLabel = props.workspaceName?.trim() || null;
     const cloudWhere = props.cloudWhere;
     const inPlaceSelected = !cloudWhere?.selected && props.selected === 'in_place';
