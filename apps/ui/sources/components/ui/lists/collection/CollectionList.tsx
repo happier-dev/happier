@@ -865,8 +865,9 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
     // Multi-selectable rows keep their own long-press handler and remain draggable while not in selection mode.
     const rowNode = props.href
         ? (props.multiSelection
-            ? <WorkspaceDestinationRow href={props.href} dragSource={!selection.isSelectionMode}>{row}</WorkspaceDestinationRow>
-            : <WorkspaceDestinationRow href={props.href}>{actions => React.cloneElement(row, { onLongPress: actions.openMenu })}</WorkspaceDestinationRow>)
+            // The carried card, Open in menu and composer chip name the row by its own title, not its page's.
+            ? <WorkspaceDestinationRow href={props.href} entityTitle={props.title || undefined} dragSource={!selection.isSelectionMode}>{row}</WorkspaceDestinationRow>
+            : <WorkspaceDestinationRow href={props.href} entityTitle={props.title || undefined}>{actions => React.cloneElement(row, { onLongPress: actions.openMenu })}</WorkspaceDestinationRow>)
         : row;
     if (!webTreeItem) return rowNode;
     // The treeitem's own focus, not focus moving onto a control inside it (its disclosure, its menu).

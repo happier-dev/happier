@@ -205,7 +205,7 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     // Show required enrollment recovery independently of live resources and presence.
     const needsAttention = useMachineRowNeedsAttention(row.serverId, row.kind === 'machine' ? row.machineId : '');
     const liveSummary = !row.enrollmentRecovery && row.kind === 'machine' && row.online && needsAttention;
-    return <WorkspaceDestinationRow href={props.href}>{actions => (
+    return <WorkspaceDestinationRow href={props.href} entityTitle={row.title}>{actions => (
         rail ? (
             // One line (lab m-defaults rail): the name, then its one word at the row's end. A machine whose live summary
             // is shown keeps that summary on the line beneath; the host and platform stay in the accessible name.

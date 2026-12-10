@@ -23,6 +23,8 @@ import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { Collection, useHappierCollection } from '@happier-dev/plugin-ui';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
+import { createBoardRoute } from '@/components/boards/boardsRoutes';
 
 installPanelCommonModuleMocks();
 // Recipient-envelope HTTP/process APIs are outside this deterministic workspace owner harness.
@@ -116,6 +118,20 @@ describe('workspace destination row browser gestures', () => {
         expect(runtime.getSnapshot().item).toEqual(item);
         act(() => { runtime.cancel(); openMenu?.(); });
         expect(screen.findByType(DropdownMenu).props.items).toContainEqual(expect.objectContaining({ id: 'entity.mentionInComposer' }));
+    });
+    it('names a board row\'s carried card, and the composer chip it becomes, by the row\'s own title', async () => {
+        const h = harness();
+        const screen = await renderScreen(<WorkspaceNavigationProvider value={h.workspace}>
+            <CollectionNavigationRow testID="boards-column:board:board-1" href={createBoardRoute('board-1')} title="Release board" selected={false} onPress={() => {}} />
+        </WorkspaceNavigationProvider>);
+        const host = document.createElement('div');
+        screen.root.findAllByType('View')[0].props.ref(host);
+        const drag = new Event('dragstart', { bubbles: true, cancelable: true });
+        Object.defineProperty(drag, 'dataTransfer', { value: { setData: vi.fn(), setDragImage: vi.fn(), effectAllowed: '' } });
+        act(() => { host.dispatchEvent(drag); });
+        const carried = runtime.getSnapshot();
+        expect(carried.item).toMatchObject({ kind: 'destination', href: createBoardRoute('board-1') });
+        expect(runtime.describeSource(carried.sourceId ?? '')?.title).toBe('Release board');
     });
     it('opens the shared menu with the context-menu key and Shift-F10 while leaving text controls alone', async () => {
         const h = harness();

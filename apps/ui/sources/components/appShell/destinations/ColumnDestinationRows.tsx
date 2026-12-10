@@ -160,7 +160,7 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
             containerStyle={sessionListStyles.groupSheetInset}
         >
             {leadingRows.map((row) => (
-                <WorkspaceDestinationRow key={row.id} href={row.href ?? null}><Item
+                <WorkspaceDestinationRow key={row.id} href={row.href ?? null} entityTitle={row.title || undefined}><Item
                     testID={row.testID}
                     title={row.title}
                     titleLines={1}
@@ -183,7 +183,7 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                         kind: 'pluginRuntime',
                     }).message
                     : undefined;
-                return <WorkspaceDestinationRow key={destination.id}
+                return <WorkspaceDestinationRow key={destination.id} entityTitle={destination.title || undefined}
                         href={destination.activation === 'navigate' && destination.availability === 'available' ? destination.routePath : null}><Item
                         testID={destinationRowTestId(destination)}
                         title={destination.title}

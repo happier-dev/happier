@@ -204,7 +204,7 @@ export const PromptCollectionRail = React.memo(function PromptCollectionRail(pro
     const renderRow = (row: PromptCollectionRow) => {
         const href = promptCollectionItemHref(props.kind, row.id);
         return (
-            <WorkspaceDestinationRow key={row.id} href={href}>{actions => (
+            <WorkspaceDestinationRow key={row.id} href={href} entityTitle={row.title}>{actions => (
                 <Item
                     rowRole={props.kind === 'template' ? 'catalogRow' : 'item'}
                     testID={`${copy.testID}.row.${row.id}`}
@@ -355,7 +355,7 @@ const PromptCollectionPage = React.memo(function PromptCollectionPage(props: Rea
                     {group.rows.map((row) => {
                         const href = promptCollectionItemHref(props.kind, row.id);
                         return (
-                            <WorkspaceDestinationRow key={row.id} href={href}>{actions => (
+                            <WorkspaceDestinationRow key={row.id} href={href} entityTitle={row.title}>{actions => (
                                 <Item
                                     testID={`${copy.testID}.row.${row.id}`}
                                     title={row.title}
