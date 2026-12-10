@@ -21,6 +21,7 @@ import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/acti
 import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/reportRenderV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
@@ -74,6 +75,7 @@ import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes
 import { PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, registerPluginAccountStorageRoutes } from '@/app/api/routes/account/registerPluginAccountStorageRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
@@ -325,6 +327,92 @@ describe('signed Account Action transport purpose', () => {
     expect.soft(await verify('POST', '/v1/artifacts', { ...report, kind: deriveArtifactStoredKindV1({ kind: 'bot_template.v1' }) })).toBeNull();
     expect.soft(await verify('DELETE', `/v1/artifacts/${boardId}`)).toBeNull();
   });
+
+  it('settles the approved Hosted Remove effect under its original scoped Action credential', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const artifact = await db.artifact.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id,
+      header: decodeBase64(encodePlainArtifactStoredContent({ name: 'Hosted view' }), 'base64'),
+      body: decodeBase64(encodePlainArtifactStoredContent({ body: 'Saved view definition' }), 'base64'),
+      dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const view = await db.dataView.create({ data: {
+      accountId: account.id, viewArtifactId: artifact.id, sourceKind: 'analytics_view',
+      sourceRef: { kind: 'analytics_view' }, revision: 1, hostedSourceCiphertext: new Uint8Array([1, 2, 3]),
+      rowLimit: 100, outputBytesLimit: 8192,
+    } });
+    const now = new Date();
+    const automation = await db.automation.create({ data: {
+      accountId: account.id, name: 'Hosted view fixture', templateCiphertext: 'opaque', templateVersion: 1,
+      cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+      triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once', scheduledAt: now, nextRunAt: now } },
+    }, include: { triggers: true } });
+    const trigger = automation.triggers[0]!;
+    const run = await db.automationRun.create({ data: {
+      accountId: account.id, automationId: automation.id, scheduledAt: now, dueAt: now, state: 'succeeded',
+      cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+      triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
+      causeOccurredAt: now, causeScheduledFor: now, occurrenceKey: crypto.randomUUID(),
+      dataViewResultCiphertext: new Uint8Array([4, 5, 6]), dataViewResultRowCount: 1,
+    } });
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const actionId = HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1;
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [actionId] },
+      targets: { sessions: [], machines: [machine.id] } };
+    const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+      label: plainPrivateLabel('Hosted Data View withdrawal'), grant });
+    const principal = await auth.verifyPat(pat.token);
+    if (!principal.ok) throw new Error('Expected admitted API token');
+    const payload = { viewArtifactId: artifact.id };
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+      actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+    }, { input: payload });
+    const url = getActionSpec(actionId).serverTransport!.path;
+    const headers = {
+      [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+      [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+      [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+      [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+        effectActionId: actionId, target, installationId, requestId: root.binding.requestId, method: 'POST', path: url,
+        body: payload, privateKey: keys.secretKey }),
+    };
+
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    registerHostedDataViewRemovalRoute(app);
+    try {
+      const raw = await app.inject({ method: 'POST', url, payload, headers: { authorization: `Bearer ${pat.token}` } });
+      expect(raw.statusCode).toBe(403);
+      const tampered = await app.inject({ method: 'POST', url, headers, payload: { viewArtifactId: crypto.randomUUID() } });
+      expect(tampered.statusCode).toBe(401);
+      expect(await db.dataView.findUnique({ where: { id: view.id }, select: { id: true } })).toEqual({ id: view.id });
+      expect(await db.automationRun.findUnique({ where: { id: run.id }, select: { dataViewResultRowCount: true } }))
+        .toEqual({ dataViewResultRowCount: 1 });
+
+      const routed = await app.inject({ method: 'POST', url, payload, headers });
+      expect(routed.statusCode, routed.body).toBe(200);
+      expect(routed.json()).toEqual({ ok: true });
+      expect(await db.dataView.findUnique({ where: { id: view.id } })).toBeNull();
+      expect(await db.automationRun.findUnique({ where: { id: run.id },
+        select: { dataViewResultCiphertext: true, dataViewResultRowCount: true } }))
+        .toEqual({ dataViewResultCiphertext: null, dataViewResultRowCount: null });
+      expect(await db.artifact.findUnique({ where: { id: artifact.id }, select: { deletedAt: true } }))
+        .toEqual({ deletedAt: null });
+    } finally { await app.close(); }
+  });
+
 
   it('scopes signed Workflow Project Trust reads and grants to their admitted Home and authority', async () => {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
