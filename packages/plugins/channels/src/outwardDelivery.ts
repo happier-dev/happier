@@ -492,7 +492,7 @@ type SelectedConversationDeliveryCollectionStoreInput = Readonly<{
   selectedConnection: Readonly<{
     connectionId: string;
     routingIdentityKey: string;
-    accepts: (obligation: ConversationOutwardDeliveryObligation) => boolean;
+    accepts: (obligation: ConversationStoredOutwardDeliveryObligation) => boolean;
   }>;
   deliveriesCollection: Pick<ChannelDeliveriesCollection, 'batch' | 'get' | 'put'>;
   signal: AbortSignal;
@@ -1300,7 +1300,7 @@ export function createConversationOutwardDeliveryCollectionStore(
     }
   };
 
-  function acceptsSelectedObligation(obligation: ConversationOutwardDeliveryObligation): boolean {
+  function acceptsSelectedObligation(obligation: ConversationStoredOutwardDeliveryObligation): boolean {
     return 'selectedConnection' in input
       && obligation.connectionId === input.selectedConnection.connectionId
       && obligation.bindingId === undefined
