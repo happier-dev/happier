@@ -661,11 +661,11 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             console.info('CLI_BOOT_RECEIPT_COUNTS', { receiptStreamCalls, receiptsConsumedOnBoot, totalAvailable: allReceipts.length });
             expect(receiptsConsumedOnBoot, 'healthy boot must stop at the 1st needed receipt instead of draining all 15').toBe(1);
 
-            // Outage triggers lazy rollback history load once.
+            // Outage resumes the single admitted receipt stream without reopening native.receipts.
             harness.setHealth(harness.handles[0]!, 'down');
             await attachment.settled();
-            expect(receiptStreamCalls, 'rollback history loads lazily on first outage').toBe(2);
-            expect(totalReceiptsConsumed, 'rollback history loaded on outage').toBe(1 + allReceipts.length);
+            expect(receiptStreamCalls, 'outage reuses the single admitted receipt stream').toBe(1);
+            expect(totalReceiptsConsumed, 'outage drains remaining receipts once without re-reading the first').toBe(allReceipts.length);
         } finally {
             attachment.dispose();
             http.restore();
