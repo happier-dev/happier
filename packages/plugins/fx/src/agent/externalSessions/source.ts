@@ -19,8 +19,10 @@ export class FxSourceError extends Error {
 }
 
 export function fxSessionsRoot(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): string {
-  if (source.kind !== 'fxHome' || Object.keys(source).some(key => key !== 'kind')) throw new FxSourceError('source_invalid');
-  return join(resolveHomeDirFromEnvironment(env), FX_SESSION_ROOT);
+  const root = join(resolveHomeDirFromEnvironment(env), FX_SESSION_ROOT);
+  if (source.kind !== 'fxHome' || Object.keys(source).some(key => key !== 'kind' && key !== 'storageRoot')
+    || (source.storageRoot != null && source.storageRoot !== root)) throw new FxSourceError('source_invalid');
+  return root;
 }
 
 async function fxDirectory(root: string, name: string): Promise<string> {

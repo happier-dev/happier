@@ -3,6 +3,7 @@ import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput,
 import { describe, expect, it, vi } from 'vitest';
 
 import { COPILOT_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
+import { COPILOT_GITHUB_HOST_ENV_VAR, COPILOT_NATIVE_HOME } from './agent/auth/services/copilotAuth.js';
 import { COPILOT_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
 import { COPILOT_PLUGIN, PLUGIN_MANIFEST } from './manifest.js';
 
@@ -24,7 +25,7 @@ describe('Copilot plugin manifest', () => {
   async function registeredProviderAdapter(): Promise<AgentProviderBindingAdapter> {
     const register = vi.fn();
     // Plugin registration is the host boundary; the registered adapter remains real.
-    await COPILOT_PLUGIN.activate({ agents: { register, registerExternalSessions() {} } } as never);
+    await COPILOT_PLUGIN.activate({ agents: { register, registerExternalSessions() {}, registerExternalSessionObservation() {} } } as never);
     const adapter: AgentProviderBindingAdapter | undefined = register.mock.calls[0]?.[2]?.providerBinding;
     expect(adapter, 'Copilot registers its native Provider binding').toBeDefined();
     if (!adapter) throw new Error('Missing Copilot Provider binding');
@@ -97,7 +98,7 @@ describe('Copilot plugin manifest', () => {
   it('projects only the observed current model controls through the declared ACP process', async () => {
     // Host registration and JSON-RPC execution are the plugin's external boundaries.
     const register = vi.fn();
-    await COPILOT_PLUGIN.activate({ agents: { register, registerExternalSessions() {} } } as never);
+    await COPILOT_PLUGIN.activate({ agents: { register, registerExternalSessions() {}, registerExternalSessionObservation() {} } } as never);
     const preflight: AgentPreflightSessionControlsContributionV1 | undefined = register.mock.calls[0]?.[2]?.preflightSessionControls;
     expect(preflight).toBeDefined();
     const payload = {
@@ -134,11 +135,16 @@ describe('Copilot plugin manifest', () => {
     expect(PLUGIN_MANIFEST).toMatchObject({
       hostAccess: {
         required: [{
+          id: 'copilot-workspace',
+          capability: 'filesystem',
+          scope: { locations: [{ root: 'workspace' }], access: ['read'] },
+        }, {
           id: 'copilot-process',
           capability: 'process',
           scope: {
             executables: [{ kind: 'systemTool', id: 'copilot-cli' }],
-            envKeys: ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', ...COPILOT_PROVIDER_OWNED_ENV_KEYS],
+            envKeys: ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', ...COPILOT_PROVIDER_OWNED_ENV_KEYS,
+              COPILOT_NATIVE_HOME.environmentKey, COPILOT_GITHUB_HOST_ENV_VAR],
           },
         }],
         optional: [],
@@ -170,7 +176,7 @@ describe('Copilot plugin manifest', () => {
 
   it('does not register an unrelated GitHub CLI auth probe', async () => {
     const register = vi.fn();
-    await COPILOT_PLUGIN.activate({ agents: { register, registerExternalSessions() {} } } as never);
+    await COPILOT_PLUGIN.activate({ agents: { register, registerExternalSessions() {}, registerExternalSessionObservation() {} } } as never);
 
     expect(register).toHaveBeenCalledWith('copilot', expect.any(Function), expect.not.objectContaining({
       cliAuth: expect.anything(),

@@ -7,7 +7,7 @@ import { createCopilotAgentRuntime } from './agent/runtime/factory.js';
 import { COPILOT_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from './agent/acp/preflight.js';
-import { copilotExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { copilotExternalSessionObservation, copilotExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { COPILOT_PROVIDER_BINDING_ADAPTER_V1, COPILOT_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
 import { COPILOT_CONNECTED_ACCOUNT_PURPOSES, COPILOT_GITHUB_PURPOSE_ID } from './agent/auth/services/accountPurposes.js';
 import { COPILOT_CONNECTED_ACCOUNT_LAUNCH } from './agent/auth/services/continuity.js';
@@ -25,6 +25,11 @@ export const COPILOT_PLUGIN = definePlugin({
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
+      id: 'copilot-workspace',
+      capability: 'filesystem',
+      reason: 'Read the admitted Agent workspace for Copilot sessions.',
+      scope: { locations: [{ root: 'workspace' }], access: ['read'] },
+    }, {
       id: 'copilot-process',
       capability: 'process',
       reason: 'Run the declared GitHub Copilot CLI executable.',
@@ -126,6 +131,7 @@ export const COPILOT_PLUGIN = definePlugin({
       providerBinding: COPILOT_PROVIDER_BINDING_ADAPTER_V1,
       connectedAccountLaunch: COPILOT_CONNECTED_ACCOUNT_LAUNCH,
       externalSessions: copilotExternalSessionsContribution,
+      externalSessionObservation: copilotExternalSessionObservation,
       preflightSessionControls: COPILOT_PREFLIGHT_SESSION_CONTROLS,
       sessionRunnerFactory: {
         module: './agent/runtime/factory',

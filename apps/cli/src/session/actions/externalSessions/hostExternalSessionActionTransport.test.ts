@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { AccountEncryptionCurrentnessResponseSchema, RPC_METHODS, V2SessionByIdResponseSchema,
   projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -18,8 +21,30 @@ import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountE
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readExternalSessionOperationSharedPresentation, assertExternalSessionOperationProgressCanBeSelected } from './operationProgressPublisher';
 import { ExternalSessionOperationProgressV1Schema, EXTERNAL_SESSION_OPERATION_TIMELINES_V1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import { readExternalSessionAttentionV1 } from '@happier-dev/protocol/sessions/external/linkedSessionMetadata';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
+import { logger } from '@/ui/logger';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 
-const boundary = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), rpc: vi.fn() }));
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
+  import('@/plugins/projection/registry/builtIn/locators.testkit'));
+vi.mock('node:fs', async original =>
+  createBundledPluginPublicationFsFixture(await original<typeof import('node:fs')>()));
+
+const boundary = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), rpc: vi.fn(), activeServerDir: undefined as string | undefined }));
+vi.mock('@/configuration', async original => {
+  const actual = await original<typeof import('@/configuration')>();
+  return { ...actual, configuration: new Proxy(actual.configuration, {
+    get(target, key) {
+      if (key === 'activeServerDir' && boundary.activeServerDir) return boundary.activeServerDir;
+      return Reflect.get(target, key, target);
+    },
+  }) };
+});
 vi.mock('@/api/client/credentialAxios', async importOriginal => {
   const actual = await importOriginal<typeof import('@/api/client/credentialAxios')>();
   return { ...actual, default: { ...actual.default, get: boundary.get, patch: boundary.patch } };
@@ -36,12 +61,14 @@ const credentials = { token: 'fixture-token', encryption: null } as const;
 const machineId = 'follow-machine';
 const sessionId = 'follow-session';
 const remoteSessionId = '  native\nremote/AB+cd==  ';
-function installSession() {
+function installSession(externalBinding: Record<string, unknown> = {
+  agentId: 'codex', remoteSessionId, source: { kind: 'codexHome', home: '/tmp/follow-home' },
+  qualifiedIdentity: { v: 1, agent: { pluginId: 'example.codex', localId: 'codex' },
+    source: { kind: 'codexHome', contractVersion: 1 } },
+}) {
   const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
-    agentState: null, metadata: { machineId, externalSessionV1: { v: 1, machineId, agentId: 'codex', remoteSessionId,
-      source: { kind: 'codexHome', home: '/tmp/follow-home' }, linkedAtMs: 1,
-      qualifiedIdentity: { v: 1, agent: { pluginId: 'example.codex', localId: 'codex' },
-        source: { kind: 'codexHome', contractVersion: 1 } } } } });
+    agentState: null, metadata: { machineId, externalSessionV1: { v: 1, machineId, linkedAtMs: 1,
+      ...externalBinding } } });
   const session = createCurrentSessionProjectionRecordFixture({ id: sessionId, encryptionMode: 'plain', share: null,
     metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
     effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
@@ -182,6 +209,76 @@ describe('host External Session follow semantic continuation', () => {
     expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId,
       method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET,
       request: { sessionId, enabled: true } }));
+  });
+  it('pushes a linked Copilot transcript append after Follow is enabled by a plugin', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-plugin-follow-'));
+    const nativeSessionId = 'plugin-follow-native';
+    const homeDir = join(root, '.copilot');
+    const file = join(homeDir, 'session-state', nativeSessionId, 'events.jsonl');
+    const timestamp = new Date().toISOString();
+    const line = (value: object) => JSON.stringify({ timestamp, ...value }) + '\n';
+    const pluginId = 'happier.agent.copilot';
+    vi.stubEnv('HOME', root);
+    boundary.activeServerDir = root;
+    let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    let registration: ReturnType<typeof registerMachineExternalSessionsRpcHandlers> | undefined;
+    try {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, line({ type: 'session.start', id: 'start',
+        data: { version: 1, sessionId: nativeSessionId, context: { cwd: root } } })
+        + line({ type: 'user.message', id: 'prompt', data: { content: 'Initial question' } }));
+      runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        happyHomeDir: join(root, 'happier'), runtimeOptions: {
+          pluginIds: [pluginId],
+          contributes: createResolvedContributionRegistry(resolveBuiltInContributions()),
+        },
+      });
+      installSession({ agentId: 'copilot', remoteSessionId: nativeSessionId, source: { kind: 'copilotHome', homeDir },
+        qualifiedIdentity: { v: 1, agent: { pluginId, localId: 'copilot' },
+          source: { kind: 'copilotHome', contractVersion: 1 } } });
+      const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain' });
+      registration = registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager: rpc, machineId,
+        statusDemand: { machineId, channel: {
+          onExternalSessionStatusDemand: () => () => {},
+          onConnectionStateChange: () => () => {},
+        } },
+        startPassiveObservation: options => startExternalSessionPassiveObservation({ ...options, isRestoreEnabled: () => false }),
+      });
+      await registration.connectivityResource?.resume();
+      boundary.rpc.mockImplementation(async ({ method, request }) => rpc.handleRequest({
+        method: `${machineId}:${method}`, params: request, timeoutMs: null,
+      }));
+      const follow = (enabled: boolean) => executePluginExternalSessionAction({
+        actionId: 'sessions.external.backgroundFollow.set', input: { sessionId, enabled }, credentials, pluginId: 'acme.follow',
+      });
+      const debug = vi.spyOn(logger, 'debug');
+      try {
+        const enabled = await follow(true);
+        expect(enabled, JSON.stringify({ enabled, failures: debug.mock.calls.filter(([event]) => event === '[externalSessions][internal_error]') }))
+          .toMatchObject({ ok: true, result: { ok: true, enabled: true, leaseActive: true } });
+      } finally {
+        debug.mockRestore();
+      }
+      const readProgress = async () => {
+        const result = await loadPersistedLinkedExternalSession({ credentials, sessionId });
+        if (!result.ok) throw new Error('Expected the persisted Copilot link');
+        return readExternalSessionAttentionV1(result.session.metadata.externalSessionAttentionV1)?.observedProgressToken;
+      };
+      const baseline = await readProgress();
+      await appendFile(file, line({ type: 'assistant.message', id: 'answer', data: { content: 'Native append' } }));
+      await vi.waitFor(async () => {
+        const token = await readProgress();
+        expect(token).toEqual(expect.any(String));
+        expect(token).not.toEqual(baseline);
+      });
+      expect(await follow(false)).toMatchObject({ ok: true, result: { ok: true, enabled: false, leaseActive: false } });
+    } finally {
+      await registration?.dispose();
+      await runtime?.dispose();
+      vi.unstubAllEnvs();
+      boundary.activeServerDir = undefined;
+      await rm(root, { force: true, recursive: true });
+    }
   });
   it('reconciles an admitted active Follow without reloading its link or reacquiring its existing follower', async () => {
     const persisted = await loadPersistedLinkedExternalSession({ credentials, sessionId });

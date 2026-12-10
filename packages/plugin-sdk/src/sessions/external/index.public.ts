@@ -49,6 +49,7 @@ export type { AgentExternalSessionObservationResourceDescriptorV1 } from '../../
 export type { AgentExternalSessionObservationResourceGroupingV1 } from '../../externalSessionObservation.js';
 export type { AgentExternalSessionObservationResourceKeyV1 } from '../../externalSessionObservation.js';
 export type { AgentExternalSessionObservationWatchFileChangesV1 } from '../../externalSessionObservation.js';
+export { createExternalSessionFileObservation } from './fileObservation.js';
 export type { AgentExternalSessionSource } from '../../externalSessions.js';
 export type { AgentExternalSessionTakeoverContribution } from '../externalSessionTakeover.js';
 export type { AgentExternalSessionTakeoverLaunchPlan } from '../externalSessionTakeover.js';

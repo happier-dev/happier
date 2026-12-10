@@ -31,6 +31,7 @@ async function registeredReader(root: string) {
   await KILO_PLUGIN.activate({
     agents: { register: () => {},
       registerExternalSessions: (_id: string, contribution: AgentExternalSessionsContribution) => registered.push(contribution),
+      registerExternalSessionObservation: () => {},
     },
     providers: { registerUsageParser: () => {} },
   } as Parameters<typeof KILO_PLUGIN.activate>[0]);

@@ -29,7 +29,7 @@ export function decode(value: string): Record<string, unknown> | null {
 type KiloStoreLocation = Readonly<{ root: string; source: AgentExternalSessionSource; databasePath?: string }>;
 export type KiloStore = KiloStoreLocation & Readonly<{ database?: SqliteDatabaseSync }>;
 
-async function regularFileExists(path: string): Promise<boolean> {
+export async function regularFileExists(path: string): Promise<boolean> {
   try {
     const info = await lstat(path);
     if (!info.isFile() || info.isSymbolicLink()) throw new KiloStoreError('source_invalid');

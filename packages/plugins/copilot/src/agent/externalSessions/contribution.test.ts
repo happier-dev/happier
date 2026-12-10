@@ -18,7 +18,7 @@ async function fixture(fileName = 'copilot-v1-events.jsonl', nativeId = 'native'
   const body = await readFile(new URL(`./__fixtures__/${fileName}`, import.meta.url), 'utf8');
   await writeFile(file, body);
   let registered: AgentExternalSessionsContribution | undefined;
-  await COPILOT_PLUGIN.activate({ agents: { register() {}, registerExternalSessions(_id: string, contribution: AgentExternalSessionsContribution) {
+  await COPILOT_PLUGIN.activate({ agents: { register() {}, registerExternalSessionObservation() {}, registerExternalSessions(_id: string, contribution: AgentExternalSessionsContribution) {
     registered = contribution;
   } } } as never);
   expect(registered).toBeDefined();

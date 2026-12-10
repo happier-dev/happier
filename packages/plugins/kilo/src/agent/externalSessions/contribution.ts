@@ -2,7 +2,7 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { basename, dirname, join } from 'node:path';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocationBounds, AgentExternalSessionsResult,
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage, AgentExternalSessionsResolvedIdentity } from '@happier-dev/plugin-sdk/sessions/external';
-import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { createExternalSessionFileObservation, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { listKiloCandidates } from './candidates.js';
 import {
   computeKiloPrefixStatDigest, messageIds, readMessage, readTranscript, resolveKiloSessionDirs, unsupported,
@@ -10,7 +10,7 @@ import {
 } from './messages.js';
 import {
   decode, encode, findSession, fingerprint, isId, KILO_IO_CONCURRENCY, KiloStoreError,
-  observationFiles, readSession, record, resolveKiloStore, supportsKiloTranscript, withKiloStore,
+  observationFiles, readSession, record, regularFileExists, resolveKiloStore, supportsKiloTranscript, withKiloStore,
   type KiloSession, type KiloStore,
 } from './source.js';
 
@@ -622,3 +622,15 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
   };
 }
 export const kiloExternalSessionsContribution: AgentExternalSessionsContribution = createKiloExternalSessionsContribution();
+
+export const kiloExternalSessionObservation = createExternalSessionFileObservation({
+  resourceIdentity: ({ source }) => [String(source.storageRoot)],
+  async resolveFiles({ source }, signal) {
+    const store = await resolveKiloStore(source, process.env);
+    if (!store.databasePath) return null;
+    const wal = `${store.databasePath}-wal`;
+    const files = await regularFileExists(wal) ? [store.databasePath, wal] : [store.databasePath];
+    signal.throwIfAborted();
+    return { files, topologyDirectories: [store.root] };
+  },
+});

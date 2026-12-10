@@ -2,13 +2,13 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { createExternalSessionFileObservation, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation, AgentExternalSessionsResult,
   AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { listFxCandidates } from './candidates.js';
 import { FX_JOURNAL_INDEX, FX_LEGACY_METADATA } from './layout.js';
-import { FX_IO_CONCURRENCY, fxFailureCode, fxSidecarDirectories, fxSidecarFiles, fxSessionsRoot, FxSourceError,
+import { FX_IO_CONCURRENCY, fxFailureCode, fxFile, fxSidecarDirectories, fxSidecarFiles, fxSessionsRoot, FxSourceError,
   isFxRecord as isRecord, listFxSessionIds, readFxMetadata, resolveFxSessionStore } from './source.js';
 import { fxPrefix, readFxTranscript, readFxTranscriptIncremental } from './transcript.js';
 
@@ -69,15 +69,16 @@ async function guarded<T>(request: AgentExternalSessionsInvocation, operation: (
 }
 
 export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEnv = () => process.env): AgentExternalSessionsContribution {
-  const identity: AgentExternalSessionsContribution['resolveLinkIdentity'] = request => guarded(request, async () => {
+  const identity = (request: Parameters<AgentExternalSessionsContribution['resolveLinkIdentity']>[0], includeResolvedRoot: boolean) => guarded(request, async () => {
     const root = fxSessionsRoot(request.source, env());
     await readFxMetadata(await resolveFxSessionStore(root, request.remoteSessionId), request.remoteSessionId, request.signal);
-    return { source: { kind: 'fxHome' }, remoteSessionId: request.remoteSessionId, linkData: {} };
+    return { source: includeResolvedRoot ? { ...request.source, storageRoot: root } : request.source,
+      remoteSessionId: request.remoteSessionId, linkData: {} };
   });
   return {
     resolveSource: request => guarded(request, async () => {
       const root = fxSessionsRoot(request.source, env());
-      const source = { kind: 'fxHome' };
+      const source = request.source;
       if (request.includeAccountingSource === false) return { source };
       const canonicalRoot = await realpath(root).catch((error: unknown) => {
         if (isRecord(error) && error.code === 'ENOENT') throw new FxSourceError('source_unreachable');
@@ -122,8 +123,8 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new FxSourceError('invalid_request');
       return listFxCandidates(fxSessionsRoot(request.source, env()), request);
     }),
-    resolveLinkIdentity: identity,
-    resolveLinkedIdentity: identity,
+    resolveLinkIdentity: request => identity(request, false),
+    resolveLinkedIdentity: request => identity(request, true),
     pageTranscript: request => guarded(request, async () => {
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new FxSourceError('invalid_request');
       const root = fxSessionsRoot(request.source, env());
@@ -363,3 +364,13 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
 }
 
 export const fxExternalSessionsContribution: AgentExternalSessionsContribution = createFxExternalSessionsContribution();
+
+export const fxExternalSessionObservation = createExternalSessionFileObservation({
+  resourceIdentity: ({ source, remoteSessionId }) => [String(source.storageRoot), remoteSessionId],
+  async resolveFiles({ source, remoteSessionId }, signal) {
+    const root = fxSessionsRoot(source, process.env);
+    const store = await resolveFxSessionStore(root, remoteSessionId);
+    signal.throwIfAborted();
+    return { files: [await fxFile(store.dir, store.transcript)] };
+  },
+});

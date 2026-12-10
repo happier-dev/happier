@@ -9,7 +9,7 @@ import { KILO_ACP_COMMAND } from './agent/acp/command.js';
 import { KILO_PERMISSION_ENV } from './agent/permissions/kiloPermissionPolicy.js';
 import { createKiloAgentRuntime } from './agent/runtime/factory.js';
 import { KILO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
-import { kiloExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { kiloExternalSessionObservation, kiloExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { KILO_PROVIDER_BINDING_ADAPTER_V1, KILO_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
 import { KILO_CODEX_PURPOSE, prepareKiloConnectedAccount } from './agent/runtime/connectedAccounts.js';
 import { KILO_KEY_ACCOUNTS, KILO_KEY_DECLARATIONS, KILO_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
@@ -180,6 +180,7 @@ export const KILO_PLUGIN = definePlugin({
         externalSessionsExport: 'kiloExternalSessionsContribution',
       },
       externalSessions: kiloExternalSessionsContribution,
+      externalSessionObservation: kiloExternalSessionObservation,
     },
   },
   systemTools: {

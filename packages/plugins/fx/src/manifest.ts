@@ -4,7 +4,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { FX_PERMISSION_MODE_MAPPING } from './agent/acp/permissionModes.js';
 import { FX_ACP_COMMAND } from './agent/preflight.js';
-import { fxExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { fxExternalSessionObservation, fxExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { FX_CLI_AUTH } from './agent/auth/status.js';
 import { FX_PROVIDER_BINDING_ADAPTER, FX_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
 import { createFxAgentRuntime } from './agent/runtime/factory.js';
@@ -16,6 +16,9 @@ export const FX_PLUGIN = definePlugin({
   description: 'FX coding agent.',
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [{
+    id: 'fx-workspace', capability: 'filesystem', reason: 'Read the admitted Agent workspace for FX sessions.',
+    scope: { locations: [{ root: 'workspace' }], access: ['read'] },
+  }, {
     id: 'fx-process', capability: 'process', reason: 'Run the declared FX CLI executable.',
     scope: { executables: [{ kind: 'systemTool', id: FX_ACP_COMMAND.toolId }], envKeys: ['HOME', ...FX_PROVIDER_OWNED_ENV_KEYS, ...FX_NATIVE_KEY_ENVIRONMENT_USES.map(use => use.environmentKey)] },
   }], optional: [] },
@@ -47,7 +50,10 @@ export const FX_PLUGIN = definePlugin({
           sources: [{
             sourceKind: 'fxHome',
             contentSearch: true,
-            schema: { fields: [{ kind: 'literal', name: 'kind', value: 'fxHome' }] },
+            schema: { fields: [
+              { kind: 'literal', name: 'kind', value: 'fxHome' },
+              { kind: 'string', name: 'storageRoot', min: 1, nullish: true },
+            ] },
             key: { segments: [{ kind: 'literal', value: 'fxHome' }] },
             instances: [{ kind: 'default', constants: {} }],
           }],
@@ -92,6 +98,7 @@ export const FX_PLUGIN = definePlugin({
       },
     },
     externalSessions: fxExternalSessionsContribution,
+    externalSessionObservation: fxExternalSessionObservation,
   } },
   systemTools: { 'fx-cli': { title: 'FX CLI', executableNames: ['fx'] } },
   ui: { translations: [

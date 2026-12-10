@@ -1,4 +1,4 @@
-import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
+import { createExternalSessionCandidateMetadataMatcher, createExternalSessionFileObservation } from '@happier-dev/plugin-sdk/sessions/external';
 import { createHash } from 'node:crypto';
 
 import { isPluginError, isRecord } from '@happier-dev/plugin-sdk';
@@ -185,3 +185,12 @@ export function createCopilotExternalSessionsContribution(options: { env?: NodeJ
 }
 
 export const copilotExternalSessionsContribution: AgentExternalSessionsContribution = createCopilotExternalSessionsContribution();
+
+export const copilotExternalSessionObservation = createExternalSessionFileObservation({
+  resourceIdentity: ({ source, remoteSessionId }) => [String(source.homeDir), remoteSessionId],
+  async resolveFiles({ source, remoteSessionId }, signal) {
+    const { root } = await resolveCopilotSource(source, process.env);
+    signal.throwIfAborted();
+    return { files: [await resolveCopilotSessionFile(root, remoteSessionId)] };
+  },
+});
