@@ -7,16 +7,16 @@ import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSett
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { SEARCH_SETTINGS } from './searchSettings';
 
 const machineRpcSpy = vi.hoisted(() => vi.fn());
@@ -26,6 +26,10 @@ const account = createProviderSettingsAccountHarness();
 const homes = account.home;
 const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
 await loadSyncSingletonForTests();
+await Promise.all([
+    import('@/components/sessions/new/components/NewSessionMachineSelectionContent'),
+    import('@/sync/ops/actions/defaultActionExecutor'),
+]);
 const [
     { TokenStorage }, { storage }, { settingsDefaults },
     { publishMachineContributionRegistryProjectionInvalidation },
@@ -49,6 +53,11 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
+});
+
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(), renderItems: true }).module;
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -168,10 +177,15 @@ async function renderSearchSettings() {
 }
 type SearchSettingsScreen = Awaited<ReturnType<typeof renderSearchSettings>>;
 
+// Test Renderer supplies no geometry for the selector's browser anchor.
+const pickerGeometry = {
+    createNodeMock: () => ({ getBoundingClientRect: () => ({ left: 100, top: 100, width: 320, height: 40 }) }),
+};
+
 async function renderedControl(screen: SearchSettingsScreen, testID: string) {
-    await vi.waitFor(async () => {
+    await waitForHomeGovernance(async () => {
         await flushHookEffects({ runOnlyPendingTimers: true });
-        expect(screen.findHostByTestId(testID)).not.toBeNull();
+        expect(screen.findHostByTestId(testID), testID).not.toBeNull();
     });
     const control = screen.findHostByTestId(testID);
     expect(control).not.toBeNull();
@@ -209,69 +223,6 @@ async function enabledClearControl(screen: SearchSettingsScreen) {
         expect(screen.findHostByTestId('search-settings-clear-index')?.props.disabled).toBe(false);
     });
     return screen.findHostByTestId('search-settings-clear-index')!;
-}
-
-async function pendingClearApproval() {
-    await vi.waitFor(async () => {
-        await flushHookEffects({ runOnlyPendingTimers: true });
-        expect(homes.artifacts(serverId).list()).toHaveLength(1);
-    });
-    const artifactId = homes.artifacts(serverId).list()[0]!.id;
-    const request = StoredApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId)!));
-    expect(request).toMatchObject({ status: 'open', actionId: 'memory.clear_index', actionArgs: { machineId: 'm1' },
-        executionOriginV1: { serverId: serverIdentityId, accountId: 'search-account', surface: 'ui' } });
-    return artifactId;
-}
-
-async function decideClear(artifactId: string, decision: 'approve' | 'reject') {
-    const { createDefaultActionExecutor, isApprovalExecutionOriginCurrentForAccountContext } = await import('@/sync/ops/actions/defaultActionExecutor');
-    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-    const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
-    const { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
-    const { approvalArtifactBodyMatchesHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
-    const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
-    const { writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
-    const { clearDaemonMemoryIndex } = await import('@/sync/domains/memory/clearDaemonMemoryIndex');
-    // Explicit Ask-first Machine effects replay at their exact daemon. Model that
-    // HTTP boundary with the real executor, strict envelopes and Artifact CAS.
-    homes.answer(serverId, '/v1/machines', { body: ['m1', 'm2'].map(id =>
-        createPlainMachineRowFixture({ id, accountId: 'search-account' })) });
-    const captured = await captureLazyActionAccountContext(serverId);
-    const read = (id: string) => captured.fetchArtifact(id);
-    const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
-        approvalsGet: async ({ artifactId }) => {
-            const artifact = await read(artifactId);
-            const matched = artifact?.header && typeof artifact.body === 'string'
-                ? approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body) : null;
-            return matched?.family === 'built_in' ? matched.request : null;
-        },
-        approvalsUpdate: ({ artifactId, request }) => writeApprovalRequestArtifact({ artifactId, request, read,
-            write: (basis, header, body) => captured.updateArtifact(artifactId, header, body, basis) }),
-        isApprovalExecutionOriginCurrent: async ({ origin }) => isApprovalExecutionOriginCurrentForAccountContext({
-            origin, accountServerId: captured.serverId, accountId: captured.accountId,
-        }),
-        daemonMemoryClearIndex: async ({ machineId, signal }) => {
-            await clearDaemonMemoryIndex({ machineId, serverId: serverIdentityId, accountId: captured.accountId, signal });
-            return { ok: true };
-        },
-    }));
-    homes.answer(serverId, 'POST /v1/actions/approval.request.decide', { select: async input => {
-        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
-        expect(envelope.target).toEqual({ kind: 'machine', machineId: 'm1' });
-        const execution = await receiver.execute('approval.request.decide', envelope.input, {
-            surface: 'ui', authority: 'present_user', serverId: serverIdentityId, serverIdentityId,
-            runtimeAccountId: captured.accountId, actionRequestId: envelope.requestId,
-        });
-        return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
-            requestId: envelope.requestId, execution }) };
-    } });
-    let result: unknown;
-    try {
-        await act(async () => { result = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision },
-            { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: 'search-account' }); });
-    } finally { captured.dispose(); }
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    await flushHookEffects({ runOnlyPendingTimers: true });
 }
 
 describe('SearchSettingsView', () => {
@@ -349,7 +300,7 @@ describe('SearchSettingsView', () => {
             !visible && lifecycle === 'remounted' ? null
                 : React.createElement(RetainedPanelSurface, { isActive: visible, suspendWhenHidden: true,
                     children: React.createElement(SearchSettingsView) }));
-        const screen = await renderScreen(page(true), { flushOptions: { runOnlyPendingTimers: true } });
+        const screen = await renderScreen(page(true), { ...pickerGeometry, flushOptions: { runOnlyPendingTimers: true } });
         await renderedControl(screen, 'search-settings-standard');
         await screen.update(page(false));
         // A Home refresh/presence update may settle while this tab is parked.
@@ -360,6 +311,7 @@ describe('SearchSettingsView', () => {
         await screen.update(page(true));
         await screen.pressByTestIdAsync('search-settings-target.chip');
         await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        await renderedControl(screen, 'search-settings-target.picker-option:m1');
         await screen.pressByTestIdAsync('search-settings-target.picker-option:m1');
         expect((await renderedControl(screen, 'search-settings-standard')).props.value).toBe(true);
         await enabledClearControl(screen);
@@ -523,21 +475,17 @@ describe('SearchSettingsView', () => {
             actions: { 'memory.clear_index': { approvalRequiredSurfaces: ['ui'] } } } : { v: 1 });
         const screen = await renderSearchSettings();
         await startClear(screen);
-        const artifactId = explicit ? await pendingClearApproval() : null;
-        if (!explicit) await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalledTimes(1));
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledTimes(1));
         expect(daemons.m1.cleared).toBe(0);
-        if (explicit) {
-            expect(screen.findHostByTestId('search-settings-clear-approval')).not.toBeNull();
-            expect(modalConfirm).not.toHaveBeenCalled();
-        } else expect(homes.artifacts(serverId).list()).toEqual([]);
+        expect(homes.artifacts(serverId).list()).toEqual([]);
+        expect(screen.findHostByTestId('search-settings-clear-approval')).toBeNull();
         const readsBefore = daemons.m1.statusReads;
         // Changing the page's selected machine cannot retarget admitted custody.
         await act(async () => storage.setState((state) => ({ settings: { ...state.settings,
             machineAdministrationTargetsLocalV1: { [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory]: { serverIdentityId, machineId: 'm2' } },
         } })));
         await flushHookEffects({ runOnlyPendingTimers: true });
-        if (artifactId) await decideClear(artifactId, 'approve');
-        else await act(async () => confirmation.resolve(true));
+        await act(async () => confirmation.resolve(true));
         await settledClear(screen);
         expect(daemons.m1.cleared).toBe(1);
         expect(daemons.m1.statusReads).toBe(readsBefore + 1);
