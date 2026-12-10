@@ -226,7 +226,10 @@ describe('SessionAgentsLaunchMenu — Second opinion and Run a workflow ›', ()
         await act(async () => { await tree!.root.findByType(SelectionList).props.onSelect('wf-1', { id: 'wf-1', label: 'Workflow wf-1' }); });
         expect(executeMock.mock.calls.filter(([actionId]) => actionId === 'workflow.definition.get')).toHaveLength(0);
         // The Start tab is named after the chosen workflow, never a generic "Workflow".
-        expect(start.startWorkflow).toHaveBeenCalledWith({ source: { kind: 'saved', definitionId: 'wf-1', revision: saved.revision }, name: 'Workflow wf-1' });
+        expect(start.startWorkflow).toHaveBeenCalledWith(
+            { source: { kind: 'saved', definitionId: 'wf-1', revision: saved.revision }, name: 'Workflow wf-1' },
+            expect.objectContaining({ presentStart: expect.any(Function) }),
+        );
         expect(readMenu(tree!).props.open).toBe(false);
         expect(routerPush).not.toHaveBeenCalled();
         expect(executeMock.mock.calls.filter(([actionId]) => actionId === 'workflow.run.start')).toHaveLength(0);
@@ -240,7 +243,10 @@ describe('SessionAgentsLaunchMenu — Second opinion and Run a workflow ›', ()
         act(() => { tree = renderer.create(<SessionAgentsLaunchMenu launcher={start} />); });
         await openWorkflowPicker(tree!);
         await act(async () => { await tree!.root.findByType(SelectionList).props.onSelect('builtin:plan-with-a-panel', { id: 'builtin:plan-with-a-panel', label: 'Plan with a panel' }); });
-        expect(start.startWorkflow).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, name: expect.any(String) }));
+        expect(start.startWorkflow).toHaveBeenCalledWith(
+            expect.objectContaining({ source: { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, name: expect.any(String) }),
+            expect.objectContaining({ presentStart: expect.any(Function) }),
+        );
         expect(routerPush).not.toHaveBeenCalled();
         act(() => tree?.unmount());
     });

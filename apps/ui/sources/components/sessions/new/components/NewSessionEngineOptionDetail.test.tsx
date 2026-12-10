@@ -15,6 +15,7 @@ import { createUnistylesMock } from '@/dev/testkit/mocks/unistyles';
 import { formatBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import type { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import { buildNewSessionAuthoringDraftFromResolvedInputs, buildSessionSpawnNewInputV2FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { OptionPickerPaneSlotsContext } from '@/components/sessions/pickers/optionPickerPaneSlots';
 
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -181,8 +182,10 @@ vi.mock('@/agents/catalog/catalog', async (importOriginal) => ({
     }),
 }));
 
-vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
+vi.mock('@/components/sessions/pickers/OptionPickerOverlay', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/sessions/pickers/OptionPickerOverlay')>(),
     OptionPickerOverlay: (props: any) => {
+        const paneSlots = React.useContext(OptionPickerPaneSlotsContext);
         if (props.title === 'agentInput.model.title') {
             lastOptionPickerOverlayProps = props;
         }
@@ -192,6 +195,7 @@ vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
         return React.createElement(
             'OptionPickerOverlay',
             props,
+            paneSlots?.leading ?? null,
             props.title,
             props.summary ?? null,
             props.headerAccessory ?? null,
@@ -212,6 +216,8 @@ vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
                 },
                 option.label,
             )) ?? null,
+            props.footerContent ?? null,
+            paneSlots?.trailing ?? null,
         );
     },
 }));
@@ -399,7 +405,9 @@ describe('NewSessionEngineOptionDetail', () => {
             expect.objectContaining({
                 id: 'native',
                 options: expect.arrayContaining([
-                    expect.objectContaining({ value: null }),
+                    expect.objectContaining({
+                        value: expect.objectContaining({ providerConnectionId: null, modelId: 'default' }),
+                    }),
                     expect.objectContaining({
                         value: expect.objectContaining({
                             providerConnectionId: null,
@@ -543,9 +551,9 @@ describe('NewSessionEngineOptionDetail', () => {
         if (state === 'error') {
             const { ProviderErrorItems } = await import('@/components/settings/providers/ProviderErrorItems');
             expect(lastOptionPickerOverlayProps?.probe?.onRefresh).toBeTypeOf('function');
-            expect(lastOptionPickerOverlayProps.summary).toBeTruthy();
-            const summary = await renderScreen(lastOptionPickerOverlayProps.summary);
-            const errorItems = summary.findByType(ProviderErrorItems.type);
+            expect(lastOptionPickerOverlayProps.footerContent).toBeTruthy();
+            const footer = await renderScreen(lastOptionPickerOverlayProps.footerContent);
+            const errorItems = footer.findByType(ProviderErrorItems.type);
             expect(errorItems.props.error).toBe(projection.error);
             // One refresh: the header's, which re-runs the projection the error line describes.
             expect(errorItems.props.retry).toBeUndefined();
@@ -792,7 +800,7 @@ describe('NewSessionEngineOptionDetail', () => {
         />);
 
         const sonnet = renderedNativeModelOption('claude-sonnet-4-5');
-        const automatic = renderedModelPickerOptions().find((option) => option.value === null);
+        const automatic = renderedNativeModelOption('default');
         expect(lastOptionPickerOverlayProps?.favoriteOptions?.values.has(
             lastOptionPickerOverlayProps.getValueKey(sonnet.value),
         )).toBe(true);
@@ -841,7 +849,7 @@ describe('NewSessionEngineOptionDetail', () => {
             selectedConfigOverrides={{}}
         />);
 
-        const defaultOption = renderedModelPickerOptions().find((option) => option.value === null);
+        const defaultOption = renderedNativeModelOption('default');
         expect(defaultOption).toBeTruthy();
         expect(typeof defaultOption.description).toBe('string');
         expect(String(defaultOption.description).trim().length).toBeGreaterThan(0);
@@ -916,7 +924,9 @@ describe('NewSessionEngineOptionDetail', () => {
             selectedConfigOverrides={{}}
         />);
 
-        expect(renderedModelPickerOptions().some((option) => option.value === null)).toBe(true);
+        const automatic = renderedNativeModelOption('default');
+        expect(automatic).toBeDefined();
+        expect(automatic?.disabled).not.toBe(true);
         expect(lastOptionPickerOverlayProps.probe?.failed).toBe(true);
     });
 

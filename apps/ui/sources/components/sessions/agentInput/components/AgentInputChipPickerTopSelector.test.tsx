@@ -3,7 +3,6 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { createUnistylesMock } from '@/dev/testkit/mocks/unistyles';
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
@@ -43,9 +42,6 @@ installAgentInputCommonModuleMocks({
     }),
     icons: () => ({
         Ionicons: 'Ionicons',
-    }),
-    text: () => createTextModuleMock({
-        translate: (key: string) => key,
     }),
 });
 

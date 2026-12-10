@@ -16,7 +16,7 @@ function useNewSessionAgentPickerEngineSelectionState(params: Omit<Parameters<ty
     return useActualNewSessionAgentPickerEngineSelectionState({ modelSelectionIsExplicit: true, ...params });
 }
 
-function createBuiltInBackendEntry(backendId: 'claude' | 'codex' | 'kimi' | 'gemini', title: string): ResolvedBackendCatalogEntry {
+function createBuiltInBackendEntry(backendId: 'claude' | 'codex' | 'kimi' | 'gemini' | 'pi', title: string): ResolvedBackendCatalogEntry {
     const backendTarget = { kind: 'backend' as const, backendId };
     const agentId = `happier.agent.${backendId}/${backendId}`;
     const agentCatalogEntry = createResolvedAgentCatalogEntryFixture({ agentId: backendId });
@@ -375,7 +375,7 @@ describe('useNewSessionAgentPickerEngineSelectionState', () => {
 
     it('clears ACP session mode when selecting a backend that does not expose session modes', async () => {
         const claudeEntry = createBuiltInBackendEntry('claude', 'Claude');
-        const geminiEntry = createBuiltInBackendEntry('gemini', 'Gemini');
+        const piEntry = createBuiltInBackendEntry('pi', 'Pi');
         const setAcpSessionModeId = vi.fn();
         const onRememberEngineSelection = vi.fn();
 
@@ -392,21 +392,21 @@ describe('useNewSessionAgentPickerEngineSelectionState', () => {
             onRememberEngineSelection,
         } as any));
 
-        hook.getCurrent().selectEngineSelection(geminiEntry, {
-            modelId: 'gemini-3-pro',
+        hook.getCurrent().selectEngineSelection(piEntry, {
+            modelId: 'pi-model',
             sessionModeId: 'default',
             configOverrides: {},
         });
 
         expect(setAcpSessionModeId).toHaveBeenCalledWith(null);
-        expect(onRememberEngineSelection).toHaveBeenCalledWith(geminiEntry.backendTarget, {
+        expect(onRememberEngineSelection).toHaveBeenCalledWith(piEntry.backendTarget, {
             modelSelection: {
                 v: 1,
                 updatedAt: expect.any(Number),
                 ref: {
-                    agentTargetKey: geminiEntry.backendTargetKey,
+                    agentTargetKey: piEntry.backendTargetKey,
                     providerConnectionId: null,
-                    modelId: 'gemini-3-pro',
+                    modelId: 'pi-model',
                 },
             },
             acpSessionModeId: null,

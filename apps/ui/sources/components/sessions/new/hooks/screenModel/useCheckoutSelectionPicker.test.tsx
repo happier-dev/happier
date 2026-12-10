@@ -100,6 +100,7 @@ it('does no settled clock work for unrendered checkout labels', async () => {
 
 it('keeps mounted labels fresh without rebuilding the picker and retires their clock while unpresented', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T12:00:30.000Z'));
     const census = installTimerCensus();
     const lastActivityAt = Date.now() - 30_000;
     const repoScmSnapshot = makeSnapshot(lastActivityAt);
