@@ -96,8 +96,8 @@ export function useReviewQuestionRuns(params: Readonly<{
     React.useEffect(() => {
         if (!readEnabled || !lifetime || references.length === 0) return;
         const retained = snapshotRef.current;
-        if (!running && retained.key === key && retained.retryVersion === retryVersion
-            && (!includeStructured || retained.includeStructured) && retained.reads.length > 0) return;
+        const reuseSettledRead = !running && retained.key === key && retained.retryVersion === retryVersion
+            && (!includeStructured || retained.includeStructured) && retained.reads.length > 0;
         const controller = new AbortController();
         const pending = new Set<Reference>();
         let loading = false;
@@ -165,11 +165,11 @@ export function useReviewQuestionRuns(params: Readonly<{
             loading = false;
             schedule();
         };
-        void load();
-        const activity = (running ? references : []).map(reference => subscribeExecutionRunActivity(reference.sessionId
+        if (!reuseSettledRead) void load();
+        const activity = references.map(reference => subscribeExecutionRunActivity(reference.sessionId
             ? { serverId: lifetime.scope.serverId, sessionId: reference.sessionId }
             : { serverId: lifetime.scope.serverId, machineId: reference.machineId }, event => {
-            if (event.runId === null || event.runId === reference.runId) {
+            if (event.runId === reference.runId || (running && event.runId === null)) {
                 const retained = snapshotRef.current;
                 const prior = retained.key === key ? retained.reads.find(read => read.key === referenceKey(reference)) : null;
                 // Findings can change while a retained Run stays running. Only

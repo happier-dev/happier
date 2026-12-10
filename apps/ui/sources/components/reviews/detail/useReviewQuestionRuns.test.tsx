@@ -140,7 +140,17 @@ it('reuses settled run reads across tab demand changes and reads lean run header
         expect(latest?.runs.get(run.runId)?.run).toEqual(run);
         expect(reads()).toHaveLength(1);
         run = { ...run, status: 'failed' };
-        await act(async () => { latest!.retry(); });
+        const { socketApplyFrame } = await import('@/sync/engine/sessions/socketApplyFrame');
+        await act(async () => {
+            notifyExecutionRunActivity({ serverId: lifetime!.scope.serverId, machineId: 'm1' }, { runId: 'another-run' });
+            socketApplyFrame.flushNow();
+        });
+        await flushHookEffects();
+        expect(reads()).toHaveLength(1);
+        await act(async () => {
+            notifyExecutionRunActivity({ serverId: lifetime!.scope.serverId, machineId: 'm1' }, { runId: run.runId });
+            socketApplyFrame.flushNow();
+        });
         await vi.waitFor(() => expect(reads()).toHaveLength(2));
         expect(reads()[1]?.payload).toMatchObject({ includeStructured: false });
         await vi.waitFor(() => expect(latest?.runs.get(run.runId)?.run?.status).toBe('failed'));
