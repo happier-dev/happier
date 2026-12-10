@@ -1245,8 +1245,14 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   }), [actions, stableSelect, props.commandsOnly]);
   useCurrentUiContextLocalCommands(paletteCommands, { contextKey: companionAddress ? sessionAddressKey(companionAddress) : undefined, foregroundModalId: props.paletteModalId });
   const { publish } = props;
-  // Only an open menu draws rows; a shut one keeps whatever it last showed and publishes nothing.
-  React.useLayoutEffect(() => { if (open) publish({ items: actions, select: stableSelect }); }, [actions, open, publish, stableSelect]);
+  const openedMenuSelect = React.useRef(select);
+  const selectMenuItem = React.useCallback((actionId: string, selection?: DropdownMenuSelection) => openedMenuSelect.current(actionId, selection), []);
+  // DropdownMenu closes before dispatching selection. Keep the published rows and their selection on the same Session facts.
+  React.useLayoutEffect(() => {
+    if (!open) return;
+    openedMenuSelect.current = select;
+    publish({ items: actions, select: selectMenuItem });
+  }, [actions, open, publish, select, selectMenuItem]);
   return null;
 }
 

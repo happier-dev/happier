@@ -10,6 +10,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -31,6 +32,7 @@ import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serve
 import { resetScopedMachineTransportCacheForTests } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import { serverScopedRpcSocketPool } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey, buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { selectEffectiveSessionAppearanceColor } from '@/sync/store/selectors/sessionAppearance';
@@ -831,6 +833,51 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         expect(modalAlert.mock.calls.at(-1)?.[1]).toContain(`${t('common.error')}: ${code}`);
         expect(modalAlert.mock.calls.at(-1)?.[1]).toContain(`${t('approvals.failureTechnicalLabels.requestId')}: ${issuedRequestId}`);
         expect(modalAlert.mock.calls.at(-1)?.[1]).toContain(`${t('approvals.failureTechnicalLabels.effectAttempted')}: false`);
+    });
+
+    it('opens the Native chooser for a retained FX Session after the header menu closes', async () => {
+        const presented = createSessionFixture({ ...storage.getState().sessions.sess_1!, active: false, metadata: null });
+        const retained = createSessionFixture({ ...presented, metadata: {
+            machineId: MACHINE_ID, flavor: 'fx', host: 'projection.local', path: '/workspace',
+        } });
+        const projectionMethod = `${MACHINE_ID}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`;
+        const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1,
+            projection: { v: 2, generation: 1, agentsById: {
+                fx: { id: 'fx', title: 'FX', isBuiltIn: true,
+                    identity: { pluginId: 'happier.agent.fx', localId: 'fx' },
+                    capabilities: { sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn'], cancel: true } },
+                },
+            } },
+        });
+        boundary.socket.emitWithAck.mockImplementation(async (event, payload) => {
+            if (event === SOCKET_RPC_EVENTS.CALL && (payload as { method?: string }).method === projectionMethod) {
+                return { ok: true, result: projection };
+            }
+            return { ok: true, result: { ok: true, result: { opened: true } } };
+        });
+        storage.setState({ sessions: { [retained.id]: retained } });
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={presented.id} session={presented} />);
+        const dropdown = screen.findByType(DropdownMenu);
+        const forkId = 'session.fork';
+        await act(async () => vi.waitFor(() => {
+            expect(readDaemonMergedProjectionSummary({ machineId: MACHINE_ID, serverId: retained.serverId }).current).toBe(true);
+        }));
+        await vi.waitFor(() => expect(dropdown.props.items).toContainEqual(expect.objectContaining({ id: forkId })));
+
+        // DropdownMenu closes the controlled popover before dispatching its captured selection.
+        const select: DropdownMenuProps['onSelect'] = dropdown.props.onSelect;
+        await act(async () => { dropdown.props.onOpenChange(false); });
+        expect(dropdown.props.open).toBe(false);
+        await act(async () => { select(forkId); });
+        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'session-fork-strategy-modal' }),
+            props: expect.objectContaining({
+                availability: expect.objectContaining({ native: true, nativeUnavailableReason: null }),
+                request: expect.objectContaining({ parentSessionId: retained.id, serverId: retained.serverId, machineId: MACHINE_ID,
+                    forkPoint: { type: 'latest' } }),
+            }),
+        })));
     });
 
     it('keeps the open Stop control available as streaming Session facts advance', async () => {
