@@ -97,7 +97,8 @@ describe('SessionEncryption.decryptMessages (cache behavior)', () => {
   });
 
   it('evicts decrypted messages by approximate byte budget instead of entry count only', () => {
-    const cache = new (EncryptionCache as any)({ maxMessageBytes: 180 });
+    const maxMessageBytes = 1024;
+    const cache = new EncryptionCache({ maxMessageBytes });
     const largeContent = (text: string) => ({
       id: text,
       seq: 1,
@@ -107,11 +108,14 @@ describe('SessionEncryption.decryptMessages (cache behavior)', () => {
     });
 
     cache.setCachedMessage('m_large_1', largeContent('a'), 'fp1', 's_large');
+    const oneMessageBytes = cache.getStats().messageBytes;
+    expect(oneMessageBytes).toBeLessThanOrEqual(maxMessageBytes);
+    expect(oneMessageBytes * 2).toBeGreaterThan(maxMessageBytes);
     cache.setCachedMessage('m_large_2', largeContent('b'), 'fp2', 's_large');
 
     expect(cache.getCachedMessage('m_large_1', 'fp1')).toBeNull();
     expect(cache.getCachedMessage('m_large_2', 'fp2')).not.toBeNull();
-    expect(cache.getStats().messageBytes).toBeLessThanOrEqual(180);
+    expect(cache.getStats().messageBytes).toBeLessThanOrEqual(maxMessageBytes);
   });
 
   it('rejects a plaintext envelope before disclosure in an E2EE Session', async () => {
