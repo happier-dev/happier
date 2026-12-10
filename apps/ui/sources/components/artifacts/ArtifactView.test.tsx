@@ -171,6 +171,20 @@ async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: P
     return { served, head, row, bytes, reference, artifacts };
 }
 
+async function serveReviewHome(route: (request: ServedHomeRequest) => Response | undefined) {
+    const served = await serveActionHomes({
+        homes: [{ key: 'owner', serverUrl: 'https://review-view.test', accountId: 'owner' }],
+        route: request => route(request) ?? createEmptyAccountBootstrapHttpResponse(
+            request.url.pathname + request.url.search, { method: request.method,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined,
+    });
+    disposeHome = served.dispose;
+    expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+    const scope = captureActiveServerAccountScopeLifetime()?.scope;
+    if (!scope) throw new Error('The Review Home must be applied');
+    return { served, scope };
+}
+
 function reviewDetailResponse(artifact: DecryptedArtifact) {
     if (typeof artifact.body !== 'string') throw new Error('Review fixture must have its opened body');
     const record = openReviewArtifactV1({ artifactId: artifact.id, header: artifact.header ?? {}, body: artifact.body });
@@ -899,8 +913,14 @@ describe('Artifact composed view reads', () => {
             body: JSON.stringify({ v: 1, rounds: [1, 2, 3].map(ordinal => ({ ordinal, state: 'completed', startedAt: ordinal,
                 finishedAt: ordinal + 1, reviewerIds: [], runs: [] })) }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 4 };
-        const { served } = await setup('document', undefined, false, request => {
-            if (request.path === `/v1/artifacts/${reviewId}`) return Response.json(createPlainArtifactHttpFixture(record, 'owner'));
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+        const storedRecord = createPlainArtifactHttpFixture(record, 'owner');
+        artifacts.replaceStoredRow(storedRecord);
+        const { served, scope } = await serveReviewHome(request => {
+            if (request.path === `/v1/artifacts/${reviewId}` || request.path === '/v1/artifacts/read') {
+                return artifacts.handle(request.path, { method: request.method,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+            }
             if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
             if (request.path === '/v1/reviews/get') return Response.json({ review: {
                 reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
@@ -914,14 +934,13 @@ describe('Artifact composed view reads', () => {
                 needsYou: { reviewId, roundOrdinal: 3, reason: 'review_needs_you', needsYou: true,
                     requestedVerdict: true, pendingDecisions: false, canSubmitVerdict: true } } });
         });
-        const scope = captureActiveServerAccountScopeLifetime()!.scope;
         const screen = await renderScreen(<ArtifactView artifactId={reviewId}
             artifact={{ ...record, sourceServerId: scope.serverId }} presentation="page" />);
         try {
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('reviewWalkthrough.detail.waitingForYou'));
             expect(screen.getTextContent()).not.toContain('reviewWalkthrough.detail.verdictApproved');
             expect(screen.getTextContent()).not.toContain('The original round is ready to merge.');
-            expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.primaryAction?.title)
+            expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.submitReview');
             await screen.pressByTestIdAsync('review-detail:round:1');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('The original round is ready to merge.'));
@@ -930,7 +949,7 @@ describe('Artifact composed view reads', () => {
             expect(screen.getTextContent()).toContain('reviewWalkthrough.detail.verdictApproved');
             expect(screen.getTextContent()).not.toContain('reviewWalkthrough.detail.waitingForYou');
             expect(screen.getTextContent()).not.toContain('reviewWalkthrough.detail.optional');
-            expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.primaryAction?.title)
+            expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .not.toBe('reviewWalkthrough.detail.submitReview');
             await screen.pressByTestIdAsync('review-detail:round:3');
             expect(screen.getTextContent()).toContain('reviewWalkthrough.detail.waitingForYou');
@@ -1671,7 +1690,7 @@ describe('Artifact composed view reads', () => {
     });
 
     it('reads workflow finding history with the Review Findings and makes no history read for a direct Review', async () => {
-        const { served } = await setup('document', undefined, false, request => {
+        const { served, scope } = await serveReviewHome(request => {
             if (request.path === '/v1/reviews/get') {
                 const reviewId = (request.body as { reviewId: string }).reviewId;
                 return Response.json({ review: { reviewId, projectSourceId: null,
@@ -1689,7 +1708,6 @@ describe('Artifact composed view reads', () => {
                 newSincePrevious: false, openReviewCount: 1,
             }] });
         });
-        const scope = captureActiveServerAccountScopeLifetime()!.scope;
         const review = (id: string): DecryptedArtifact => ({ id, sourceServerId: scope.serverId, title: 'Repository Review', isDecrypted: true,
             header: { kind: 'review.v1', v: 1, reviewId: id, title: 'Repository Review' },
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
