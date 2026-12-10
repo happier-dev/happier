@@ -424,7 +424,7 @@ test('the retained Action publisher checks and fences every prepared family outp
   // its missing family check. No pre-GREEN test writes the actual SDK map.
   const prepared = { output: readFileSync(GENERATED_PATH, 'utf8'), outputs, obsoleteOutputs: [retiredPath], timing: () => {} };
   const context = { assertOwned: () => {}, assertInputsCurrent: () => {} };
-  await assert.rejects(() => publishPreparedActionTypeMap('--check', prepared, context), /stale|ENOENT/u);
+  await assert.rejects(() => publishPreparedActionTypeMap('--check', prepared, context), { code: 'HAPPIER_ACTION_DTO_DRIFT', kind: 'is missing output', outputPath: indexPath });
   await publishPreparedActionTypeMap('--write', prepared, context);
   for (const [path, expected] of outputs) assert.equal(readFileSync(path, 'utf8'), expected);
   await publishPreparedActionTypeMap('--check', prepared, context);
@@ -440,6 +440,27 @@ test('the retained Action publisher checks and fences every prepared family outp
     assertInputsCurrent: context.assertInputsCurrent,
   }), /lost family lease/u);
   assert.equal(readFileSync(familyPath, 'utf8'), 'corrupt\n', 'the family is not written after losing its lease');
+});
+
+test('Action check scans the captured input closure at the publication boundaries', async t => {
+  const directory = mkdtempSync(resolve(tmpdir(), 'happier-action-check-input-scans-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const outputs = new Map(['index', 'family', 'support'].map(name =>
+    [resolve(directory, name + '.ts'), 'export {};']));
+  for (const [path, content] of outputs) writeFileSync(path, content);
+  const oldOutput = resolve(directory, 'retired.ts');
+  const prepared = { outputs, obsoleteOutputs: [oldOutput], timing: () => {} };
+  let scans = 0;
+  let invalidateAtEnd = false;
+  const context = { assertOwned: () => {}, assertInputsCurrent: () => {
+    scans++;
+    if (invalidateAtEnd && scans === 2) throw new Error('Inputs changed during check');
+  } };
+  await publishPreparedActionTypeMap('--check', prepared, context);
+  assert.equal(scans, 2, 'the full input scan should be independent of the number of outputs');
+  scans = 0;
+  invalidateAtEnd = true;
+  await assert.rejects(() => publishPreparedActionTypeMap('--check', prepared, context), /Inputs changed during check/u);
 });
 
 test('Action map derives again after a projection failure and recovers on the next demand', async (t) => {

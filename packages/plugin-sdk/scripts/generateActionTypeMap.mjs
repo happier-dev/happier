@@ -556,31 +556,39 @@ class ActionDtoDriftError extends Error {
 export async function publishPreparedActionTypeMap(mode, prepared, { assertOwned, assertInputsCurrent }) {
   const { output, timing } = prepared;
   const outputs = prepared.outputs ?? new Map([[OUTPUT_PATH, output]]);
-  if (mode === '--write') assertInputsCurrent();
-  for (const [path, text] of outputs) {
-    if (mode === '--write') {
+  assertInputsCurrent();
+  if (mode === '--check') {
+    // All outputs were rendered from the same captured inputs. Fence the
+    // comparison as a batch instead of rehashing the closure for every file.
+    try {
+      for (const [path, text] of outputs) {
+        const current = await readFile(path, 'utf8').catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          throw new ActionDtoDriftError('is missing output', path);
+        });
+        if (current !== text) {
+          throw new ActionDtoDriftError('is stale', path,
+            ` (${describeFirstDifference(current, text)}). Run pnpm --dir packages/plugin-sdk run generate:action-type-map from the repository root.`);
+        }
+      }
+      for (const path of prepared.obsoleteOutputs ?? []) {
+        if (ts.sys.fileExists(path)) throw new ActionDtoDriftError('has obsolete output', path);
+      }
+    } finally {
+      assertInputsCurrent();
+    }
+  } else {
+    for (const [path, text] of outputs) {
       await mkdir(dirname(path), { recursive: true });
       // The publication lease covers every module in the verified snapshot.
       assertOwned();
       await writeFileIfChanged(path, text);
-    } else {
-      assertInputsCurrent();
-      const current = await readFile(path, 'utf8').catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        throw new ActionDtoDriftError('is missing output', path);
-      });
-      if (current !== text) {
-        throw new ActionDtoDriftError('is stale', path,
-          ` (${describeFirstDifference(current, text)}). Run pnpm --dir packages/plugin-sdk run generate:action-type-map from the repository root.`);
-      }
     }
-  }
-  for (const path of prepared.obsoleteOutputs ?? []) {
-    if (mode === '--check') assertInputsCurrent();
-    if (!ts.sys.fileExists(path)) continue;
-    if (mode === '--check') throw new ActionDtoDriftError('has obsolete output', path);
-    assertOwned();
-    await unlink(path);
+    for (const path of prepared.obsoleteOutputs ?? []) {
+      if (!ts.sys.fileExists(path)) continue;
+      assertOwned();
+      await unlink(path);
+    }
   }
   timing(mode === '--write' ? 'publication-write' : 'publication-check');
 }
