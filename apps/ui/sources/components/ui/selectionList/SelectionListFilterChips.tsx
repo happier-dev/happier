@@ -67,6 +67,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
         || (filter.options !== undefined && filter.options.length > 0 && filter.onChange !== undefined);
     const canOpen = hasChooser && filter.disabled !== true;
     const phoneSheet = filter.renderPopoverContent !== undefined || filter.selectedIds !== undefined;
+    const largePicker = filter.popoverSize === 'large';
     const clearable = !hasChooser && filter.onClear !== undefined && filter.disabled !== true;
     const toggleable = !hasChooser && !clearable && filter.onToggle !== undefined && filter.disabled !== true;
     // A destination, not a filter: one press opens its page.
@@ -189,10 +190,14 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                 placement="bottom"
                 gap={6}
                 maxHeightCap={SELECTION_LIST_LARGE_POPOVER_SIZE.maxHeightCap}
+                {...(largePicker ? { maxWidthCap: SELECTION_LIST_LARGE_POPOVER_SIZE.maxWidthCap } : {})}
                 // A compact chooser: as wide as its rows need, opening from the chip's leading edge like
                 // every anchored menu. The portal clamps it inside the window, so a chip on the trailing
-                // edge still opens in view and a chip beside the navigation never covers it.
-                portal={{ ...MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, sizeToContent: true }}
+                // edge still opens in view and a chip beside the navigation never covers it. A picker list
+                // (`popoverSize: 'large'`) takes the picker's declared width instead: it has no content width.
+                portal={largePicker
+                    ? MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS
+                    : { ...MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, sizeToContent: true }}
                 containerStyle={{ paddingHorizontal: 0 }}
                 onRequestClose={closeFromUi}
                 // A chooser that lays out its own content, or keeps several choices open, is the app's bottom

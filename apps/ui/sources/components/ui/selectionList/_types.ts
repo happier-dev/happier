@@ -261,6 +261,12 @@ export type SelectionListFilter = Readonly<{
     onChange?: SelectionHandler<[id: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation]>;
     /** The canonical owner's own chooser. `close` dismisses the popover. */
     renderPopoverContent?: (context: Readonly<{ close: () => void; maxHeight: number }>) => React.ReactNode;
+    /**
+     * The chooser is a whole-body SelectionList picker (the Machine list, with its CPU, Memory and Disk columns): its
+     * popover takes `SELECTION_LIST_LARGE_POPOVER_SIZE` instead of sizing to its content, as the composer's picker does.
+     * A virtualized list has no content width to size to, and the columns never shrink, so the name would be squeezed.
+     */
+    popoverSize?: 'large';
     /** Controlled popover state, for a page state that opens the filter ("Choose another"). */
     open?: boolean;
     onOpenChange?: (open: boolean) => void;

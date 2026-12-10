@@ -513,7 +513,7 @@ export function useMachineAdministrationTargetFilter(
         icon: <Icon name="desktop" size={14} color={theme.colors.text.secondary} />,
         ...(hasTarget && presence ? { presence } : {}),
         muted: !hasTarget,
-        ...(canOpen ? { renderPopoverContent } : {}),
+        ...(canOpen ? { renderPopoverContent, popoverSize: 'large' as const } : {}),
         ...(props.chipOpen !== undefined ? { open: props.chipOpen } : {}),
         ...(props.onChipOpenChange ? { onOpenChange: props.onChipOpenChange } : {}),
         disabled: props.disabled,

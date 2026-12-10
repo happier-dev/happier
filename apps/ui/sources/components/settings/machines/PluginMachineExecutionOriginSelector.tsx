@@ -461,6 +461,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
             ...(current.unavailable ? { accessibilityHint: current.detail } : {}),
             testID: props.testIDPrefix ? `${props.testIDPrefix}.chip` : undefined,
             ...(canChoose ? {
+                popoverSize: 'large' as const,
                 renderPopoverContent: ({ close, maxHeight }) => (
                     <>
                     <PluginOriginPickerGroups candidates={props.selection.candidates} machineCandidates={machineCandidates}>
