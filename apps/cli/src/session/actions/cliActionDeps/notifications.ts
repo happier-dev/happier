@@ -215,6 +215,7 @@ function createCliNotificationActionDepsForHost(
       let missingDestination = false;
       const delivery = await dispatchActivityNotificationAsync({
         ...await readNotificationContext(context.signal),
+        actionContext: context,
         expoPushSender: new PushNotificationClient(params.credentials.token, { encryption: params.credentials.encryption },
           params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
           params.serverId ?? configuration.activeServerId),

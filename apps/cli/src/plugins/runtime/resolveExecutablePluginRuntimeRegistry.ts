@@ -4456,11 +4456,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     occurrenceId: entry.occurrenceId,
                     retirementSignal: resolveRuntimeConsumerLifecycle(ref.pluginId).retirementSignal,
                     isCurrent: isChannelLocallyCurrent,
-                    async send(request, signal) {
+                    async send(request, signal, actionContext?: RpcActionExecutorContext) {
                         const lifetime = createPluginInvocationLifetime(
                             composePluginConsumerSignal(ref.pluginId, signal),
                         );
                         const immutableGenerationId = immutableGenerationIdsByPluginId.get(ref.pluginId);
+                        const sourceCustody = readCurrentPluginSourceCustody(ref.pluginId);
+                        const approvalContext = actionContext ?? callerSeed?.approvalContext;
+                        const requesterAccount = actionContext?.requesterSessionBootstrap?.savedSecretOperationContext ?? callerSeed?.requesterAccount;
+                        const initiatingActionCaller = actionContext?.actionCaller ?? callerSeed?.initiatingActionCaller;
                         const channelSeed = Object.freeze({
                             plugin: Object.freeze({ id: ref.pluginId, version: pluginVersion }),
                             contribution: Object.freeze({
@@ -4468,6 +4472,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                 qualifiedId: `${ref.pluginId}/notificationChannels/${ref.localId}`,
                             }),
                             occurrenceId: entry.occurrenceId,
+                            ...(sourceCustody ? { sourceCustody } : {}),
+                            ...(approvalContext ? { approvalContext } : {}),
+                            ...(requesterAccount ? { requesterAccount } : {}),
+                            ...(initiatingActionCaller ? { initiatingActionCaller } : {}),
+                            ...(callerSeed?.admittedRequesterAccountId === undefined ? {} : { admittedRequesterAccountId: callerSeed.admittedRequesterAccountId }),
+                            ...(callerSeed?.externalActionContext ? { externalActionContext: callerSeed.externalActionContext } : {}),
                             correlationId: randomUUID(),
                             surface: callerSeed?.surface ?? 'background',
                             ...(callerSeed?.session ? { session: callerSeed.session } : {}),

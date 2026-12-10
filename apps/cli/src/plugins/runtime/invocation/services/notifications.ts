@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolvePluginLocalizedStringV2Text as localizedFallback } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createPluginContributionIdentity, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -55,7 +56,7 @@ export type PluginNotificationSenderBinding = Readonly<{
     occurrenceId: string;
     retirementSignal?: AbortSignal;
     isCurrent(): boolean | Promise<boolean>;
-    send(request: PluginNotificationSendRequest, signal: AbortSignal): unknown | Promise<unknown>;
+    send(request: PluginNotificationSendRequest, signal: AbortSignal, actionContext?: ActionExecutorContext): unknown | Promise<unknown>;
 }>;
 
 export type PluginNativeNotificationRequest = Readonly<{
@@ -402,6 +403,7 @@ async function waitForNotificationSender(
     binding: PluginNotificationSenderBinding,
     request: PluginNotificationSendRequest,
     signal: AbortSignal,
+    actionContext?: ActionExecutorContext,
 ): Promise<unknown | typeof NOTIFICATION_SENDER_RETIRED> {
     if (signal.aborted) return NOTIFICATION_SENDER_RETIRED;
     return await new Promise((resolve, reject) => {
@@ -420,7 +422,7 @@ async function waitForNotificationSender(
         }
         let pending: unknown;
         try {
-            pending = binding.send(request, signal);
+            pending = actionContext ? binding.send(request, signal, actionContext) : binding.send(request, signal);
         } catch (error) {
             finish(reject, error);
             return;
@@ -447,6 +449,8 @@ export type StablePluginNotificationsOwner = Readonly<{
         attachments?: readonly NotificationAttachment[];
         data?: unknown;
         destination?: unknown;
+        /** The host-admitted caller for nested sender effects. Never included in the SDK request. */
+        actionContext?: ActionExecutorContext;
         /** Host Account custody is rechecked after plugin activation, before delivery. */
         beforeSend?: () => void | Promise<void>;
     }>): Promise<boolean>;
@@ -579,7 +583,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     ...(attachments === undefined ? {} : { attachments }),
                     ...(data === undefined ? {} : { data }),
                     ...(destination === undefined ? {} : { destination }),
-                }), signal);
+                }), signal, request.actionContext);
                 if (result === NOTIFICATION_SENDER_RETIRED || signal.aborted
                     || !await isSenderBindingCurrent(available.binding)) return false;
                 const delivery = readSenderResult(result, deliveryId, request.channelId);

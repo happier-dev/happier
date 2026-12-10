@@ -367,6 +367,7 @@ async function dispatchActivityNotification(params: Readonly<{
   settings: AccountSettings | null | undefined;
   /** Stops preparation; an admitted occurrence retains its delivery settlement. */
   signal?: AbortSignal;
+  actionContext?: Parameters<StablePluginNotificationsOwner['sendHostNotification']>[0]['actionContext'];
   operationContext?: SavedSecretOperationContextV1;
   secretSources?: TargetSecretSourcesV1;
   notificationChannelCatalog?: NotificationChannelCatalogSnapshotV1;
@@ -813,6 +814,7 @@ async function dispatchActivityNotification(params: Readonly<{
           ...(content.html === undefined ? {} : { html: content.html }),
           ...(content.attachments === undefined ? {} : { attachments: content.attachments }),
           destination: destination as Parameters<typeof pluginNotifications.sendHostNotification>[0]['destination'],
+          ...(params.actionContext ? { actionContext: params.actionContext } : {}),
           beforeSend: assertCurrent,
         });
         if (accepted) outcome.deliveredChannels += 1;

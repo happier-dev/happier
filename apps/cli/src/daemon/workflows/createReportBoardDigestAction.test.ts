@@ -5,17 +5,46 @@ import type { WorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workB
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { AUTH_TOKEN_KIND_AUTHORITIES, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
+import { compilePluginJsonSchema } from '@happier-dev/plugin-sdk/manifest';
+import { randomBytes } from 'node:crypto';
+import { EmailTransportsContributionProtocolV1, EmailTransportSubmitRawInputV1Schema } from '@happier-dev/email-transports-protocol/v1';
+import { preparePluginAccountCollectionContractV1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, type ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { createCliNotificationActionDeps } from '@/session/actions/cliActionDeps/notifications';
+import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createStablePluginNotificationsOwner } from '@/plugins/runtime/invocation/services/notifications';
 import { notificationCatalogFixture, notificationSettingsFixture } from '@/notifications/activity/activityNotification.testkit';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createHttpCollectionBoundary } from '@/plugins/runtime/context/accountPluginDataStorage.testkit';
+import { loadBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { createMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { readStoredCredentials } from '@/persistence';
+import { CHANNEL_STATE_COLLECTION } from '../../../../../packages/plugins/channels/src/collections';
+import { createCurrentConversationConnectionFixture } from '../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture';
+import { CHANNELS_PLUGIN } from '../../../../../packages/plugins/channels/src/manifest';
+import { emailPlugin } from '../../../../../packages/plugins/channel-email/src/plugin';
 import { createCliReportBoardDigestAction } from './createReportBoardDigestAction';
 
-vi.mock('@/api/client/credentialAxios', () => ({ default: { post: vi.fn() } }));
+vi.mock('@/api/client/credentialAxios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+vi.mock('@/persistence', async importOriginal => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
+  readStoredCredentials: vi.fn(async () => null),
+}));
 
 const definition = WidgetDefinitionV1Schema.parse({
   v: 1, id: 'sales-definition', name: 'Sales', sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
@@ -46,6 +75,180 @@ function workBoardAccessFixture(value: typeof board, isShared = false) {
 }
 
 describe('createCliReportBoardDigestAction', () => {
+  it('offers the connected Email channel and sends the selected board digest to its SMTP transport', async () => {
+    const accountId = 'digest-owner';
+    const machineId = 'digest-machine';
+    const serverIdentityId = 'srv_digest_home';
+    const serverHttpBaseUrl = 'https://digest-home.example';
+    const makeCredentials = (sub: string) => ({ token: `e30.${Buffer.from(JSON.stringify({ sub,
+      provenance: { v: 1, kind: 'terminal', authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal } })).toString('base64url')}.fixture`, encryption: null });
+    const credentials = makeCredentials(accountId);
+    const requesterId = 'digest-requester';
+    const requesterCredentials = makeCredentials(requesterId);
+    const settings = notificationSettingsFixture({ notificationsSettingsV1: { pushEnabled: false } });
+    const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials));
+    const collection = createHttpCollectionBoundary(CHANNEL_STATE_COLLECTION.indexes, 'plain');
+    const requesterCollection = createHttpCollectionBoundary(CHANNEL_STATE_COLLECTION.indexes, 'plain');
+    const mailbox = 'report@example.com';
+    const endpoint = { kind: 'direct', audience: 'direct', id: mailbox } as const;
+    const transportId = 'test.email-digest-smtp';
+    const ops = EmailTransportsContributionProtocolV1.operations;
+    const sent: ReturnType<typeof EmailTransportSubmitRawInputV1Schema.parse>[] = [];
+    const transport = definePlugin({ id: transportId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: {
+      submit: { surfaces: ops.submitRaw.declaration.surfaces, dangerLevel: ops.submitRaw.declaration.dangerLevel,
+        inputSchema: ops.submitRaw.declaration.input.schema.jsonSchema,
+        resultSchema: ops.submitRaw.declaration.resultSchema.jsonSchema, title: 'Submit fixture SMTP mail', run(input) {
+          const submission = EmailTransportSubmitRawInputV1Schema.parse(input);
+          sent.push(submission);
+          return { kind: 'delivered', providerMessageIds: [submission.messageId] };
+        } },
+      poll: { surfaces: ops.listSince.declaration.surfaces, dangerLevel: ops.listSince.declaration.dangerLevel,
+        inputSchema: ops.listSince.declaration.input.schema.jsonSchema,
+        resultSchema: ops.listSince.declaration.resultSchema.jsonSchema, title: 'Poll fixture IMAP inbox',
+        run: () => ({ kind: 'batch', refs: [], checkpointAfterBatch: {} }) },
+      fetch: { surfaces: ops.fetchRaw.declaration.surfaces, dangerLevel: ops.fetchRaw.declaration.dangerLevel,
+        inputSchema: ops.fetchRaw.declaration.input.schema.jsonSchema,
+        resultSchema: ops.fetchRaw.declaration.resultSchema.jsonSchema, title: 'Fetch fixture IMAP mail',
+        run: () => { throw new Error('Empty fixture inbox'); } },
+      test: { surfaces: ops.connectionTest.declaration.surfaces, dangerLevel: ops.connectionTest.declaration.dangerLevel,
+        inputSchema: ops.connectionTest.declaration.input.schema.jsonSchema,
+        resultSchema: ops.connectionTest.declaration.resultSchema.jsonSchema, title: 'Test fixture mailbox',
+        run: () => ({ kind: 'ready', mailbox }) },
+    }, contributesTo: { [emailPlugin.manifest.id]: { transports: { synthetic: EmailTransportsContributionProtocolV1.contribute({ operations: {
+      submitRaw: ops.submitRaw.bind('submit'), listSince: ops.listSince.bind('poll'), fetchRaw: ops.fetchRaw.bind('fetch'),
+      connectionTest: ops.connectionTest.bind('test'),
+    } }) } } } });
+    const connection = createCurrentConversationConnectionFixture({ connectionId: 'email-connection', authority: {
+      providerPluginId: emailPlugin.manifest.id, providerContributionSelection: { contributionId: 'email-provider' },
+      providerSetupInput: {}, credentialRef: null, providerConnectionKey: `email:${mailbox}`,
+      providerConfig: { mailbox, transport: { pluginId: transportId, contributionId: 'synthetic' }, transportConfig: {},
+        trustStrategy: { kind: 'authenticationResults', authservId: 'mx.example.com' } },
+      routingIdentityKey: 'd'.repeat(43), integrationPrincipal: { id: mailbox }, authorityEpoch: 1,
+      transportOrigin: { serverIdentityId, machineId },
+    } });
+    const contribution = projectPluginAccountCollectionDeclaration(CHANNEL_STATE_COLLECTION.id, CHANNEL_STATE_COLLECTION);
+    const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: CHANNELS_PLUGIN.manifest.id, contribution });
+    const row = encodePluginCollectionLogicalValueV1({ contract, value: connection, encryptionMode: 'plain', material: null,
+      isValidLogicalValue: compilePluginJsonSchema(contract.schema), writePolicy: null, randomBytes });
+    if (row.status !== 'encoded') throw new Error(`Unable to seed the connected mailbox: ${row.reason}`);
+    const seedConnection = (boundary: typeof collection) => boundary.http.post(PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, JSON.stringify({
+      pluginId: contract.pluginId, collectionId: contract.collectionId, operations: [{ kind: 'put', rowId: row.rowId,
+        expectedRevision: 'absent', expectedAbsenceEpoch: 0, content: row.content, projection: row.projection }],
+      writerContext: { schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest },
+    }));
+    await seedConnection(collection);
+
+    setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey, notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
+    const pluginIds = [CHANNELS_PLUGIN.manifest.id, emailPlugin.manifest.id, transportId];
+    vi.mocked(readStoredCredentials).mockResolvedValue(credentials);
+    let fixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+    try {
+      const runtime = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createAuthoredAdmittedPluginRuntimeFixture({
+        plugins: [{ manifest: transport.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+          instantiateCommittedModule: () => ({ activate: transport.activate }) }],
+        async resolveContributes(happyHomeDir) {
+          // Keep the Channels declaration and its executable Collection contract on the same source revision.
+          const locators = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS
+            .filter(locator => pluginIds.includes(locator.pluginId))
+            .map(({ manifestRelativePath, ...locator }) => locator.pluginId === CHANNELS_PLUGIN.manifest.id
+              ? { ...locator, manifest: CHANNELS_PLUGIN.manifest }
+              : { ...locator, manifestRelativePath });
+          const { loadedPlugins, admittedGraph } = loadBundledPluginLocatorResult(locators);
+          const bundled = projectLoadedPluginContributes({
+            loadResult: { loadedPlugins, diagnosticsByPluginId: {} }, provenance: 'first_party', admittedGraph,
+          });
+          const installed = await resolvePluginContributes({ happyHomeDir, pluginIds: [transportId], referenceGraph: admittedGraph });
+          return createMergedContributionRegistry(installed, bundled);
+        },
+        runtimeOptions: { pluginIds,
+          resolveCurrentMachineId: () => machineId,
+          resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId, machineId }),
+          accountStorageDependencies: { http: { get: collection.http.get, post(url, body, { headers }) {
+            if (headers && typeof headers === 'object' && 'Authorization' in headers
+              && headers.Authorization === `Bearer ${requesterCredentials.token}`) return requesterCollection.http.post(url, body);
+            return collection.http.post(url, body);
+          } }, readCredentials: async () => credentials,
+            resolveBaseUrl: () => serverHttpBaseUrl, isCurrentAccount: () => true, resolveAccountScopeKey: () => scopeKey,
+            resolveAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) },
+        },
+      }));
+      fixture = runtime;
+      const channelId = `${emailPlugin.manifest.id}/alerts`;
+      const reportsBoardDigest = createCliReportBoardDigestAction({ accountId, serverHttpBaseUrl,
+        boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture({ ...board, widgets: [] }) },
+        widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: async () => ({ artifactId: 'email-report' }) },
+        resolveAuthorizationHeaders: async () => ({}), acquirePluginRuntimeRegistryLease: () => runtime.controller.acquireRuntimeRegistry() });
+      vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
+      const notification = createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
+        resolvePluginNotifications: () => runtime.registry.pluginNotifications }, null);
+      const executor = createActionExecutor({ reportsBoardDigest, ...notification } as ActionExecutorDeps);
+      const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        presentUserConfirmation: { actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1 } };
+      await expect(executor.execute('action.options.resolve', { actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, fieldPath: 'channels' }, context))
+        .resolves.toMatchObject({ ok: true, result: { options: expect.arrayContaining([expect.objectContaining({ value: channelId, label: 'Email' })]) } });
+      const destination = { connectionId: connection.id, endpoint, newThread: { recipients: [mailbox], subject: 'Board digest' } };
+      await expect(executor.execute(REPORTS_BOARD_DIGEST_ACTION_ID_V1, { boardId: 'revenue', channelDestinations: [{ channelId, destination }] }, context))
+        .resolves.toMatchObject({ ok: true, result: { artifactId: 'email-report', attemptedChannels: 1, deliveredChannels: 1 } });
+      expect(sent).toEqual([expect.objectContaining({ envelope: { from: mailbox, to: [mailbox] } })]);
+
+      await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+        const accountEncryptionCurrentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
+        vi.mocked(axios.get).mockResolvedValue({ status: 200, data: accountEncryptionCurrentness });
+        const actionCaller = { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 };
+        const installationId = 'digest-installation';
+        const target = { kind: 'machine' as const, machineId };
+        const isCurrent = async () => true;
+        const requesterSnapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+          scopeKey: resolveAccountSettingsScopeKey(requesterCredentials),
+          notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog };
+        const notifyRequester = async (requestId: string, message: string) => {
+          const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-root', binding: {
+            serverIdentityId, accountId: requesterId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+            accountEncryptionMode: 'plain', machineId, installationId, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, requestId,
+            requestEnvelopeDigest: 'A'.repeat(43), target,
+          } });
+          const projected = await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId,
+            bootstrap: { credentials: requesterCredentials, serverHttpBaseUrl, isCurrent,
+              attribution: { serverId: serverIdentityId, accountId: requesterId, machineId, installationId } },
+          });
+          if (!projected) throw new Error('Expected admitted requester custody');
+          const requesterAuthorization = rebindRequesterAccountActionContext(projected, projected, {
+            authorization: projected, credentials: requesterCredentials, serverHttpBaseUrl, isCurrent,
+            savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials,
+              snapshot: requesterSnapshot, serverHttpBaseUrl, isCurrent }),
+            accountSettingsContext: { ...requesterSnapshot, whenRefreshed: null },
+            accountEncryptionCurrentness,
+            resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
+            subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
+          });
+          return await notification.notificationsNotifyMe!({ message, channelDestinations: [{ channelId, destination }] }, {
+            surface: 'agent', authority: 'account_automation', actionCaller, actionRequestId: requestId,
+            serverId: serverIdentityId, serverIdentityId, externalActionTarget: target, externalActionExecutionAuthorization: requesterAuthorization,
+          });
+        };
+        await expect(notifyRequester('foreign-connection', 'Requester notification'))
+          .resolves.toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable' });
+        expect(requesterCollection.capturedReadPaths).toContain(PLUGIN_COLLECTION_GET_HTTP_PATH_V1);
+        expect(sent).toHaveLength(1);
+        await seedConnection(requesterCollection);
+        await expect(notifyRequester('owned-connection', 'Requester connected notification'))
+          .resolves.toMatchObject({ attemptedChannels: 1, deliveredChannels: 1 });
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.envelope).toEqual({ from: mailbox, to: [mailbox] });
+      });
+    } finally {
+      try {
+        await fixture?.dispose();
+      } finally {
+        vi.mocked(axios.get).mockReset();
+        vi.mocked(axios.post).mockReset();
+        vi.mocked(readStoredCredentials).mockReset();
+        resetActiveAccountSettingsSnapshotForTests();
+      }
+    }
+  });
+
   it('reports an explicit email digest as undelivered when the email destination was not selected', async () => {
     const credentials = { token: 'digest-account-token', encryption: null };
     const serverHttpBaseUrl = 'https://home.example';
