@@ -1,17 +1,15 @@
 import * as React from 'react';
-import type { EmbedErrorCodeV1 } from '@happier-dev/protocol/embed';
-
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
-import { resolveEmbedErrorSurface } from './embedErrorSurface';
+import { resolveEmbedErrorSurface, type EmbedSurfaceErrorCode } from './embedErrorSurface';
 
 /**
  * The embedded chat's full-frame refusal (plan 04 §6.1): one calm, centred state per code, what
  * failed and the next step, with the code behind Details. Never a repair flow for encryption.
  */
-export function EmbedErrorState(props: Readonly<{ code: EmbedErrorCodeV1 }>): React.ReactElement | null {
+export function EmbedErrorState(props: Readonly<{ code: EmbedSurfaceErrorCode }>): React.ReactElement | null {
     const surface = resolveEmbedErrorSurface(props.code);
     if (!surface) return null;
     return (

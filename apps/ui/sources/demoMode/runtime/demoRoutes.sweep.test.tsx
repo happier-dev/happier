@@ -215,12 +215,14 @@ const storyCopy = [
 ];
 const forbidden = /sign in to continue|authentication required|not authenticated|failed to fetch|could not connect|workspace-account-restoring/i;
 
-const routesRequiringDesktopDemoRefusal = new Set([
+const routesRequiringDemoHostRefusal = new Set([
     'desktop/activity-overlay',
     'desktop/capture-selection',
     'desktop/capture',
     'desktop/opening',
     'desktop/pet-overlay',
+    'embed/new',
+    'embed/session/[id]',
 ]);
 
 function usesSignedOutEntry(route: string): boolean {
@@ -405,7 +407,7 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                 const content = body?.textContent?.trim() ?? '';
                 expect(content).not.toMatch(forbidden);
                 expect(node.querySelector('[data-testid="workspace-account-restoring"], [data-testid="workspace-route-hydrating"]')).toBeNull();
-                if (routesRequiringDesktopDemoRefusal.has(key)) {
+                if (routesRequiringDemoHostRefusal.has(key)) {
                     expect(content).toContain(t('common.demo.notInDemo'));
                     expect(content).toContain(t('common.demo.notInDemoReason'));
                     expect(content).toContain(t('common.demo.getHappier'));

@@ -2,14 +2,17 @@ import type { EmbedErrorCodeV1 } from '@happier-dev/protocol/embed';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { SurfaceStateKind } from '@/components/ui/surfaces/SurfaceStateCard';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import type { TranslationKeyNoParams } from '@/text';
+
+export type EmbedSurfaceErrorCode = EmbedErrorCodeV1 | typeof DEMO_UNAVAILABLE;
 
 export type EmbedErrorSurface = Readonly<{
     kind: SurfaceStateKind;
     titleKey: TranslationKeyNoParams;
     reasonKey: TranslationKeyNoParams | null;
     iconName: IconName;
-    diagnosticCode: EmbedErrorCodeV1;
+    diagnosticCode: EmbedSurfaceErrorCode;
 }>;
 
 /**
@@ -17,8 +20,10 @@ export type EmbedErrorSurface = Readonly<{
  * behind Details. Refusals the viewer cannot tell apart share their copy. `credential_unavailable`
  * has no full-frame state: the last transcript stays, with the reconnecting banner.
  */
-export function resolveEmbedErrorSurface(code: EmbedErrorCodeV1): EmbedErrorSurface | null {
+export function resolveEmbedErrorSurface(code: EmbedSurfaceErrorCode): EmbedErrorSurface | null {
     switch (code) {
+        case DEMO_UNAVAILABLE:
+            return { kind: 'unavailable', titleKey: 'common.demo.notInDemo', reasonKey: null, iconName: 'laptop', diagnosticCode: code };
         case 'credential_unavailable':
             return null;
         case 'origin_not_allowed':

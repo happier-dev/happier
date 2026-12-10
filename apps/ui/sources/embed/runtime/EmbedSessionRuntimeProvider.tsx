@@ -1,17 +1,31 @@
 import * as React from 'react';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createEmbedEncryption } from '@/embed/encryption/createEmbedEncryption';
+import { EMBED_PREVIEW_PATH } from '@/embed/preview/embedPreviewRoute';
+import { EmbedErrorState } from '@/embed/state/EmbedStateSurface';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { bootstrapActiveServerFromWebLocation } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import { createEmbedSessionRuntime } from './createEmbedSessionRuntime';
 import { EmbedRuntimeStateSurface } from '@/embed/state/EmbedRuntimeStateSurface';
 import type { EmbedSessionRuntime, EmbedSessionRuntimeSnapshot } from './createEmbedSessionRuntime';
 
 const Context = React.createContext<Readonly<{ runtime: EmbedSessionRuntime; snapshot: EmbedSessionRuntimeSnapshot }> | null>(null);
 
+type EmbedSessionRuntimeProviderProps = Readonly<{ children: React.ReactNode; endpointUrl?: string }>;
+
+export function EmbedSessionRuntimeProvider(props: EmbedSessionRuntimeProviderProps) {
+    const pathname = usePathname();
+    if (isDemoRuntimeInstalled() && pathname !== EMBED_PREVIEW_PATH) {
+        return <EmbedErrorState code={DEMO_UNAVAILABLE} />;
+    }
+    return <LiveEmbedSessionRuntimeProvider {...props} />;
+}
+
 /** The page owns recipient material; changing a Session never creates another root key pair. */
-export function EmbedSessionRuntimeProvider(props: Readonly<{ children: React.ReactNode; endpointUrl?: string }>) {
+function LiveEmbedSessionRuntimeProvider(props: EmbedSessionRuntimeProviderProps) {
     const router = useRouter();
     const routerRef = React.useRef(router);
     routerRef.current = router;
