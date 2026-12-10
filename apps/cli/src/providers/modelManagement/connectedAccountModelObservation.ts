@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
 import { AgentModelOptionSchema, ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { qualifiedConnectedAccountPreferenceServiceKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
+import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-key';
 
 import type { CapabilitiesInvokeRequest } from '@/capabilities/types';
@@ -12,6 +13,8 @@ import { resolveAgentCatalogObservationSource, type AgentProviderCatalogObservat
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import type { ResolveContributedProviderCatalogParsers } from '@/providers/probe/runtimeServices';
 import type { ConnectedAccountCatalogSource } from './connectedAccountCatalog';
+import type { ProviderSourceModelCatalog } from './sourceCatalog';
+import type { ManagedProviderSourceModelCatalog } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 
 export type ObserveConnectedAccountModels = (input: Readonly<{
   account: QualifiedConnectedAccountRef;
@@ -114,4 +117,44 @@ export function createConnectedAccountModelObserver(input: Readonly<{
 export function observedConnectedAccountDescriptors(observation: AgentProviderCatalogObservationResult | null) {
   if (!observation || !isProviderSourceModelCatalogConfidenceUsable(getConnectedAccountModelObservationConfidence(observation.source))) return null;
   return { descriptors: observation.models, stale: observation.stale };
+}
+
+export type ManagedConnectedAccountCatalogObservation = Readonly<{
+  purpose: QualifiedConnectedAccountPurposeV1;
+  sourceRevision?: string;
+  catalogObserved?: boolean;
+  rows: readonly Pick<ProviderSourceModelCatalog['rows'][number], 'descriptor' | 'sources' | 'confidence'>[];
+}>;
+
+/** Match only bound purposes whose declaration owns a dynamic model list. */
+export function readManagedObservedCatalogPurposes(
+  registry: ProviderContributionRegistryView,
+  purposeBindings: QualifiedConnectedAccountPurposeBindingsV1,
+) {
+  return purposeBindings.bindings.flatMap(binding => {
+    if (binding.target.kind !== 'account' && binding.target.kind !== 'group') return [];
+    const provider = registry.providersByContributionKey.get(buildQualifiedPluginContributionKey(binding.purpose.consumer));
+    const family = provider?.connectedAccountDeclarations?.connectedAccounts.find(
+      declaration => declaration.purpose === binding.purpose.purpose && declaration.catalogObservation !== undefined,
+    );
+    const endpointTemplateId = family?.endpointTemplateIds?.[0];
+    return provider && family && endpointTemplateId
+      ? [{ provider, family, purpose: binding.purpose, target: binding.target, endpointTemplateId }]
+      : [];
+  });
+}
+
+/** Project admitted source rows into the managed SDK membership contract. */
+export function projectManagedConnectedAccountModelCatalogs(
+  observations: readonly ManagedConnectedAccountCatalogObservation[],
+): ManagedProviderSourceModelCatalog[] {
+  return observations.flatMap(({ purpose, sourceRevision, catalogObserved, rows }) =>
+    sourceRevision && (catalogObserved ?? rows.length > 0) && rows.every(row =>
+      isObservedConnectedAccountCatalogRow(row))
+      ? [{ purpose, sourceRevision, models: rows.map(({ descriptor: { id, name } }) => ({ id, name })) }]
+      : []);
+}
+
+export function isObservedConnectedAccountCatalogRow(row: ManagedConnectedAccountCatalogObservation['rows'][number]): boolean {
+  return row.sources.probe && !row.sources.static && row.confidence === 'probe';
 }

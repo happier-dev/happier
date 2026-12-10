@@ -34,6 +34,7 @@ import {
   ProviderOperationAbandonedError,
   type ProviderOperationLifetime,
 } from '../operationLifetime';
+import type { ManagedProviderSourceModelCatalog } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 
 export type ProviderProbeEndpoint = Readonly<{
   endpointTemplateId: string;
@@ -59,6 +60,7 @@ export type ProviderManagedCatalogRuntimePort<TTicket> = Readonly<{
     source: ProviderManagedCatalogSource;
     request: ProviderProbeAuthorizationRequest;
     ticket: TTicket;
+    modelCatalogs?: readonly ManagedProviderSourceModelCatalog[];
     operationScope?: ProviderProbeOperationScope;
     /** Exact Provider plugin activation occurrence that authorized the source. */
     expectedActivationOccurrenceId?: string;
@@ -282,6 +284,13 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
   now?: () => number;
   createObservationId: () => string;
   managedCatalogRuntime?: ProviderManagedCatalogRuntimePort<TTicket>;
+  readManagedModelCatalogs?: (input: Readonly<{
+    machineId: string;
+    source: ProviderManagedCatalogSource;
+    scope?: ProviderProbeOperationScope;
+    signal?: AbortSignal;
+  }>) => Promise<Readonly<{ ok: true; modelCatalogs: readonly ManagedProviderSourceModelCatalog[] }>
+    | Readonly<{ ok: false; error: ProviderErrorV1 }>>;
   localCatalogFallback?: Readonly<{
     run(input: Readonly<{
       descriptor: ProviderCatalogCommandFallbackV1;
@@ -453,17 +462,26 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
           operationScope?.registry?.providerActivationOccurrenceIdsByPluginId?.get(
             sources.first.implementationIdentity.pluginId,
           );
-        const launchPromise = observeProviderOperationPhase(operationScope?.lifetime, 'managed_runtime', () => dependencies.managedCatalogRuntime!.launch({
-          source: sources.first,
-          request: firstAuthorization.request,
-          ticket: firstAuthorization.ticket,
-          ...(operationScope ? { operationScope } : {}),
-          ...(expectedActivationOccurrenceId === undefined
-            ? {}
-            : { expectedActivationOccurrenceId }),
-          ...(input.signal ? { signal: input.signal } : {}),
-          revalidateBeforeEffect: revalidateAll,
-        }));
+        const launchPromise = observeProviderOperationPhase(operationScope?.lifetime, 'managed_runtime', async () => {
+          const observation = await dependencies.readManagedModelCatalogs?.({
+            machineId, source: sources.first, scope: operationScope, signal: input.signal,
+          });
+          if (observation?.ok === false) return observation;
+          const modelCatalogs = observation?.modelCatalogs;
+          input.signal?.throwIfAborted();
+          return await dependencies.managedCatalogRuntime!.launch({
+            source: sources.first,
+            request: firstAuthorization.request,
+            ticket: firstAuthorization.ticket,
+            ...(modelCatalogs?.length ? { modelCatalogs } : {}),
+            ...(operationScope ? { operationScope } : {}),
+            ...(expectedActivationOccurrenceId === undefined
+              ? {}
+              : { expectedActivationOccurrenceId }),
+            ...(input.signal ? { signal: input.signal } : {}),
+            revalidateBeforeEffect: revalidateAll,
+          });
+        });
         let launched: Awaited<typeof launchPromise>;
         try {
           launched = await awaitWithinProviderOperation(

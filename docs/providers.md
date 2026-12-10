@@ -4046,6 +4046,12 @@ approval preferences still apply. A connection without a
 supported source refresh returns typed unavailable rather than reporting success
 from its cached metadata.
 
+In 0.3 development, a saved managed Gateway can register models from its bound
+Connected Account's observed catalog. The Gateway probe carries each observed
+upstream's models into managed custody and records which purpose served them.
+Opening the saved Gateway uses that current, purpose-tagged list. A connected
+purpose launch uses the catalog that admitted its selected model.
+
 Refreshing saved Provider usage (`providers.usage.refresh`) reads current
 spend and credits on the selected Machine using the shared read approval defaults.
 It does not change Provider configuration or credentials.

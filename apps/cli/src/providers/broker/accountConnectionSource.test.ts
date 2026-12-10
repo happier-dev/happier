@@ -3,7 +3,7 @@ import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnection
   ProviderContributionV1Schema, ProviderSettingsV1Schema, splitProviderSettingsV1,
   createProviderConnectionSecurityFingerprintV1 } from '@happier-dev/protocol';
 import { readProviderConnectionSourceFactsV1 } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
-import { createProviderManagedRuntimeBindingFingerprintV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
+import { createProviderManagedRuntimeBindingFingerprintV1, resolveProviderConnectedAccountDeclarationsV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import type { SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
@@ -18,14 +18,20 @@ import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/inv
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 
 describe('personal hub source admission', () => {
-  it.each(['connectionSecurity', 'managedBinding', 'catalogScopeRetired', 'unchanged', 'legacyConnectionSecurity', 'sourceCurrentness', 'homeLiveness', 'gatewayRefusal', 'providerHeaderCollision'] as const)('checks captured %s before projecting or acquiring the current hub', async (changedFact) => {
+  it.each(['connectionSecurity', 'managedBinding', 'catalogScopeRetired', 'unchanged', 'legacyConnectionSecurity', 'sourceCurrentness', 'homeLiveness', 'gatewayRefusal', 'providerHeaderCollision', 'observedGateway'] as const)('checks captured %s before projecting or acquiring the current hub', async (changedFact) => {
     const base = createBrokerProviderRegistry();
-    const providersByContributionKey = new Map([...base.providersByContributionKey].map(([key, contribution]) => [key, {
-      ...contribution, definition: ProviderContributionV1Schema.parse({ ...contribution.definition,
-        connectedAccounts: changedFact === 'gatewayRefusal' ? contribution.definition.connectedAccounts : [],
+    const observedGateway = changedFact === 'observedGateway';
+    const withBinding = observedGateway || changedFact === 'gatewayRefusal';
+    const providersByContributionKey = new Map([...base.providersByContributionKey].map(([key, contribution]) => {
+      const connectedAccounts = withBinding ? contribution.definition.connectedAccounts?.map(family => observedGateway
+        ? { ...family, catalogObservation: { provider: { pluginId: 'happier.provider.example', localId: 'example' } } }
+        : family) : [];
+      const definition = ProviderContributionV1Schema.parse({ ...contribution.definition, connectedAccounts,
         managedRuntime: { ...contribution.definition.managedRuntime, sharing: 'connectionMachine',
-          ...(changedFact === 'providerHeaderCollision' ? { sourceEnvelopeTransport: undefined } : {}) } }),
-    }]));
+          ...(changedFact === 'providerHeaderCollision' ? { sourceEnvelopeTransport: undefined } : {}) } });
+      return [key, { ...contribution, definition,
+        connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1({ identity: contribution.identity, definition }) }];
+    }));
     const registry = { providersByContributionKey };
     const gateway = [...providersByContributionKey.values()][0]!;
     const gatewayPurpose = resolveProviderManagedRuntimeFromContributionV1({ implementationIdentity: gateway.identity,
@@ -36,7 +42,7 @@ describe('personal hub source admission', () => {
         deployment: { kind: 'managedLocal' },
         role: 'default', displayName: 'Gateway', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
         gatewayPlacement: { kind: 'machine', machineId: 'hub-1' } }] });
-    if (changedFact === 'gatewayRefusal') {
+    if (withBinding) {
       if (!gatewayPurpose) throw new Error('Expected declared CPX connected-account purpose');
       initial.connections[0]!.purposeBindingDefaults = { [gatewayPurpose.purpose]: {
         kind: 'account', account: { service: gatewayPurpose.service, accountId: 'upstream-account' },
@@ -99,8 +105,10 @@ describe('personal hub source admission', () => {
       contributionQualifiedId: 'happier.provider.cliproxyapi/providers/cliproxyapi', occurrenceId: 'account-source',
       purposeBindingsEqualityKey: 'account-source', lifecycleKind: 'providerBroker' as const };
     // Keep the semantic/join owner real; only the authorized Provider child is an effect boundary.
+    const catalogAdmissions: Array<Parameters<ManagedProviderExplicitStartCustody['acquire']>[0]['modelCatalogs']> = [];
     const custody: ManagedProviderExplicitStartCustody = {
       acquire: async input => {
+        catalogAdmissions.push(input.modelCatalogs);
         const joined = await managed.runManagedProviderExplicitStart({ ...operation,
           signal: input.signal, isCurrent: input.isAuthorizationCurrent,
           establish: async () => ({ status: 'running', projection: {
@@ -122,7 +130,7 @@ describe('personal hub source admission', () => {
     let homeUnavailable = false;
     const open = createAccountConnectionBrokerSourceOpen({ homeId: 'home-1', accountId: 'account-1', machineId: 'hub-1',
       expectedAccountSettingsScopeKey: snapshot.scopeKey!,
-      custody: changedFact === 'homeLiveness' || changedFact === 'sourceCurrentness' || changedFact === 'gatewayRefusal' || changedFact === 'providerHeaderCollision' ? custody
+      custody: changedFact === 'homeLiveness' || changedFact === 'sourceCurrentness' || withBinding || changedFact === 'providerHeaderCollision' ? custody
         : createManagedProviderExplicitStartCustody({ machineId: 'hub-1', happyHomeDir: '/unreached-personal-source' }),
       withRegistry: async read => {
         if (++registryReads === 2 && changedFact === 'sourceCurrentness') {
@@ -132,7 +140,7 @@ describe('personal hub source admission', () => {
       }, getAccountSettingsSnapshot: () => changedFact === 'catalogScopeRetired'
         ? { ...snapshot, providerConnectionsCatalog: undefined } : snapshot,
       resolveBindingIntent: async ({ purpose, target }) => {
-        if (changedFact === 'gatewayRefusal') return { purpose, target };
+        if (withBinding) return { purpose, target };
         throw new Error('No purpose is declared');
       },
       admitConsumer: async () => {
@@ -148,7 +156,7 @@ describe('personal hub source admission', () => {
         // The genuine Machine RPC wire row is flat, unlike the internal
         // picker row. A stale observation must refuse before acquisition.
         return DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: application.agentTargetKey,
-          groups: [{ connectionId, providerName: 'Gateway', connectionName: 'Gateway', connectionRole: 'default',
+          groups: [{ connectionId, sourceRevision: 'admitted-gateway-catalog', providerName: 'Gateway', connectionName: 'Gateway', connectionRole: 'default',
             connectionDisplayNameMode: 'automatic', connectionRevision: 1,
             sourceAuthority: { provider: { identity: application.implementationIdentity, definitionRevision: 1 },
               connectionSecurityFingerprint: source.expectedConnectionSecurityFingerprint },
@@ -157,16 +165,32 @@ describe('personal hub source admission', () => {
             suppressedConnectedServiceIds: [], rows: [{
               ref: { agentTargetKey: application.agentTargetKey, providerConnectionId: connectionId, modelId: 'model-a' },
               descriptor: { id: 'model-a', name: 'Model A' }, application,
+              ...(observedGateway && authorized.record.deployment.kind === 'managedLocal'
+                ? { gatewaySlots: authorized.record.deployment.purposeBindingIntents.bindings } : {}),
               sources: { manual: false, static: false, probe: true }, confidence: 'probe',
               compatibility: { result: { status: 'verified', selectedProtocol: application.protocol,
                 evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } },
                 compatibilityFingerprint: 'compatibility:v1:source', confirmed: false },
-              endpointHealth: 'not_checked', catalog: { stale: !['sourceCurrentness', 'homeLiveness', 'gatewayRefusal', 'providerHeaderCollision'].includes(changedFact) }, loadState: 'unknown', visibility: 'visible',
+              endpointHealth: 'not_checked', catalog: { stale: !['sourceCurrentness', 'homeLiveness', 'gatewayRefusal', 'providerHeaderCollision', 'observedGateway'].includes(changedFact) }, loadState: 'unknown', visibility: 'visible',
             }] }],
         });
       } });
     try {
-      if (changedFact === 'gatewayRefusal' || changedFact === 'providerHeaderCollision') {
+      if (observedGateway) {
+        const opened = await open({ authority, signal: new AbortController().signal });
+        if (!opened) throw new Error('Expected the observed Gateway source');
+        try {
+          for (let turn = 0; turn < 2; turn += 1) {
+            await expect(opened.access.request({ method: 'POST', pathAndQuery: '/v1/responses' })).rejects.toMatchObject({
+              failure: { reasonCode: 'broker_unavailable' },
+            });
+          }
+          expect(catalogAdmissions).toEqual([[{
+            purpose: { consumer: application.implementationIdentity, purpose: gatewayPurpose!.purpose },
+            sourceRevision: 'admitted-gateway-catalog', models: [{ id: 'model-a', name: 'Model A' }],
+          }]]);
+        } finally { await opened.cleanup(); }
+      } else if (changedFact === 'gatewayRefusal' || changedFact === 'providerHeaderCollision') {
         const opened = await open({ authority, signal: new AbortController().signal });
         if (!opened) throw new Error('Expected source acquisition');
         try {

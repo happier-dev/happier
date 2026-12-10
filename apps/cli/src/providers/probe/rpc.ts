@@ -147,6 +147,7 @@ export function createResolvedProviderProbeRunner(dependencies: Readonly<{
     return dependencies.schedule(key, trigger, (signal) => dependencies.refresh({
       ...resolved,
       ...(resolved.operationScope ? { operationScope: { ...resolved.operationScope,
+        ...(trigger === 'manual_refresh' ? { forceRefresh: true as const } : {}),
         lifetime: { ...resolved.operationScope.lifetime, signal } } } : {}),
     }, { wallDeadlineAtMs: operationLifetime?.wallDeadlineAtMs ?? Infinity, signal }), {
       ...waiterLifetime,

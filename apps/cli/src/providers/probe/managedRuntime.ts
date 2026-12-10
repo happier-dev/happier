@@ -237,6 +237,7 @@ export function createProviderManagedCatalogRuntimePort(input: Readonly<{
           }) ?? undefined } : {}),
           identity: ticket.implementationIdentity,
           purposeBindings: ticket.purposeBindings,
+          ...(launchInput.modelCatalogs ? { modelCatalogs: launchInput.modelCatalogs } : {}),
           signal,
           isCurrent: isAuthorizationCurrent,
         });

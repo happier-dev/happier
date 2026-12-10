@@ -155,15 +155,8 @@ type RuntimeProviderPresentationIdentity = RuntimeProviderIdentity & Readonly<{
 export type RuntimeProviderOperationScope = ProviderProbeOperationScope & Readonly<{
   /** Existing primary admission for this exact same-Machine launch projection. */
   admittedPrimaryCredential?: RuntimeProviderSavedSecretAdmission;
-  /** Exact executable-registry generation admitted for this operation. */
-  resolveContributedCatalogParsers?: ResolveContributedProviderCatalogParsers;
   /** Null is explicit Account custody without an issued transport reader. */
   accountReadScope?: AccountScopedProviderReadInput | null;
-  /** Host-private; issued only by the explicit refresh operand adapter. */
-  forceRefresh?: true;
-  resolveManagedPurposeBindingIntentSelection?: import('../modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
-  invokeConnectedAccountNativeModels?: import('../modelManagement/connectedAccountModelObservation').InvokeConnectedAccountNativeModels;
-  observeConnectedAccountSourceModels?: import('../modelManagement/connectedAccountModelObservation').ObserveConnectedAccountSourceModels;
 }>;
 
 /** Exact Account settings basis for one bulk presentation pass. */
@@ -399,6 +392,7 @@ type RuntimeProviderServicesInput = Readonly<{
   managedCatalogRuntime?: ProviderManagedCatalogRuntimePort<
     ProviderProbeHostAuthorizationTicket
   >;
+  readManagedModelCatalogs?: Parameters<typeof createProviderCatalogService>[0]['readManagedModelCatalogs'];
   resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
   resolveContributedCatalogParsers?: ResolveContributedProviderCatalogParsers;
   resolveContributedUsageParsers?: (identity: Readonly<{ pluginId: string; localId: string }>) => Promise<ProviderUsageParserBinding | null>;
@@ -479,6 +473,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     runtimeStore,
     createObservationId: input.createObservationId ?? randomUUID,
     ...(input.localCatalogFallback ? { localCatalogFallback: input.localCatalogFallback } : {}),
+    readManagedModelCatalogs: input.readManagedModelCatalogs,
     managedCatalogRuntime: input.managedCatalogRuntime ?? createProviderManagedCatalogRuntimePort({
       happyHomeDir,
       ...(input.resolveSharedGateway ? { resolveSharedGateway: input.resolveSharedGateway } : {}),

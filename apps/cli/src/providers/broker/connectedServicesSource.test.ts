@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
+import { projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeResolvedTarget } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -226,7 +227,21 @@ describe('Connected Services Team credential broker source', () => {
   ] as const)('qualifies $purpose for $protocol and retains its gateway refusal', async ({ service, endpointTemplateId, protocol, purpose }) => {
     const account = { ...source.target.account, service };
     const exactSource = { ...source, target: { kind: 'account' as const, account } };
-    const exactRequest = { ...request(), source: exactSource, application: { ...request().application, endpointTemplateId, protocol } };
+    const application = { ...request().application, endpointTemplateId, protocol };
+    const descriptor = { id: 'observed-model', name: 'Observed Model' };
+    const compatibility = projectProviderModelSourceStateV1({
+      endpoint: { id: endpointTemplateId, protocol, capabilities: {
+        streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'unknown',
+      } },
+    }, descriptor);
+    const sourceCatalog = {
+      application, sourceRevision: 'admitted-source-observation',
+      rows: [{ application, descriptor, sources: { probe: true, manual: false, static: false }, confidence: 'probe',
+        compatibility: { ...compatibility, confirmed: false }, endpointHealth: 'not_checked',
+        catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }],
+    } as const;
+    const exactRequest = { ...request(), source: exactSource, application,
+      sourceCatalog, sourceRevision: sourceCatalog.sourceRevision, modelId: descriptor.id };
     const resolveBindingIntentSelection = bindingSelectionResolver(account);
     const projection = Object.freeze({
       access: Object.freeze({
@@ -249,6 +264,9 @@ describe('Connected Services Team credential broker source', () => {
       withRegistry: async (read) => await read(createBrokerProviderRegistry()),
       resolveBindingIntentSelection,
       custody,
+      readModelProjection: async () => {
+        throw new Error('Already admitted Team catalog must not be re-observed');
+      },
     });
 
     const opened = await open(exactRequest);
@@ -278,6 +296,8 @@ describe('Connected Services Team credential broker source', () => {
       },
     }));
     const acquired = vi.mocked(custody.acquire).mock.calls[0]![0];
+    expect(acquired.modelCatalogs).toEqual([{ purpose: { consumer: application.implementationIdentity, purpose },
+      sourceRevision: sourceCatalog.sourceRevision, models: [descriptor] }]);
     expect(acquired.purposeBindings).toEqual({ v: 1, bindings: [{
       purpose: { consumer: request().application.implementationIdentity, purpose },
       target: exactSource.target,

@@ -227,6 +227,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         const acquired = await acquireBrokerSourceOperation({ custody, identity: provider.identity,
           contributionKey: buildQualifiedPluginContributionKey(provider.identity), endpointTemplateId: carrierEndpointTemplateId,
           operationClaim: { kind: 'providerBroker', operation: scope }, purposeBindings,
+          modelObservations: [{ purpose, sourceRevision: group.sourceRevision, catalogObserved: group.catalogObserved, rows: group.rows }],
           sourceEnvelopeTransport: runtime.sourceEnvelopeTransport,
           isSourceCurrent: async currentSignal => !currentSignal.aborted && await catalog.isCurrent(),
           callerSignal: signal });

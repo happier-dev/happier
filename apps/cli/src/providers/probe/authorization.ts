@@ -41,6 +41,12 @@ export type ProviderProbeOperationScope = Readonly<{
   lifetime: ProviderOperationLifetime;
   getAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
   resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
+  resolveManagedPurposeBindingIntentSelection?: import('../modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
+  invokeConnectedAccountNativeModels?: import('../modelManagement/connectedAccountModelObservation').InvokeConnectedAccountNativeModels;
+  observeConnectedAccountSourceModels?: import('../modelManagement/connectedAccountModelObservation').ObserveConnectedAccountSourceModels;
+  resolveContributedCatalogParsers?: import('./runtimeServices').ResolveContributedProviderCatalogParsers;
+  /** Issued by an explicit refresh operand or a scheduled manual probe. */
+  forceRefresh?: true;
   isAccountCurrent?: () => boolean | Promise<boolean>;
   savedSecretOperationContext?: SavedSecretOperationContextV1 | null;
   resolveSavedSecretMaterializer?: (signal?: AbortSignal) => Promise<SavedSecretMaterializerV1>;

@@ -34,6 +34,12 @@ import {
 } from './client';
 import { createProviderManagedCatalogRuntimePort } from './managedRuntime';
 import { createRuntimeProviderServices } from './runtimeServices';
+import { createRuntimeProviderModelManagementServices } from '../modelManagement/runtimeServices';
+import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
+import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { createAgentProviderCatalogObservationService } from './agentCatalogObservation';
+import { createProviderProbeScheduler } from './scheduler';
 
 const temporaryPaths: string[] = [];
 afterEach(async () => {
@@ -46,13 +52,15 @@ describe('managed Provider catalog runtime composition', () => {
     ['bundled', 'first_party', { kind: 'bundled' }],
     ['development path', 'external', { kind: 'path' }],
     ['external package', 'external', { kind: 'package' }],
+    ['observed-only upstream', 'first_party', { kind: 'bundled' }, true],
   ] as const)(
     'single-flights the exact public runtime for a %s declaration through the canonical scheduler and store',
-    async (_label, provenance, source) => {
+    async (_label, provenance, source, observedOnly?: true) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-managed-catalog-'));
     temporaryPaths.push(happyHomeDir);
     const connectionId = ProviderConnectionIdSchema.parse('pc_cliproxyapi');
     const contributionKey = 'happier.provider.cliproxyapi/cliproxyapi';
+    const observationIdentity = { pluginId: 'happier.provider.cliproxyapi', localId: 'upstream-catalog' };
     const definition = ProviderContributionV1Schema.parse({
       v: 1,
       id: 'cliproxyapi',
@@ -81,6 +89,8 @@ describe('managed Provider catalog runtime composition', () => {
       },
       connectedAccounts: [{
         purpose: 'upstream',
+        ...(observedOnly ? { endpointTemplateIds: ['responses'], catalogObservation: { provider: observationIdentity } }
+          : {}),
         service: {
           pluginId: 'happier.connected-account.example',
           localId: 'example',
@@ -133,8 +143,19 @@ describe('managed Provider catalog runtime composition', () => {
       },
       definition,
     };
+    const directCatalogDefinition = ProviderContributionV1Schema.parse({
+      v: 1, id: observationIdentity.localId, name: 'Real upstream catalog declaration', kind: 'aggregator',
+      endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'https://api.example.test/v1',
+        capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+      catalog: { source: 'probe', manualModelPolicy: 'catalog-only', sourceRegistryVersion: 'upstream-v1',
+        probes: [{ endpointTemplateId: 'chat', path: '/models/user', parser: 'openai-models' }] },
+    });
     const registry = {
-      providersByContributionKey: new Map([[contributionKey, contribution]]),
+      providersByContributionKey: new Map([[contributionKey, {
+        ...contribution, connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1(contribution),
+      }], [`${observationIdentity.pluginId}/${observationIdentity.localId}`, {
+        ...contribution, identity: observationIdentity, definition: directCatalogDefinition,
+      }]]),
       runtimeRegistryGeneration: 7,
       providerActivationOccurrenceIdsByPluginId: new Map([
         ['happier.provider.cliproxyapi', 'activation-7'],
@@ -344,7 +365,9 @@ describe('managed Provider catalog runtime composition', () => {
                 statusText: 'OK',
                 headers: Object.freeze({ 'content-type': 'application/json' }),
                 body: new Response(
-                  '{"object":"list","data":[{"id":"gpt-5-codex","object":"model"}]}',
+                  observedOnly ? JSON.stringify({ object: 'list', data: (input.modelCatalogs ?? []).flatMap(catalog =>
+                    catalog.models.map(model => ({ id: model.id, object: 'model', happier_connected_account_purposes: [catalog.purpose] }))) })
+                    : '{"object":"list","data":[{"id":"gpt-5-codex","object":"model"}]}',
                 ).body,
               });
             },
@@ -408,6 +431,7 @@ describe('managed Provider catalog runtime composition', () => {
       throw new Error('managed catalog must use opaque endpoint access');
     });
     let poolAvailable = true;
+    const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const bindingOwner = createConnectedAccountPurposeBindingOwner({
       store: {
         read: async () => ({ v: 1, bindings: [] }),
@@ -422,9 +446,29 @@ describe('managed Provider catalog runtime composition', () => {
         account: { service: managedRuntime.connectedAccounts[0]!.service, accountId: 'account-a' },
         group: { groupId: 'upstream-pool', generation: 1 },
       } : null,
-      materializeAccount: unavailable,
+      resolveCredentialRevision: async () => credentialRevision,
+      materializeAccount: observedOnly ? async ({ credentialRevisionBasis }) => {
+        credentialRevisionBasis?.captureCredentialRevision(credentialRevision);
+        return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-upstream' } };
+      } : unavailable,
       projectTargetAccounts: unavailable,
       assertTargetAccountMaterializable: unavailable,
+    });
+    const requestAuth = createConnectedAccountRequestAuthService({
+      resolveCurrentBinding: input => input.subject.bindingAuthority?.resolveCurrentBinding(input) ?? unavailable(),
+      materializeHeaders: input => input.subject.bindingAuthority?.materializeHeaders(input) ?? unavailable(),
+      refreshAfterAuthFailure: unavailable, reportQuotaFailure: unavailable,
+    });
+    const upstreamTransport = vi.fn(async (request: Parameters<NonNullable<Parameters<typeof createProviderProbeHttpClient>[0]['transport']>>[0]) => {
+      expect(request.url).toBe('https://api.example.test/models/user');
+      expect(request.headers.authorization).toBe('Bearer fixture-upstream');
+      return { status: 200, headers: { 'content-type': 'application/json' },
+        body: new TextEncoder().encode('{"object":"list","data":[{"id":"observed-model","object":"model"}]}') };
+    });
+    const observation = createAgentProviderCatalogObservationService({
+      activatePurposeBindings: bindingOwner.activatePurposeBindings, readBindingObservation: bindingOwner.readBindingObservation,
+      requestAuth, client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: upstreamTransport }),
+      scheduler: createProviderProbeScheduler(), createRedactionLease: () => createProviderRedactionLease({ values: [] }),
     });
     const services = createRuntimeProviderServices({
       machineId: 'machine-a',
@@ -442,6 +486,29 @@ describe('managed Provider catalog runtime composition', () => {
     });
     const identity = { connectionId, machineId: 'machine-a' };
 
+    const management = createRuntimeProviderModelManagementServices({
+      machineId: 'machine-a', happyHomeDir, registry,
+      featureGate: { isEnabled: () => true },
+      getAccountSettingsSnapshot: () => currentSnapshot,
+      resolveManagedPurposeBindingIntent: bindingOwner.resolveBindingIntent,
+      resolveManagedPurposeBindingIntentSelection: bindingOwner.resolveBindingIntentSelection,
+      modelSettingsMutation: unavailable,
+      ...(observedOnly ? { observeConnectedAccountSourceModels: observation.observe } : {}),
+      ...(observedOnly ? { managedCatalogRuntime } : {}),
+    });
+    if (observedOnly) {
+      const listing = management.models(identity);
+      await expect(Promise.race([
+        transportStarted.then(() => 'started' as const),
+        listing.then(() => 'completed' as const),
+      ])).resolves.toBe('started');
+      releaseTransport();
+      await expect(listing).resolves.toMatchObject({ status: 'success', catalogObserved: true,
+        models: [{ id: 'observed-model' }],
+        sourceCatalogs: [{ purpose: 'upstream', catalogObserved: true, models: [{ id: 'observed-model' }] }] });
+      expect(upstreamTransport).toHaveBeenCalledTimes(1);
+      return;
+    }
     const first = services.probe(identity);
     await expect(Promise.race([
       transportStarted.then(() => 'started' as const),

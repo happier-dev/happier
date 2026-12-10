@@ -117,7 +117,7 @@ import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResul
 import { createProviderSourceCatalogRevision, projectCurrentProviderSourceModelCatalogs } from './sourceCatalog';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createAccountScopedProviderModelProjectionReader, type AccountScopedProviderReadInput } from './remoteProjection';
-import { createConnectedAccountModelObserver, type InvokeConnectedAccountNativeModels, type ObserveConnectedAccountSourceModels } from './connectedAccountModelObservation';
+import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, readManagedObservedCatalogPurposes, type InvokeConnectedAccountNativeModels, type ObserveConnectedAccountSourceModels } from './connectedAccountModelObservation';
 import { createTeamCredentialNativeSourceServices, type TeamCredentialNativeSourceContext } from './nativeProviderSource';
 import type { PrepareTeamCredentialNativeProviderSourceResult } from '@/providers/broker/teamCredentialNativeProviderSource';
 
@@ -395,6 +395,40 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       : {}),
     ...(input.openTeamDirect ? { openTeamDirect: input.openTeamDirect } : {}),
     ...(input.connectedAccountUsage ? { connectedAccountUsage: input.connectedAccountUsage } : {}),
+    readManagedModelCatalogs: async ({ machineId, source, scope, signal: callerSignal }) => {
+      if (!scope?.registry) return { ok: true, modelCatalogs: [] };
+      const { registry } = scope;
+      const purposes = readManagedObservedCatalogPurposes(registry, source.purposeBindings);
+      if (!purposes.length) return { ok: true, modelCatalogs: [] };
+      const signal = callerSignal ?? scope.lifetime.signal ?? new AbortController().signal;
+      const scoped = Boolean(scope.getAccountSettingsSnapshot);
+      const resolveSelection = scoped ? scope.resolveManagedPurposeBindingIntentSelection : input.resolveManagedPurposeBindingIntentSelection;
+      const unavailable = () => ({ ok: false as const, error: createProviderErrorV1('provider_catalog_unavailable', { machineId }) });
+      if (!resolveSelection) return unavailable();
+      const observeModels = createConnectedAccountModelObserver({ registry,
+        invoke: scoped ? scope.invokeConnectedAccountNativeModels : input.invokeConnectedAccountNativeModels,
+        observe: scoped ? scope.observeConnectedAccountSourceModels : input.observeConnectedAccountSourceModels,
+        resolveContributedCatalogParsers: scope.resolveContributedCatalogParsers });
+      const catalogs = await Promise.all(purposes.map(async ({ provider, family, purpose, target, endpointTemplateId }) => {
+        const catalog = await readConnectedAccountModelCatalog({ registry, provider, purpose: purpose.purpose, endpointTemplateId,
+          request: { machineId, connectedAccountTarget: target, sourceCatalog: true, forceRefresh: scope.forceRefresh },
+          resolveSelection, observeModels, signal });
+        const supportsStaticFallback = Boolean(family.staticModels?.length);
+        if (catalog.error) return catalog.error.code === 'provider_catalog_unavailable' && supportsStaticFallback
+          ? null : { ok: false as const, error: catalog.error };
+        const group = catalog.groups.find(group => group.catalogObserved);
+        if (!await catalog.isCurrent()) return unavailable();
+        if (!group || group.rows.some(row => row.catalog.stale)) return supportsStaticFallback ? null : unavailable();
+        return { ok: true as const, observation: { ...group, purpose } };
+      }));
+      const observations = [];
+      for (const catalog of catalogs) {
+        if (!catalog) continue;
+        if (!catalog.ok) return catalog;
+        observations.push(catalog.observation);
+      }
+      return { ok: true, modelCatalogs: projectManagedConnectedAccountModelCatalogs(observations) };
+    },
     modelLoadEnabled: () => input.featureGate.isEnabled('providers.localModelManagement'),
 
   });
