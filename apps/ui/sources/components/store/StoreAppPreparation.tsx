@@ -323,7 +323,8 @@ export function StoreAppPreparationReview(
       <Item mode="info" title={t('projects.deployments.environmentCreated')} subtitle={created.environmentId} />
     </ItemGroup>
   ) : partialFailure?.progress ? (
-    <DeploymentPartialProgress testID="store.app.prepare.progress" progress={partialFailure.progress} failure={partialFailure} />
+    <DeploymentPartialProgress testID="store.app.prepare.progress" progress={partialFailure.progress} failure={partialFailure}
+      environmentTitle={environmentName.trim()} />
   ) : prepared ? (
     <>
     <ItemGroup

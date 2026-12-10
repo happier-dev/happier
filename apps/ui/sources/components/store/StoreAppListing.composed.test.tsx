@@ -33,6 +33,7 @@ import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deploy
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { createApprovalArtifact } from '@/sync/ops/actions/approvalArtifactWriter';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -69,6 +70,8 @@ const { createUiDeploymentActionDeps } = await import('@/sync/api/deployments/de
 const { StoreListingBody } = await import('./StoreListing');
 const { StoreKindSurface } = await import('./StoreKindSurface');
 const { useStoreAppListing } = await import('./useStoreAppListing');
+// Finish the real review owner's cold imports before measuring person-driven operations.
+await import('./StoreAppPreparation');
 beforeEach(async () => { await homes.reset(); viewport.width = 1440; viewport.height = 900; });
 afterEach(standardCleanup);
 
@@ -341,6 +344,9 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   });
   const account = await captureLazyActionAccountContext(serverId);
   if (options.receivingTemplate) receiver = createActionExecutor(createActionExecutorBoundaryFixture({
+    // The receiving Account has no Automation index rows; selection and admission remain real.
+    actionAutomations: createActionAutomationPortV1({ accountId: account.accountId,
+      seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
     resolveEnvironmentApprovalScope: createUiDeploymentActionDeps(account).resolveEnvironmentApprovalScope,
     // The installed host is the external template preparation/effect boundary.
     // Protocol preparation, child policy and exact confirmation admission remain real.
@@ -483,6 +489,8 @@ const hasProjectChoice = (screen: Parameters<typeof projectSelect>[0], id: strin
 it.each(['applied', 'domain-failure', 'lost-root-reply'] as const)('retains a confirmed install and its $0 result across review remounts', async outcome => {
   const { showStoreAppPreparation } = await import('./StoreAppPreparation');
   const { Modal } = await import('@/modal');
+  const show = vi.mocked(Modal.show);
+  show.mockClear();
   const fixture = await createFixture();
   const installs: unknown[] = [];
   let finish: (() => void) | undefined;
@@ -547,7 +555,7 @@ it.each(['applied', 'domain-failure', 'lost-root-reply'] as const)('retains a co
   try {
     await waitForHomeGovernance(() => expect(open).toBeTypeOf('function'));
     await act(async () => { open!(); });
-    const config = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    const config = show.mock.calls.at(-1)![0];
     const Component = config.component;
     const tree = (key: string) => <Component key={key} {...config.props} onClose={closed} />;
     review = await renderScreen(tree('wide'));
@@ -576,9 +584,9 @@ it.each(['applied', 'domain-failure', 'lost-root-reply'] as const)('retains a co
       await waitForHomeGovernance(() => expect(review!.findHostByTestId('store.app.prepare.progress')).toBeTruthy());
       await review.update(tree('wide-result'));
       expect(review.findHostByTestId('store.app.prepare.progress')).toBeTruthy();
-      await review.pressByTestIdAsync('store.app.prepare.progress.failed.details');
+      await review.pressByTestIdAsync('store.app.prepare.progress.failed-details-toggle');
       expect(review.getTextContent()).toContain('native_effect_failed');
-      expect(review.getTextContent()).toContain(t('projects.deployments.review.environment'));
+      expect(review.getTextContent()).toContain(t('projects.deployments.deployEnvironmentSaved', { name: 'Status page' }));
       expect(review.findHostByTestId('store.app.prepare.confirm')).toBeNull();
       expect(installs).toHaveLength(1);
       expect(closed).not.toHaveBeenCalled();
@@ -849,14 +857,15 @@ it('defers each kind until presented and recovers a retained missing-plugin item
   }
 });
 
-it('hands both preparation Machine fields every Machine with linear name reads', async () => {
+it('hands both preparation Machine fields every Machine without naming unopened picker rows', async () => {
   const { StoreAppPreparationReview } = await import('./StoreAppPreparation');
   async function measure(machineCount: number) {
     const fixture = await createFixture();
     let nameReads = 0;
+    // Independent fleets keep the shared presentation owner's same-id reconciliation outside this mount measurement.
     const machines = Array.from({ length: machineCount }, (_, index) => createMachineFixture({
-      id: `menu-machine-${index}`,
-      installationId: `menu-installation-${index}`,
+      id: `menu-machine-${machineCount}-${index}`,
+      installationId: `menu-installation-${machineCount}-${index}`,
       activeAt: Date.now(),
       metadata: {
         get displayName() { nameReads += 1; return index < 2 ? 'Shared name' : `Machine ${index}`; },
@@ -892,9 +901,8 @@ it('hands both preparation Machine fields every Machine with linear name reads',
   }
   const small = await measure(128);
   const large = await measure(256);
-  expect(small).toBeGreaterThan(0);
-  // Twice as many actual rows may read twice as many names, never four times as many peers.
-  expect({ small, large }).toEqual({ small, large: small * 2 });
+  // The shared picker names its rows only when opened; closed fields carry the inventory without a fleet scan.
+  expect({ small, large }).toEqual({ small: 0, large: 0 });
 });
 
 it('keeps typed template values and volume names through review without writing on input', async () => {
@@ -1338,14 +1346,17 @@ it('creates the App in the chosen new Project and retains its acknowledged Envir
     expect(projectGroup.findAll((node) => node.props?.testID === 'store.app.prepare.project.newName')).not.toHaveLength(0);
     expect(screen.findHostByTestId('store.app.prepare.review')!.props.disabled).toBe(false);
     // The owner offers the person's own Account and the Teams they belong to.
+    const ownerSelect = screen.findAll((node) => node.props?.testID === 'store.app.prepare.project.owner'
+      && typeof node.props.onOpenChange === 'function')[0]!;
+    await act(async () => { ownerSelect.props.onOpenChange(true); });
     await waitForHomeGovernance(() => {
       const items = screen.findAll((node) => node.props?.testID === 'store.app.prepare.project.owner'
         && Array.isArray(node.props.items))[0]?.props.items as readonly { id: string }[] | undefined;
       expect(items?.map((item) => item.id)).toEqual(['account', 'team:team-ops']);
     });
-    const ownerSelect = screen.findAll((node) => node.props?.testID === 'store.app.prepare.project.owner'
+    const loadedOwnerSelect = screen.findAll((node) => node.props?.testID === 'store.app.prepare.project.owner'
       && typeof node.props.onSelect === 'function')[0]!;
-    await act(async () => { (ownerSelect.props.onSelect as (id: string) => void)('team:team-ops'); });
+    await act(async () => { (loadedOwnerSelect.props.onSelect as (id: string) => void)('team:team-ops'); });
 
     await press('store.app.prepare.review');
     await waitForHomeGovernance(() => expect(screen.findHostByTestId('store.app.prepare.prepared')).toBeTruthy());
@@ -1514,12 +1525,12 @@ it.each([
       expect(screen.findAll(node => node.props.loading === true && node.props.testID === 'store.app.prepare.confirm')).toHaveLength(0);
     });
     expect(screen.findHostByTestId('store.app.prepare.progress')).toBeTruthy();
-    expect(screen.getTextContent()).toContain(t('projects.deployments.review.environment'));
+    expect(screen.getTextContent()).toContain(t('projects.deployments.deployEnvironmentSaved', { name: 'Bookmarks' }));
     expect(screen.getTextContent()).toContain(t(scenario.state === 'succeeded' ? 'projects.deployments.stateSucceeded' : 'projects.deployments.stateUnknown'));
     if (scenario.phase === 'domains') expect(screen.getTextContent()).toContain(t('projects.deployments.domainChangeFailedTitle'));
     expect(screen.findHostByTestId('store.app.prepare.confirm')).toBeNull();
     expect(screen.findHostByTestId('store.app.prepare.back')).toBeNull();
-    await screen.pressByTestIdAsync('store.app.prepare.progress.failed.details');
+    await screen.pressByTestIdAsync('store.app.prepare.progress.failed-details-toggle');
     expect(screen.getTextContent()).toContain(scenario.code);
     await screen.pressByTestIdAsync('store.app.prepare.recover');
     await waitForHomeGovernance(() => expect(pushed).toHaveLength(1));
