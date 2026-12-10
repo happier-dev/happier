@@ -52,6 +52,7 @@ import { configuration } from '@/configuration';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/runtime/session/follow/createSessionFollowSourceKeyPreparationAfterSet';
+import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { logger } from '@/ui/logger';
 
 const REGISTRY_ACTION_ID_SET: ReadonlySet<string> = new Set(REGISTRY_ACTION_IDS_V1);
@@ -206,6 +207,15 @@ export function createExternalMcpServer(params: Readonly<{
           {
             invokeContributedAction: async (request) => pluginExecutor.invokeContributedAction(request),
             ...accountServerActionPorts,
+            ...(accountServerActionPorts.homeDomainAction ? {
+              personalSavedSecretActionExecute: createCliPersonalSavedSecretActionExecute({
+                credentials: params.credentials,
+                home: accountServerActionPorts.homeDomainAction,
+                serverIdentityId: serverIdentityId ?? undefined,
+                serverHttpBaseUrl,
+                isCredentialCurrent,
+              }),
+            } : {}),
             ...followDeps,
             isApprovalExecutionOriginCurrent: createHostApprovalOriginCurrentness({ credentials: params.credentials,
               serverId, serverApiUrl: serverHttpBaseUrl, resolveServerFeaturesSnapshot }),
