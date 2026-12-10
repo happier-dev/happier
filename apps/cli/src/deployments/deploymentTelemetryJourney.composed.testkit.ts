@@ -552,7 +552,7 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                     const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn });
                     const readerCredentials = readS0ControllerCredentials({ ...home, token,
                         encryption: keys ? { type: 'dataKey', machineKey: new Uint8Array(keys.secretKey),
-                            publicKey: new Uint8Array(keys.publicKey) } : null });
+                            publicKey: new Uint8Array(keys.publicKey), contentRoot: new Uint8Array(nacl.randomBytes(32)) } : null });
                     const invokeReader = createInvoke(createExecutor(readerCredentials), home.serverId, account.id);
                     const invokeSettled: Invoke = async (name, input, machineId) =>
                         support.settlePublicApproval(invokeReader, await invokeReader(name, input, machineId));

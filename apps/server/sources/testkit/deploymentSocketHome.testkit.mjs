@@ -153,7 +153,7 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
             machineEncryptionKey, encryption: contentKeys ? legacySecret
                 ? { type: 'legacy', secret: legacySecret, publicKey: new Uint8Array(contentKeys.publicKey) }
                 : { type: 'dataKey', machineKey: new Uint8Array(contentKeys.secretKey),
-                    publicKey: new Uint8Array(contentKeys.publicKey) } : null,
+                    publicKey: new Uint8Array(contentKeys.publicKey), contentRoot: new Uint8Array(nacl.randomBytes(32)) } : null,
             async prepareControllerProvisioner(rawManifest) {
                 // The already installed controller is the fixture precondition;
                 // managed admission, allocation and guest registration remain live.

@@ -28,6 +28,7 @@ import { machineSetup } from '@happier-dev/cli-common';
 import { createManagedNativeBootstrapIO } from '@happier-dev/cli-common/machines/managed';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { MachineEffectInternalRequestSchema } from '@/machines/setup/effectInternalProtocol';
 import { prepareDedicatedDaemonBootstrap } from './dedicatedDaemonBootstrap';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -213,6 +214,120 @@ describe('runManagedMachineEnrollment', () => {
       expect(events).toEqual(retained ? ['task', 'bound-existing', 'restart'] : ['task', 'bound-pairing', 'approved', 'restart']);
       expect(commands.some(command => /\bdaemon\b.*\bservice\b/u.test(command))).toBe(false);
     } finally { await new Promise<void>(resolve => sockets.close(() => resolve())); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('omits the automation ceiling header when App enrollment carries present_user authority, and fails fast without phone handoff when refused under account_automation', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-app-enrollment-auth-'));
+    const deploymentAppBinding = { serviceName: 'collector', port: 5318 };
+    const enrollment = { source: 'deploymentApp' as const, homeId: target.homeServerIdentityId!,
+      environmentId: 'environment-collector', deploymentId: 'deployment-collector', actionOperationId: 'operation-collector',
+      controller: { machineId: 'controller-1', installationId: 'installation-1' } };
+    const publicKey = Buffer.alloc(32, 7).toString('base64');
+    const request = { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
+      publicKey, homeServerIdentityId: target.homeServerIdentityId,
+      pairing: { secretB64Url: Buffer.alloc(32, 9).toString('base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 240_000 },
+      supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: 'app-home' };
+    try {
+      await writeFile(join(root, 'happier'), '#!/bin/sh\nexit 0\n');
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', root);
+      vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: target.homeServerIdentityId },
+          guestCli: { source: 'home-payload', line: '0.3', channel: 'stable' } },
+        homeConnectionDescriptor: target.descriptor }));
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/account/encryption/currentness')
+        ? createAccountEncryptionCurrentnessFixture({ mode: 'plain', version: 1, contentKeyFingerprint: null })
+        : { mode: 'plain', updatedAt: 1 } }));
+      const createNative = () => {
+        let authenticated = false;
+        let running = false;
+        return {
+          markRunning: () => { running = true; },
+          native: {
+            putFile: async () => {},
+            exec: async ({ command }: Readonly<{ command: string }>) => {
+              const invocation = command.replaceAll(/["']/gu, '');
+              if (command.includes('managed_guest_cli_absent')) return { status: 0, stdout: 'managed_guest_cli_absent\n', stderr: '' };
+              if (command.includes('uname -m')) return { status: 0, stdout: 'Linux\nx86_64\n/home/collector\n', stderr: '' };
+              if (invocation.includes('server list')) return { status: 0, stderr: '', stdout: JSON.stringify({ data: { activeServerId: 'app-home',
+                profiles: [{ id: 'app-home', serverUrl: target.canonicalAuthUrl, homeServerIdentityId: target.homeServerIdentityId }] } }) };
+              if (invocation.includes('auth request')) return { status: 0, stdout: JSON.stringify(request), stderr: '' };
+              if (invocation.includes('auth wait')) {
+                authenticated = true;
+                return { status: 0, stdout: JSON.stringify({ kind: 'remote_home_enrollment_result', protocolVersion: 1,
+                  success: true, homeServerIdentityId: target.homeServerIdentityId, machineId: 'collector-machine',
+                  encryptionType: 'tokenOnly', pairingAuthentication: 'v3', remoteProfileId: 'app-home' }), stderr: '' };
+              }
+              if (invocation.includes('auth status')) {
+                const reply = authenticated
+                  ? AuthStatusEnvelopeSchema.parse({ v: 1, ok: true, kind: 'auth_status', data: {
+                    serverId: 'app-home', authenticated: true, accountId: 'requester-account', credentialState: 'valid',
+                    encryption: { type: 'none' }, machineRegistered: true, machineRegistrationState: 'server-confirmed',
+                    accountLabel: null, machineId: 'collector-machine', host: 'collector',
+                    happyHomeDir: '/home/collector/.happier', daemonRunning: running,
+                  } })
+                  : SessionControlEnvelopeErrorSchema.parse({ v: 1, ok: false, kind: 'auth_status',
+                    error: { code: 'not_authenticated', credentialState: 'missing' } });
+                return { status: reply.ok ? 0 : 1, stderr: '', stdout: JSON.stringify(reply) };
+              }
+              if (invocation.includes('daemon status')) {
+                const reply = DoctorSnapshotDaemonStatusSchema.parse({
+                  server: { activeServerId: 'app-home', serverUrl: target.applicationUrl, localServerUrl: null,
+                    publicServerUrl: target.canonicalAuthUrl, webappUrl: target.webappUrl, comparableKey: null },
+                  daemon: { running, healthy: running, pid: running ? 42 : null, httpPort: running ? 53288 : null },
+                  service: { installed: false, running: false, autostart: null },
+                  auth: { authenticated, credentialState: authenticated ? 'valid' : 'missing', machineRegistered: authenticated,
+                    machineRegistrationState: authenticated ? 'server-confirmed' : 'no-local-id', needsAuth: !authenticated,
+                    machineId: authenticated ? 'collector-machine' : null, accountId: authenticated ? 'requester-account' : null },
+                });
+                return { status: 0, stderr: '', stdout: JSON.stringify(reply) };
+              }
+              return { status: 0, stdout: '', stderr: '' };
+            },
+          },
+        };
+      };
+      const headersSeen: Array<string | undefined> = [];
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, _body, options) => {
+        const ceiling = options?.headers?.[AUTHORITY_CEILING_HEADER_V1];
+        headersSeen.push(typeof ceiling === 'string' ? ceiling : undefined);
+        if (ceiling === 'account_automation') {
+          throw { response: { status: 403, data: { error: 'present_user_required' } } };
+        }
+        return { status: 200, data: {} };
+      });
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const present = createNative();
+        await expect(runManagedMachineEnrollment({ source: 'deploymentApp', enrollment, target,
+          deploymentAppBinding, enrollmentAccountId: 'requester-account',
+          invocationAuthority: 'present_user',
+          onExistingMachine: async () => {},
+          machineDisplayName: 'Telemetry collector', binaryPath: '/opt/happier/current/happier',
+          homeDir: '/home/collector', happyHomeDir: '/home/collector/.happier', channel: 'stable',
+          accountCredentials: { token: 'admitted-app-account', encryption: null },
+          onPairingRequest: async () => {},
+          restartDaemon: async () => { present.markRunning(); },
+        }, { native: present.native })).resolves.toEqual({ machineId: 'collector-machine' });
+        expect(headersSeen).toEqual([undefined]);
+
+        const automated = createNative();
+        await expect(runManagedMachineEnrollment({ source: 'deploymentApp', enrollment, target,
+          deploymentAppBinding, enrollmentAccountId: 'requester-account',
+          invocationAuthority: 'account_automation',
+          onExistingMachine: async () => {},
+          machineDisplayName: 'Telemetry collector', binaryPath: '/opt/happier/current/happier',
+          homeDir: '/home/collector', happyHomeDir: '/home/collector/.happier', channel: 'stable',
+          accountCredentials: { token: 'admitted-app-account', encryption: null },
+          onPairingRequest: async () => {},
+          restartDaemon: async () => { automated.markRunning(); },
+        }, { native: automated.native })).rejects.toMatchObject({ code: 'system_task_failed' });
+        expect(headersSeen).toEqual([undefined, 'account_automation']);
+        expect(consoleError).not.toHaveBeenCalled();
+        expect(post).toHaveBeenCalledTimes(2);
+      } finally {
+        consoleError.mockRestore();
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it('retains the original typed installation failure through the local task wait', async () => {

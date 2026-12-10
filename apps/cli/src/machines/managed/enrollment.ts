@@ -11,6 +11,7 @@ import type { ManagedEnrollmentCorrelationV1, ManagedEnrollmentFullCorrelationV1
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { SavedSecretRefV1 } from '@happier-dev/protocol';
+import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import type { ManagedMachineBootstrapPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createManagedBootstrapTaskRunner } from './enrollmentTask';
 import { REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, TERMINAL_AUTH_POLL_INTERVAL_MS, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
@@ -47,6 +48,7 @@ export type ManagedMachineEnrollmentInput = Readonly<{
   onInstalled?(): Promise<void>;
   reviewedChild?: HostReviewedChildPortV1;
   accountCredentials?: StoredCredentials;
+  invocationAuthority?: ActionRequiredAuthority;
   signal?: AbortSignal;
   channel?: 'stable' | 'preview' | 'dev';
   onEvent?: (event: InteractiveSystemTaskEventInput) => void;
@@ -57,7 +59,7 @@ export type ManagedMachineEnrollmentInput = Readonly<{
 }> & Pick<PortableManagedMachineEnrollmentInput, 'presetCredentialBroker' | 'supportsAgentNativeSandbox' | 'preparedCliPath' | 'bootstrapRegistration'>;
 
 export type DeploymentAppMachineEnrollmentInput = Omit<PortableDeploymentAppEnrollmentInput, 'channel'>
-  & Pick<ManagedMachineEnrollmentInput, 'channel' | 'onEvent' | 'onTask' | 'onPrompt'>
+  & Pick<ManagedMachineEnrollmentInput, 'channel' | 'invocationAuthority' | 'onEvent' | 'onTask' | 'onPrompt'>
   & Readonly<{ accountCredentials: StoredCredentials }>;
 export type DeploymentAppMachineEnrollmentDependencies = Pick<ManagedMachineEnrollmentDependencies, 'native' | 'onEnrollmentLifetime'>;
 
@@ -68,12 +70,14 @@ export function runManagedMachineEnrollment(input: ManagedMachineEnrollmentInput
 /** Host custody binds the existing binary task to its admitted enrollment source. */
 export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmentInput | DeploymentAppMachineEnrollmentInput,
   deps: Partial<ManagedMachineEnrollmentDependencies>): Promise<Readonly<{ machineId: string }>> {
+  const invocationAuthority = input.invocationAuthority ?? 'account_automation';
   const approveLocalAuthRequest: PortableEnrollmentDependencies['approveLocalAuthRequest'] = async ({ publicKey, pairing, supportsTokenOnly, signal }) => {
     input.signal?.throwIfAborted();
     const { approveTerminalAuthRequest } = await import('@/auth/terminalAuthApproval');
     await approveTerminalAuthRequest({ publicKey, pairing, supportsTokenOnly, target: input.target,
-      accountCredentials: input.accountCredentials, invocationAuthority: 'account_automation', signal,
-      ...(!configuration.isDaemonProcess ? { presentPhoneApproval: presentPhoneApprovalInTerminal } : {}),
+      accountCredentials: input.accountCredentials, invocationAuthority, signal,
+      ...(invocationAuthority === 'present_user' && !configuration.isDaemonProcess && !('source' in input)
+        ? { presentPhoneApproval: presentPhoneApprovalInTerminal } : {}),
     });
   };
   let responseOwner: Parameters<typeof createManagedEnrollmentPairingDelivery>[0] | undefined;

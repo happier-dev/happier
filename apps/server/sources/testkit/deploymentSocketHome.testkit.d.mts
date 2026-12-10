@@ -17,7 +17,7 @@ export interface DeploymentSocketHomeFixture {
     readonly keys: Readonly<{ publicKey: Uint8Array; secretKey: Uint8Array }>;
     readonly encryptionMode: 'plain' | 'e2ee';
     readonly machineEncryptionKey: Uint8Array | null;
-    readonly encryption: Readonly<{ type: 'dataKey'; machineKey: Uint8Array; publicKey: Uint8Array }>
+    readonly encryption: Readonly<{ type: 'dataKey'; machineKey: Uint8Array; publicKey: Uint8Array; contentRoot?: Uint8Array }>
         | Readonly<{ type: 'legacy'; secret: Uint8Array; publicKey: Uint8Array }> | null;
     prepareControllerProvisioner(manifest: unknown): Promise<void>;
     setControllerProvisionerFiniteOnly(finiteOnly: boolean): Promise<void>;
@@ -30,6 +30,7 @@ export interface DeploymentSocketHomeFixture {
 export function createDeploymentSocketHome(options?: Readonly<{
     encryptionMode?: 'plain' | 'e2ee';
     requireE2ee?: boolean;
+    dbProvider?: 'sqlite' | 'postgres';
     credentialVariant?: 'dataKey' | 'legacy';
     serverId?: string;
     prepareMachineContent?: (key: Uint8Array, metadata: Readonly<Record<string, unknown>>) => string | Promise<string>;

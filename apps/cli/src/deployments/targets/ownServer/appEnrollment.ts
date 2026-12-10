@@ -3,6 +3,7 @@ import type { ActionExecutorContext, JsonValue, MachineInstallationIdentityV1 } 
 import { DeploymentAppEnrollmentAdmissionResultV1Schema, type DeploymentAppEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, MachineRolesGetResultV1Schema, MachineRolesMutationResultV1Schema } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createManagedNativeBootstrapIO } from '@happier-dev/cli-common/machines/managed';
 import { readManagedGuestCliIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
@@ -95,6 +96,7 @@ export async function enrollOwnServerAppServices(input: EnrollmentInput, host: R
             machineDisplayName: 'Telemetry collector', homeDir: declaration.homeDir, happyHomeDir: declaration.happyHomeDir,
             binaryPath: 'happier', deploymentAppBinding: { serviceName: declaration.serviceName, port: declaration.port },
             enrollmentAccountId: admission.enrollmentAccountId,
+            invocationAuthority: resolveHostStampedAuthority(host.context),
             guestCli, channel, accountCredentials,
             operationId: input.nativeContext.operation.operationId, signal: input.signal,
             onPairingRequest: async publicKey => { await admit({ pairingPublicKey: publicKey }); },
