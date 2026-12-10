@@ -94,6 +94,7 @@ export type { GrowthPlacementRecord } from './growth.js';
 export type { GrowthPlacementResult } from './growth.js';
 export type { GrowthRow } from './growth.js';
 export { HAPPIER_CLOUD_TERMS_VERSION } from './hostedTerms.js';
+export { HostedDataViewDeliveryBindingV1ProtocolSchema } from './hostedDataViews.js';
 export { INTERNAL_TASK_SOURCE_V1 } from './triageEntryRef.js';
 export type { LaunchProfileCheckoutPreferenceV1 } from './launchProfilePreferences.js';
 export type { LaunchProfilePlacementPreferenceV1 } from './launchProfilePreferences.js';
