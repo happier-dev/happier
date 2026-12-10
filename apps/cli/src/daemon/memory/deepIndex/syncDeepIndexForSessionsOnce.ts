@@ -104,16 +104,24 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
     const cursors = params.tier1.getSessionCursors({ sessionId, nowMs });
     if (cursors.nextDeepEligibleAtMs > nowMs) continue;
 
-    const afterSeq = Math.max(0, Math.trunc(cursors.lastDeepIndexedSeq));
+    const { lastDeepIndexedSeq } = cursors;
+    const observedSeq = params.observedSnapshotSeqBySessionId?.get(sessionId);
     let rows: DecryptedTranscriptRow[] = [];
     let exhausted: boolean;
     // `new_only` admits rows created since enable, so once a pass has applied rows its projection
     // only grows: later Turns continue after that checkpoint. The recent window establishes the
     // first checkpoint without scanning the whole pre-enable history.
     const needsBoundedSnapshot = params.settings.coveragePolicy?.type !== 'full'
-      || (params.settings.backfillPolicy === 'new_only' && afterSeq === 0)
+      || (params.settings.backfillPolicy === 'new_only' && lastDeepIndexedSeq === 0)
       || params.settings.forceSnapshot === true
       || params.deep.hasSessionArtifactsOutsidePolicy({ sessionId, policyKey });
+    // Completed inventory can cover events outside the role-filtered transcript.
+    const afterSeq = needsBoundedSnapshot ? lastDeepIndexedSeq : Math.max(lastDeepIndexedSeq, cursors.lastObservedSeq);
+    if (!needsBoundedSnapshot && afterSeq > 0 && observedSeq !== undefined && observedSeq <= afterSeq
+      && cursors.consecutiveDeepFailures === 0) {
+      completedSessionIds.add(sessionId);
+      continue;
+    }
     try {
       if (needsBoundedSnapshot && params.fetchRecentDecryptedRows) {
         rows = await params.fetchRecentDecryptedRows(sessionId, params.signal);
@@ -262,9 +270,9 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       // read failure rather than leaving a recovered Session in error forever.
       // Only a snapshot or a proven exhausted read covers the captured inventory
       // sequence, including events excluded from the transcript page.
-      const observedSnapshotSeq = exhausted
-        ? params.observedSnapshotSeqBySessionId?.get(sessionId) : undefined;
-      params.tier1.markDeepIndexSuccess({ sessionId, seqTo: lastScannedSeq,
+      const observedSnapshotSeq = exhausted ? observedSeq : undefined;
+      const appliedSeq = rows.at(-1)?.seq ?? lastDeepIndexedSeq;
+      params.tier1.markDeepIndexSuccess({ sessionId, seqTo: appliedSeq,
         ...(observedSnapshotSeq === undefined ? {} : { observedSnapshotSeq }), nowMs });
       if (chunks.length > 0) {
         run.sessionsIndexed += 1;
@@ -279,7 +287,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         lastObservedSeq: lastScannedSeq,
         lastScannedSeq,
         lastSemanticSeq: indexable.at(-1)?.seq ?? 0,
-        lastDeepIndexedSeq: lastScannedSeq,
+        lastDeepIndexedSeq: appliedSeq,
         rawRowsFetched: rows.length,
         semanticRowsFound: indexable.length,
         semanticRowsIndexedDeep: indexable.length,

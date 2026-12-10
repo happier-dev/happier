@@ -17,13 +17,18 @@ describe('syncDeepIndexForSessionsOnce', () => {
       tier1.init(); deep.init();
       tier1.markDeepIndexSuccess({ sessionId: 'exhausted', seqTo: 6, nowMs: 1 });
       let exhausted = false;
+      let observedSeq = 100;
+      const readAfter: number[] = [];
       const sync = () => syncDeepIndexForSessionsOnce({ sessionIds: ['exhausted'], tier1, deep, now: () => 10_000,
         settings: { enabled: true, indexMode: 'deep', coveragePolicy: { type: 'full' },
           deep: { maxChunkChars: 8000, maxChunkMessages: 20, minChunkMessages: 1,
             includeAssistantAcpMessage: true, failureBackoffBaseMs: 0, failureBackoffMaxMs: 0 } },
-        observedSnapshotSeqBySessionId: new Map([['exhausted', 100]]),
-        fetchDecryptedTranscriptPageAfterSeq: async () => exhausted ? [] : [{ seq: 7, createdAtMs: 2000,
-          role: 'user', content: { type: 'text', text: 'quartz message' } }],
+        observedSnapshotSeqBySessionId: new Map([['exhausted', observedSeq]]),
+        fetchDecryptedTranscriptPageAfterSeq: async ({ afterSeq }) => {
+          readAfter.push(afterSeq);
+          return exhausted ? [] : [{ seq: 7, createdAtMs: 2000,
+            role: 'user', content: { type: 'text', text: 'quartz message' } }];
+        },
       });
       await sync();
       expect(tier1.getSessionCursors({ sessionId: 'exhausted', nowMs: 10_000 })).toMatchObject({
@@ -33,6 +38,14 @@ describe('syncDeepIndexForSessionsOnce', () => {
       await sync();
       expect(tier1.getSessionCursors({ sessionId: 'exhausted', nowMs: 10_000 })).toMatchObject({
         lastObservedSeq: 100, lastDeepIndexedSeq: 7,
+      });
+      await sync();
+      expect(readAfter).toEqual([6, 7]);
+      observedSeq = 101;
+      await sync();
+      expect(readAfter).toEqual([6, 7, 100]);
+      expect(tier1.getSessionCursors({ sessionId: 'exhausted', nowMs: 10_000 })).toMatchObject({
+        lastObservedSeq: 101, lastDeepIndexedSeq: 7,
       });
     } finally { deep.close(); tier1.close(); await rm(dir, { recursive: true, force: true }); }
   });
