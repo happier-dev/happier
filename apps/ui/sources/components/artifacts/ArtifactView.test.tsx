@@ -61,6 +61,10 @@ import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionAc
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { artifactViewRoute } from './artifactViewRoute';
+import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 
 const reviewDestinationNavigation = vi.hoisted(() => ({ push: vi.fn() }));
 // Native recycler geometry is an OS boundary; keep the real list adapter and a three-row viewport.
@@ -120,7 +124,8 @@ function OpenView({ id, edit = false }: Readonly<{ id: string; edit?: boolean }>
 let setupSequence = 0;
 
 async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: Promise<Response>, warm = false,
-    override?: (request: ServedHomeRequest) => Response | Promise<Response> | undefined, cold = false, currentAccount = false) {
+    override?: (request: ServedHomeRequest) => Response | Promise<Response> | undefined, cold = false, currentAccount = false,
+    serverIdentityId?: string) {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
     const bytes = new TextEncoder().encode(kind === 'html' ? '<!doctype html><h1>Saved HTML</h1>' : `Private bytes ${++setupSequence}`);
     const reference = { blobId: 'e704b26f-9c31-4728-9590-858378e34ed9', mime: kind === 'html' ? 'text/html' : kind === 'image' ? 'image/png' : 'application/zip',
@@ -134,10 +139,13 @@ async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: P
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     artifacts.replaceStoredRow(head);
-    const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: `https://view-${setupSequence}.test`, accountId: 'owner', currentAccount }], route: request => {
+    const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: `https://view-${setupSequence}.test`, accountId: 'owner', currentAccount,
+        ...(serverIdentityId ? { serverIdentityId } : {}) }], route: request => {
         const overridden = override?.(request);
         if (overridden !== undefined) return overridden;
         if (request.path === '/v1/artifacts/document') return Response.json(head);
+        if (request.path === '/v1/artifacts/read') return artifacts.handle(request.path, { method: request.method,
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
         if (request.path === '/v1/artifacts/document/access/grants') return artifacts.handle(request.path, { method: request.method }) ?? undefined;
         if (request.path.includes('/blobs/')) return delayBlob ?? Response.json({ blobId: reference.blobId, content: { t: 'plain', v: encodeBase64(bytes) } });
         if (request.path.endsWith('/html-preview')) return Response.json({ error: 'artifact_html_isolation_unavailable' }, { status: 503 });
@@ -160,7 +168,21 @@ async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: P
     if (!cold) getStorage().getState().addArtifact(storedRow);
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:private-preview');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-    return { served, head, row, bytes, reference };
+    return { served, head, row, bytes, reference, artifacts };
+}
+
+function reviewDetailResponse(artifact: DecryptedArtifact) {
+    if (typeof artifact.body !== 'string') throw new Error('Review fixture must have its opened body');
+    const record = openReviewArtifactV1({ artifactId: artifact.id, header: artifact.header ?? {}, body: artifact.body });
+    const round = record.rounds.at(-1);
+    if (!round) throw new Error('Review fixture must have a round');
+    return ReviewGetResponseV1Schema.parse({ review: {
+        reviewId: record.reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+        state: round.state, currentRoundOrdinal: round.ordinal, startedAt: round.startedAt, finishedAt: round.finishedAt ?? null,
+        createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, counts: { total: 0, needsDecision: 0 },
+    }, human: { reviewId: record.reviewId, roundOrdinal: round.ordinal, requests: [], verdicts: [],
+        needsYou: { reviewId: record.reviewId, roundOrdinal: round.ordinal, reason: 'review_needs_you', needsYou: false,
+            requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } } });
 }
 
 describe('Artifact composed view reads', () => {
@@ -396,9 +418,11 @@ describe('Artifact composed view reads', () => {
                 reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'], runs: [{ kind: 'workflow', runId },
                     { kind: 'execution', runId: 'leaf-that-must-not-repeat', machineId: 'review-machine' }] }] }),
             ownerAccountId: 'owner', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-        let http: Awaited<ReturnType<typeof createScmRunActionHttpBoundary>> | undefined;
+        let http: Pick<Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>, 'handle'> | undefined;
         const starts: unknown[] = [];
-        const { served } = await setup('document', undefined, false, request => {
+        const { served, artifacts } = await setup('document', undefined, false, request => {
+            if (request.path === '/v1/reviews/get') return Response.json(reviewDetailResponse(record));
+            if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({ features: {
                 workflows: { enabled: true }, automations: { enabled: true }, execution: { runs: { enabled: true } },
                 encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
@@ -415,16 +439,21 @@ describe('Artifact composed view reads', () => {
                     if (!response) throw new Error(`Unserved Workflow boundary: ${request.path}`);
                     return response;
                 });
-        }, false, true);
-        if (!await setServerProfileIdentityForUrl(served.homes.owner!.serverUrl, 'srv_review_new_round_workflow')) {
-            throw new Error('The Workflow Home fixture must have its published identity');
-        }
-        http = await createScmRunActionHttpBoundary({ serverUrl: served.homes.owner!.serverUrl, serverIdentityId: 'srv_review_new_round_workflow',
-            accountId: 'owner', machineId: 'review-machine', actionIds: ['workflow.run.start'], execute(_id, input) {
+        }, false, true, 'srv_review_new_round_workflow');
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture(record, 'owner'));
+        const workflowHttp = await createScmRunActionHttpBoundary({ serverUrl: served.homes.owner!.serverUrl, serverIdentityId: 'srv_review_new_round_workflow',
+            accountId: 'owner', machineId: 'review-machine', actionIds: ['workflow.run.start'], execute(_actionId, input) {
                 starts.push(input);
                 return { run: createWorkflowRunSummaryFixture({ id: (input as { runId: string }).runId,
                     ownerAccountId: 'owner', origin: { kind: 'direct' }, machineId: 'review-machine' }), admission: 'created' };
             } });
+        const inventoryHttp = await createExternalActionAccountHttpBoundary({ serverUrl: served.homes.owner!.serverUrl,
+            serverIdentityId: 'srv_review_new_round_workflow', accountId: 'owner', machineId: 'review-machine',
+            actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none', execute() {
+                return ReviewEngineInventorySchema.parse({ items: [{ engineId: 'codex', value: 'codex', label: 'Codex',
+                    enabled: true, capabilities: { structuredNarration: false } }] });
+            } });
+        http = { handle: async (url, init) => await inventoryHttp.handle(url, init) ?? workflowHttp.handle(url, init) };
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('The test Home must be applied');
         vi.mocked(Modal.show).mockClear();
@@ -434,9 +463,9 @@ describe('Artifact composed view reads', () => {
         let confirmation: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             expect(served.requests.filter(request => (request.body as { operation?: string })?.operation === 'get')).toHaveLength(0);
-            await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.primaryAction?.title)
+            await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.newRound'));
-            await act(async () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.primaryAction.onPress());
+            await act(async () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction.onPress());
             const dialog = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
             if (!dialog) throw new Error('Expected New round confirmation');
             const chrome = { current: null as import('@/modal/types').CustomModalChromeCardConfig | null };
@@ -452,7 +481,12 @@ describe('Artifact composed view reads', () => {
             expect(text).toContain('reviewWalkthrough.detail.optional');
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);
-            try { await footer.pressByTestIdAsync('review-new-round:start');
+            try {
+                await waitForHomeGovernance(async () => {
+                    await footer.update(<>{chrome.current!.footer}</>);
+                    expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
+                });
+                await footer.pressByTestIdAsync('review-new-round:start');
                 await waitForHomeGovernance(() => expect(closed).toHaveBeenCalledOnce());
             } finally { await footer.unmount(); }
             expect(starts).toHaveLength(1);
@@ -510,9 +544,11 @@ describe('Artifact composed view reads', () => {
                 reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', displayName: 'Codex', outcome: 'completed' },
                     { reviewerId: 'step-1-reviewer-2', displayName: 'Existing reviewer', outcome: 'failed' }] }] }),
             ownerAccountId: 'owner', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-        let http: Awaited<ReturnType<typeof createScmRunActionHttpBoundary>> | undefined;
+        let http: Pick<Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>, 'handle'> | undefined;
         const starts: unknown[] = [];
-        const { served } = await setup('document', undefined, false, request => {
+        const { served, artifacts } = await setup('document', undefined, false, request => {
+            if (request.path === '/v1/reviews/get') return Response.json(reviewDetailResponse(record));
+            if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({ features: {
                 workflows: { enabled: true }, automations: { enabled: true }, execution: { runs: { enabled: true } },
                 encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
@@ -529,16 +565,21 @@ describe('Artifact composed view reads', () => {
                     if (!response) throw new Error(`Unserved Workflow boundary: ${request.path}`);
                     return response;
                 });
-        }, false, true);
-        if (!await setServerProfileIdentityForUrl(served.homes.owner!.serverUrl, 'srv_review_new_round_workflow')) {
-            throw new Error('The Workflow Home fixture must have its published identity');
-        }
-        http = await createScmRunActionHttpBoundary({ serverUrl: served.homes.owner!.serverUrl, serverIdentityId: 'srv_review_new_round_workflow',
-            accountId: 'owner', machineId: 'review-machine', actionIds: ['workflow.run.start'], execute(_id, input) {
+        }, false, true, 'srv_review_new_round_workflow');
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture(record, 'owner'));
+        const workflowHttp = await createScmRunActionHttpBoundary({ serverUrl: served.homes.owner!.serverUrl, serverIdentityId: 'srv_review_new_round_workflow',
+            accountId: 'owner', machineId: 'review-machine', actionIds: ['workflow.run.start'], execute(_actionId, input) {
                 starts.push(input);
                 return { run: createWorkflowRunSummaryFixture({ id: (input as { runId: string }).runId,
                     ownerAccountId: 'owner', origin: { kind: 'direct' }, machineId: 'review-machine' }), admission: 'created' };
             } });
+        const inventoryHttp = await createExternalActionAccountHttpBoundary({ serverUrl: served.homes.owner!.serverUrl,
+            serverIdentityId: 'srv_review_new_round_workflow', accountId: 'owner', machineId: 'review-machine',
+            actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none', execute() {
+                return ReviewEngineInventorySchema.parse({ items: [{ engineId: 'codex', value: 'codex', label: 'Codex',
+                    enabled: true, capabilities: { structuredNarration: false } }] });
+            } });
+        http = { handle: async (url, init) => await inventoryHttp.handle(url, init) ?? workflowHttp.handle(url, init) };
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('The test Home must be applied');
         vi.mocked(Modal.show).mockClear();
@@ -554,6 +595,7 @@ describe('Artifact composed view reads', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:run-retry:step-1-reviewer-2')).not.toBeNull());
             expect(screen.findByTestId('review-detail:run-retry:step-1-reviewer-1')).toBeNull();
             await screen.pressByTestIdAsync('review-detail:run-retry:step-1-reviewer-2');
+            await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalled());
             const dialog = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
             if (!dialog) throw new Error('Expected New round confirmation');
             const chrome = { current: null as import('@/modal/types').CustomModalChromeCardConfig | null };
@@ -567,7 +609,12 @@ describe('Artifact composed view reads', () => {
             expect(confirmation.findByTestId('review-new-round:reviewer:step-1-reviewer-3')).toBeNull();
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);
-            try { await footer.pressByTestIdAsync('review-new-round:start');
+            try {
+                await waitForHomeGovernance(async () => {
+                    await footer.update(<>{chrome.current!.footer}</>);
+                    expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
+                });
+                await footer.pressByTestIdAsync('review-new-round:start');
                 await waitForHomeGovernance(() => expect(closed).toHaveBeenCalledOnce());
             } finally { await footer.unmount(); }
             expect(starts).toHaveLength(1);
@@ -618,20 +665,39 @@ describe('Artifact composed view reads', () => {
         const reviewerSession = createSessionFixture({ id: 'review-session', active: true,
             metadata: { path: '/repo', host: 'test', machineId: 'review-machine' } });
         const sessions = createSessionMetadataHttpBoundary(() => ({ 'review-session': reviewerSession }));
-        const { served } = await setup('document', undefined, false, request => {
-            if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {
+        let http: Pick<Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>, 'handle'> | undefined;
+        const { served, artifacts } = await setup('document', undefined, false, request => {
+            if (request.path === '/v1/reviews/get') return Response.json(reviewDetailResponse(record));
+            if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({ features: {
                 execution: { runs: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
                 capabilities: { serverIdentity: { serverIdentityId } } }));
+            if (http && (request.path.startsWith('/v1/actions/') || request.path.startsWith('/v1/machines')))
+                return http.handle(request.url, { method: request.method, headers: request.headers,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }).then(response => {
+                    if (!response) throw new Error(`Unserved native Review boundary: ${request.path}`);
+                    return response;
+                });
             const machine = createPlainMachineReadHttpResponseFixture(request.path, { method: request.method,
                 ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }, 'owner');
             if (machine) return machine;
             const response = sessions.handle(request.url, { method: request.method,
                 ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
             if (response) return response;
-        });
-        if (!await setServerProfileIdentityForUrl(served.homes.owner!.serverUrl, serverIdentityId)) {
-            throw new Error('The native Home fixture must have its published identity');
-        }
+        }, false, true, serverIdentityId);
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture(record, 'owner'));
+        const inventoryHttp = await createExternalActionAccountHttpBoundary({ serverUrl: served.homes.owner!.serverUrl, serverIdentityId,
+            accountId: 'owner', machineId: 'review-machine', actionId: 'review.engines.list', tokenEpoch: 0,
+            requesterInvocation: 'none', execute() {
+                return ReviewEngineInventorySchema.parse({ items: [{ engineId: 'claude', value: 'claude', label: 'Claude',
+                    enabled: true, capabilities: { structuredNarration: false } }] });
+            } });
+        const detachedStartHttp = await createScmRunActionHttpBoundary({ serverUrl: served.homes.owner!.serverUrl, serverIdentityId,
+            accountId: 'owner', machineId: 'review-machine', actionIds: ['review.new_round'], execute(_actionId, input) {
+                const result = nativeStart(input);
+                return result.ok ? result.result : result;
+            } });
+        http = { handle: async (url, init) => await inventoryHttp.handle(url, init) ?? detachedStartHttp.handle(url, init) };
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('The test Home must be applied');
         if (mode === 'session') getStorage().getState().applySessions([{ ...reviewerSession, serverId: scope.serverId }]);
@@ -642,9 +708,9 @@ describe('Artifact composed view reads', () => {
         let confirmation: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             expect(reads).toBe(0);
-            await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.primaryAction?.title)
+            await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.newRound'));
-            await act(async () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.primaryAction.onPress());
+            await act(async () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction.onPress());
             const dialog = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
             if (!dialog) throw new Error('Expected New round confirmation');
             const chrome = { current: null as import('@/modal/types').CustomModalChromeCardConfig | null };
@@ -661,7 +727,12 @@ describe('Artifact composed view reads', () => {
             if (mode === 'unavailable') await confirmation.pressByTestIdAsync('review-new-round:fresh');
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);
-            try { await footer.pressByTestIdAsync('review-new-round:start');
+            try {
+                await waitForHomeGovernance(async () => {
+                    await footer.update(<>{chrome.current!.footer}</>);
+                    expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
+                });
+                await footer.pressByTestIdAsync('review-new-round:start');
                 await waitForHomeGovernance(() => expect(starts).toHaveLength(1));
             } finally { await footer.unmount(); }
             if (mode === 'late-unavailable') {
@@ -670,14 +741,24 @@ describe('Artifact composed view reads', () => {
                 expect(starts).toHaveLength(1);
                 await confirmation.pressByTestIdAsync('review-new-round:fresh');
                 const retryFooter = await renderScreen(<>{chrome.current!.footer}</>);
-                try { await retryFooter.pressByTestIdAsync('review-new-round:start');
+                try {
+                    await waitForHomeGovernance(async () => {
+                        await retryFooter.update(<>{chrome.current!.footer}</>);
+                        expect(retryFooter.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
+                    });
+                    await retryFooter.pressByTestIdAsync('review-new-round:start');
                     await waitForHomeGovernance(() => expect(starts).toHaveLength(2));
                 } finally { await retryFooter.unmount(); }
-                expect(starts[1]).toMatchObject({ input: { fresh: true } });
+                expect(starts[1]).toMatchObject({ runId: run.runId, target: { kind: 'detached' }, fresh: true });
             }
             await waitForHomeGovernance(() => expect(closed).toHaveBeenCalledOnce());
-            expect(starts[0]).toMatchObject({ runId: run.runId, actionId: 'review.new_round',
-                input: mode === 'unavailable' ? { fresh: true } : {} });
+            if (mode === 'session') {
+                expect(starts[0]).toMatchObject({ runId: run.runId, actionId: 'review.new_round', input: {} });
+            } else {
+                expect(starts[0]).toMatchObject({ runId: run.runId, target: { kind: 'detached' } });
+                if (mode === 'unavailable') expect(starts[0]).toMatchObject({ fresh: true });
+                else expect(starts[0]).not.toHaveProperty('fresh');
+            }
         } finally { await confirmation?.unmount(); await screen.unmount(); }
     });
     it('starts a completed person-only Review New round from the menu while its verdict remains editable', async () => {
@@ -693,6 +774,7 @@ describe('Artifact composed view reads', () => {
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
         artifacts.replaceStoredRow(createPlainArtifactHttpFixture(record, 'owner'));
         const { served } = await setup('document', undefined, false, request => {
+            if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
             if (request.path === '/v1/reviews/get') return Response.json({ review: {
                 reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
                 state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
@@ -705,14 +787,14 @@ describe('Artifact composed view reads', () => {
             if (request.path.startsWith('/v1/artifacts') && !request.path.includes('/document'))
                 return artifacts.handle(request.path, { method: request.method,
                     ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
-        });
+        }, false, true);
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('The test Home must be applied');
         vi.mocked(Modal.show).mockClear();
         const row = { ...record, sourceServerId: scope.serverId };
         const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation="page" />);
         try {
-            await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.primaryAction?.title)
+            await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.submitReview'));
             const repeat = screen.tree.root.findByProps({ testID: 'review-detail:more' }).props.actions
                 .find((action: { id: string }) => action.id === 'new-round');
@@ -1082,7 +1164,16 @@ describe('Artifact composed view reads', () => {
         const reviewId = 'review-body-pending';
         // The body read stays open: the row is known, its body is not.
         const bodyPending = new Promise<Response>(() => {});
-        await setup('document', undefined, false, request => request.path === `/v1/artifacts/${reviewId}` ? bodyPending : undefined);
+        const stored: DecryptedArtifact = { id: reviewId, title: 'Pending Review', isDecrypted: true,
+            header: { kind: 'review.v1', v: 1, reviewId, title: 'Pending Review' },
+            body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+                reviewerIds: [], runs: [] }] }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const { artifacts } = await setup('document', undefined, false, request => {
+            if (request.path === '/v1/reviews/get') return Response.json(reviewDetailResponse(stored));
+            if (request.path === `/v1/artifacts/${reviewId}`) return bodyPending;
+        });
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture(stored, 'owner'));
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('The test Home must be applied');
         const row = { id: reviewId, sourceServerId: scope.serverId, title: 'Pending Review', isDecrypted: true,
@@ -1232,8 +1323,8 @@ describe('Artifact composed view reads', () => {
         { state: 'completed', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceToDecide(count=2)', countFact: false },
         { state: 'completed', total: 7, needsDecision: 0, sentence: 'reviewWalkthrough.detail.glanceAllDecided', countFact: false },
         { state: 'completed', total: 0, needsDecision: 0, sentence: 'reviewWalkthrough.detail.glanceNoFindings', countFact: false },
-        { state: 'running', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceRunning', countFact: false },
-        { state: 'failed', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceFailed', countFact: false },
+        { state: 'running', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceToDecide(count=2)', countFact: false },
+        { state: 'failed', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceToDecide(count=2)', countFact: false },
         { state: 'completed', total: null, needsDecision: 0, sentence: 'Stored round summary', countFact: false },
     ] as const)('renders the Review owner count verdict for $state ($total findings, $needsDecision undecided)', async testCase => {
         const reviewId = `review-counts-${testCase.state}-${testCase.total}-${testCase.needsDecision}`;
@@ -1452,6 +1543,7 @@ describe('Artifact composed view reads', () => {
                 input: { runId: 'question-run', includeStructured: true, includeLatestToolResult: false } }]);
             if (withSession) {
                 await screen.pressByTestIdAsync('review-question-answer:retained-question');
+                await waitForHomeGovernance(() => expect(screen.findByTestId('review-findings-follow-up')).not.toBeNull());
                 const input = screen.findByTestId('review-findings-follow-up')!.findByType(AgentInput);
                 const { onChangeText, onSend } = input.props;
                 if (!onChangeText || !onSend) throw new Error('The question answer must provide an editable submit control');
@@ -1606,13 +1698,21 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
     it('demands Review metadata only in the opened Artifact Home', async () => {
-        const { served } = await setup('document', undefined, false, request => request.path === '/v1/reviews/get'
-            ? Response.json({ review: { reviewId: 'review-scope', projectSourceId: null, workflowId: null,
+        const served = await serveActionHomes({
+            homes: [{ key: 'owner', serverUrl: 'https://review-metadata.test', accountId: 'owner' }],
+            route: request => {
+                if (request.path === '/v1/reviews/get') return Response.json({ review: { reviewId: 'review-scope', projectSourceId: null, workflowId: null,
                 subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
                 startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
                 human: { reviewId: 'review-scope', roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
                     reviewId: 'review-scope', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
-                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } } }) : undefined);
+                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } } });
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+            },
+        });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         expect(scope).not.toBeNull();
         const row: DecryptedArtifact = { id: 'review-scope', sourceServerId: scope!.serverId, title: 'Scoped Review', isDecrypted: true,
