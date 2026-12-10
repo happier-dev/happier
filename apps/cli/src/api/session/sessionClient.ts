@@ -2616,6 +2616,7 @@ export class ApiSessionClient extends EventEmitter {
     setSessionRuntimeControls(controls: SessionRuntimeControls | null): void {
         const hadGoalControls = typeof this.sessionRuntimeControls.setGoal === 'function'
             || typeof this.sessionRuntimeControls.clearGoal === 'function';
+        const hadCancellationControl = typeof this.sessionRuntimeControls.cancelActiveTurn === 'function';
         this.nativeUsageLimitReadiness = controls?.checkUsageLimitRecoveryNow ?? null;
         applySessionRuntimeControls(this.sessionRuntimeControls, controls);
         Object.assign(this.sessionRuntimeControls, this.usageLimitRecoveryRuntime.controls);
@@ -2625,7 +2626,7 @@ export class ApiSessionClient extends EventEmitter {
         this.sessionRuntimeControls.preparePendingMessageComposerAdmission = async (request) => (
             await this.transcriptApi.preparePendingMessageComposerAdmission(request)
         );
-        this.publishSessionGoalControlCapabilities({ forceUnsupportedWrite: hadGoalControls });
+        this.publishSessionRuntimeControlCapabilities({ hadGoalControls, hadCancellationControl, runtimeInstalled: controls !== null });
     }
 
     /** End the asking turn without recording a person's explicit Stop. */
@@ -2663,22 +2664,35 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
-    private publishSessionGoalControlCapabilities(options?: Readonly<{ forceUnsupportedWrite?: boolean }>): void {
+    private publishSessionRuntimeControlCapabilities(options: Readonly<{
+        hadGoalControls: boolean;
+        hadCancellationControl: boolean;
+        runtimeInstalled: boolean;
+    }>): void {
         const sessionGoalSetSupported = typeof this.sessionRuntimeControls.setGoal === 'function';
         const sessionGoalClearSupported = typeof this.sessionRuntimeControls.clearGoal === 'function';
+        const explicitTurnCancellationSupported = options.runtimeInstalled || options.hadCancellationControl
+            ? typeof this.sessionRuntimeControls.cancelActiveTurn === 'function'
+            : undefined;
         const currentCapabilities = this.agentState?.capabilities;
+        // A previous control write may still be queued when the runtime withdraws it.
+        const cancellationChanged = explicitTurnCancellationSupported !== undefined
+            && (currentCapabilities?.explicitTurnCancellationSupported !== explicitTurnCancellationSupported
+                || options.hadCancellationControl !== explicitTurnCancellationSupported);
         if (
-            currentCapabilities?.sessionGoalSetSupported === sessionGoalSetSupported
+            !cancellationChanged
+            && currentCapabilities?.sessionGoalSetSupported === sessionGoalSetSupported
             && currentCapabilities?.sessionGoalClearSupported === sessionGoalClearSupported
         ) {
             return;
         }
-        // Missing fields already mean unsupported to new clients. Avoid an extra write for every
-        // older session, while still clearing a stale positive snapshot left by a previous runner.
+        // Missing Goal fields already mean unsupported. On retirement, publish only when
+        // a capability changed or a previous runner left a positive Goal snapshot.
         if (
-            !sessionGoalSetSupported
+            !cancellationChanged
+            && !sessionGoalSetSupported
             && !sessionGoalClearSupported
-            && options?.forceUnsupportedWrite !== true
+            && !options.hadGoalControls
             && currentCapabilities?.sessionGoalSetSupported === undefined
             && currentCapabilities?.sessionGoalClearSupported === undefined
         ) {
@@ -2694,10 +2708,11 @@ export class ApiSessionClient extends EventEmitter {
                         : {}),
                     sessionGoalSetSupported,
                     sessionGoalClearSupported,
+                    ...(explicitTurnCancellationSupported === undefined ? {} : { explicitTurnCancellationSupported }),
                 },
             }),
             '[session]',
-            'goal_runtime_control_capabilities',
+            'session_runtime_control_capabilities',
         );
     }
 

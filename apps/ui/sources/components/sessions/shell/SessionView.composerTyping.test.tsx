@@ -18,6 +18,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ManagedOpaquePresetReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -132,6 +133,7 @@ const composerProjection = DaemonContributionRegistryProjectionDescribeResponseS
 let composerInventoryEnabled = false;
 const composerProjectionRequests: string[] = [];
 const guardKeepRequests: Array<{ targetId: string; input: unknown }> = [];
+const stoppedSessions: string[] = [];
 const pendingComposerProjections = new Map<string, ReturnType<typeof createDeferred<typeof composerProjection>>>();
 // The Home HTTP boundary acknowledges real draft writes; controller/repository logic stays real.
 const draftRecords = new Map<string, SessionDraftRecordV2>();
@@ -176,6 +178,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
     return features;
   },
   rpc: async (method, _input, targetId) => {
+    if (method === 'abort') {
+      stoppedSessions.push(targetId);
+      return;
+    }
     if (method === RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING) {
       guardKeepRequests.push({ targetId, input: _input });
       return { status: 'kept' };
@@ -331,6 +337,7 @@ describe('SessionView composer typing', () => {
     composerInventoryEnabled = false;
     composerProjectionRequests.length = 0;
     guardKeepRequests.length = 0;
+    stoppedSessions.length = 0;
     pendingComposerProjections.clear();
     resolveSessionComposerSendSpy.mockClear();
     submitComposerSnapshotSpy.mockClear();
@@ -356,6 +363,33 @@ describe('SessionView composer typing', () => {
     expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
       serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
     })).kind).toBe('available');
+  });
+
+  it.each([true, false])('offers Stop in a Cloud Session when its opened runtime supports cancellation: %s', async (supported) => {
+    publishSessionOwnerMetadata(metadata => ({
+      ...metadata,
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+    }));
+    const current = storage.getState().sessions.s1;
+    const activeAt = Date.now();
+    storage.getState().applySessions([{
+      ...current, activeAt, presence: 'online', thinking: true, thinkingAt: activeAt,
+      agentStateVersion: current.agentStateVersion + 1,
+      agentState: AgentStateSchema.parse({
+        controlledByUser: false,
+        capabilities: { explicitTurnCancellationSupported: supported },
+      }),
+    }]);
+
+    const screen = await renderScreen();
+    const input = findAgentInput(screen);
+    expect(input.props.showAbortButton).toBe(supported);
+    if (supported) {
+      await renderer.act(async () => { await input.props.onAbort(); });
+      expect(stoppedSessions).toEqual(['s1']);
+    } else {
+      expect(stoppedSessions).toEqual([]);
+    }
   });
 
   it.each(['succeeded', 'failed'] as const)('keeps the admitted creation run and composer line on the destination Session as progress is pushed: %s', async (state) => {

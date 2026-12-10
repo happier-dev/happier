@@ -8888,7 +8888,10 @@ export function useSessionComposerController({
                     || composerInputEffects.composerInputLock !== null
                 }
                 onAbort={handleAgentInputAbort}
-                showAbortButton={!cloudSession && shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)}
+                showAbortButton={
+                    session.agentState?.capabilities?.explicitTurnCancellationSupported !== false
+                    && shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)
+                }
                 onFileViewerPress={openFileViewer}
                 // Autocomplete configuration
                 autocompleteKinds={SESSION_COMPOSER_SUGGESTION_KINDS}

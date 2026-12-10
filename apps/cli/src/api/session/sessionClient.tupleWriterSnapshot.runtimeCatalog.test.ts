@@ -172,6 +172,42 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     await vi.waitFor(() => expect(client.getProjectKey()).toBe('reconnected-project'), { timeout: 3_000 });
   });
 
+  it('publishes the installed turn cancellation control and withdraws it when the runtime controls change', async () => {
+    const owner = createOwnerSession('tuple-writer-cancel-control', 'plain');
+    row = owner.row;
+    serve(owner.currentness);
+    const client = createClient(owner.session, owner.credentials);
+
+    client.setSessionRuntimeControls({ cancelActiveTurn: async () => {} });
+    await vi.waitFor(() => {
+      expect(client.getAgentStateSnapshot()?.capabilities).toMatchObject({
+        explicitTurnCancellationSupported: true,
+      });
+    });
+
+    client.setSessionRuntimeControls({});
+    await vi.waitFor(() => {
+      expect(client.getAgentStateSnapshot()?.capabilities).toMatchObject({
+        explicitTurnCancellationSupported: false,
+      });
+    });
+  });
+
+  it('publishes unsupported cancellation for an E2EE Account when its first runtime opens without a Stop control', async () => {
+    const owner = createOwnerSession('tuple-writer-cancel-encrypted', 'e2ee');
+    row = owner.row;
+    serve(owner.currentness);
+    const client = createClient(owner.session, owner.credentials);
+
+    client.setSessionRuntimeControls({});
+
+    await vi.waitFor(() => {
+      expect(client.getAgentStateSnapshot()?.capabilities).toMatchObject({
+        explicitTurnCancellationSupported: false,
+      });
+    });
+  });
+
   it.each(['plain', 'e2ee', 'team'] as const)('writes from its admitted %s Account tuple with one HTTP per change and none for a no-op', async accountMode => {
     const owner = createOwnerSession('tuple-writer-own-commit', accountMode === 'e2ee' ? 'e2ee' : 'plain');
     row = owner.row;

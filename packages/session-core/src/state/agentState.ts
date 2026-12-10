@@ -105,6 +105,7 @@ const AgentStateObjectSchema = z.looseObject({
          */
         inFlightConfigApplySupported: z.nullish(z.boolean()),
         terminalComposerClearSupported: z.nullish(z.boolean()),
+        explicitTurnCancellationSupported: z.optional(z.boolean()),
         sessionGoalSetSupported: z.nullish(z.boolean()),
         sessionGoalClearSupported: z.nullish(z.boolean()),
         pendingInputInterruptAndRunLocalId: z.nullish(z.string().check(z.trim(), z.minLength(1))),

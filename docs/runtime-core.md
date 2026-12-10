@@ -1238,6 +1238,9 @@ native turn cancellation alongside permission withdrawal. A pending Home write
 for withdrawn permission requests must not delay the native interrupt. The Stop
 operation joins both outcomes before acknowledging success. A rejected native
 interrupt returns `runtime_cancel_failed` to the foreground cancellation caller.
+Session AgentState publishes whether the opened runtime installed turn cancellation.
+The composer uses this capability for Stop and preserves legacy behavior when an
+older runner omits it. The cancellation receiver still decides whether Stop can run.
 Physical runner retirement still proceeds through runtime disposal. Once the
 native runtime reports cancellation, the host publishes its cancellation marker
 and cancelled turn independently of pending transcript finalization. It still
