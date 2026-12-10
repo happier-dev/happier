@@ -84,6 +84,31 @@ it('prefetch starts the requester qualification before the first native launch, 
   await expect(identity.resolve()).resolves.toMatchObject({ kind: 'unknown', reason: 'session_requester_unavailable' });
 });
 
+it('refuses the next ordinary native launch when its Account signs out', async () => {
+  const origin = { serverIdentityId: 'srv_ordinary_current_launch', machineId: 'machine' };
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: origin.serverIdentityId,
+    resolveCurrentMachineExecutionOriginContext: async () => origin,
+  });
+  const credentials = await readStoredCredentialsForServerId('session-home');
+  if (!credentials) throw new Error('Missing fixture credentials');
+  const identity = createRunnerIsolationIdentity({ signal: h.signal, serverId: 'session-home',
+    serverBaseUrl: 'https://session-home.test', machineId: 'machine', sessionId: h.sessionId,
+    credentials, custodianAccountId: 'requester', tracked: h.tracked, origin,
+    readOrigin: async () => origin, isCurrent: () => true, releaseRuntime: async () => {},
+  });
+  const signIn = async (accountId: string) => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, jti: 'new-sign-in',
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    await writeStoredCredentialsForServerId('session-home', { token, encryption: null });
+  };
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'isolated', requester: { accountId: 'requester' } });
+  await signIn('requester');
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'isolated', requester: { accountId: 'requester' } });
+  await signIn('another-account');
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'unknown', reason: 'session_requester_unavailable' });
+});
+
 it.each(['unchanged', 'renewed', 'other-account', 'other-daemon-account'] as const)('ordinary owner Resume preserves Account binding with %s sign-in', async signIn => {
   const home = 'srv_ordinary_resume';
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {

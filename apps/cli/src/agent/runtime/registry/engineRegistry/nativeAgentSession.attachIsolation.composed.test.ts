@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -82,7 +84,7 @@ it.skipIf(process.platform === 'win32').for([
   { shape: 'owner-adoption', hosted: false },
   { shape: 'member-adoption', hosted: false },
   { shape: 'withdrawn-during-adoption-write', hosted: false },
-] as const)('retains original requester custody before native attach effects ($shape, hosted=$hosted)', async ({ shape, hosted }, { task }) => {
+] as const)('retains original requester custody before native attach effects ($shape, hosted=$hosted)', async ({ shape, hosted }, { task, onTestFinished }) => {
   await withHerdrApi(async api => {
     api.setServerVersion('0.9.3');
     const lifetime = new AbortController();
@@ -113,32 +115,44 @@ it.skipIf(process.platform === 'win32').for([
     vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockImplementation(async (pid, dependencies) => pid === h.runner.pid
       ? { pid, processStartTimeMs: h.runner.processStartTimeMs, command: runnerCommand }
       : await realProcessIdentity(pid, dependencies));
-    const authorityFilePath = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing });
-    await publishAgentRuntimeDaemonServiceAuthority({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing,
-      path: authorityFilePath, sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, httpPort: 43129 });
-    const realFetch = globalThis.fetch;
     const privateErrors: string[] = [];
     const privateThrows: string[] = [];
     const privatePhases = { admission: 0, resolved: 0 };
     let finalizedLaunches = 0;
-    vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-      if (new URL(String(url)).pathname !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) return await realFetch(url, init);
-      const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init?.body)));
-      if (request.operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1') {
-        if (request.operation.phase === 'admit') privatePhases.admission++;
-        else privatePhases.resolved++;
+    const daemon = createServer(async (req, res) => {
+      if (req.method !== 'POST' || req.url !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) {
+        res.writeHead(404).end();
+        return;
       }
-      const result = await h.dispatch(request.operation, request.context.executionRunSnapshotId).catch(error => {
-        // Only canonical PluginError.code crosses this diagnostic boundary;
-        // arbitrary exception messages, arguments and environment never do.
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        if (request.operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1') {
+          if (request.operation.phase === 'admit') privatePhases.admission++;
+          else privatePhases.resolved++;
+        }
+        const result = await h.dispatch(request.operation, request.context.executionRunSnapshotId);
+        if (!result.ok) privateErrors.push(result.error.code);
+        if (result.ok && request.operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
+          && request.operation.phase !== 'admit') finalizedLaunches++;
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+      } catch (error) {
         privateThrows.push(error instanceof PluginError ? error.code : 'non_plugin_error');
-        throw error;
-      });
-      if (!result.ok) privateErrors.push(result.error.code);
-      if (result.ok && request.operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
-        && request.operation.phase !== 'admit') finalizedLaunches++;
-      return Response.json(result);
+        res.writeHead(500).end();
+      }
     });
+    onTestFinished(() => new Promise<void>(resolve => {
+      daemon.close(() => resolve());
+      daemon.closeAllConnections();
+    }));
+    daemon.listen(0, '127.0.0.1');
+    await once(daemon, 'listening');
+    const address = daemon.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture daemon port');
+    const authorityFilePath = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing });
+    await publishAgentRuntimeDaemonServiceAuthority({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing,
+      path: authorityFilePath, sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, httpPort: address.port });
     const source = await createRunnerAgentSessionRuntimeSource({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing,
       authorityFilePath, expectedSessionId: h.sessionId });
     if (!source) throw new Error('Missing genuine native attach source');

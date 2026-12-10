@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { hasStoredSessionCredentialProvenance, readAccountE2eeCustody, readStoredCredentialsForServerId } from '@/persistence';
+import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, readAccountE2eeCustody, readStoredCredentialsForServerId } from '@/persistence';
 import { configuration } from '@/configuration';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -28,18 +28,31 @@ import {
 type OrdinaryRequesterSessionAccountCustody = RequesterAccountActionCustody
   & Required<Pick<RequesterAccountActionCustody, 'getBoundSessionId'>>;
 
-/** A new ordinary launch captures today's sign-in, not the daemon's startup
- * bearer. Home still qualifies the exact Machine/Session; the bound Account
- * cannot change, and the captured sign-in stays exact through admission. */
+async function readOrdinaryAccountSignIn(serverId: string, accountId: string): Promise<StoredCredentials | null> {
+  const credentials = await readStoredCredentialsForServerId(serverId).catch(error => {
+    if (error instanceof CliReloginRequiredError) return null;
+    throw error;
+  });
+  return credentials && hasStoredSessionCredentialProvenance(credentials) && readAccountIdFromToken(credentials.token) === accountId
+    ? credentials : null;
+}
+
+/** Home qualifies the current sign-in for the exact Machine and Session.
+ * A later native launch can observe whether that Account is still signed in.
+ * Already-admitted work retains its own custody across credential renewal. */
 export async function captureOrdinaryRequesterSessionAccountCustodyForHost(
   input: Omit<Parameters<typeof readOrdinaryRequesterSessionAccountCustodyForHost>[0], 'captured'>,
-): Promise<OrdinaryRequesterSessionAccountCustody | null> {
+): Promise<(OrdinaryRequesterSessionAccountCustody & Readonly<{ isSignedIn(): Promise<boolean> }>) | null> {
   input.signal?.throwIfAborted();
-  const credentials = await readStoredCredentialsForServerId(input.serverId);
   const accountId = input.sessionCustodianAccountId ?? readAccountIdFromToken(input.credentials.token);
-  if (!credentials || !accountId || readAccountIdFromToken(credentials.token) !== accountId) return null;
+  if (!accountId) return null;
+  const credentials = await readOrdinaryAccountSignIn(input.serverId, accountId);
+  if (!credentials) return null;
   const custody = await readOrdinaryRequesterSessionAccountCustodyForHost({ ...input, credentials });
-  return custody?.attribution.accountId === accountId ? custody : null;
+  return custody?.attribution.accountId === accountId ? Object.freeze({
+    ...custody,
+    isSignedIn: async () => await readOrdinaryAccountSignIn(input.serverId, accountId) !== null,
+  }) : null;
 }
 
 /** Ordinary Account custody is available only for the independently qualified

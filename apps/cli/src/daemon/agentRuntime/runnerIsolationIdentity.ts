@@ -31,6 +31,7 @@ export function createRunnerIsolationIdentity(input: Readonly<{
   type Qualification = Readonly<{
     runtime: RequesterSessionRuntimeContext | null;
     identity: HostRequesterExecutionIdentity;
+    isOrdinaryAccountSignedIn?(): Promise<boolean>;
   }>;
   let qualification: { runtime: Qualification['runtime']; result: Promise<Qualification> } | undefined;
   const unavailable = (): HostRequesterExecutionIdentity => ({ kind: 'unknown', reason: 'session_requester_unavailable' });
@@ -83,6 +84,7 @@ export function createRunnerIsolationIdentity(input: Readonly<{
         runtime: null,
         identity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: context.hostHomeServerIdentityId,
           hostAccountAgent: { ...ordinaryCustody.attribution, custodianAccountId: ordinaryCustody.attribution.accountId } }),
+        isOrdinaryAccountSignedIn: ordinaryCustody.isSignedIn,
       };
     })();
     qualification = { runtime: borrowed, result };
@@ -100,13 +102,14 @@ export function createRunnerIsolationIdentity(input: Readonly<{
       return input.isCurrent() && installation?.installationId === admitted.requester.installationId
         ? admitted : unavailable();
     }
-    const { identity: resolved, runtime } = await waitForObservation(readIdentity(), signal);
+    const { identity: resolved, runtime, isOrdinaryAccountSignedIn } = await waitForObservation(readIdentity(), signal);
     signal.throwIfAborted();
     if (!runtime && resolved.kind === 'isolated') {
       // Installation withdrawal can leave the Home/Machine binding unchanged.
       const installation = await waitForObservation(readInstallationIdentityIfExists(), signal).catch(() => null);
       signal.throwIfAborted();
       if (installation?.installationId !== resolved.requester.installationId) return unavailable();
+      if (isOrdinaryAccountSignedIn && !await waitForObservation(isOrdinaryAccountSignedIn(), signal)) return unavailable();
     }
     if (!await isCurrent(signal) || !stillTracks(runtime)) return unavailable();
     if (runtime && (!await waitForObservation(runtime.isCurrent(signal), signal) || !stillTracks(runtime))) return unavailable();
