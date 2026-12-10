@@ -66,17 +66,21 @@ if (witnessDir && axiosUrl) {
   const pendingPush = new AsyncLocalStorage();
   // Read the source sites with the fixture so a line shift cannot silently relabel a Home read.
   const cliSource = new URL('../../../../../apps/cli/src/', import.meta.url);
-  const externalFollowBoundaries = [
+  const exactGetOwners = [
+    ['daemon/sessions/activatePendingInactiveSession.ts', [
+      ['activation-session-detail:first', 'const rawSession = await fetchSessionByIdCompat({'],
+      ['activation-session-detail:final', 'const finalRawSession = await fetchSessionByIdCompat({'],
+    ]],
     ['session/external/followHostOperation.ts', [
-      ['bind', ': await loadLinkedExternalSession({'],
+      ['external-follow:bind', ': await loadLinkedExternalSession({'],
     ]],
     ['api/session/external/leases/acquireCanonicalExternalSessionFollowLease.ts', [
-      ['before-admission', 'const currentBeforeAdmission = await loadCurrentLink();'],
-      ['after-admission', 'const currentAfterAdmission = await loadCurrentLink();'],
-      ['after-native-replay', 'if (!await loadCurrentLink()) {'],
+      ['external-follow:before-admission', 'const currentBeforeAdmission = await loadCurrentLink();'],
+      ['external-follow:after-admission', 'const currentAfterAdmission = await loadCurrentLink();'],
+      ['external-follow:after-native-replay', 'if (!await loadCurrentLink()) {'],
     ]],
     ['api/session/external/backgroundFollow/externalSessionBackgroundFollowMetadata.ts', [
-      ['status-write', 'const rawSession = await fetchSessionById({'],
+      ['external-follow:status-write', 'const rawSession = await fetchSessionById({'],
     ]],
   ].flatMap(([sourcePath, boundaries]) => {
     const lines = readFileSync(new URL(sourcePath, cliSource), 'utf8').split('\n');
@@ -129,7 +133,7 @@ if (witnessDir && axiosUrl) {
     }
     const push = pendingPush.getStore();
     const custody = stack.includes('reconcilePendingProviderInputCustodyBeforeMaterialization');
-    const followBoundary = externalFollowBoundaries.find(([, site]) => stack.includes(site))?.[0];
+    const exactOwner = exactGetOwners.find(([, site]) => stack.includes(site))?.[0];
     const owner = stack.includes('readPendingQueueV2ActivationEligibilityFromServer') ? 'activation'
       : stack.includes('listPendingQueueV2ResetStartDemands') ? 'reset'
       : custody && push ? 'custody-push'
@@ -138,8 +142,8 @@ if (witnessDir && axiosUrl) {
       : stack.includes('loadCommittedTranscriptLocalIdBaseline') && stack.includes('committedTranscriptLocalIdBaseline.ts')
         && stack.includes('sessionClient.ts') ? 'cold-host-transcript-baseline'
       : stack.includes('sessionMessageCatchUp.ts') ? 'host-transcript-catch-up'
-      : stack.includes('activatePendingInactiveSession.ts') ? 'activation-session-detail'
-      : followBoundary ? `external-follow:${followBoundary}`
+      : exactOwner ? exactOwner
+      : stack.includes('activatePendingInactiveSession.ts') ? 'activation-session-detail:unlocated'
       : stack.includes('memoryIndexer.ts') ? 'memory' : 'unknown';
     return callers.run({ owner, push }, () => original.call(this, config, ...args));
   };

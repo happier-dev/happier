@@ -291,6 +291,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 && routeOf(entry.path) === '/v2/sessions/:id/follows/occurrence-routes',
             captureResponseBody: (entry) => entry.method === 'GET'
                 && (routeOf(entry.path) === '/v2/sessions/:id/pending'
+                    || routeOf(entry.path) === '/v2/sessions/:id'
                     || (routeOf(entry.path) === '/v1/sessions/:id/messages'
                         && new URL(entry.path, 'http://fixture.invalid').searchParams.get('roles') === SESSION_MEMORY_TRANSCRIPT_ROLES.join(','))),
             onRequestStart: (request, connectionId) => {
@@ -572,8 +573,31 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 pending: z.array(z.object({ localId: z.string(), messageRole: z.string().nullable().optional() })),
             });
 
+            const waitingActivationSessionSchema = z.object({
+                session: z.object({
+                    id: z.string(),
+                    pendingActivationAuthorization: z.object({
+                        requestId: z.string(),
+                        status: z.literal('waiting'),
+                    }),
+                }),
+            });
+
             // Each exception needs an exact witness and a stable identity across Turns.
             const ruledReads = [
+                {
+                    name: 'first activation Session authority (09:05)',
+                    max: 1,
+                    key(request: Candidate, turn: TurnRequests) {
+                        if (request.caller !== 'daemon' || request.method !== 'GET' || request.recorded.statusCode !== 200
+                            || request.recorded.path.split('?')[0] !== `/v2/sessions/${encodeURIComponent(turn.sessionId)}`
+                            || witnessForTurn(request, turn)?.owner !== 'activation-session-detail:first') return undefined;
+                        const snapshot = waitingActivationSessionSchema.safeParse(readCapturedJson(request.recorded.responseBody));
+                        if (!snapshot.success || snapshot.data.session.id !== turn.sessionId
+                            || snapshot.data.session.pendingActivationAuthorization.requestId !== turn.pendingLocalId) return undefined;
+                        return `${turn.sessionId}:${turn.pendingLocalId}`;
+                    },
+                },
                 {
                     name: 'Pending activation eligibility (06:36)',
                     max: 2,
