@@ -722,3 +722,45 @@ it('keeps the host\'s sentence for a refused area, so the area can say which Mac
         expect(bare.getCurrent().state).toEqual({ status: 'unavailable', reasonCode: 'plugin_mounted_caller_unavailable' });
     } finally { await bare.unmount(); }
 });
+
+it('carries the typed cause of a write that threw, as its read does, instead of a generic unavailable area', async () => {
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://area-write-cause.test', accountId: 'actor' });
+    const surface: WidgetSurfaceRefV1 = { serverId: connection.home.id, accountId: 'actor',
+        owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'overview' } };
+    const artifactId = buildWidgetSurfaceArtifactIdV1(surface);
+    const layout: WidgetAreaLayoutV1 = { v: 1, surface, items: [{ kind: 'widget',
+        instance: { v: 1, id: 'displayed', definition: { kind: 'builtin', id: 'project_about' }, bindings: {} } }] };
+    const row: HomeHubArtifactV1 = { artifactId, ownerAccountId: 'actor', access: 'owner',
+        header: buildWidgetSurfaceArtifactHeaderV1(layout), body: JSON.stringify(layout), revision: { headerVersion: 1, bodyVersion: 1 } };
+    const transport: HomeHubArtifactTransportV1 = {
+        read: async () => row,
+        create: async () => { throw new Error('Unexpected create'); },
+        update: async () => { throw new Error('Unexpected update'); },
+    };
+    const area = createWidgetAreaActionPortV1(() => createWidgetSurfaceArtifactPortV1(transport, { surface, isCurrent: () => true }));
+    let blockRead = false;
+    let release: (() => void) | undefined;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    // Only the write fails; the area read stays the real owner.
+    const port: WidgetAreaPort = { execute: async (operation, signal) => {
+        if (operation.actionId !== 'widgets.item.list') {
+            throw Object.assign(new Error('The Machine cannot answer'), { code: 'target_unavailable' });
+        }
+        if (blockRead) await pending;
+        return PluginUiWidgetAreaResultV1Schema.parse({ ok: true, result: await area.read(surface, {}, signal) });
+    } };
+    const context = {};
+    const hook = await renderHook(() => useWidgetAreaLayout(port, context));
+    try {
+        await flushHookEffects();
+        if (hook.getCurrent().state.status !== 'ready') throw new Error('Expected admitted area');
+        blockRead = true;
+        await act(async () => storage.getState().applyArtifacts([{ id: artifactId, title: 'Overview', isDecrypted: true,
+            ownerAccountId: 'actor', access: 'owner', storageMode: 'plain', headerVersion: 2, bodyVersion: 2,
+            seq: 2, createdAt: 1, updatedAt: 2 }]));
+        let outcome: Awaited<ReturnType<ReturnType<typeof hook.getCurrent>['write']>> | undefined;
+        await act(async () => { outcome = await hook.getCurrent().write({ actionId: 'widgets.item.network.set', instanceId: 'displayed',
+            network: { mode: 'none' } } as never); });
+        expect(outcome).toMatchObject({ kind: 'refused', errorCode: 'target_unavailable' });
+    } finally { await act(async () => { release?.(); }); await hook.unmount(); storage.getState().deleteArtifact(artifactId); }
+});

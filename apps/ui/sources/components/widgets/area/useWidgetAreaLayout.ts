@@ -134,6 +134,12 @@ function failureReason(result: PluginUiWidgetAreaResultV1, code: string): string
     return reason.length > 0 && reason !== code ? reason : undefined;
 }
 
+/** A thrown write carries its owner's typed code through the same projection a thrown read uses. */
+function refusalFromException(error: unknown): Extract<WidgetAreaWriteSettlement, { kind: 'refused' }> {
+    const failure = projectWidgetAreaReadExceptionV1(error);
+    return { kind: 'refused', errorCode: failure.errorCode, ...(failure.error !== failure.errorCode ? { error: failure.error } : {}) };
+}
+
 /** Keeps unchanged placements (and an unchanged read) referentially stable, so their cards do not re-render. */
 function reconcile<C>(previous: WidgetAreaLayoutState<C>, next: WidgetAreaLayoutState<C>): WidgetAreaLayoutState<C> {
     if (previous.status !== 'ready' || next.status !== 'ready') {
@@ -370,15 +376,15 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
                     void read();
                     return terminal.ok ? { kind: 'applied' } : { kind: 'refused', errorCode: terminal.errorCode ?? 'widget_area_unavailable',
                         ...(terminal.details === undefined ? {} : { details: terminal.details }) };
-                }).catch((): WidgetAreaWriteSettlement => ({ kind: 'refused', errorCode: 'widget_area_unavailable' }));
+                }).catch(refusalFromException);
                 return { kind: 'approvalPending', artifactId: receipt.data.artifactId, settled };
             }
             outcome = !result.ok ? { kind: 'refused', errorCode: refused ?? 'widget_area_unavailable', ...(reason ? { error: reason } : {}),
                 ...(result.details === undefined ? {} : { details: result.details }) }
                 : receipt?.success ? { kind: 'refused', errorCode: 'widget_area_scope_retired' }
                 : { kind: 'applied' };
-        } catch {
-            outcome = { kind: 'refused', errorCode: 'widget_area_unavailable' };
+        } catch (error) {
+            outcome = refusalFromException(error);
         }
         // The Action result is the write acknowledgement. A publication (or this explicit refresh)
         // updates the layout independently; a slow follow-up read must not keep the initiating
