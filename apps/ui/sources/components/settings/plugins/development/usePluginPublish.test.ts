@@ -64,16 +64,23 @@ async function activateAccount() {
     const credentials = await TokenStorage.getCredentialsForServerUrl('https://publisher.test');
     if (!credentials) throw new Error('Expected signed-in publisher Home');
     await restoreConnectionToActiveServer(credentials);
-    getStorage().getState().activateProfileScope({ serverId, accountId: 'publisher-owner' });
+    const account = await resolveServerCredentialAccountScope(serverId);
+    if (account.kind !== 'bound') throw new Error('Expected the signed-in publisher Account');
+    getStorage().getState().activateProfileScope(account.scope);
+    return account.scope;
 }
 const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
 function answer(actionId: typeof ids[number], result: unknown) {
+    const receipts: ReturnType<typeof ExternalActionResponseEnvelopeV1Schema.parse>[] = [];
     homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
         const carried = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
         const request = ExternalActionRequestEnvelopeV1Schema.parse(carried.success ? carried.data.envelope : body);
-        return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: request.requestId,
-            execution: { ok: true, result: { ok: true, kind: actionId.replaceAll('.', '_'), result } } }) };
+        const receipt = ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: request.requestId,
+            execution: { ok: true, result: { ok: true, kind: actionId.replaceAll('.', '_'), result } } });
+        receipts.push(receipt);
+        return { body: receipt };
     } });
+    return receipts;
 }
 beforeEach(async () => {
     daemonRequests.length = 0; daemonReply.mockReset();
@@ -363,20 +370,33 @@ describe('mounted plugin publisher', () => {
         expect(submitted.input).not.toHaveProperty('github.source');
     });
     it('renders a source-preserving scaffold handoff and keeps publication disabled for an unprepared source', async () => {
-        await activateAccount();
-        answer('plugins.dev.publication.inspect', { status: 'failed', diagnostics: [{ code: 'publication_scaffold_required', message: 'Source needs a package' }],
+        const scope = await activateAccount();
+        const actionId = 'plugins.dev.publication.inspect';
+        const receipts = answer(actionId, { status: 'failed', diagnostics: [{ code: 'publication_scaffold_required', message: 'Source needs a package' }],
             scaffold: { sourceRootPath: '/plugins/source.ts', sessionDirectory: '/plugins' } });
         const { PluginPublishScreen } = await import('./PluginPublishScreen');
         const screen = await renderScreen(React.createElement(PluginPublishScreen));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        const inspectPath = `/v1/actions/${actionId}`;
+        await vi.waitFor(() => expect(receipts).toHaveLength(1));
+        const body = homes.requestsFor(inspectPath)[0]?.input;
+        const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+        const submitted = ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : body);
+        expect(submitted.target).toEqual({ kind: 'machine', machineId: 'publisher-machine' });
+        expect(submitted.input).toMatchObject({ projectRoot: '/project', machineId: 'publisher-machine' });
+        expect(receipts[0]).toMatchObject({ actionId, requestId: submitted.requestId, execution: { ok: true,
+            result: { result: { status: 'failed', diagnostics: [{ code: 'publication_scaffold_required' }] } } } });
         expect(screen.findByTestId('plugin-publish.submit')?.props.disabled).toBe(true);
-        expect(screen.findByTestId('plugin-publish.scaffold')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('plugin-publish.scaffold')).not.toBeNull());
         await screen.pressByTestIdAsync('plugin-publish.scaffold');
         await vi.waitFor(() => expect(push).toHaveBeenCalled());
         const navigation = push.mock.calls.at(-1)?.[0] as { pathname: string; params: { draftId: string } };
         expect(navigation.pathname).toBe('/new');
-        expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId: 'publisher-owner' }, draftId: navigation.params.draftId }))
-            .toMatchObject({ input: expect.stringContaining('/plugins/source.ts'), selectedPath: '/plugins',
-                executionTarget: { kind: 'machine', target: { serverId, machineId: 'publisher-machine' } } });
+        const draft = readNewSessionDraftFromRepository({ scope, draftId: navigation.params.draftId });
+        expect(draft).toMatchObject({ input: expect.stringContaining('/plugins/source.ts'), selectedPath: '/plugins',
+            executionTarget: { kind: 'machine', target: { machineId: 'publisher-machine' } } });
+        if (draft?.executionTarget?.kind !== 'machine') throw new Error('Expected the scaffold draft to name a Machine');
+        expect(areServerProfileIdentifiersEquivalent(draft.executionTarget.target.serverId, serverId)).toBe(true);
         expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(0);
     });
     it('keeps a known Action refusal retryable without claiming an uncertain npm upload', async () => {
