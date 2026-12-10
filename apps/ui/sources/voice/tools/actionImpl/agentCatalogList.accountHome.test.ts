@@ -138,7 +138,13 @@ describe('Voice Agent model catalog at its admitted Account Home', () => {
                     deliveryMode: 'brokered', agentTargetKey: targetKey, modelId: 'shared-model' },
                 application }] });
         account.home.answer(scope.serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team' })], nextCursor: null } });
-        account.home.answer(scope.serverId, '/v1/teams/credential-resources/entitled/discover', { body: { resources: [resource], failures: [], nextCursor: null } });
+        // Generic plus application demand is one batched read: the Home answers each requested application in order.
+        account.home.answer(scope.serverId, '/v1/teams/credential-resources/entitled/discover', { select: input => {
+            const applications = typeof input === 'object' && input !== null && 'applications' in input && Array.isArray(input.applications)
+                ? input.applications : [];
+            const page = { resources: [resource], nextCursor: null };
+            return { body: { ...page, failures: [], ...(applications.length > 0 ? { applicationPages: applications.map(() => page) } : {}) } };
+        } });
         daemon.setResponse(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, {
             ...createProviderModelProjectionFixture({ agentTargetKey: targetKey, groups: [] }), teamCredentialResources: [resource],
         });
