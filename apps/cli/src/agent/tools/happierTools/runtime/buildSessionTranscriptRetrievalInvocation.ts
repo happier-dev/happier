@@ -1,4 +1,5 @@
-import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_READ_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/session/reads';
+import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
 
 import { buildHappierToolsShellBridgeCommand } from './buildHappierToolsShellBridgeCommand';
 import { resolveAgentToolsDelivery } from './resolveAgentToolsDelivery';
@@ -9,6 +10,10 @@ import { resolveAgentToolsDelivery } from './resolveAgentToolsDelivery';
  * invocation printed into a prompt cannot drift apart.
  */
 const SESSION_TRANSCRIPT_ACTION_ID = 'session.transcript.get';
+
+function readSessionTranscriptActionSpec() {
+  return SESSION_READ_ACTION_SPECS.find((spec) => spec.id === SESSION_TRANSCRIPT_ACTION_ID);
+}
 
 /**
  * The value `session.transcript.get` gives its backwards page. A target reading
@@ -37,8 +42,8 @@ const BACKWARDS_TRANSCRIPT_DIRECTION = 'before';
  * has no other way back to the history.
  */
 function readDeclaredBackwardsDirection(): string | null {
-  const declared = getActionSpec(SESSION_TRANSCRIPT_ACTION_ID)
-    .inputHints?.fields.find((field) => field.path === 'direction');
+  const declared = readSessionTranscriptActionSpec()
+    ?.inputHints?.fields.find((field) => field.path === 'direction');
   return (declared?.options ?? []).some((option) => option.value === BACKWARDS_TRANSCRIPT_DIRECTION)
     ? BACKWARDS_TRANSCRIPT_DIRECTION
     : null;
@@ -94,7 +99,7 @@ export function buildSessionTranscriptRetrievalInvocation(params: Readonly<{
     })}`;
   }
 
-  const toolName = String(getActionSpec(SESSION_TRANSCRIPT_ACTION_ID).bindings?.mcpToolName ?? '').trim();
+  const toolName = String(readSessionTranscriptActionSpec()?.bindings?.mcpToolName ?? '').trim();
   if (!toolName) return null;
   return (cursorSeq) => buildHappierToolsShellBridgeCommand([
     'call',

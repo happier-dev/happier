@@ -3,6 +3,7 @@ import type { SessionListQueryV1 } from '@happier-dev/protocol';
 import type { FollowTranscriptOptions, HappierTranscriptItem } from '../subscriptions.js';
 import type { HappierSessionController, HappierSessionLiveOptions } from '../live/types.js';
 import type { ActionExecute, ActionExecutionOptions, ActionTarget } from '../types.js';
+import { loadSdkActionSpec } from '../actions/loadPublicActionSpec.js';
 import { bindPublicActionInput, correspondenceOptions } from './boundActionCall.js';
 import { createSessionExecutionRuns, type HappierSessionExecutionRuns } from './sessionExecutionRuns.js';
 
@@ -273,6 +274,8 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
     },
     async spawn(input: HappierSessionSpawnInput, options?: TOptions) {
       const { agent, initialMessage, ...actionInput } = input;
+      // Overlap cold ActionSpec family loading with backend-target resolution.
+      void loadSdkActionSpec('session.spawn_new').catch(() => undefined);
       let identity: AgentIdentity;
       if (agent.startsWith('agent:')) {
         const { parseBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');

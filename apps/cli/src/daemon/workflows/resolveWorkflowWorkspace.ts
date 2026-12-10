@@ -76,15 +76,21 @@ function creationDisplayName(runId: string, logicalInvocationRecordId: string, s
   return `workflow-${runId}-${logicalInvocationRecordId}${slot === 'frame_project' ? '-project' : ''}`;
 }
 
+async function canonicalizeExistingPath(path: string): Promise<string> {
+  try {
+    return await currentWorkspaceSource().realpath(path);
+  } catch {
+    return path;
+  }
+}
+
 async function canonicalExistingPathsEqual(left: string, right: string): Promise<boolean> {
-  const canonicalize = async (path: string) => {
-    try {
-      return await currentWorkspaceSource().realpath(path);
-    } catch {
-      return path;
-    }
-  };
-  return canonicalAbsolutePathsEqual(await canonicalize(left), await canonicalize(right));
+  if (left === right) return true;
+  const [canonicalLeft, canonicalRight] = await Promise.all([
+    canonicalizeExistingPath(left),
+    canonicalizeExistingPath(right),
+  ]);
+  return canonicalAbsolutePathsEqual(canonicalLeft, canonicalRight);
 }
 
 function inspectWorkflowWorkspaceLocation(input: Readonly<{ candidatePath: string; signal?: AbortSignal }>) {
@@ -131,24 +137,42 @@ export async function verifyWorkflowWorkspaceCurrentness(
     candidatePath: workspace.directory,
   });
   if (!inspected) return workspace.checkout ? 'conflict' : 'available';
-  if (!await canonicalExistingPathsEqual(
-    inspected.inspection.rootPath,
-    workspace.checkoutRootPath,
-  )) return 'conflict';
+  let canonicalCheckoutRootPromise: Promise<string> | undefined;
+  const readCanonicalCheckoutRoot = () => (
+    canonicalCheckoutRootPromise ??= canonicalizeExistingPath(workspace.checkoutRootPath)
+  );
+  if (inspected.inspection.rootPath !== workspace.checkoutRootPath) {
+    const [canonicalInspectedRoot, canonicalCheckoutRoot] = await Promise.all([
+      canonicalizeExistingPath(inspected.inspection.rootPath),
+      readCanonicalCheckoutRoot(),
+    ]);
+    if (!canonicalAbsolutePathsEqual(canonicalInspectedRoot, canonicalCheckoutRoot)) return 'conflict';
+  }
   if (!workspace.checkout) return 'available';
   if (getPathRemainderWithinBase(workspace.directory, workspace.checkoutRootPath) === null) return 'conflict';
+  if (!input.creationIntent) return 'conflict';
 
-  let checkout: NonNullable<typeof inspected.checkoutDiscovery>[number] | undefined;
-  for (const candidate of inspected.checkoutDiscovery ?? []) {
-    if (candidate.kind === workspace.checkout.kind
+  const matchingCandidates = (inspected.checkoutDiscovery ?? []).filter(
+    (candidate): candidate is NonNullable<typeof inspected.checkoutDiscovery>[number] & {
+      path: string;
+      repositoryIdentityPath: string;
+    } => (
+      candidate.kind === workspace.checkout!.kind
       && candidate.path !== undefined
       && candidate.repositoryIdentityPath !== undefined
-      && await canonicalExistingPathsEqual(candidate.path, workspace.checkoutRootPath)) {
-      checkout = candidate;
-      break;
-    }
-  }
-  if (!checkout?.repositoryIdentityPath || !input.creationIntent) return 'conflict';
+    ),
+  );
+  const candidateMatches = await Promise.all(matchingCandidates.map(async (candidate) => {
+    if (candidate.path === workspace.checkoutRootPath) return true;
+    const [canonicalCandidatePath, canonicalCheckoutRoot] = await Promise.all([
+      canonicalizeExistingPath(candidate.path),
+      readCanonicalCheckoutRoot(),
+    ]);
+    return canonicalAbsolutePathsEqual(canonicalCandidatePath, canonicalCheckoutRoot);
+  }));
+  const matchedIndex = candidateMatches.findIndex(Boolean);
+  const checkout = matchedIndex >= 0 ? matchingCandidates[matchedIndex] : undefined;
+  if (!checkout?.repositoryIdentityPath) return 'conflict';
   const source = await (input.inspectLocation ?? inspectWorkflowWorkspaceLocation)({
     candidatePath: input.creationIntent.sourceDirectory,
   });

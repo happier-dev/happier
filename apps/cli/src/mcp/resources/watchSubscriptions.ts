@@ -9,8 +9,7 @@ import {
   McpSubscriptionsListenRequestSchema,
   McpSubscriptionsUnlistenRequestSchema,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
+import { WAIT_ACTION_SPECS, WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
 import type { WaitActionInputV1 } from '@happier-dev/protocol';
 import type { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { getAttachedMcpProtocolVersion } from '@/mcp/sdk/protocolBoundary';
@@ -123,10 +122,12 @@ export function createMcpWatchSession(
       if (controller.signal.aborted || !notifyListChangedSender) return;
       const flagKey = LIST_CHANGED_FLAG_BY_KIND[kind];
       const method = LIST_CHANGED_METHOD_BY_KIND[kind];
+      const matchingSubscriptionIds: string[] = [];
       for (const [subscriptionId, flags] of subscriptionListChanged.entries()) {
-        if (flags[flagKey] === true) {
-          await notifyListChangedSender(method, { subscriptionId });
-        }
+        if (flags[flagKey] === true) matchingSubscriptionIds.push(subscriptionId);
+      }
+      if (matchingSubscriptionIds.length > 0) {
+        await Promise.all(matchingSubscriptionIds.map((subscriptionId) => notifyListChangedSender!(method, { subscriptionId })));
       }
     },
     async close() {
@@ -199,18 +200,16 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
         if (flags[flagKey] === true) matchingSubscriptionIds.push(subscriptionId);
       }
       if (matchingSubscriptionIds.length > 0) {
-        for (const subscriptionId of matchingSubscriptionIds) {
-          await originalServerNotification({
-            ...notification,
-            params: {
-              ...(notification.params ?? {}),
-              _meta: {
-                ...(existingMeta ?? {}),
-                [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId,
-              },
+        await Promise.all(matchingSubscriptionIds.map((subscriptionId) => originalServerNotification({
+          ...notification,
+          params: {
+            ...(notification.params ?? {}),
+            _meta: {
+              ...(existingMeta ?? {}),
+              [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId,
             },
-          }, notificationOptions);
-        }
+          },
+        }, notificationOptions)));
         return;
       }
       if (
@@ -279,7 +278,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     }
   }
 
-  const spec = getActionSpec('wait');
+  const spec = WAIT_ACTION_SPECS[0];
   // The MCP boundary accepts host Mini schemas through the shared registration adapter.
   const tools = server as unknown as ToolRegistrar<RequestHandlerExtra<ServerRequest, ServerNotification>>;
   tools.registerTool(MCP_WATCH_TOOL_NAME, {
@@ -387,18 +386,29 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     const subscriptionId = typeof metaSubId === 'string' && metaSubId.trim().length > 0
       ? metaSubId.trim()
       : randomUUID();
-    const subscribedUris: string[] = [];
-    try {
-      for (const uri of uris) {
+    const uniqueUris = [...new Set(uris)];
+    const subscribeResults = await Promise.allSettled(
+      uniqueUris.map(async (uri) => {
         await subscribeWatchUri(uri, { subscriptionId }, extra);
-        subscribedUris.push(uri);
+        return uri;
+      }),
+    );
+    let firstFailure: unknown;
+    let hasFailure = false;
+    const succeededUris: string[] = [];
+    for (const result of subscribeResults) {
+      if (result.status === 'fulfilled') {
+        succeededUris.push(result.value);
+      } else if (!hasFailure) {
+        hasFailure = true;
+        firstFailure = result.reason;
       }
-    } catch (error) {
-      for (const uri of subscribedUris) {
-        await unsubscribeWatchUri(uri);
-      }
-      throw error;
     }
+    if (hasFailure) {
+      await Promise.allSettled(succeededUris.map((uri) => unsubscribeWatchUri(uri)));
+      throw firstFailure;
+    }
+    const subscribedUris = [...uris];
     if (subscribedUris.length > 0) {
       subscriptionUris.set(subscriptionId, new Set(subscribedUris));
     }
@@ -440,9 +450,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
       }
       subscriptionListChanged.delete(subscriptionId);
     }
-    for (const uri of uris) {
-      await unsubscribeWatchUri(uri);
-    }
+    await Promise.all([...uris].map((uri) => unsubscribeWatchUri(uri)));
     return { resultType: MCP_RESULT_TYPE_COMPLETE };
   });
 }

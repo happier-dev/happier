@@ -393,8 +393,14 @@ async function evaluateWorkflowConditionLeaf(
       return (await evaluateWorkflowAnomalyCondition(condition, runtime)).evaluation.kind === 'anomaly';
     }
     case 'compare': {
-      const left = await resolveConditionValue(condition.left, runtime);
-      const right = await resolveConditionValue(condition.right, runtime);
+      const [leftResult, rightResult] = await Promise.allSettled([
+        resolveConditionValue(condition.left, runtime),
+        resolveConditionValue(condition.right, runtime),
+      ]);
+      if (leftResult.status === 'rejected') throw leftResult.reason;
+      if (rightResult.status === 'rejected') throw rightResult.reason;
+      const left = leftResult.value;
+      const right = rightResult.value;
       if (left === undefined || right === undefined) return false;
       if (condition.operator === 'eq') return sameStrictJsonValue(left, right);
       if (condition.operator === 'neq') return !sameStrictJsonValue(left, right);
@@ -543,9 +549,15 @@ export async function materializeWorkflowStepInput(params: Readonly<{
     }
     text = dropOldestTurns(first);
   }
+  const projectionByReference = new Map<WorkflowValueReference, typeof promptContext>();
+  for (const projected of promptContext) {
+    const bucket = projectionByReference.get(projected.reference);
+    if (bucket) bucket.push(projected);
+    else projectionByReference.set(projected.reference, [projected]);
+  }
   for (const [index, entry] of resolvedInputs.entries()) {
-    const projection = promptContext.filter(projected => projected.reference === entry.reference);
-    if (projection.some(projected => projected.incomplete)) {
+    const projection = projectionByReference.get(entry.reference);
+    if (projection?.some(projected => projected.incomplete)) {
       values[index] = StrictJsonValueSchema.parse({ incomplete: true, reference: entry.reference, projection });
     }
   }

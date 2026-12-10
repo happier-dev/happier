@@ -1,4 +1,4 @@
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectExternalSessionBackgroundFollowResult } from '@happier-dev/protocol/actions/specs/session/external';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ExternalSessionBackgroundFollowActionInputV1Schema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -46,11 +46,7 @@ export async function executeBackgroundFollowTransport(params: Readonly<{
         response = { ...response, errorCode: 'agent_unavailable' };
       }
     }
-    const spec = getActionSpec('sessions.external.backgroundFollow.set');
-    const result = await spec.surfaceBindings!.plugin!.projectOutput!(response, {
-      actionId: 'sessions.external.backgroundFollow.set', surface: 'rpc', caller: { kind: 'host' }, input,
-      ...(params.signal ? { signal: params.signal } : {}),
-    });
+    const result = projectExternalSessionBackgroundFollowResult(response);
     return { ok: true, result };
   } catch (error) {
     const code = readRpcErrorCode(error)

@@ -47,14 +47,21 @@ export async function isApprovalReviewerModelEligible(toolName: string, input: u
     try {
         const canonicalRoot = resolveCanonicalAbsolutePath(cwd);
         if (!canonicalRoot) return false;
-        const root = await realpathWithAbsentSuffix(canonicalRoot.path);
+        const canonicalTargetPaths: string[] = [];
         for (const path of paths) {
             const expanded = expandHomeDirPath(path.trim());
             // A foreign absolute spelling cannot be anchored as a relative local file.
             if (!expanded || expanded.includes('\0') || (process.platform !== 'win32' && /^(?:[a-z]:[\\/]|\\\\)/i.test(expanded))) return false;
             const canonicalTarget = resolveCanonicalAbsolutePath(resolve(canonicalRoot.path, expanded.replaceAll('\\', '/')));
             if (!canonicalTarget) return false;
-            const target = await realpathWithAbsentSuffix(canonicalTarget.path);
+            canonicalTargetPaths.push(canonicalTarget.path);
+        }
+        const uniqueTargetPaths = [...new Set(canonicalTargetPaths)];
+        const [root, ...resolvedTargets] = await Promise.all([
+            realpathWithAbsentSuffix(canonicalRoot.path),
+            ...uniqueTargetPaths.map((targetPath) => realpathWithAbsentSuffix(targetPath)),
+        ]);
+        for (const target of resolvedTargets) {
             if (CREDENTIAL_ACCESS_PATTERN.test(target)) return false;
             if (write && !isCanonicalAbsolutePathInsideRoot(root, target)) return false;
         }

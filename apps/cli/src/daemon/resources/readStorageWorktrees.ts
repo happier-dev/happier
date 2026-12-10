@@ -5,7 +5,7 @@ import { SCM_WORKTREES_ENRICHMENT_MAX_PATHS, type ScmStatusSnapshotRequest, type
     type ScmWorktreesEnrichmentResponse } from '@happier-dev/protocol/scm';
 import { runScmRoute } from '@/scm/rpc/dispatch';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
-import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
+import { isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import type { StorageWorktree } from '@/storage/categories/types';
 import { dirname, join } from 'node:path';
@@ -51,11 +51,17 @@ export async function readStorageWorktrees(input: Readonly<{
     // Indexed siblings are independent filesystem observations. Walk each
     // ancestry in parallel so scan ingestion cannot delay an entire page once
     // per candidate. Promise.all preserves candidate order for SCM discovery.
+    const knownRootKeys = input.knownRoots?.length
+        ? new Set(input.knownRoots.map(root => resolveCanonicalAbsolutePath(root)?.comparisonKey).filter((k): k is string => k !== undefined))
+        : null;
     const unresolved = new Set<string>();
     const markers = await Promise.all([...new Set(input.candidatePaths)].map(async requested => {
         let path = requested;
         for (;;) {
-            if (path !== requested && input.knownRoots?.some(root => canonicalAbsolutePathsEqual(root, path))) return;
+            if (path !== requested && knownRootKeys) {
+                const pathKey = resolveCanonicalAbsolutePath(path)?.comparisonKey;
+                if (pathKey !== undefined && knownRootKeys.has(pathKey)) return;
+            }
             // Markers only locate the SCM consultation; they confer no cleanup authority.
             try { await lstat(join(path, '.git')); return path; }
             catch (error) {
@@ -99,7 +105,10 @@ export async function readStorageWorktrees(input: Readonly<{
         };
         const worktrees = new Map<string, StorageWorktree>(unavailable.map(item => [item.path, item]));
         const candidateList = [...candidates];
+        const candidateKeys = new Set<string>();
         for (const path of candidateList) {
+            const key = resolveCanonicalAbsolutePath(path)?.comparisonKey;
+            if (key !== undefined) candidateKeys.add(key);
             // Unavailable/older classifiers leave an explicit Check item; no filesystem bypass.
             worktrees.set(path, { path, repositoryRoot: path });
         }
@@ -117,10 +126,12 @@ export async function readStorageWorktrees(input: Readonly<{
             if (visited.has(repositoryRoot)) return;
             visited.add(repositoryRoot);
             const managedParent = join(repositoryRoot, WORKTREE_RELATIVE_PARENT_DIR);
-            const registered = result.snapshot.repo.worktrees.filter(worktree =>
-                (worktree.isMain || isCanonicalAbsolutePathInsideRoot(managedParent, worktree.path)
-                    || [...candidates].some(path => canonicalAbsolutePathsEqual(path, worktree.path))) && !input.trashRoots?.some(root =>
-                    isCanonicalAbsolutePathInsideRoot(root, worktree.path)));
+            const registered = result.snapshot.repo.worktrees.filter(worktree => {
+                if (input.trashRoots?.some(root => isCanonicalAbsolutePathInsideRoot(root, worktree.path))) return false;
+                if (worktree.isMain || isCanonicalAbsolutePathInsideRoot(managedParent, worktree.path)) return true;
+                const worktreeKey = resolveCanonicalAbsolutePath(worktree.path)?.comparisonKey;
+                return worktreeKey !== undefined && candidateKeys.has(worktreeKey);
+            });
             const enriched = await runScmRoute<{ cwd: string }, ScmWorktreesEnrichmentResponse>({
                 request: { cwd: repositoryRoot }, workingDirectory: repositoryRoot, registry,
                 onNonRepository: () => ({ success: false, worktrees: [] }),
@@ -143,21 +154,23 @@ export async function readStorageWorktrees(input: Readonly<{
                     fingerprint: facts.retention.fingerprint, retentionKind: 'orphan',
                     retentionSupported: result.snapshot.capabilities.worktreeRetention === true });
             }
+            let main: StorageWorktree | undefined;
             await Promise.all(registered.map(async worktree => {
                 const [snapshot, fingerprint] = await Promise.all([
                     readSnapshot(worktree.path), readFingerprint(worktree.path),
                 ]);
                 const pr = snapshot.success ? snapshot.snapshot?.pullRequestStatus : undefined;
                 const pullRequestState = readStorageWorktreePullRequestState(pr);
-                worktrees.set(worktree.path, { path: worktree.path, repositoryRoot, isMain: worktree.isMain,
+                const entry: StorageWorktree = { path: worktree.path, repositoryRoot, isMain: worktree.isMain,
                     facts: factsByPath.get(worktree.path), pullRequestState,
                     retentionSupported: result.snapshot?.capabilities.worktreeRetention === true,
                     ...(fingerprint.kind === 'available' ? { fingerprint: fingerprint.fingerprint } : {}),
-                });
+                };
+                worktrees.set(worktree.path, entry);
+                if (worktree.isMain && main === undefined) main = entry;
             }));
             // Repository-wide loss facts include external dependents. Their contents use the
             // existing canonical change fingerprint, alongside SCM's refs/stashes/topology proof.
-            const main = [...worktrees.values()].find(worktree => worktree.repositoryRoot === repositoryRoot && worktree.isMain);
             const retention = main?.facts?.retention;
             if (main && retention?.kind === 'main') {
                 const dependentFingerprints = await Promise.all((retention.losses?.dependentWorktrees ?? [])

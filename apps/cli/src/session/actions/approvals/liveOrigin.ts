@@ -4,7 +4,7 @@ import { targetActionApprovalSubjectsEqual } from '@happier-dev/protocol/approva
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { PUBLIC_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
+import { ApprovalRequestDecideInputSchema } from '@happier-dev/protocol/actions/specs/approvals';
 import { LIVE_CLI_APPROVAL_DECIDE_METHOD, readLiveCliApprovalOriginScope } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestConflict } from '@happier-dev/protocol/approvals/creation';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -93,7 +93,7 @@ export function createLiveCliApprovalOrigin(params: Readonly<{
       if (transport?.callerAuthority !== 'present_user' || transport.authorization || transport.callerInputAuthorization
         || transport.callerInputConstraints || transport.sessionActionOrigin || transport.machineAdmission
         || transport.localActionContext) return failure('present_user_required');
-      const parsed = PUBLIC_ACTION_INPUT_SCHEMAS['approval.request.decide'].safeParse(input);
+      const parsed = ApprovalRequestDecideInputSchema.safeParse(input);
       if (!parsed.success) return failure('invalid_parameters');
       if (!await published.promise || closed || parsed.data.artifactId !== artifactId
         || parsed.data.serverIdentityId !== origin.serverIdentityId || parsed.data.originServerId !== origin.serverId

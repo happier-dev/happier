@@ -286,8 +286,13 @@ export async function settleWorkflowAutomationRequesterRetirement(input: Automat
     active: { count: number; retire: boolean };
   }>;
   const retiring: RetiringEntry[] = [];
-  for (const scopeId of scopeIds) {
-    const stored = await readBinding({ ...input, scopeId }, input.automationId);
+  const loadedBindings = await Promise.all(
+    scopeIds.map(async (scopeId) => ({
+      scopeId,
+      stored: await readBinding({ ...input, scopeId }, input.automationId),
+    })),
+  );
+  for (const { scopeId, stored } of loadedBindings) {
     if (!stored?.stored.retireWhenIdle) continue;
     const active = activeScopes.get(stored.path) ?? { count: 0, retire: true };
     activeScopes.set(stored.path, active);

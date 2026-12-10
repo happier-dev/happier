@@ -1,6 +1,7 @@
 import type { PublicActionInputById, PublicActionResultById } from '../actions/generated.js';
 import { HappierActionError, HappierTransportError } from '../errors.js';
 import type { ActionExecute, ActionExecutionOptions } from '../types.js';
+import { loadSdkActionSpec } from '../actions/loadPublicActionSpec.js';
 import { bindPublicActionInput, correspondenceOptions } from './boundActionCall.js';
 
 export type HappierSessionExecutionRunSendInput = Readonly<Omit<
@@ -79,6 +80,8 @@ export function createSessionExecutionRuns<TOptions extends ActionExecutionOptio
           );
         }
         const routing = optionsForSession(options);
+        // Overlap cold transcript ActionSpec family loading with execution.run.get.
+        void loadSdkActionSpec('session.transcript.get').catch(() => undefined);
         // `execution.run.get` declares a non-empty `sidechainId`, and the SDK
         // settles every success through that declared output schema. A read
         // that succeeds without a valid current correspondence therefore fails

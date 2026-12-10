@@ -195,13 +195,6 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
             isCurrent: input.isAccountRuntimeCurrent, signal: input.signal })
         : undefined;
     const shouldResolveAuth = shouldResolveConnectedServiceAuthForSpawn(admittedOptions);
-    const catalogStartedAt = performance.now();
-    const catalogEntry = admittedBindings.data && input.catalogAgentId
-        ? await input.pluginRuntimeRegistry.acquireAgentCatalogEntry?.(input.catalogAgentId)
-        : undefined;
-    logger.info('[DAEMON RUN] Connected-services preparation phase', {
-        phase: 'catalog_entry', durationMs: Math.round(performance.now() - catalogStartedAt),
-    });
     let materializationIdentity =
         readConnectedServiceMaterializationIdentityFromSpawnOptions(input.options)
         ?? readConnectedServiceMaterializationIdentityFromEnvironment(input.options.environmentVariables);
@@ -255,16 +248,27 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         || 'unmaterialized-connected-services');
     const authSessionId = input.normalizedExistingSessionId || undefined;
     let auth: ConnectedServiceAuth = null;
-    let isolationIdentity = input.preparedAgentIsolationIdentity;
-    if (!isolationIdentity) {
-        const prepared = await prepareDaemonAgentIsolationIdentity({
-            hasAgentRuntime: input.catalogAgentId !== null, prepareAgentIsolationMember: input.prepareAgentIsolationMember,
-            requesterWorkAttributionV1: options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1,
-            signal: input.signal,
-        });
-        if (!prepared.ok) return prepared;
-        isolationIdentity = prepared;
-    }
+    const catalogStartedAt = performance.now();
+    const [catalogResult, isolationResult] = await Promise.allSettled([
+        admittedBindings.data && input.catalogAgentId
+            ? Promise.resolve(input.pluginRuntimeRegistry.acquireAgentCatalogEntry?.(input.catalogAgentId))
+            : Promise.resolve(undefined),
+        input.preparedAgentIsolationIdentity
+            ? Promise.resolve({ ok: true as const, ...input.preparedAgentIsolationIdentity })
+            : prepareDaemonAgentIsolationIdentity({
+                hasAgentRuntime: input.catalogAgentId !== null, prepareAgentIsolationMember: input.prepareAgentIsolationMember,
+                requesterWorkAttributionV1: options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1,
+                signal: input.signal,
+            }),
+    ]);
+    logger.info('[DAEMON RUN] Connected-services preparation phase', {
+        phase: 'catalog_entry', durationMs: Math.round(performance.now() - catalogStartedAt),
+    });
+    if (catalogResult.status === 'rejected') throw catalogResult.reason;
+    if (isolationResult.status === 'rejected') throw isolationResult.reason;
+    const catalogEntry = catalogResult.value;
+    if (!isolationResult.value.ok) return isolationResult.value;
+    const isolationIdentity: PreparedDaemonAgentIsolationIdentity = isolationResult.value;
     const { memberIdentity, nativeIdentity } = isolationIdentity;
     const agentLaunchTarget = nativeIdentity && input.catalogAgentId ? {
         ...(memberIdentity ? { memberIdentity } : {}),

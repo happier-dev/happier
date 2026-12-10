@@ -49,17 +49,22 @@ async function hydrateManagedOpaqueSetupSourceV1(params: ManagedOpaqueSetupSourc
     return local === null ? null : { source: local };
   }
   if (resolved.kind !== 'accountPresetOpaque' || !sameOpaqueReference(source, resolved)) return null;
-  const opened = ManagedMachinePresetContentV1Schema.safeParse(await params.open({ presetId: resolved.presetId,
-    mode: resolved.contentEncryptionMode, projection: resolved.presetContent }));
-  if (!opened.success) return null;
   const override = resolved.presetContentOverride === undefined ? undefined
     : readManagedMachinePresetContentOverrideForModeV1({ mode: resolved.contentEncryptionMode,
       override: resolved.presetContentOverride });
   if (override === null) return null;
-  const openedOverride = override === undefined ? undefined : ManagedMachinePresetContentV1Schema.safeParse(await params.open({
-    presetId: resolved.presetId, mode: resolved.contentEncryptionMode,
-    projection: { ...resolved.presetContent, content: override.content },
-  }));
+  const [rawBase, rawOverride] = override === undefined
+    ? [await params.open({ presetId: resolved.presetId,
+        mode: resolved.contentEncryptionMode, projection: resolved.presetContent }), undefined]
+    : await Promise.all([
+        params.open({ presetId: resolved.presetId,
+          mode: resolved.contentEncryptionMode, projection: resolved.presetContent }),
+        params.open({ presetId: resolved.presetId,
+          mode: resolved.contentEncryptionMode, projection: { ...resolved.presetContent, content: override.content } }),
+      ]);
+  const opened = ManagedMachinePresetContentV1Schema.safeParse(rawBase);
+  if (!opened.success) return null;
+  const openedOverride = override === undefined ? undefined : ManagedMachinePresetContentV1Schema.safeParse(rawOverride);
   if (openedOverride !== undefined && !openedOverride.success) return null;
   const setup = openedOverride === undefined ? opened.data.setup ?? {}
     : resolveManagedMachinePresetSetupOverrideV1({ baseContent: opened.data, overrideContent: openedOverride.data });

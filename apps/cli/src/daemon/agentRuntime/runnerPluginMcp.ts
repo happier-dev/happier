@@ -70,8 +70,20 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
       const tracked = await active(context);
       if (operation.kind === 'mcp.plugin.prepare') {
         if (preparations.has(operation.preparationId)) throw unavailable();
-        const allowNativeAccountState = await input.readAllowNativeAccountState(context);
-        const lease = context.runtimeRegistryLease ?? await input.acquireRegistry();
+        const ownsLease = !context.runtimeRegistryLease;
+        const [allowResult, leaseResult] = await Promise.allSettled([
+          input.readAllowNativeAccountState(context),
+          context.runtimeRegistryLease ? Promise.resolve(context.runtimeRegistryLease) : input.acquireRegistry(),
+        ]);
+        if (allowResult.status === 'rejected') {
+          if (ownsLease && leaseResult.status === 'fulfilled') {
+            try { await leaseResult.value.release(); } catch { /* Cleanup never replaces the primary refusal. */ }
+          }
+          throw allowResult.reason;
+        }
+        if (leaseResult.status === 'rejected') throw leaseResult.reason;
+        const allowNativeAccountState = allowResult.value;
+        const lease = leaseResult.value;
         const lifetime = new AbortController();
         const attachments: Disposable[] = [];
         const pending: { value: Promise<unknown> | null } = { value: null };

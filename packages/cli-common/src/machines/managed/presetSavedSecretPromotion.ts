@@ -95,29 +95,32 @@ async function captureSavedSecretPromotionInventoryV1(params: Readonly<{
   reader: ManagedMachinePresetSavedSecretReferenceReaderV1;
   signal?: AbortSignal;
 }>): Promise<SavedSecretPromotionInventoryV1 | null> {
-  const presets: ManagedMachinePresetV1[] = [];
-  const presetIds = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    throwIfAborted(params.signal);
-    const page = await params.reader.listPresets(cursor);
-    throwIfAborted(params.signal);
-    if (page === null) return null;
-    for (const preset of page.presets) {
-      if (preset.homeId !== params.homeId || presetIds.has(preset.id)) return null;
-      presetIds.add(preset.id);
-      presets.push(preset);
-    }
-    cursor = page.cursor;
-  } while (cursor !== undefined);
-
   throwIfAborted(params.signal);
-  const [activeRows, archivedRows] = await Promise.all([
+  const readAllPresets = async (): Promise<ManagedMachinePresetV1[] | null> => {
+    const collected: ManagedMachinePresetV1[] = [];
+    const presetIds = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      throwIfAborted(params.signal);
+      const page = await params.reader.listPresets(cursor);
+      throwIfAborted(params.signal);
+      if (page === null) return null;
+      for (const preset of page.presets) {
+        if (preset.homeId !== params.homeId || presetIds.has(preset.id)) return null;
+        presetIds.add(preset.id);
+        collected.push(preset);
+      }
+      cursor = page.cursor;
+    } while (cursor !== undefined);
+    return collected;
+  };
+  const [presets, activeRows, archivedRows] = await Promise.all([
+    readAllPresets(),
     params.reader.listManaged(false),
     params.reader.listManaged(true),
   ]);
   throwIfAborted(params.signal);
-  if (activeRows === null || archivedRows === null) return null;
+  if (presets === null || activeRows === null || archivedRows === null) return null;
 
   const snapshots: SavedSecretOpaquePresetReferencesV1['snapshots'] = [];
   const managedIds = new Set<string>();
@@ -171,29 +174,30 @@ export async function captureManagedMachinePresetSavedSecretReferencesV1(params:
   const usesSecret = (content: ManagedMachinePresetContentV1) =>
     Object.values(content.setup?.secretRefs?.bindings ?? {}).some(binding => binding.ref === params.resourceRef);
   const opaqueReads = [...inventory.activeRows, ...inventory.archivedRows].filter(isManagedOpaquePresetReadV1);
-  const presetStatuses = await mapWithBoundedConcurrency(
-    inventory.presets,
+  const openTasks: Array<
+    | Readonly<{ kind: 'preset'; preset: ManagedMachinePresetV1 }>
+    | Readonly<{ kind: 'snapshot'; read: typeof opaqueReads[number] }>
+  > = [
+    ...inventory.presets.map((preset) => ({ kind: 'preset' as const, preset })),
+    ...opaqueReads.map((read) => ({ kind: 'snapshot' as const, read })),
+  ];
+  const openStatuses = await mapWithBoundedConcurrency(
+    openTasks,
     SAVED_SECRET_PROMOTION_CONCURRENCY,
-    async (preset): Promise<'unreadable' | 'match' | 'other'> => {
+    async (task): Promise<'unreadable' | 'match' | 'other'> => {
       throwIfAborted(params.signal);
-      const projection = projectSourcePreset(preset, params.reader.accountId);
-      if (!projection) return 'unreadable';
-      const content = await params.reader.open({ presetId: preset.id, mode: preset.contentEncryptionMode, projection });
-      throwIfAborted(params.signal);
-      if (!content) return 'unreadable';
-      return usesSecret(content) ? 'match' : 'other';
-    },
-    () => Boolean(params.signal?.aborted),
-  );
-  const snapshotStatuses = await mapWithBoundedConcurrency(
-    opaqueReads,
-    SAVED_SECRET_PROMOTION_CONCURRENCY,
-    async (read): Promise<'unreadable' | 'match' | 'other'> => {
-      throwIfAborted(params.signal);
+      if (task.kind === 'preset') {
+        const projection = projectSourcePreset(task.preset, params.reader.accountId);
+        if (!projection) return 'unreadable';
+        const content = await params.reader.open({ presetId: task.preset.id, mode: task.preset.contentEncryptionMode, projection });
+        throwIfAborted(params.signal);
+        if (!content) return 'unreadable';
+        return usesSecret(content) ? 'match' : 'other';
+      }
       const content = await params.reader.open({
-        presetId: read.machine.preset.id,
-        mode: read.machine.preset.contentEncryptionMode,
-        projection: read.presetContent,
+        presetId: task.read.machine.preset.id,
+        mode: task.read.machine.preset.contentEncryptionMode,
+        projection: task.read.presetContent,
       });
       throwIfAborted(params.signal);
       if (!content) return 'unreadable';
@@ -203,12 +207,13 @@ export async function captureManagedMachinePresetSavedSecretReferencesV1(params:
   );
   throwIfAborted(params.signal);
   for (let index = 0; index < inventory.presets.length; index++) {
-    const status = presetStatuses[index];
+    const status = openStatuses[index];
     if (status === 'unreadable') unreadableCount++;
     else if (status === 'match') references.presets.push({ presetId: inventory.presets[index]!.id });
   }
+  const snapshotOffset = inventory.presets.length;
   for (let index = 0; index < opaqueReads.length; index++) {
-    const status = snapshotStatuses[index];
+    const status = openStatuses[snapshotOffset + index];
     if (status === 'unreadable') unreadableCount++;
     else if (status === 'match') {
       const read = opaqueReads[index]!;

@@ -3,7 +3,7 @@ import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/mess
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { resolveSessionRecap, resolveSessionRecapState, type SessionRecapState, type SessionRecapWorkerUpdate } from '@happier-dev/protocol/sessions/awareness/action';
 import { SESSION_SYSTEM_RECORD_LIST_LIMIT_MAX } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
-import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';

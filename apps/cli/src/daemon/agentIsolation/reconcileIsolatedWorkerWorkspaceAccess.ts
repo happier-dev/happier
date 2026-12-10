@@ -566,11 +566,13 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
         const batches = [...pendingBatches.values()];
         pendingBatches.clear();
         pendingHandleCount = 0;
+        const closing: Promise<unknown>[] = [];
         for (const batch of batches) {
           for (const item of batch.items) {
-            await item.handle.close().catch(() => undefined);
+            closing.push(item.handle.close().catch(() => undefined));
           }
         }
+        await Promise.all(closing);
       };
 
       const flushPendingBatches = async (): Promise<void> => {
@@ -606,9 +608,7 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
             try {
               aclCommandsExecuted += 1;
               await runSetfacl(buildArgs(batch.items), input.signal);
-              for (const item of batch.items) {
-                await recordItemSuccess(item);
-              }
+              await Promise.all(batch.items.map((item) => recordItemSuccess(item)));
             } catch (batchError) {
               if (input.signal?.aborted) throw batchError;
               if (batch.items.length === 1) {
@@ -632,11 +632,13 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
             }
           }
         } finally {
+          const closing: Promise<unknown>[] = [];
           for (const batch of batches) {
             for (const item of batch.items) {
-              await item.handle.close().catch(() => undefined);
+              closing.push(item.handle.close().catch(() => undefined));
             }
           }
+          await Promise.all(closing);
         }
       };
 
@@ -706,9 +708,7 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
             try {
               aclCommandsExecuted += 1;
               await runSetfacl(buildAncestorArgs(needsTraversal), input.signal);
-              for (const handle of needsTraversal) {
-                await recordAncestorGrant(handle);
-              }
+              await Promise.all(needsTraversal.map((handle) => recordAncestorGrant(handle)));
             } catch (batchError) {
               if (input.signal?.aborted) throw batchError;
               if (needsTraversal.length === 1) {
@@ -730,9 +730,7 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
           }
           activeState.ancestorsGranted = true;
         } finally {
-          for (let i = pinnedHandles.length - 1; i >= 0; i -= 1) {
-            await pinnedHandles[i]!.close().catch(() => undefined);
-          }
+          await Promise.all(pinnedHandles.map((handle) => handle.close().catch(() => undefined)));
         }
       };
 
