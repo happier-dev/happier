@@ -40,6 +40,7 @@ import {
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
 import { SessionDraftDocumentV1Schema } from '@happier-dev/protocol/drafts/sessionDrafts';
 import type { MessageAckResponse } from '@happier-dev/protocol/updates';
+import { SessionSendUserTextInputFieldsSchema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -770,15 +771,26 @@ const patchSessionMetadataWithRetrySpy = vi.spyOn(realSyncRuntime, 'patchSession
 const ensureSessionVisibleSpy = vi.spyOn(realSyncRuntime, 'ensureSessionVisibleForMessageRoute');
 const resumeSyncSpy = vi.spyOn(realSyncRuntime, 'resumeSync');
 const refreshSessionMessagesSpy = vi.spyOn(realSyncRuntime, 'refreshSessionMessages');
-function expectSingleAcceptedPendingHandoff() {
-    expect(enqueuePendingMessageSpy).toHaveBeenCalledTimes(1);
+// An attachment Send reaches the receiving daemon through the Home's Machine relay. The owner never enqueues it
+// locally (syncEngine removes the created Pending row and throws composerAttachmentRuntimeRequiredError on a
+// fallback-safe refusal), so the delivered input is observed where the daemon receives it.
+const relayedSends: Array<z.infer<typeof SessionSendUserTextInputFieldsSchema>> = [];
+function expectSingleRelayedSend() {
+    expect(relayedSends).toHaveLength(1);
+    expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
     expect(sendMessageSpy).not.toHaveBeenCalled();
     expect(messageAckSpy).toHaveBeenCalledTimes(1);
-    expect(serverPendingRows.size).toBe(1);
-    const row = [...serverPendingRows.values()][0];
-    expect(messageAckSpy.mock.calls[0]?.[0]).toEqual({ sid: 's1', localId: row?.localId });
-    expect(originalStorageModule.storage.getState().sessionPending.s1?.messages)
-        .toEqual(expect.arrayContaining([expect.objectContaining({ localId: row?.localId })]));
+    expect(messageAckSpy.mock.calls[0]?.[0]).toEqual({ sid: 's1', localId: relayedSends[0]!.localId });
+    expect(serverPendingRows.size).toBe(0);
+    return relayedSends[0]!;
+}
+/** The delivered Send in the argument order the owner's writer reports it. */
+function relayedWriterArgs(sent: z.infer<typeof SessionSendUserTextInputFieldsSchema>) {
+    const { message, messageMeta, structuredInput, recipient, requestedAction } = sent;
+    const displayText = typeof messageMeta?.displayText === 'string' ? messageMeta.displayText : undefined;
+    return ['s1', message, displayText,
+        { ...messageMeta, ...(structuredInput ? { happierStructuredInputV1: structuredInput } : {}) },
+        { ...(recipient ? { recipient } : {}), ...(requestedAction ? { requestedAction } : {}) }] as const;
 }
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 function SessionAccountBoundary({ children }: React.PropsWithChildren) {
@@ -817,6 +829,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         observedSocketRpcMethods.length = 0;
         refreshSessionMessagesSpy.mockClear();
         enqueuePendingMessageSpy.mockClear();
+        relayedSends.length = 0;
         updatePendingMessageSpy.mockClear();
         patchSessionMetadataWithRetrySpy.mockClear();
         pendingEditMetadataWrites.count = 0;
@@ -902,7 +915,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
                         { surface: 'ui', includeOutputSchema: false }) };
                 }
-                const { localId } = z.object({ localId: z.string() }).parse(input);
+                const sent = SessionSendUserTextInputFieldsSchema.parse(input);
+                const localId = z.string().parse(sent.localId);
+                relayedSends.push(sent);
                 const ack = await messageAckSpy({ sid: 's1', localId });
                 return ack.ok ? { status: 'accepted' as const, localId } : rejectUnavailableSessionInputV1('session.message.send.daemon');
             },
@@ -1459,12 +1474,10 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
                 expect(messageAckSpy).toHaveBeenCalledTimes(1);
                 expect(serverPendingRows.size).toBe(0);
-            } else {
-                expectSingleAcceptedPendingHandoff();
             }
 
-            const writer = delivery === 'legacy_direct' ? sendMessageSpy : enqueuePendingMessageSpy;
-            const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = writer.mock.calls[0] ?? [];
+            const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = delivery === 'legacy_direct'
+                ? sendMessageSpy.mock.calls[0] ?? [] : relayedWriterArgs(expectSingleRelayedSend());
             expect(sentSessionId).toBe('s1');
             expect(sentText).toBe('hello');
             expect(sentDisplayText).toBeUndefined();
@@ -1529,13 +1542,10 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(modalAlertSpy.mock.calls.some((c) => String(c?.[1] ?? '').includes('Attachments require direct sending'))).toBe(false);
             expect(resumeSessionSpy).toHaveBeenCalled();
             expect(uploadSpy).toHaveBeenCalledTimes(1);
-            expectSingleAcceptedPendingHandoff();
-
-            const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = enqueuePendingMessageSpy.mock.calls[0] ?? [];
+            const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = relayedWriterArgs(expectSingleRelayedSend());
             expect(sentSessionId).toBe('s1');
             expect(sentText).toBe('hello');
             expect(sentDisplayText).toBeUndefined();
-            expect(serverPendingRows.size).toBe(1);
             expect(RawIngressStructuredInputV1Schema.parse(sentMetaOverrides?.happierStructuredInputV1)
                 .sessionAttachments).toEqual([{ v: 1, sessionId: 's1', id: 'attachment-upload-1' }]);
             expect(sentMetaOverrides).not.toHaveProperty('happier');
@@ -1601,10 +1611,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             // The parent Session's Agent is not this input's destination, so nothing
             // starts it on the run's behalf.
             expect(resumeSessionSpy).not.toHaveBeenCalled();
-            expect(enqueuePendingMessageSpy).toHaveBeenCalledTimes(1);
-            expectSingleAcceptedPendingHandoff();
-
-            const [sentSessionId, sentText, , sentMetaOverrides, sentOptions] = enqueuePendingMessageSpy.mock.calls[0] ?? [];
+            const [sentSessionId, sentText, , sentMetaOverrides, sentOptions] = relayedWriterArgs(expectSingleRelayedSend());
             expect(sentSessionId).toBe('s1');
             expect(sentText).toBe('');
             expect(RawIngressStructuredInputV1Schema.parse(sentMetaOverrides?.happierStructuredInputV1)
@@ -3561,12 +3568,11 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            expect(enqueuePendingMessageSpy).toHaveBeenCalledTimes(1);
+            // The daemon holds the Send's acknowledgement: nothing is enqueued locally and the composer keeps its text.
+            expect(relayedSends).toHaveLength(1);
+            expect(relayedSends[0]!.message).toContain('Describe this image');
+            expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
             expect(sendMessageSpy).not.toHaveBeenCalled();
-            expect(readComposerText(agentInput)).toBe('Describe this image');
-
-            expect(originalStorageModule.storage.getState().sessionPending.s1.messages)
-                .toEqual(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('Describe this image') })]));
             expect(readComposerText(agentInput)).toBe('Describe this image');
 
             await act(async () => {
@@ -4079,7 +4085,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(agentInput.props.attachmentRowItems).toEqual([
                 expect.objectContaining({ label: 'a.txt', status: 'uploaded' }),
             ]);
-            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'Failed to enqueue pending message (400)');
+            expect(modalAlertSpy).toHaveBeenCalledWith('common.error',
+                'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array));
+            expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
             expect(messageAckSpy).toHaveBeenCalledTimes(1);
             expect(serverPendingRows.size).toBe(0);
         } finally {
@@ -4173,7 +4181,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(agentInput.props.attachmentRowItems).toEqual([
                 expect.objectContaining({ label: 'next.txt' }),
             ]);
-            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'Failed to enqueue pending message (400)');
+            expect(modalAlertSpy).toHaveBeenCalledWith('common.error',
+                'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array));
+            expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
             expect(messageAckSpy).toHaveBeenCalledTimes(1);
             expect(serverPendingRows.size).toBe(0);
         } finally {
@@ -4255,18 +4265,17 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(pendingFireAndForget.length).toBe(1);
             await pendingFireAndForget[0];
 
-            const writer = enqueuePendingMessageSpy;
-            expectSingleAcceptedPendingHandoff();
+            const relayed = expectSingleRelayedSend();
             expect(uploadSpy).toHaveBeenCalledTimes(1);
             if (executionRun) {
                 expect(sendMessageSpy).not.toHaveBeenCalled();
                 expect(resumeSessionSpy).not.toHaveBeenCalled();
-                expect(writer.mock.calls[0]?.[4]).toMatchObject({
+                expect(relayedWriterArgs(relayed)[4]).toMatchObject({
                     recipient: { kind: 'execution_run', runId: 'run-review' },
                     requestedAction: { v: 1, kind: 'enqueue' },
                 });
             }
-            const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = writer.mock.calls[0] ?? [];
+            const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = relayedWriterArgs(relayed);
             expect(sentSessionId).toBe('s1');
             expect(String(sentText)).toContain('Please verify this project change.');
             expect(String(sentText)).not.toContain('[attachments]');
@@ -5409,7 +5418,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
                 expect(resumeSessionSpy).toHaveBeenCalled();
                 expect(runSessionAgentTransitionSpy).not.toHaveBeenCalled();
-                expectSingleAcceptedPendingHandoff();
+                expectSingleRelayedSend();
                 expect(uploadSpy).toHaveBeenCalledTimes(1);
             } finally {
                 act(() => {
