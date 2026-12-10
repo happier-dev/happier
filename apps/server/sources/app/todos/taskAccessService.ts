@@ -1,4 +1,5 @@
-import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import type { Prisma } from '@prisma/client';
+import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import * as privacyKit from 'privacy-kit';
@@ -70,14 +71,48 @@ async function readTaskRecipientFactsInTx(tx: Tx, taskId: string, audience: read
     return { projectedAccounts, envelopes };
 }
 
+type TaskKeyEnvelopeRow = Readonly<{
+    taskId: string;
+    recipientAccountId: string;
+    encryptedDataKey: Uint8Array;
+    recipientContentPublicKeyFingerprint: string;
+}>;
+
+function collectOtherTagRecipientAccountIds(
+    envelopes: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>[],
+): ReadonlySet<string> {
+    const accountIds = new Set<string>();
+    for (const envelope of envelopes) {
+        if (envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+            accountIds.add(envelope.recipientAccountId);
+        }
+    }
+    return accountIds;
+}
+
+function projectTaskRecipientAccountsFromLoaded(
+    accounts: readonly RecipientReadinessRow[],
+    envelopes: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>[],
+    readinessByAccountId: ReadonlyMap<string, ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>>,
+    currentRecipients: ReadonlyMap<string, CurrentAccountResourceRecipient> | undefined,
+) {
+    const currentEnvelopeAccounts = pqcWriterActivationEnabled ? null : collectOtherTagRecipientAccountIds(envelopes);
+    return accounts.map(account => ({
+        account,
+        readiness: readinessByAccountId.get(account.id) ?? deriveAccountRecipientEnvelopeReadinessFromRow(account),
+        currentRecipient: (pqcWriterActivationEnabled || currentEnvelopeAccounts!.has(account.id))
+            ? currentRecipients?.get(account.id)
+            : undefined,
+    }));
+}
+
 async function projectTaskRecipientAccountsInTx(tx: Tx, accounts: readonly RecipientReadinessRow[],
     envelopes: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>[]) {
-    const currentEnvelopeAccounts = new Set(envelopes.filter(envelope => envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)
-        .map(envelope => envelope.recipientAccountId));
+    const currentEnvelopeAccounts = collectOtherTagRecipientAccountIds(envelopes);
     const accountIds = accounts.filter(account => pqcWriterActivationEnabled || currentEnvelopeAccounts.has(account.id)).map(account => account.id);
     const currentRecipients = accountIds.length ? await readCurrentAccountResourceRecipientsInTx(tx, accountIds) : undefined;
-    return accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
-        currentRecipient: currentRecipients?.get(account.id) }));
+    const readinessByAccountId = new Map(accounts.map(account => [account.id, deriveAccountRecipientEnvelopeReadinessFromRow(account)]));
+    return projectTaskRecipientAccountsFromLoaded(accounts, envelopes, readinessByAccountId, currentRecipients);
 }
 
 /** An admitted caller may inspect the explicit grant roster without receiving any content keys. */
@@ -375,21 +410,32 @@ export async function hasTaskEnvelopeRepairCandidatesInTx(tx: Tx, accountId: str
     })) !== null;
 }
 
-export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: string): Promise<TaskOwedRecipientCensusPageV1> {
-    const candidates = await tx.userKVStore.findMany({
-        where: { accountId: actorAccountId, ...owedTaskCandidateFilter },
-        orderBy: { id: 'asc' },
-        select: { ...taskCredentialFactsSelect(), key: true, value: true },
-    });
-    if (candidates.length === 0) return { items: [], nextCursor: null };
+const taskRecipientCensusRowSelect = () => ({ ...taskCredentialFactsSelect(), key: true, value: true } as const);
+type TaskRecipientCensusGrantRow = Prisma.UserKVStoreGetPayload<{ select: ReturnType<typeof taskRecipientCensusRowSelect> }>;
 
-    const admissions = await resolveTaskGrantAdmissionsForRowsInTx(tx, candidates, {
-        actorAccountId,
+/**
+ * Canonical batch recipient census for loaded Task grant rows.
+ * Batches Account readiness, key envelopes, and PQ current recipients once per batch,
+ * while gating OTHER-tag currentRecipient projection strictly per Task.
+ */
+async function readTaskRecipientCensusesForRowsInTx(
+    tx: Tx,
+    input: Readonly<{
+        actorAccountId: string;
+        rows: readonly TaskRecipientCensusGrantRow[];
+        ownerOnly?: boolean;
+    }>,
+): Promise<ReadonlyMap<string, TaskResult<TaskAccessRecipientCensusResponseV1>>> {
+    const results = new Map<string, TaskResult<TaskAccessRecipientCensusResponseV1>>();
+    if (input.rows.length === 0) return results;
+
+    const admissions = await resolveTaskGrantAdmissionsForRowsInTx(tx, input.rows, {
+        actorAccountId: input.actorAccountId,
         authentication: backgroundDeliveryAuthentication(),
     });
 
     const eligible: Array<{
-        row: (typeof candidates)[number];
+        row: TaskRecipientCensusGrantRow;
         access: TaskContext['access'];
         classification: AccountJsonKvStoredContentClassification;
         audience: readonly string[];
@@ -397,78 +443,142 @@ export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: 
     const audienceIdSet = new Set<string>();
     const eligibleTaskIds: string[] = [];
 
-    for (const row of candidates) {
+    for (const row of input.rows) {
         const admitted = admissions.get(row.id);
-        if (!admitted?.ok || admitted.value.level !== 'owner') continue;
+        if (!admitted) {
+            results.set(row.id, { ok: false, error: 'task_not_found' });
+            continue;
+        }
+        if (!admitted.ok) {
+            results.set(row.id, admitted);
+            continue;
+        }
         const access = admitted.value;
+        if (input.ownerOnly && access.level !== 'owner') {
+            results.set(row.id, { ok: false, error: 'task_access_forbidden' });
+            continue;
+        }
         const projection = projectTaskContent({ row, access });
-        if (!access.encryptionMode || !projection) continue;
+        if (!access.encryptionMode || !projection) {
+            results.set(row.id, { ok: false, error: 'task_content_unavailable' });
+            continue;
+        }
         const audience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(row));
         eligible.push({ row, access, classification: projection.classification, audience });
         eligibleTaskIds.push(row.id);
         for (const accountId of audience) audienceIdSet.add(accountId);
     }
 
-    if (eligible.length === 0) return { items: [], nextCursor: null };
+    if (eligible.length === 0) return results;
 
     const allAudienceAccountIds = [...audienceIdSet];
-    const [accounts, allEnvelopes] = await Promise.all([
-        (async () => {
-            const fetched: RecipientReadinessRow[] = [];
-            for (const ids of portableQueryChunks({ values: allAudienceAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-                fetched.push(...await tx.account.findMany({
-                    where: { id: { in: [...ids] } },
-                    select: RECIPIENT_READINESS_SELECT,
-                    orderBy: { id: 'asc' },
-                }));
-            }
-            return fetched;
-        })(),
-        (async () => {
-            const fetched: Array<{
-                taskId: string;
-                recipientAccountId: string;
-                encryptedDataKey: Uint8Array;
-                recipientContentPublicKeyFingerprint: string;
-            }> = [];
-            for (const ids of portableQueryChunks({ values: eligibleTaskIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-                fetched.push(...await tx.taskKeyEnvelope.findMany({
-                    where: { taskId: { in: [...ids] } },
-                    select: {
-                        taskId: true,
-                        recipientAccountId: true,
-                        encryptedDataKey: true,
-                        recipientContentPublicKeyFingerprint: true,
-                    },
-                }));
-            }
-            return fetched;
-        })(),
-    ]);
+    const accountChunks = portableQueryChunks({ values: allAudienceAccountIds, bindingsPerValue: 1, fixedBindings: 2 });
+    const accounts: RecipientReadinessRow[] = [];
+    for (const ids of accountChunks) {
+        accounts.push(...await tx.account.findMany({
+            where: { id: { in: [...ids] } },
+            select: RECIPIENT_READINESS_SELECT,
+            orderBy: { id: 'asc' },
+        }));
+    }
+    if (accountChunks.length > 1) {
+        accounts.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+    }
 
-    const projectedAccountsById = new Map((await projectTaskRecipientAccountsInTx(tx, accounts, allEnvelopes))
-        .map(item => [item.account.id, item]));
-    const envelopesByTaskId = new Map<string, typeof allEnvelopes>();
+    const allEnvelopes: TaskKeyEnvelopeRow[] = [];
+    for (const ids of portableQueryChunks({ values: eligibleTaskIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        allEnvelopes.push(...await tx.taskKeyEnvelope.findMany({
+            where: { taskId: { in: [...ids] } },
+            select: {
+                taskId: true,
+                recipientAccountId: true,
+                encryptedDataKey: true,
+                recipientContentPublicKeyFingerprint: true,
+            },
+        }));
+    }
+
+    const batchOtherTagAccounts = collectOtherTagRecipientAccountIds(allEnvelopes);
+    const currentRecipientAccountIds = accounts
+        .filter(account => pqcWriterActivationEnabled || batchOtherTagAccounts.has(account.id))
+        .map(account => account.id);
+    const currentRecipients = currentRecipientAccountIds.length
+        ? await readCurrentAccountResourceRecipientsInTx(tx, currentRecipientAccountIds)
+        : undefined;
+
+    const accountsById = new Map(accounts.map(account => [account.id, account]));
+    const readinessByAccountId = new Map(accounts.map(account => [account.id, deriveAccountRecipientEnvelopeReadinessFromRow(account)]));
+    const envelopesByTaskId = new Map<string, TaskKeyEnvelopeRow[]>();
     for (const envelope of allEnvelopes) {
         const list = envelopesByTaskId.get(envelope.taskId);
         if (list) list.push(envelope);
         else envelopesByTaskId.set(envelope.taskId, [envelope]);
     }
 
-    const items: TaskOwedRecipientCensusPageV1['items'] = [];
     for (const { row, access, classification, audience } of eligible) {
-        const projectedAccounts = audience
-            .map(accountId => projectedAccountsById.get(accountId))
-            .filter((item): item is NonNullable<typeof item> => item !== undefined);
-        const census = projectTaskRecipientCensusFromFacts({
+        const taskAccounts = audience
+            .map(accountId => accountsById.get(accountId))
+            .filter((account): account is RecipientReadinessRow => account !== undefined);
+        const taskEnvelopes = envelopesByTaskId.get(row.id) ?? [];
+        const projectedAccounts = projectTaskRecipientAccountsFromLoaded(
+            taskAccounts,
+            taskEnvelopes,
+            readinessByAccountId,
+            currentRecipients,
+        );
+        results.set(row.id, projectTaskRecipientCensusFromFacts({
             access,
             taskId: row.key.slice('todo.'.length),
-            actorAccountId,
+            actorAccountId: input.actorAccountId,
             classification,
             projectedAccounts,
-            envelopes: envelopesByTaskId.get(row.id) ?? [],
-        });
-        if (!census.ok || census.value.access !== 'owner') continue;
+            envelopes: taskEnvelopes,
+        }));
+    }
+
+    return results;
+}
+
+/** Batched canonical Task recipient census keyed by UserKVStore row id. */
+export async function readTaskRecipientCensusesByRowIdsInTx(
+    tx: Tx,
+    input: Readonly<{
+        actorAccountId: string;
+        ownerAccountId: string;
+        taskRowIds: readonly string[];
+    }>,
+): Promise<ReadonlyMap<string, TaskResult<TaskAccessRecipientCensusResponseV1>>> {
+    const uniqueIds = [...new Set(input.taskRowIds)];
+    if (uniqueIds.length === 0) return new Map();
+    const select = taskRecipientCensusRowSelect();
+    const rows: TaskRecipientCensusGrantRow[] = [];
+    for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        rows.push(...await tx.userKVStore.findMany({
+            where: { accountId: input.ownerAccountId, id: { in: [...ids] }, ...taskRowsWhere },
+            select,
+        }));
+    }
+    return readTaskRecipientCensusesForRowsInTx(tx, { actorAccountId: input.actorAccountId, rows });
+}
+
+export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: string): Promise<TaskOwedRecipientCensusPageV1> {
+    const candidates = await tx.userKVStore.findMany({
+        where: { accountId: actorAccountId, ...owedTaskCandidateFilter },
+        orderBy: { id: 'asc' },
+        select: taskRecipientCensusRowSelect(),
+    });
+    if (candidates.length === 0) return { items: [], nextCursor: null };
+
+    const censuses = await readTaskRecipientCensusesForRowsInTx(tx, {
+        actorAccountId,
+        rows: candidates,
+        ownerOnly: true,
+    });
+
+    const items: TaskOwedRecipientCensusPageV1['items'] = [];
+    for (const row of candidates) {
+        const census = censuses.get(row.id);
+        if (!census?.ok || census.value.access !== 'owner') continue;
         const owed = listOwedResourceRecipientsV1(census.value);
         if (owed.length) items.push({ ...census.value, recipients: owed });
     }
