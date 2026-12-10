@@ -1439,6 +1439,26 @@ describe('target action invocation registry', () => {
         })).resolves.toMatchObject({ status: 'unavailable', actionHandlerInvocation: 'notStarted' });
         registry.dispose();
     });
+
+    it('requires a person to decide an Action when its approval settings are unavailable', async () => {
+        const handler = vi.fn(async () => ({ echoed: 'executed' }));
+        const registry = createRegistry({ actions: [{
+            ...action({ dangerLevel: 'writesRemote', surfaces: ['agent'], confirmation: { title: 'Publish' } }),
+            handler,
+        }] });
+        const requestCurrentIntent = vi.fn(async (_request: TargetActionCurrentIntentRequest) => (
+            { status: 'deferred', artifactId: 'person-review' } as const
+        ));
+        try {
+            await expect(registry.invoke({
+                pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'agent',
+                isApprovalRequiredByActionSettings: () => { throw new Error('settings unreadable'); },
+                requestCurrentIntent,
+            })).resolves.toEqual({ status: 'deferred', artifactId: 'person-review' });
+            expect(requestCurrentIntent.mock.calls[0]?.[0].action.deciderRequirement).toBe('person');
+            expect(handler).not.toHaveBeenCalled();
+        } finally { registry.dispose(); }
+    });
     it('keeps a prepared handler inert when retirement occurs during host custody admission', async () => {
         const handler = vi.fn(async () => ({ echoed: 'value' }));
         let transitions = 0;

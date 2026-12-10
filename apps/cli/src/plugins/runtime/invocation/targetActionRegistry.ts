@@ -1367,8 +1367,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             invocation.invocationAuthority,
                         ), preparedInput.input, environmentAdmission);
                 } catch {
-                    // A failed host settings re-read cannot authorize a plugin Action.
-                    approvalByActionSettings = true;
+                    // A missing settings decision cannot let automation decide the approval.
+                    approvalByActionSettings = 'person';
                 }
                 return Object.freeze({
                     qualifiedId: `${registration.pluginId}/actions/${registration.localId}`,
