@@ -9,7 +9,7 @@ import type { RenderScreenResult } from '@/dev/testkit/render/renderScreen';
 import { act } from 'react-test-renderer';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import type { ManagedEndpointSupervisor } from '@happier-dev/connection-supervisor';
 import { createSocketIoAckTimeoutError } from '@happier-dev/sync-client';
 import { PendingResetStartSetResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -428,32 +428,35 @@ describe('sync.sendMessage optimistic thinking', () => {
             storage.getState().applySessions([{ ...createSession({ sessionId }), encryptionMode: 'plain' }]);
             vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
                 token: tokenForSub(outboxScope.accountId),
-                secret: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
             });
             runtimeFetchWithServerReachabilityMock.mockResolvedValue(currentPendingInputFeaturesResponse());
-            const { MMKV } = await import('react-native-mmkv');
             const key = scopedSessionLocalStateKey('session-pending-outbox-v1', outboxScope);
             let failedReads = 0;
-            vi.spyOn(MMKV.prototype, 'getString').mockImplementation((readKey: string) => {
+            const read = IDBObjectStore.prototype.get;
+            vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, readKey) {
                 if (readKey === key) {
                     failedReads += 1;
                     throw new Error('Storage unavailable');
                 }
-                return kvStore.get(readKey);
+                return read.call(this, readKey);
             });
             const { sync } = await import('./syncEngine');
             const retries = (sync as unknown as { pendingOutboxOperationRetryTimers: Map<string, unknown> }).pendingOutboxOperationRetryTimers;
             sync.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope });
             expect(retries.size).toBe(1);
             await vi.advanceTimersByTimeAsync(1_000);
-            await flushPendingOutboxRetryMicrotasks();
-            expect(failedReads).toBeGreaterThan(0);
-            expect(retries.size).toBe(0);
+            await vi.waitFor(() => {
+                expect(failedReads).toBeGreaterThan(0);
+                expect(retries.size).toBe(0);
+            });
+            const firstFailureCount = failedReads;
             sync.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope });
             expect(retries.size).toBe(1);
             await vi.advanceTimersByTimeAsync(1_000);
-            await flushPendingOutboxRetryMicrotasks();
-            expect(retries.size).toBe(0);
+            await vi.waitFor(() => {
+                expect(failedReads).toBeGreaterThan(firstFailureCount);
+                expect(retries.size).toBe(0);
+            });
         } finally {
             vi.useRealTimers();
         }
@@ -1320,7 +1323,6 @@ describe('sync.sendMessage optimistic thinking', () => {
 
             vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (serverUrl) => ({
                 token: tokenForSub(serverUrl === serverAUrl ? 'cancel-account-a' : 'cancel-account-b'),
-                secret: Buffer.from(new Uint8Array(32).fill(serverUrl === serverAUrl ? 3 : 4)).toString('base64url'),
             }));
 
             const { sync } = await import('./sync');
