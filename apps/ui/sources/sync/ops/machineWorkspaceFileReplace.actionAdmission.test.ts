@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
@@ -89,14 +90,26 @@ describe('workspace replace admitted Account carrier', () => {
         expect(rpc.call.mock.lastCall?.[0]?.payload).toEqual(previewInput);
     });
 
+    // An Ask from the person's own control confirms in place: nothing is proposed to the Inbox, and the Machine
+    // is read only after the person confirms.
     it('honors an explicit UI Ask override before replacement preview reads the Machine', async () => {
-        rpc.call.mockResolvedValueOnce(previewReceipt);
         await homes.requireUiApproval(serverId, 'workspace.files.replace.preview');
-        expect(await machineWorkspaceFileReplacePreview('machine', previewInput, { serverId, accountId: 'alice' })).toMatchObject({
-            ok: false, errorCode: 'approval_required', details: { kind: 'approval_request_created', actionId: 'workspace.files.replace.preview', artifactId: expect.any(String) },
-        });
+        const declined = holdNativeConfirmation();
+        const declinedPreview = machineWorkspaceFileReplacePreview('machine', previewInput, { serverId, accountId: 'alice' });
+        await waitForHomeGovernance(() => expect(declined.presented).toHaveLength(1));
         expect(rpc.call).not.toHaveBeenCalled();
-        expect(homes.artifacts(serverId).list()).toHaveLength(1);
+        declined.settle(false);
+        expect(await declinedPreview).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(rpc.call).not.toHaveBeenCalled();
+        rpc.call.mockResolvedValueOnce(previewReceipt);
+        const confirmed = holdNativeConfirmation();
+        const confirmedPreview = machineWorkspaceFileReplacePreview('machine', previewInput, { serverId, accountId: 'alice' });
+        await waitForHomeGovernance(() => expect(confirmed.presented).toHaveLength(1));
+        expect(rpc.call).not.toHaveBeenCalled();
+        confirmed.settle(true);
+        expect(await confirmedPreview).toEqual(previewReceipt);
+        expect(rpc.call).toHaveBeenCalledTimes(1);
+        expect(homes.artifacts(serverId).list()).toHaveLength(0);
     });
 
     it('admits the present user and publishes the exact retained receipt after the authenticated UI invocation', async () => {
@@ -138,18 +151,25 @@ describe('workspace replace admitted Account carrier', () => {
         expect(await apply()).toMatchObject({ ok: false });
     });
 
-    it('retains an explicit UI Ask policy and its exact rooted approval before dispatch', async () => {
+    it('retains an explicit UI Ask policy and confirms the exact rooted request in place before dispatch', async () => {
         await homes.requireUiApproval(serverId, 'workspace.files.replace');
-        const pending = await apply();
-        expect(pending).toMatchObject({ ok: false, errorCode: 'approval_required', details: {
-            kind: 'approval_request_created', actionId: 'workspace.files.replace', artifactId: expect.any(String),
-        } });
-        const artifacts = homes.artifacts(serverId);
-        expect(artifacts.list()).toHaveLength(1);
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(artifacts.list()[0]!.id)!)))
-            .toMatchObject({ status: 'open', actionId: 'workspace.files.replace', actionArgs: { machineId: 'machine', ...input } });
+        const declined = holdNativeConfirmation();
+        const declinedApply = apply();
+        await waitForHomeGovernance(() => expect(declined.presented).toHaveLength(1));
+        expect(homes.requestsFor('/v1/actions/workspace.files.replace')).toHaveLength(0);
+        declined.settle(false);
+        expect(await declinedApply).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
         expect(homes.requestsFor('/v1/actions/workspace.files.replace')).toHaveLength(0);
         expect(rpc.call).not.toHaveBeenCalled();
+        const confirmed = holdNativeConfirmation();
+        const confirmedApply = apply();
+        await waitForHomeGovernance(() => expect(confirmed.presented).toHaveLength(1));
+        expect(homes.requestsFor('/v1/actions/workspace.files.replace')).toHaveLength(0);
+        confirmed.settle(true);
+        // The receiving Action sees the exact rooted request the person confirmed.
+        expect(await confirmedApply).toEqual(receipt);
+        expect(homes.requestsFor('/v1/actions/workspace.files.replace')).toHaveLength(1);
+        expect(homes.artifacts(serverId).list()).toHaveLength(0);
     });
 
     it('holds agent replacement in canonical approval custody before dispatch', async () => {
@@ -163,6 +183,10 @@ describe('workspace replace admitted Account carrier', () => {
         expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!))).toMatchObject({ status: 'open', actionId: 'workspace.files.replace' });
         expect(homes.requestsFor('/v1/actions/workspace.files.replace')).toHaveLength(0);
         expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'reject' }, { surface: 'ui', serverId })).toMatchObject({ ok: true });
-        expect(await result).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+        // A durable Agent request returns its created Approval to the caller; the rejection settles that Approval only.
+        const created = await result;
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
+        expect(homes.requestsFor('/v1/actions/workspace.files.replace')).toHaveLength(0);
+        expect(rpc.call).not.toHaveBeenCalled();
     });
 });

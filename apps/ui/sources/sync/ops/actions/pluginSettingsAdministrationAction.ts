@@ -287,11 +287,18 @@ export function createUiPluginSettingsAdministrationAction(
     };
     const unavailable = (request: AdministrationRequest): PluginSettingsAdministrationActionOutputV1 => ({ ok: false,
         kind: request.actionId, errorCode: 'plugin_settings_unavailable', error: 'plugin_settings_unavailable' });
-    return Object.assign(async (request: AdministrationRequest) => {
-        const scope = await resolveScope(request);
+    return Object.assign(async (request: AdministrationRequest): Promise<PluginSettingsAdministrationActionOutputV1> => {
+        let scope: AdministrationDeclarationScope | null;
+        try {
+            scope = await resolveScope(request);
+            scope?.assertCurrent();
+        } catch {
+            // A target that stopped being current while the person confirmed is the owner's typed refusal,
+            // exactly as the admission and core paths report it.
+            return { ok: false, kind: request.actionId, errorCode: 'plugin_settings_target_not_current', error: 'plugin_settings_target_not_current' };
+        }
         if (!scope) return unavailable(request);
         const { executePluginSettingsAdministrationStorageAction } = await import('@/sync/domains/plugins/settings/scopedPluginSettingsRuntime');
-        scope.assertCurrent();
         return executePluginSettingsAdministrationStorageAction({ ...request, ...scope });
     }, {
         async admitInput(request: AdministrationRequest) {

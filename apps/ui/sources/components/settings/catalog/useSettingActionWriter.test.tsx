@@ -18,6 +18,8 @@ import { useMachineSummarySetting } from '@/components/machines/summary/useMachi
 import { useMachinesIndexView } from '@/components/settings/machines/machinesIndexSettings';
 import { useMachineStorageViewSetting } from '@/components/machines/storage/useMachineStorageViewSetting';
 import { createMachineFixture, flushHookEffects, pressTestInstanceAsync, renderHook } from '@/dev/testkit';
+import { holdNativeConfirmation as holdConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -27,7 +29,6 @@ import { useLocalSettingMutable, useSettingMutable } from '@/sync/store/hooks';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { useApplyThemeSelection } from '@/components/settings/appearance/useApplyThemeSelection';
 import { DEFAULT_THEME_PROFILES_LOCAL_STATE } from '@/theme/profiles/themeProfilePersistence';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { getCurrentAuth, setCurrentAuth } from '@/auth/context/currentAuth';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
@@ -147,7 +148,7 @@ describe('declared setting Action writer', () => {
                 setVoice({ ...voice, providerId: 'local_conversation' });
                 await flushHookEffects({ cycles: 2, turns: 2 });
             });
-            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
+            await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalled());
             expect(account.persistedSettings.voice.providerId).toBeNull();
         } finally { standardCleanup(); await account.dispose(); }
     });
@@ -493,10 +494,11 @@ describe('declared setting Action writer', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            const confirmation = holdConfirmation();
             await act(async () => { choose(); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
             expect(account.persistedSettings).toMatchObject({ sessionTerminalHost: 'none', sessionUseTmux: false });
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
+            confirmation.settle(true);
             await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({ sessionTerminalHost: 'tmux', sessionUseTmux: true }));
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
@@ -513,7 +515,8 @@ describe('declared setting Action writer', () => {
                     && typeof node.props?.onChange === 'function')[0]!.props.onChange('herdr');
             });
             await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({ sessionTerminalHost: 'herdr', sessionUseTmux: false, sessionTmuxSessionName: 'work' }));
-            expect(account.artifacts.list()).toHaveLength(1);
+            expect(Modal.confirm).toHaveBeenCalledTimes(1);
+            expect(account.artifacts.list()).toEqual([]);
             expect(storage.getState().settings.sessionTerminalHost).toBe('herdr');
         } finally { standardCleanup(); await account.dispose(); }
     });
@@ -582,26 +585,30 @@ describe('declared setting Action writer', () => {
             const before = await mounted.getCurrent().read(input);
             if (before.status !== 'ready') throw new Error('Acquired secret record is unavailable');
             let pending!: ReturnType<typeof adapter.write>;
+            const declined = holdConfirmation();
             await act(async () => { pending = mounted.getCurrent().write({ ...input, expectedRevision: before.snapshot.revision, mutation: { kind: 'delete' } }); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
             expect(account.settingsWrites).toHaveLength(writes);
-            expect(account.artifacts.readPlainBody(account.artifacts.list()[0]!.id)).not.toContain('synthetic-private-token');
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
+            expect(account.artifacts.list()).toEqual([]);
+            expect(JSON.stringify(vi.mocked(Modal.confirm).mock.calls)).not.toContain('synthetic-private-token');
+            declined.settle(false);
             await act(async () => { expect(await pending).toEqual({ status: 'declined' }); });
             expect(await adapter.read(input)).toMatchObject({ status: 'ready', snapshot: { secretStates: { token: 'configured' } } });
             expect(account.settingsWrites).toHaveLength(writes);
             let current = true;
+            const approved = holdConfirmation();
             await act(async () => { pending = mounted.getCurrent().write({ ...input, expectedRevision: before.snapshot.revision,
                 mutation: { kind: 'delete' }, isCurrent: () => current }); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
             current = false;
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
+            approved.settle(true);
             await act(async () => { expect(await pending).toEqual({ status: 'refused', errorCode: 'plugin_settings_target_not_current' }); });
             expect(await adapter.read(input)).toMatchObject({ status: 'ready', snapshot: { secretStates: { token: 'configured' } } });
             expect(account.settingsWrites).toHaveLength(writes);
         } finally { clearPluginAccountAvailabilityProjection(); standardCleanup(); await account.dispose(); }
     });
-    it.each(['reject', 'cancel'] as const)('keeps %s quiet through independent mounted authors and still reports real failures', async decision => {
+    // The in-place confirmation has one negative answer, Cancel; an Inbox Reject belongs to explicit proposals.
+    it('keeps cancel quiet through independent mounted authors and still reports real failures', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ memoryUseInNewSessions: false,
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
         }) });
@@ -618,10 +625,12 @@ describe('declared setting Action writer', () => {
             vi.mocked(Modal.alert).mockClear();
             for (const index of [0, 1]) {
                 let pending!: Promise<boolean>;
+                const confirmation = holdConfirmation();
                 await act(async () => { pending = index === 0 ? feedback!.setSetting(setting, true) : declared!(setting, true); });
-                await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(index + 1));
+                await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
                 expect(account.settingsWrites).toEqual([]);
-                await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[index]!.id, decision);
+                expect(account.artifacts.list()).toEqual([]);
+                confirmation.settle(false);
                 await act(async () => { expect(await pending).toBe(false); });
                 expect(Modal.alert).not.toHaveBeenCalled();
                 expect(account.persistedSettings.memoryUseInNewSessions).toBe(false);
@@ -743,18 +752,16 @@ describe('declared setting Action writer', () => {
         try {
             storage.getState().applyLocalSettings({ uiFontScale: 1 });
             await renderScreen(<Probe />);
+            const confirmation = holdConfirmation();
             let pending: void | Promise<void> = undefined;
             await act(async () => { pending = apply!({ uiFontScale: 1.3 }); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
-            const request = JSON.parse(account.artifacts.readPlainBody(account.artifacts.list()[0]!.id)!);
-            expect(request).toMatchObject({ actionId: 'settings.set', actionArgs: { anchor: 'appearance.textSize', value: 1.3 },
-                approval: { flow: 'blocking' } });
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+            // The person's own control confirms where it is; no Inbox request is created for it.
+            expect(account.artifacts.list()).toEqual([]);
             expect(storage.getState().localSettings.uiFontScale).toBe(1);
-            // A direct control has no inline decision surface, so the wait opens the existing Inbox review.
-            expect(routerPush).toHaveBeenCalledWith(
-                expect.stringContaining(`/inbox/approvals/${encodeURIComponent(account.artifacts.list()[0]!.id)}`));
-            await act(async () => { await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve'); });
-            await pending!;
+            expect(routerPush).not.toHaveBeenCalledWith(expect.stringContaining('/inbox/approvals/'));
+            confirmation.settle(true);
+            await act(async () => { await pending; });
             expect(storage.getState().localSettings.uiFontScale).toBe(1.3);
             expect(account.settingsWrites).toEqual([]);
         } finally { standardCleanup(); await account.dispose(); }
@@ -1258,9 +1265,12 @@ describe('compound and platform control Settings Action ingress', () => {
                         await flushHookEffects({ cycles: 2, turns: 2 });
                     });
                 };
-                const expectValue = (enabled: boolean) => {
+                const expectStored = (enabled: boolean) => {
                     expect(readValue(account.persistedSettings)).toBe(enabled);
                     expect(readValue(storage.getState().settings)).toBe(enabled);
+                };
+                const expectValue = (enabled: boolean) => {
+                    expectStored(enabled);
                     if (control === 'wizard') expect(wizardRow().props.value).toBe(enabled ? 'dropdown' : 'auto');
                     else if (control === 'direct-connections') expect(directSwitch().props.value).toBe(enabled);
                     else expect(enterRow().props.rightElement.props.value).toBe(enabled);
@@ -1276,17 +1286,20 @@ describe('compound and platform control Settings Action ingress', () => {
                 expectValue(false);
                 expect(account.settingsWrites).toEqual([]);
                 await setPolicy('ask');
+                const rejected = holdConfirmation();
                 await choose(true);
-                await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
-                expectValue(false);
+                await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+                // The row previews the pressed value while the in-place confirmation is open; nothing is stored.
+                expectStored(false);
                 expect(account.settingsWrites).toEqual([]);
-                await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
+                rejected.settle(false);
                 await act(async () => { await flushHookEffects({ cycles: 2, turns: 2 }); });
                 expectValue(false);
                 expect(account.settingsWrites).toEqual([]);
 
+                const approved = holdConfirmation();
                 await choose(true);
-                await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
+                await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
                 // A neighboring preference changes while approval waits. The owner must
                 // rebase the scalar intent, never replay a caller's stale whole record.
                 await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
@@ -1295,8 +1308,8 @@ describe('compound and platform control Settings Action ingress', () => {
                         byMachineId: { other: { flows: { machine_rpc: { direct: 'disabled' } } } } },
                     [otherEnterKey]: true,
                 })); });
-                await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
-                await vi.waitFor(() => expectValue(true));
+                approved.settle(true);
+                await waitForHomeGovernance(() => expectValue(true));
                 const expectNeighbor = () => {
                     expect(account.persistedSettings.newSessionWizardSectionPresentationV1.models).toBe('list');
                     expect(account.persistedSettings.peerMediationPreferencesV1.byMachineId.other?.flows.machine_rpc?.direct).toBe('disabled');
@@ -1307,7 +1320,7 @@ describe('compound and platform control Settings Action ingress', () => {
                 await choose(false);
                 await vi.waitFor(() => expectValue(false));
                 expectNeighbor();
-                expect(account.artifacts.list()).toHaveLength(2);
+                expect(account.artifacts.list()).toEqual([]);
                 if (control === 'wizard') expect(account.persistedSettings.newSessionWizardSectionPresentationV1).not.toHaveProperty('machines');
             } finally {
                 await standardCleanup();

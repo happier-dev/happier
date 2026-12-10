@@ -1,3 +1,5 @@
+import { createEmptyActionAutomationIndexHttpResponse } from './actionAutomationIndex';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -70,4 +72,15 @@ export function createAccountEncryptionCurrentnessFixtureForCredentials(
 export function createPlainAccountEncryptionCurrentnessHttpResponse(pathname: string): Response | null {
     return pathname === '/v1/account/encryption/currentness'
         ? Response.json(createPlainAccountEncryptionCurrentnessFixture()) : null;
+}
+
+/**
+ * What every Account External Action is admitted against on a plain Account: its mode, its currentness, its Automation
+ * index, the authenticated feature set and the Home reachability probe that precedes scoped dispatch.
+ */
+export function createPlainAccountActionAdmissionHttpResponse(pathname: string): Response | null {
+    if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+    if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
+    if (pathname === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }));
+    return createPlainAccountEncryptionCurrentnessHttpResponse(pathname) ?? createEmptyActionAutomationIndexHttpResponse(pathname);
 }

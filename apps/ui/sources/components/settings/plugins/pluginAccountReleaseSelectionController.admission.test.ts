@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentSetActionInputV1Schema,
@@ -12,7 +13,6 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { renderScreen } from '@/dev/testkit';
 import { createElement } from 'react';
 import { act } from 'react-test-renderer';
-import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 // HTTP/credentials/socket and the native modal host are system boundaries.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -124,31 +124,17 @@ describe('Account plugin administration admission through the production UI fron
             expect(row, 'The hosted release must expose its removal control').toBeDefined();
             if (!row) throw new Error('Expected hosted-removal control');
             expect(row.props.disabled).toBe(false);
+            // An Ask from the person's own control confirms in place and proposes nothing to the Inbox.
+            const declined = holdNativeConfirmation();
             await act(async () => { row.props.onPress(); });
             expect(removal()?.props.disabled, 'The removal intent must enter its pending lifetime').toBe(true);
-            const artifactId = await waitForHomeGovernance(() => {
-                const artifact = homes.artifacts(serverId).list()[0];
-                expect(artifact).toBeDefined();
-                return artifact!.id;
-            });
-            const request = ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
-            expect(request).toMatchObject({ actionId: 'plugins.account.hosting.remove',
-                executionOriginV1: { serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId } });
-            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
-                props: expect.objectContaining({ artifactId, serverId }),
-                chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
-            })));
-            await vi.waitFor(() => expect(homes.requestsFor(`/v1/artifacts/${artifactId}`))
-                .toContainEqual(expect.objectContaining({ serverUrl: 'https://plugin-admission.test' })));
+            await waitForHomeGovernance(() => expect(declined.presented).toHaveLength(1));
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
             expect(navigation.push).not.toHaveBeenCalled();
-            await act(async () => {
-                expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'reject' }, {
-                    serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
-                    surface: 'ui', authority: 'present_user',
-                })).toMatchObject({ ok: true });
-            });
+            await act(async () => { declined.settle(false); });
             await waitForHomeGovernance(() => expect(removal()?.props.disabled).toBe(false));
             expect(Modal.alert).not.toHaveBeenCalled();
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
             expect(homes.requestsFor(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set'])).toHaveLength(0);
             expect(homes.requestsFor(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.packageAsset.remove'])).toHaveLength(0);
         } finally { await screen.unmount(); }
@@ -223,15 +209,16 @@ describe('Account plugin administration admission through the production UI fron
     it.each(operations)('enters Ask-first admission before domain execution (%s)', async (actionId, run) => {
         await homes.requireUiApproval(serverId, actionId);
         const controller = createPluginAccountReleaseSelectionController();
-        let settled = false;
-        const pending = run(controller).then(value => { settled = true; return value; }, error => { settled = true; return error; });
+        const declined = holdNativeConfirmation();
+        const pending = run(controller).then(value => value, error => error);
         try {
-            const admission = await waitForHomeGovernance(() => {
-                const artifacts = homes.artifacts(serverId).list();
-                expect(settled || artifacts.length > 0).toBe(true);
-                return { settled, artifacts };
-            });
-            expect(admission.artifacts).toHaveLength(1);
+            // The person's own control confirms in place before any domain read; nothing is proposed to the Inbox.
+            await waitForHomeGovernance(() => expect(declined.presented).toHaveLength(1));
+            expect(homes.requestsFor(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.release.read'])).toHaveLength(0);
+            expect(homes.requestsFor(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set'])).toHaveLength(0);
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
+            declined.settle(false);
+            expect(await pending).toMatchObject({ code: 'approval_canceled' });
         } finally {
             controller.retire();
             await pending;
