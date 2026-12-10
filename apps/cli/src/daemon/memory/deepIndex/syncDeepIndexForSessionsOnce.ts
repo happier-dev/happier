@@ -35,6 +35,11 @@ export type SyncDeepIndexSettings = Readonly<{
   forceSnapshot?: boolean;
 }>;
 
+export type DeepTranscriptPage = Readonly<{
+  rows: DecryptedTranscriptRow[];
+  exhausted: boolean;
+}>;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -56,7 +61,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   deep: DeepIndexDbHandle;
   settings: SyncDeepIndexSettings;
   now: () => number;
-  fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[]>;
+  fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[] | DeepTranscriptPage>;
   fetchRecentDecryptedRows?: (sessionId: string, signal?: AbortSignal) => Promise<DecryptedTranscriptRow[]>;
   observedSnapshotSeqBySessionId?: ReadonlyMap<string, number>;
   embeddings?: MemoryDocumentEmbeddingsProvider;
@@ -101,6 +106,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
 
     const afterSeq = Math.max(0, Math.trunc(cursors.lastDeepIndexedSeq));
     let rows: DecryptedTranscriptRow[] = [];
+    let exhausted: boolean;
     // `new_only` admits rows created since enable, so once a pass has applied rows its projection
     // only grows: later Turns continue after that checkpoint. The recent window establishes the
     // first checkpoint without scanning the whole pre-enable history.
@@ -109,14 +115,19 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       || params.settings.forceSnapshot === true
       || params.deep.hasSessionArtifactsOutsidePolicy({ sessionId, policyKey });
     try {
-      rows = needsBoundedSnapshot && params.fetchRecentDecryptedRows
-        ? await params.fetchRecentDecryptedRows(sessionId, params.signal)
-        : await params.fetchDecryptedTranscriptPageAfterSeq({
+      if (needsBoundedSnapshot && params.fetchRecentDecryptedRows) {
+        rows = await params.fetchRecentDecryptedRows(sessionId, params.signal);
+        exhausted = true;
+      } else {
+        const page = await params.fetchDecryptedTranscriptPageAfterSeq({
           sessionId,
           afterSeq,
           limit: pageLimit,
           ...(params.signal ? { signal: params.signal } : {}),
         });
+        rows = Array.isArray(page) ? page : page.rows;
+        exhausted = Array.isArray(page) ? page.length === 0 : page.exhausted;
+      }
       params.signal?.throwIfAborted();
     } catch (error) {
       params.signal?.throwIfAborted();
@@ -249,10 +260,9 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
 
       // Empty is a successful source read too: it must retire the previous
       // read failure rather than leaving a recovered Session in error forever.
-      // A full snapshot or exhausted incremental read checks the captured
-      // inventory sequence, including non-message events. A nonempty page
-      // cannot prove exhaustion, even when the transport returns a short page.
-      const observedSnapshotSeq = (needsBoundedSnapshot && params.fetchRecentDecryptedRows) || rows.length === 0
+      // Only a snapshot or a proven exhausted read covers the captured inventory
+      // sequence, including events excluded from the transcript page.
+      const observedSnapshotSeq = exhausted
         ? params.observedSnapshotSeqBySessionId?.get(sessionId) : undefined;
       params.tier1.markDeepIndexSuccess({ sessionId, seqTo: lastScannedSeq,
         ...(observedSnapshotSeq === undefined ? {} : { observedSnapshotSeq }), nowMs });

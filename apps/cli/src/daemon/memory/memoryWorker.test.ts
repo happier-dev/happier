@@ -183,6 +183,7 @@ describe('memoryWorker', () => {
     let releasePending!: () => void;
     const held = new Promise<void>(resolve => { releasePending = resolve; });
     let pendingReadStarted = false;
+    let readsPastReply = 0;
     vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
       fetchSessionsPage: async ({ archivedOnly }: { archivedOnly?: boolean }) => ({
         sessions: archivedOnly ? [] : includePending ? [covered, pending] : [covered], nextCursor: null, hasNext: false,
@@ -192,6 +193,7 @@ describe('memoryWorker', () => {
     vi.doMock('@/session/replay/fetchEncryptedTranscriptMessages', () => ({
       fetchEncryptedTranscriptMessagesPage: async ({ sessionId, afterSeq, roles }: { sessionId: string; afterSeq?: number; roles?: readonly string[] }) => {
         if (sessionId === pending.id) { pendingReadStarted = true; await held; }
+        if (sessionId === covered.id && afterSeq === 5 && roles?.includes('agent')) readsPastReply++;
         const messages = sessionId === covered.id ? [
           { id: 'reply', seq: 5, createdAt: 2000, messageRole: 'agent',
             content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'quartz retained reply' } } } },
@@ -215,6 +217,7 @@ describe('memoryWorker', () => {
         sessionProgress: [{ sessionId: covered.id, observedSeq: 6, checkedSeq: 6, indexedSeq: 5 }],
         activeOperations: [],
       });
+      expect(readsPastReply).toBe(0);
       expect(worker.getIndexSources?.().find(row => row.source.type === 'happier_session' && row.source.sessionId === covered.id)?.state).toBe('ready');
       includePending = true;
       refresh = worker.ensureUpToDate();

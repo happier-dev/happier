@@ -34,7 +34,7 @@ import {
 import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { syncMemoryHintsForSessionsOnce } from './syncMemoryHintsForSessionsOnce';
 import { logServerEndpointFailure } from '@/api/client/serverEndpointFailureLog';
-import { syncDeepIndexForSessionsOnce } from './deepIndex/syncDeepIndexForSessionsOnce';
+import { syncDeepIndexForSessionsOnce, type DeepTranscriptPage } from './deepIndex/syncDeepIndexForSessionsOnce';
 import { resolveEmbeddingsProvider } from './deepIndex/embeddings/resolveEmbeddingsProvider';
 import { ensurePrivateInferenceDirectory, resolveInferenceCacheDir } from '@/daemon/inference/inferencePaths';
 import {
@@ -292,16 +292,16 @@ export async function createMemoryIndexer(params: Readonly<{
     await refreshEmbeddingsDiagnostics(signal);
   };
 
-  const deps: NonNullable<typeof params.deps> =
+  const deps =
     params.deps ??
     ({
       fetchDecryptedTranscriptPageAfterSeq: async (
         args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>,
-      ): Promise<DecryptedTranscriptRow[]> => {
+      ): Promise<DeepTranscriptPage> => {
         try {
           args.signal?.throwIfAborted();
           const cryptoContext = await resolveSessionCryptoContext(args.sessionId, args.signal);
-          if (!cryptoContext) return [];
+          if (!cryptoContext) return { rows: [], exhausted: false };
 
           const roleFiltered = await fetchEncryptedTranscriptMessagesPage({
             token: params.credentials.token,
@@ -314,13 +314,14 @@ export async function createMemoryIndexer(params: Readonly<{
           });
           args.signal?.throwIfAborted();
 
-          return decryptTranscriptRows({
+          const rows = decryptTranscriptRows({
             // The whole crypto context, not just the key: memory ingests only rows
             // the Session's established mode can authenticate.
             crypto: cryptoContext,
             // Home includes legacy unclassified (null-role) rows in a `user` role filter.
             rows: roleFiltered.messages,
           });
+          return { rows, exhausted: !roleFiltered.hasMore && rows.length === roleFiltered.messages.length };
         } catch (error) {
           if (!(error instanceof AccountEncryptionMaterialUnavailableError)) {
             logMemoryWorkerServerEndpointFailure('transcript page', error);
