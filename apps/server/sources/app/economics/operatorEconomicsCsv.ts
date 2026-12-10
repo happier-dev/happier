@@ -19,12 +19,13 @@ export function buildOperatorEconomicsCsv(period: OperatorEconomicsPeriod): stri
         const cost = currency.toLowerCase() === 'usd' ? costs.get(accountId) : undefined;
         if (cost) costs.delete(accountId);
         const mask = cost?.measuredMask ?? 0;
+        const storageMeasured = Boolean(mask & measuredStorageCost);
         rows.push([
             accountId ?? '', currency, revenue?.grossCents ?? '', revenue?.feeCents ?? '', revenue?.netCents ?? '',
             revenue ? String(revenue.feeEstimated) : '', costCell(cost?.voiceCents, Boolean(mask & measuredVoice)),
             costCell(cost?.analyticsCents), costCell(cost?.growthCents), costCell(cost?.alwaysOnCents),
-            costCell(cost?.sandboxCents), costCell(cost?.storageCents, Boolean(mask & measuredStorageCost)),
-            costCell(cost?.relayCents), costCell(cost?.resetsEstimatedCents), costCell(cost?.totalCents, Boolean(mask & (measuredVoice | measuredStorageCost))),
+            costCell(cost?.sandboxCents), costCell(cost?.storageCents, storageMeasured),
+            costCell(cost?.relayCents), costCell(cost?.resetsEstimatedCents), costCell(cost?.totalCents, storageMeasured),
             cost?.measuredMask ?? '',
             '', '', '',
         ]);

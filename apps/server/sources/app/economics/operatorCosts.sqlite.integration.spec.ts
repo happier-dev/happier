@@ -134,7 +134,7 @@ describe('operator cost sources on SQLite', () => {
         await db.accountDailyCostRollup.deleteMany({ where: { accountId: { in: [account.id, erasedId] } } });
     });
 
-    it('leaves storage zero blank until an attached Vault is measured', async () => {
+    it('leaves storage and total zero blank until an attached Vault is measured', async () => {
         const [attached, noVault] = await Promise.all([db.account.create({ data: { publicKey: randomUUID() } }),
             db.account.create({ data: { publicKey: randomUUID() } })]);
         await db.artifact.createMany({ data: [attached, noVault].map(account => ({
@@ -143,19 +143,27 @@ describe('operator cost sources on SQLite', () => {
         })) });
         await db.simpleCache.create({ data: { key: `backup-vault.b2-attached.v1:${attached.id}`, value: '1' } });
         const exportDay = '2026-03-05';
-        async function storageCell(accountId: string, fromDay = exportDay): Promise<string | undefined> {
+        const voice = await db.voiceConversation.create({ data: {
+            accountId: attached.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 0,
+            createdAt: new Date(`${exportDay}T12:00:00.000Z`), providerUsage: {
+                inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, sttAudioBytes: 0, ttsCharacters: 0,
+                llmUsageIncomplete: false,
+            },
+        } });
+        async function readCostCells(accountId: string, fromDay = exportDay) {
             const period = await readOperatorEconomicsPeriod(cloudEnv, fromDay, '2026-03-06', accountId);
-            return buildOperatorEconomicsCsv(period).split('\n')
-                .find(line => line.startsWith(`${accountId},`))?.split(',')[11];
+            const cells = buildOperatorEconomicsCsv(period).split('\n')
+                .find(line => line.startsWith(`${accountId},`))?.split(',');
+            return { voice: cells?.[6], storage: cells?.[11], total: cells?.[14] };
         }
         try {
             await materializeDailyAccountCosts(cloudEnv, exportDay);
-            expect(await storageCell(noVault.id)).toBe('0');
+            expect(await readCostCells(noVault.id)).toEqual({ voice: '', storage: '0', total: '0' });
             await db.accountDailyCostRollup.create({ data: {
                 accountId: noVault.id, dayKey: '2026-03-04', measuredMask: 6,
             } });
-            expect(await storageCell(noVault.id, '2026-03-04')).toBe('0');
-            expect(await storageCell(attached.id)).toBe('');
+            expect((await readCostCells(noVault.id, '2026-03-04')).storage).toBe('0');
+            expect(await readCostCells(attached.id)).toEqual({ voice: '0', storage: '', total: '' });
 
             const env = { ...cloudEnv, HAPPIER_BACKUP_VAULT__B2: JSON.stringify({
                 v: 1, endpoint: 'https://api.backblazeb2.com', region: 'us-west-004', bucket: 'fixture',
@@ -172,8 +180,9 @@ describe('operator cost sources on SQLite', () => {
                 }
                 throw new Error(`unexpected B2 operation: ${url.pathname}`);
             });
-            expect(await storageCell(attached.id)).toBe('0');
+            expect(await readCostCells(attached.id)).toEqual({ voice: '0', storage: '0', total: '0' });
         } finally {
+            await db.voiceConversation.delete({ where: { id: voice.id } });
             await db.artifact.deleteMany({ where: { accountId: { in: [attached.id, noVault.id] } } });
             await db.simpleCache.delete({ where: { key: `backup-vault.b2-attached.v1:${attached.id}` } });
         }
