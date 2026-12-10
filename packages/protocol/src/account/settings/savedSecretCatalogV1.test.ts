@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from '../../zodRuntimePolicy.js';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '../../crypto/privateLabelV1.js';
 
 import {
@@ -77,7 +78,8 @@ describe('saved secret catalog reference contract', () => {
         recipientContentPublicKeyFingerprint: 'fingerprint',
       },
     };
-    expect(SavedSecretResourceMaterialsResponseV1Schema.safeParse({ resources: [encrypted] }).success).toBe(true);
+    const parsedMaterials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [encrypted] });
+    expect(z.encode(SavedSecretResourceMaterialsResponseV1Schema, parsedMaterials)).toEqual(parsedMaterials);
     expect(SavedSecretResourceMaterialV1Schema.safeParse({
       ...encrypted,
       recipientEnvelope: null,
