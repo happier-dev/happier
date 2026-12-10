@@ -526,6 +526,10 @@ export type HappierTextFieldProps = Readonly<{
   placeholder?: string;
   disabled?: boolean;
   required?: boolean;
+  /**
+   * Confidential text: never autocorrected or capitalized, and masked while it is one line. A several-line box
+   * (a pasted document) cannot be masked on every platform, so it shows its text.
+   */
   secure?: boolean;
   multiline?: boolean;
   keyboardType?: 'default' | 'url' | 'numeric' | HappierFieldKeyboardType;
@@ -758,7 +762,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
       placeholder={props.placeholder}
       placeholderTextColor={fieldAppearance?.placeholderColor ?? props.theme.colors.mutedText}
       editable={!props.disabled}
-      secureTextEntry={props.secure}
+      secureTextEntry={props.secure && !props.multiline}
       // The derived values remain the default; an author's declaration is the
       // only thing that can replace them, so a field the author says nothing
       // about keeps behaving exactly as it did.

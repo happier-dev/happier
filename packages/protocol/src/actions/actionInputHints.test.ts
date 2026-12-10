@@ -51,6 +51,15 @@ describe('Action input hint path grammar', () => {
     expect(ActionInputHintsSchema.safeParse({ fields: [{ path: 'name', title: 'Name', widget: 'text', unit: 'bytes' }] }).success).toBe(false);
   });
 
+  it('lets a confidential field present as several lines without making any other field multiline', async () => {
+    const { PluginActionInputHintsV2Schema } = await import('../plugins/actions/v2.js');
+    const hints = { fields: [{ path: 'document', title: 'Document', widget: 'secret', multiline: true }] };
+    expect(normalizeActionInputHintsText(ActionInputHintsSchema.parse(hints), text => text)).toEqual(hints);
+    // Plain text already has its multiline widget; plugin authors do not declare the host-owned arm yet.
+    expect(ActionInputHintsSchema.safeParse({ fields: [{ path: 'notes', title: 'Notes', widget: 'text', multiline: true }] }).success).toBe(false);
+    expect(PluginActionInputHintsV2Schema.safeParse(hints).success).toBe(false);
+  });
+
   it.each([
     { fields: Array.from({ length: 65 }, (_, index) => ({ path: `field${index}`, title: `Field ${index}`, widget: 'text' })) },
     { fields: [{ path: 'choice', title: 'Choice', widget: 'select', options: Array.from({ length: 257 }, (_, index) => ({ value: `choice${index}`, label: `Choice ${index}` })) }] },

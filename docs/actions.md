@@ -10335,6 +10335,14 @@ The direct CLI uses its existing hidden terminal or stdin reader for these
 fields. Remember is a separate Saved Secret write after successful consumption;
 its failure must not replay the consuming Action.
 
+`widget: 'secret'` is the only confidentiality declaration. A built-in secret
+field may add `multiline: true` when its value is a pasted document (the
+`review.import` saved review). The form then draws a several-line box without
+masking, autocorrection or capitalization. Stripping before the owner runs, the
+confidential approval, observer redaction and clearing after a refusal stay
+keyed on the secret widget and do not change. Plugin manifests cannot declare
+`multiline` yet.
+
 The built-in `secrets.create` Action declares its inline `value` as required
 when no external/passkey source was selected. An agent can submit the name and
 kind, then the person supplies the value in this same confidential approval.

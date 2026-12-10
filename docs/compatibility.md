@@ -12116,6 +12116,12 @@ and metadata writers require a matching Protocol build to emit it. Stored
 metadata readers retain the model when the optional field is absent. Existing
 models and Provider connection descriptors need no backfill.
 
+In unreleased 0.3, a host-normalized Action input field may carry
+`multiline: true` on a `secret` field. It changes presentation only; custody
+stays keyed on the secret widget. Strict readers of the normalized hint (UI,
+daemon catalog, SDK DTOs) need the matching Protocol build. The plugin
+authoring grammar rejects the property, and no stored format changes.
+
 In unreleased 0.3, the private Session subagent custody list accepts a
 `contentFor` selector for one exact child. The selected response includes the
 stored Plain or encrypted envelope under the usual Account and Session

@@ -11,7 +11,7 @@ type InputRecord = Readonly<Record<string, unknown>>;
  * the dependency direction: presentation never imports host/SDK transport.
  */
 export type HappierActionInputField = Pick<InputFieldHint, 'widget'>
-  & Partial<Pick<InputFieldHint, 'unit' | 'listSeparator' | 'inputType' | 'options' | 'optionsSourceId' | 'connectedAccountOptions' | 'allowCustomValue'>>;
+  & Partial<Pick<InputFieldHint, 'multiline' | 'unit' | 'listSeparator' | 'inputType' | 'options' | 'optionsSourceId' | 'connectedAccountOptions' | 'allowCustomValue'>>;
 
 export function readHappierActionInputPath(input: InputRecord, path: string): unknown {
   return readInputPath(input, path);
@@ -165,7 +165,8 @@ export function resolveHappierActionFieldPresentation<OptionValue = unknown>(
     kind: 'text',
     value: display,
     secure: field.widget === 'secret',
-    multiline: field.widget === 'textarea' || isJson || newlineList,
+    // A secret declared multiline (a pasted document) keeps its custody; only the box changes.
+    multiline: field.widget === 'textarea' || isJson || newlineList || field.multiline === true,
     ...(unit ? { unitLabel: unit.unitLabel } : {}),
     keyboardType: field.widget === 'url'
       ? 'url'

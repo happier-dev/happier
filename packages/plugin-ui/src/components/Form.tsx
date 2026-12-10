@@ -634,9 +634,10 @@ function FormActions({ children, trailing, footnote, footnoteKey, footnoteTone, 
 }
 
 type FormCommonProps = Readonly<{
-  // Custom-entry hints belong to the host's shared input controls, rather than author Form fields.
+  // Custom-entry and several-line confidential hints belong to the host's shared input controls, rather than
+  // author Form fields.
   hints: Omit<ActionFormHints, 'fields'> & Readonly<{
-    fields: readonly Omit<ActionFormHints['fields'][number], 'allowCustomValue'>[];
+    fields: readonly Omit<ActionFormHints['fields'][number], 'allowCustomValue' | 'multiline'>[];
   }>;
   value: Readonly<Record<string, unknown>>;
   onChange: (value: Record<string, unknown>) => void;

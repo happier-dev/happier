@@ -6,6 +6,7 @@ import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.
 import { getActionSpec } from './actionSpecs.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewArtifactV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { readActionSecretInputPaths } from './actionInputHintsRuntime.js';
 
 const selectedMachine = { serverId: 'review-home', machineId: 'selected-machine' };
 const standaloneImport = { engineId: 'deepsec', document: '{"findings":[]}', machine: selectedMachine };
@@ -104,9 +105,17 @@ it('preserves the selected reviewer refusal before creating a saved Review round
   expect(records.readTransportCounts()).toMatchObject({ creates: 0 });
 });
 
+it('presents the saved review document as several lines while keeping it a confidential operand', () => {
+  const spec = getActionSpec(REVIEW_IMPORT_ACTION_ID_V1);
+  expect(spec.inputHints?.fields.find(field => field.path === 'document')).toMatchObject({ widget: 'secret', multiline: true });
+  expect(readActionSecretInputPaths(spec, { engineId: 'deepsec', document: '{\n  "findings": []\n}' })).toContain('document');
+  expect(readActionSecretInputPaths(spec, {}, { includeInactive: true })).toContain('document');
+});
+
 it('opens an ordinary requester-owned Review round for the imported result', async () => {
   const records = createInMemoryReviewRecordPortV1();
-  const document = '{"findings":[],"private_marker":"An unpublished repository review"}';
+  // A pasted saved review spans several lines; the owner receives it whole and observers never see it.
+  const document = '{\n  "findings": [],\n  "private_marker": "An unpublished repository review"\n}';
   const observations: unknown[] = [];
   const executor = createActionExecutor({
     reviewRecords: () => records,

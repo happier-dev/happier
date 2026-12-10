@@ -138,6 +138,11 @@ const InputFieldCreateNewSchema = lazyZodSchema(() => z.strictObject({
 type InputFieldCreateNew = z.infer<typeof InputFieldCreateNewSchema>;
 
 const InputHintCanonicalSourceShape = {
+  /**
+   * Host-declared presentation of a confidential field as several lines (a pasted document).
+   * Custody stays keyed on the `secret` widget; plugin grammars do not declare it yet.
+   */
+  multiline: z.optional(z.literal(true)),
   createNew: z.optional(InputFieldCreateNewSchema),
   optionsDraftDependencies: OptionsDraftDependenciesSchema,
   optionsSourceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -182,6 +187,8 @@ export type InputFieldHintDescriptor<TText, TValue = InputOptionValue> = Readonl
   /** Display label for an omitted value. */
   unsetLabel?: TText;
   widget: InputWidget;
+  /** A `secret` field drawn as several lines; confidentiality still comes from the widget alone. */
+  multiline?: true;
   inputType?: InputTypeReferenceV1;
   /** Own values never follow surface/group context; omitted means follow-able. */
   contextMode?: 'follow' | 'own';
@@ -281,6 +288,13 @@ function validateInputHintField(
       code: "custom",
       path: ['options'],
       message: 'Static options are only valid for select or multiselect fields.',
+    });
+  }
+  if (value.multiline !== undefined && widget !== 'secret') {
+    context.addIssue({
+      code: 'custom',
+      path: ['multiline'],
+      message: 'multiline presents a secret field; other text uses the textarea widget.',
     });
   }
   if (widget === 'secret' && hasOptionsSource) {
@@ -607,6 +621,7 @@ export function normalizeInputHintsText<TText>(
       ...(field.placeholder === undefined ? {} : { placeholder: resolveText(field.placeholder) }),
       ...(field.unsetLabel === undefined ? {} : { unsetLabel: resolveText(field.unsetLabel) }),
       widget: field.widget,
+      ...(field.multiline === undefined ? {} : { multiline: field.multiline }),
       ...(field.inputType === undefined ? {} : { inputType: field.inputType }),
       ...(field.contextMode === undefined ? {} : { contextMode: field.contextMode }),
       ...(field.required === undefined ? {} : { required: field.required }),

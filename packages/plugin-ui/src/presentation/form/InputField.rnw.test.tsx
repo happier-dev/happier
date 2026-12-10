@@ -25,6 +25,22 @@ const segmentedIn = (element: ReactNode) =>
     '[data-testid="metric.segmented"]',
   );
 
+describe('a confidential field the host declares multiline', () => {
+  it('takes a pasted document in a several-line box that keeps its text out of autocorrect', () => {
+    const document = '{\n  "findings": []\n}';
+    const view = mountThroughReactNativeWeb(<HappierInputField
+      field={{ path: 'document', title: 'Saved review document', widget: 'secret', multiline: true, required: true }}
+      value={document} frame="none" theme={theme} onChange={() => {}} testID="document" />);
+    try {
+      const box = view.container.querySelector<HTMLTextAreaElement>('textarea');
+      expect(box?.value).toBe(document);
+      expect(box?.getAttribute('autocorrect')).toBe('off');
+      expect(box?.getAttribute('autocapitalize')).toBe('none');
+      expect(view.container.querySelector('input[type="password"]')).toBeNull();
+    } finally { view.unmount(); }
+  });
+});
+
 describe('one typed field decides how a fixed choice is drawn, for every form', () => {
   it('keeps an authored short select segmented when it declares a placeholder', async () => {
     const render = (value?: string) => <HappierInputField field={{ ...metric, placeholder: 'Choose a metric' }}
