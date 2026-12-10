@@ -1769,11 +1769,13 @@ its entries out of the list while retaining the user's pins and Session links.
 
 The canonical instance binding preserves the configured-account arm and adds
 `{ purpose, source: 'native', service }`, where `service` is the qualified
-Connected Service identity. GitHub discovery offers this candidate when the
-executing machine's CLI login is usable and no explicit account is selected.
-The shared source settings owner labels it **Use this machine's GitHub CLI
-login** and persists it through `administerSourceInstanceAction`, exactly as
-agent callers do. Neither configuration path contains authentication material.
+Connected Service identity. GitHub's PRs & Issues settings lists usable GitHub
+identities from the same Connected Account profile as Credentials. The selected
+identity supplies the exact account reference to the source draft. With no usable
+saved identities, discovery can offer the executing Machine's usable CLI login
+when no explicit account is selected. Source settings labels that option
+**Use this machine's GitHub CLI login** and persists either choice through
+`administerSourceInstanceAction`. Neither configuration path contains authentication material.
 When no account is selected and the machine login is unavailable, discovery
 retains the native service identity with the authentication failure
 `plugin_connected_account_native_unavailable`, exposing the sign-in remedy

@@ -7,6 +7,7 @@ import {
   type TriageListSortV1,
   type TriageSourceScopeUnitV1,
   type TriageSourceInstanceDraftV1,
+  type TriageSourceCredentialBindingV1,
 } from '@happier-dev/triage-protocol/v1';
 import { createProtocolStoredReadSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
@@ -133,6 +134,17 @@ export function encodeGithubTriageConfiguration(
   if (normalized === null) return null;
   const token = JSON.stringify(normalized);
   return utf8ByteLength(token) <= MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1 ? token : null;
+}
+
+/** One proposal for this deployment, regardless of how its account identity was discovered. */
+export function buildGithubTriageAccountDraft(
+  binding: TriageSourceCredentialBindingV1,
+  locator: TriageSourceInstanceDraftV1['locator'],
+): TriageSourceInstanceDraftV1 | null {
+  const token = encodeGithubTriageConfiguration(GITHUB_TRIAGE_ACCOUNT_SCOPE_V1);
+  if (token === null) return null;
+  return Object.freeze({ v: 1, binding, localInstanceKey: GITHUB_TRIAGE_LOCAL_INSTANCE_KEY_V1,
+    keyStability: GITHUB_TRIAGE_INSTANCE_KEY_STABILITY_V1, configuration: Object.freeze({ v: 1, token }), locator });
 }
 
 function normalizeUnitId(id: string): string | null {

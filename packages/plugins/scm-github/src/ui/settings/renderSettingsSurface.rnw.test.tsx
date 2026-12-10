@@ -53,7 +53,12 @@ async function executeAction(
   return { kind: 'read', status: 'complete', instances: [] };
 }
 
-async function mountSettings(handler = executeAction, surfaceContext = createSurfaceContextFixture()): Promise<PluginUiTestkit> {
+const emptyConnectedAccounts: JsonValue = { accounts: [], pools: [], source: { completeness: 'complete', observedAtMs: null }, healthBasis: 'credentials' };
+const listConnectedAccounts = 'connectedServices.accounts.list';
+
+async function mountSettings(handler = executeAction, surfaceContext = createSurfaceContextFixture(),
+  readAccounts: (input: unknown) => JsonValue = input => { recorded.push({ action: listConnectedAccounts, input }); return emptyConnectedAccounts; },
+): Promise<PluginUiTestkit> {
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
@@ -63,7 +68,7 @@ async function mountSettings(handler = executeAction, surfaceContext = createSur
       surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
-        executeAction: async ({ action, input }) => await handler({ action, input }),
+        executeAction: async ({ action, input }) => action === listConnectedAccounts ? readAccounts(input) : await handler({ action, input }),
       },
     });
   });
@@ -106,6 +111,41 @@ describe('the mounted GitHub PRs & Issues settings page', () => {
       expect(transport.materializeCount()).toBe(2);
       expect(transport.materializations.every(request => request.account.accountId === GITHUB_TEST_ACCOUNT.accountId)).toBe(true);
     } finally { await github.dispose(); }
+  });
+
+  it('offers a saved fine-grained token from Connected Accounts before probing a native login', async () => {
+    const account = { ...GITHUB_TEST_ACCOUNT, accountId: 'saved-fine-grained-token' };
+    const calls: unknown[] = [];
+    const administrations: unknown[] = [];
+    const page = await mountSettings(async ({ action, input }) => {
+      const ref = action as Readonly<{ localId?: string }>;
+      calls.push(action);
+      if (ref.localId === GITHUB_TRIAGE_ACTION_IDS_V1.listInstances) return { kind: 'complete', candidates: [], failures: [] };
+      if (ref.localId === GITHUB_TRIAGE_ACTION_IDS_V1.listScopeUnits) return {
+        kind: 'page', status: 'complete', selection: { kind: 'all' }, units: [],
+      };
+      if (ref.localId === TRIAGE_SOURCES_ADMINISTER_ACTION_REF_V1.localId) {
+        administrations.push(TriageSourceAdministrationActionInputV1Schema.parse(input));
+        return { kind: 'active', sourceInstanceId: '11111111-1111-4111-8111-111111111111' };
+      }
+      return { kind: 'read', status: 'complete', instances: [] };
+    }, createSurfaceContextFixture(), input => {
+      expect(input).toEqual({ service: GITHUB_CONNECTED_ACCOUNT_SERVICE });
+      return { accounts: [
+          { account: { ref: account, authenticationModeId: 'fine-grained-pat', status: 'connected',
+            configurationReady: false, configurationRevision: null, displayName: 'Saved GitHub identity', scopes: [],
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }, health: 'healthy' },
+          { account: { ref: { ...account, accountId: 'signed-out' }, authenticationModeId: 'fine-grained-pat',
+            status: 'needs_reauth', configurationReady: false, configurationRevision: null, displayName: 'Signed out identity', scopes: [],
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }, health: 'error' },
+      ], pools: [], source: { completeness: 'complete', observedAtMs: null }, healthBasis: 'credentials' };
+    });
+
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Add Saved GitHub identity to PRs & Issues' })); });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Save selection' })); });
+    expect(administrations).toMatchObject([{ kind: 'create', draft: { binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account } } }]);
+    await expect(page.queryByRole('button', { name: 'Add Signed out identity to PRs & Issues' })).resolves.toBeUndefined();
+    expect(calls).not.toContainEqual({ pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_ACTION_IDS_V1.listInstances });
   });
 
   it('uses the shared multi-repository control and preserves the exact native binding across a remount', async () => {
@@ -174,13 +214,13 @@ describe('the mounted GitHub PRs & Issues settings page', () => {
 
   it('asks its own plugin what it can reach, and the target for configured state', async () => {
     await mountSettings();
-    expect(recorded.map((entry) => entry.action)).toEqual([
-      { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_ACTION_IDS_V1.listInstances },
-      { ...TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1 },
-    ]);
-    expect(recorded.map((entry) => entry.input)).toEqual([{ v: 1 }, {
-      v: 1, source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 },
-    }]);
+    expect(recorded).toHaveLength(3);
+    expect(recorded).toEqual(expect.arrayContaining([
+      { action: listConnectedAccounts, input: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE } },
+      { action: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_ACTION_IDS_V1.listInstances }, input: { v: 1 } },
+      { action: TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
+        input: { v: 1, source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } } },
+    ]));
   });
 
   it('names this source as its descriptor declares', async () => {

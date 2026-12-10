@@ -122,6 +122,7 @@ function createHarness(options: Readonly<{
    * control depends on the arm the target returned for the previous press.
    */
   administration?: readonly JsonValue[];
+  connect?: () => Promise<JsonValue>;
 }>) {
   const recorded: Recorded[] = [];
   const answers: readonly JsonValue[] = options.administration
@@ -183,6 +184,7 @@ function createHarness(options: Readonly<{
     executeAction,
     administrations,
     connectedAccountsRequests,
+    connect: options.connect,
   };
 }
 
@@ -206,7 +208,7 @@ async function mountSettings(
         executeAction: async ({ action, input, signal }) => await harness.executeAction({ action, input, signal }),
         openConnectedAccounts: async ({ request }) => {
           harness.connectedAccountsRequests.push(request);
-          return null;
+          return await harness.connect?.() ?? null;
         },
       },
     });
@@ -506,6 +508,29 @@ describe('the mounted PRs & Issues source settings page', () => {
       service: { pluginId: PLUGIN_ID, localId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID },
       purpose: { consumer: { pluginId: PLUGIN_ID, localId: LIST_INSTANCES_LOCAL_ACTION_ID }, purpose: PURPOSE },
     }]);
+  });
+
+  it('returns from Connect to the source page and reads the new account after an older discovery settles', async () => {
+    const service = { pluginId: PLUGIN_ID, localId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID };
+    const heading = `${SOURCE_DISPLAY_NAME} in PRs & Issues`;
+    const empty = { kind: 'complete', candidates: [], failures: [] };
+    const connected = { kind: 'complete', candidates: [candidate('New token account', 'new-token')], failures: [] };
+    let completeConnect!: (value: JsonValue) => void;
+    let completeStaleRead!: (value: JsonValue) => void;
+    const connect = new Promise<JsonValue>(resolve => { completeConnect = resolve; });
+    const stale = new Promise<JsonValue>(resolve => { completeStaleRead = resolve; });
+    const discovery = vi.fn<() => Promise<JsonValue>>()
+      .mockResolvedValueOnce(empty).mockReturnValueOnce(stale).mockResolvedValue(connected);
+    const page = await mountSettings(createHarness({ discovery, connect: () => connect }));
+
+    await pressControl(page, 'Manage connected accounts');
+    await pressControl(page, 'Refresh');
+    await act(async () => { completeConnect({ kind: 'connected', account: { service, accountId: 'new-token' } }); });
+    await expect(page.getByText(heading)).resolves.toBeDefined();
+    await act(async () => { completeStaleRead(empty); });
+
+    await expect(page.getByRole('button', { name: 'Add New token account to PRs & Issues' })).resolves.toBeDefined();
+    await expect(page.getByText(heading)).resolves.toBeDefined();
   });
 
   it('lets a source refine a discovered draft before the canonical page submits it', async () => {

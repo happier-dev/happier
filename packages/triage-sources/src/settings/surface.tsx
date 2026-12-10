@@ -4,19 +4,19 @@
  * This is the page a person actually uses to put a source into PRs & Issues. It
  * does exactly three things, and deliberately nothing else:
  *
- *  1. it asks THAT source for the accounts and scopes it can reach, through the
- *     source's own `listInstances` Action, and selectable units through its
- *     optional `listScopeUnits` Action;
+ *  1. it reads Connected Account choices from the host when a source can
+ *     configure directly from a saved account, or discovers provider scopes
+ *     through that source's `listInstances` Action. Selectable units come
+ *     from the source's `listScopeUnits` Action;
  *  2. it asks the TARGET which of them that source has already configured,
  *     through the public `happier.triage/sources/read-configured-v1` Action;
  *  3. it asks the TARGET to create, update, remove or restore the one the user
  *     chose, through the single public `happier.triage/sources/administer-v1`
  *     Action.
  *
- * It never writes `source-instances`, never sees or renders a credential, never
- * enumerates host accounts, and holds no second record of what is configured.
- * The account a candidate binds arrives inside the draft the source produced
- * from its own purpose-bound Connected Account listing. The caller-scoped read
+ * It never writes `source-instances` or sees a credential. Saved Account rows
+ * supply the exact reference to the source draft. Purpose-scoped Actions own
+ * subsequent materialization. The caller-scoped read
  * hands back the source's own opaque configuration token as part of the stored
  * record. The source editor receives that configuration with the current
  * discovered binding and locator, or the exact retained fields when the source
@@ -58,7 +58,7 @@
 
 import { TriageSourceReadFailureDetails } from '../ui/readFailure.js';
 import * as React from 'react';
-import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionResultFor, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
   Badge,
   Banner,
@@ -83,6 +83,7 @@ import {
   TRIAGE_SOURCES_ADMINISTER_ACTION_REF_V1,
   TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
   type TriageSourceAdministrationActionInputV1,
+  type TriageListInstancesResultV1,
   type TriageSourceInstanceDraftV1,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -110,6 +111,9 @@ import type { TriageSourceSettingsScopeSelectionV1, TriageSourceSettingsDraftFie
  * Identity, source-owned login copy and optional draft editing stay with the
  * contribution. Lifecycle, row matching and submission remain shared.
  */
+const listConnectedAccounts = 'connectedServices.accounts.list';
+type ConnectedAccountList = PluginUiActionResultFor<typeof listConnectedAccounts>;
+
 export type TriageSourceSettingsSurfaceIdentityV1 = Readonly<{
   /** The contributing source plugin's own id, exactly as the host knows it. */
   pluginId: string;
@@ -123,6 +127,8 @@ export type TriageSourceSettingsSurfaceIdentityV1 = Readonly<{
   connectedAccountPurpose: string;
   /** The source's display name, exactly as its own descriptor spells it. */
   sourceDisplayName: string;
+  /** Sources with a fixed initial scope can build a draft from the host's saved account profile. */
+  createSavedAccountDraft?: (account: ConnectedAccountList['accounts'][number]['account']) => TriageSourceInstanceDraftV1 | null;
   /** Source-owned localized presentation of an offered machine-native login. */
   nativeLoginLabel?: Readonly<{ key: string; fallback: string }>;
   /** Repair guidance stays with the source that owns the native login. */
@@ -172,7 +178,7 @@ function isSettledConfigurationSuccess(outcome: TriageSourceSettingsConfiguratio
 export function createTriageSourceSettingsSurface(
   identity: TriageSourceSettingsSurfaceIdentityV1,
 ): RenderSurface {
-  const { sourceDisplayName } = identity;
+  const { sourceDisplayName, createSavedAccountDraft } = identity;
   const scopeSelection = identity.scopeSelection;
   const DraftEditor = scopeSelection === undefined ? identity.DraftEditor
     : (props: TriageSourceSettingsDraftEditorPropsV1) => <TriageSourceScopeSelectionEditor {...props}
@@ -186,6 +192,16 @@ export function createTriageSourceSettingsSurface(
     localId: identity.connectedAccountServiceLocalId,
   });
 
+  function savedDiscovery(result: ConnectedAccountList): TriageListInstancesResultV1 | null {
+    if (!createSavedAccountDraft) return null;
+    const candidates = result.accounts.flatMap(({ account, health }) => {
+      if (health === 'error') return [];
+      const draft = createSavedAccountDraft(account);
+      return draft ? [draft] : [];
+    });
+    return candidates.length ? { kind: 'complete', candidates, failures: [] } : null;
+  }
+
   function TriageSourceSettingsSurface(): React.ReactElement {
     // The page's own resolver. A failure sentence is the one piece of copy here
     // that is decided in the model rather than written in this JSX, so it is
@@ -193,6 +209,7 @@ export function createTriageSourceSettingsSurface(
     const text = usePluginTranslation();
     const hostApi = usePluginHostApi();
     const discovery = useExecutePluginAction(listInstances);
+    const savedAccounts = useExecutePluginAction(listConnectedAccounts);
     const configuredRead = useExecutePluginAction(TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1);
     const administer = useExecutePluginAction(TRIAGE_SOURCES_ADMINISTER_ACTION_REF_V1);
     // The source Action owns Account/native placement. Wait for its requester,
@@ -205,6 +222,7 @@ export function createTriageSourceSettingsSurface(
     const [submitting, setSubmitting] = React.useState<string | null>(null);
     const [draftEdit, setDraftEdit] = React.useState<DraftEdit | null>(null);
     const [navigationError, setNavigationError] = React.useState(false);
+    const [connectRevision, setConnectRevision] = React.useState(0);
 
     const openConnectedAccounts = React.useCallback((accountId?: string) => {
       setNavigationError(false);
@@ -215,16 +233,19 @@ export function createTriageSourceSettingsSurface(
           purpose: identity.connectedAccountPurpose,
         } } : {}),
         ...(accountId === undefined ? {} : { accountId }),
+      }).then((result) => {
+        if (result?.kind === 'connected' || result?.kind === 'selected') setConnectRevision(revision => revision + 1);
       }).catch(() => {
         setNavigationError(true);
       });
     }, [hostApi]);
 
     const runDiscovery = discovery.execute;
+    const readSavedAccounts = savedAccounts.execute;
     const runConfiguredRead = configuredRead.execute;
     const activeDiscovery = React.useRef<Readonly<{
       controller: AbortController;
-      invocation: ReturnType<typeof runDiscovery>;
+      invocation: Promise<void>;
     }> | null>(null);
 
     const startDiscovery = React.useCallback(() => {
@@ -233,7 +254,14 @@ export function createTriageSourceSettingsSurface(
       // second request in the small cancellation-to-settlement gap.
       if (activeDiscovery.current !== null) return;
       const controller = new AbortController();
-      const invocation = runDiscovery({ v: 1 }, { signal: controller.signal });
+      const invocation = (async () => {
+        const options = { signal: controller.signal };
+        if (createSavedAccountDraft) {
+          const saved = await readSavedAccounts({ service: connectedAccountService }, options);
+          if (saved.status !== 'success' || savedDiscovery(saved.result)) return;
+        }
+        if (!controller.signal.aborted) await runDiscovery({ v: 1 }, options);
+      })();
       const active = { controller, invocation };
       activeDiscovery.current = active;
       const settled = () => {
@@ -242,7 +270,7 @@ export function createTriageSourceSettingsSurface(
         controller.abort();
       };
       void invocation.then(settled, settled);
-    }, [runDiscovery]);
+    }, [readSavedAccounts, runDiscovery]);
 
     React.useEffect(() => {
       if (discoveryReadiness.pending || discoveryReadiness.ready === false) return;
@@ -257,7 +285,7 @@ export function createTriageSourceSettingsSurface(
         current = false;
         activeDiscovery.current?.controller.abort();
       };
-    }, [discoveryReadiness.pending, discoveryReadiness.ready, discoveryReadiness.revision, startDiscovery]);
+    }, [connectRevision, discoveryReadiness.pending, discoveryReadiness.ready, discoveryReadiness.revision, startDiscovery]);
 
     // Account configuration waits for its requester, independently of Machine
     // discovery, and re-acquires through that requester's admission signal.
@@ -343,7 +371,11 @@ export function createTriageSourceSettingsSurface(
       void submitDraft({ row, control }, row.draft);
     }, [DraftEditor, submit, submitDraft]);
 
-    const discoveredRead = readTriageSourceDiscovery(discovery.execution);
+    const savedRead = savedAccounts.execution;
+    const saved = React.useMemo(() => savedRead.status === 'success' ? savedDiscovery(savedRead.result) : null, [savedRead]);
+    const discoveryExecution = saved ? { status: 'success' as const, result: saved }
+      : createSavedAccountDraft && savedRead.status !== 'success' ? savedRead : discovery.execution;
+    const discoveredRead = readTriageSourceDiscovery(discoveryExecution);
     // A settled host refusal has no discovery request to fail. Present the
     // existing unavailable state without fabricating loading or dispatching a
     // request that the same host has already said it cannot execute.
@@ -493,7 +525,6 @@ export function createTriageSourceSettingsSurface(
               <EmptyState
                 layout="line"
                 title={text('plugins.triage.sourceSettings.empty.title', 'No {source} scopes to add', { source: sourceDisplayName })}
-                description={text('plugins.triage.sourceSettings.empty.description', 'Connect your {source} account, then refresh.', { source: sourceDisplayName })}
                 action={<Button title={text('plugins.triage.sourceSettings.connectAccount', 'Connect account')} variant="primary" size="small" onPress={() => openConnectedAccounts()} />}
               />
             ) : null}

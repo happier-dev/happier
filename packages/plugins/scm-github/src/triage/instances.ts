@@ -19,12 +19,7 @@ import {
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
 } from '../observations/githubProviderContracts.js';
 
-import {
-  encodeGithubTriageConfiguration,
-  GITHUB_TRIAGE_ACCOUNT_SCOPE_V1,
-  GITHUB_TRIAGE_LOCAL_INSTANCE_KEY_V1,
-  GITHUB_TRIAGE_INSTANCE_KEY_STABILITY_V1,
-} from './configuration.js';
+import { buildGithubTriageAccountDraft } from './configuration.js';
 import { GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from './contribution.js';
 import {
   classifyGithubResponseFailure,
@@ -110,8 +105,14 @@ async function readCandidate(
       }),
     });
   }
-  const token = encodeGithubTriageConfiguration(GITHUB_TRIAGE_ACCOUNT_SCOPE_V1);
-  if (token === null) {
+  const draft = buildGithubTriageAccountDraft(binding, Object.freeze({
+    v: 1,
+    displayLabel: identity.displayName,
+    // The name leads when it differs from the login.
+    ...(identity.login === null ? {} : { displayPath: identity.login }),
+    ...(identity.webUrl === null ? {} : { webUrl: identity.webUrl }),
+  }));
+  if (draft === null) {
     return Object.freeze({
       kind: 'failed' as const,
       failure: Object.freeze({
@@ -120,28 +121,7 @@ async function readCandidate(
       }),
     });
   }
-  return Object.freeze({
-    kind: 'candidate' as const,
-    draft: Object.freeze({
-      v: 1 as const,
-      binding,
-      // The source-native scope only. GitHub's deployment is the whole scope a
-      // discovery candidate can prove; the account ref stays in `binding`, so two
-      // accounts legitimately produce two candidates under this same key.
-      localInstanceKey: GITHUB_TRIAGE_LOCAL_INSTANCE_KEY_V1,
-      // Derived from the configured normalized API origin, not from immutable
-      // provider identity: an origin change is explicit reconfiguration.
-      keyStability: GITHUB_TRIAGE_INSTANCE_KEY_STABILITY_V1,
-      configuration: Object.freeze({ v: 1 as const, token }),
-      locator: Object.freeze({
-        v: 1 as const,
-        displayLabel: identity.displayName,
-        // One identity per row: the name leads and the login is its second line; a login alone is said once.
-        ...(identity.login === null ? {} : { displayPath: identity.login }),
-        ...(identity.webUrl === null ? {} : { webUrl: identity.webUrl }),
-      }),
-    }),
-  });
+  return Object.freeze({ kind: 'candidate' as const, draft });
 }
 
 export async function listGithubTriageInstances(
