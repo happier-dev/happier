@@ -5,6 +5,7 @@
 
 // Newly exported WebP assets in r11/media/self-hosting/
 import { reserveHTML } from '../engines/reserve.js';
+import { sheet as auiSheet, group as auiGroup, row as auiRow, btn as auiBtn, notice as auiNotice } from '../engines/aui.js';
 
 // 1x exports of a 1440 window: density 1, cropped to the pane the text is about.
 const HC_OVERVIEW = { r11: 'self-hosting/hcOverview-A', size: [1440, 940], density: 1, crop: [352, 62, 966, 818] };
@@ -581,6 +582,13 @@ const privacySeatHTML = () => `<div class="pseat" data-quiet>
   </ul>
 </div>`;
 
+/* ── Linked Homes (#linked-homes): finding a Home linked to the sign-in service from a fresh device (the real Homes
+   settings capture, where Acme was found through Happier Cloud), and unlinking delegated sign-in for future sign-ins
+   (shared .aui sheet: the Home's sign-in row and one quiet notice that says what changes). ── */
+const UNLINK_HTML = auiSheet('Acme', 'Home settings · on this device', `
+  ${auiGroup({ title: 'Sign-in', rows: [auiRow({ g: 'globe', title: 'Happier Cloud sign-in', sub: 'Linked · used on 3 devices', right: auiBtn('Unlink', 'danger') })] })}
+  ${auiNotice({ tone: 'quiet', title: 'Only future sign-ins change', text: 'New sign-ins to Acme use its own sign-in. Devices already signed in stay signed in until they sign out.' })}`);
+
 export default {
   docs: 'https://docs.happier.dev/self-hosting',
 
@@ -693,6 +701,36 @@ export default {
             ...HC_SERVER,
             alt: 'Server settings in Home administration, marking which apply live and which are fixed by the deployment.',
           },
+        },
+      ],
+    },
+
+    {
+      type: 'spotlights',
+      id: 'linked-homes',
+      label: 'Find and unlink Homes',
+      items: [
+        {
+          id: 'find-homes',
+          flip: false,
+          eyebrow: 'Find your Homes',
+          title: 'Find a linked Home on another&nbsp;device',
+          text: 'Sign in on a new phone or laptop and choose <b>Find your Homes</b>. Homes you linked to your Happier sign-in appear in the list, ready to open and approve.',
+          points: [
+            'Only Homes you linked are listed; a Home asks you to sign in before it shows anything',
+            'Opening one connects this device the same way as adding it by hand',
+          ],
+          pic: { ...HC_HOMES, crop: [490, 175, 680, 335], mcrop: [490, 370, 680, 140], alt: 'Homes on a new device: Personal, Work and Lab Homes, and Acme, found through Happier Cloud with Sign in beside it.' },
+          cap: 'Acme, found through your Happier sign-in, waiting for you to sign in.',
+        },
+        {
+          id: 'unlink-sign-in',
+          flip: true,
+          eyebrow: 'Unlink',
+          title: 'Unlink delegated sign-in for future&nbsp;sign-ins',
+          text: 'Stop signing in to a Home through your Happier account. The next sign-in uses the Home’s own sign-in; devices already signed in keep working until they sign out.',
+          pic: { html: UNLINK_HTML, ar: 1.35, w: 460 },
+          cap: 'Unlinking changes the next sign-in, not the devices already in.',
         },
       ],
     },

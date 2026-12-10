@@ -5,7 +5,7 @@
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
-import { icon as auiIcon, ok as auiOk, mark as auiMark, spin as auiSpin, head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, row as auiRow, group as auiGroup, btn as auiBtn, choices as auiChoices } from '../engines/aui.js';
+import { icon as auiIcon, ok as auiOk, mark as auiMark, spin as auiSpin, head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, row as auiRow, group as auiGroup, btn as auiBtn, choices as auiChoices, toggle as auiToggle, sheet as auiSheet, meter as auiMeter } from '../engines/aui.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
 
@@ -1635,6 +1635,21 @@ const agentQuestionsHTML = `<div class="aui aui--sheet aq" role="img" aria-label
   </div>
 </div>`;
 
+/* ── Project Context (#project-context): the Context panel with its entries in order, the budget, and one entry left out
+   for this session only. Drawn on the shared .aui sheet (ItemGroup + Item rows, switch accessories, the usage meter). ── */
+const projectContextHTML = `<div class="aui aui--sheet" role="img" aria-label="Project context for Checkout web: a style guide, the Acme design system and release notes are on, the Q3 pricing draft is off for this session only, and 6.2k of 8k tokens are used.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>Project context</b><small>Checkout web · read top to bottom</small></div>
+    ${auiGroup({ rows: [
+      auiRow({ g: 'book', title: 'Checkout style guide', sub: 'Document · 2.9k tokens', right: auiToggle(true) }),
+      auiRow({ g: 'diagram', title: 'Acme design system', sub: 'Design System · 2.4k tokens', right: auiToggle(true) }),
+      auiRow({ g: 'pin', title: 'Release notes memory', sub: 'Memory · 900 tokens', right: auiToggle(true) }),
+      auiRow({ g: 'book', title: 'Q3 pricing draft', sub: 'Left out of this session only', right: auiToggle(false), attrs: 'data-off' }),
+    ] })}
+    ${auiGroup({ rows: [auiRow({ title: 'Context budget', sub: 'Fills from the top', right: auiMeter(0.78, '6.2k of 8k') })] })}
+  </div>
+</div>`;
+
 export default {
   docs: 'https://docs.happier.dev',
 
@@ -1717,6 +1732,28 @@ export default {
       lede: 'Open a docked or floating Side Chat anywhere in the app with scoped context, while each conversation stays tied to its intended work.',
       html: sideChatHTML(),
       mount: mountSideChat,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'project-context',
+      label: 'Project Context',
+      items: [
+        {
+          flip: false,
+          eyebrow: 'PROJECT CONTEXT',
+          title: 'Set the context each project session starts&nbsp;with',
+          text: 'Attach documents, a Design System and saved memory to a Project once. Every new session there reads them in your order, within the budget you set.',
+          points: [
+            '<b>Leave one out for one session.</b> Switch an entry off before you send; the Project keeps it for the next session.',
+            '<b>Access stays separate.</b> Attaching a document never shares it. Teammates still need their own access to read it.',
+            '<b>Check before you send.</b> The panel shows what the session will read and what waits past the budget.',
+          ],
+          link: { href: '/features/teams#team-context', label: 'Share Project Context with a Team →' },
+          pic: { html: projectContextHTML, ar: 1.12, w: 460 },
+          cap: 'One Project, four entries, one left out of this session.',
+        },
+      ],
     },
 
     {

@@ -83,4 +83,15 @@ const workspaceRoles = {
     ],
 };
 
-export default { workspaceRoles, togetherHTML, mountTogether };
+// Home Activity (#home-activity): admitted Team, administration and confirmed Machine events, each with its actor, resource,
+// action and outcome, filterable by source. Shared .aui sheet (segmented filter, ItemGroup rows, tabular meta).
+const HOME_ACTIVITY = A.sheet('Activity', 'Northstar Home · today', `
+  ${A.seg(['All', 'Teams', 'Home', 'Machines'], 0)}
+  ${A.group({ rows: [
+    A.row({ g: 'user', title: 'Maya Park invited Ben Ortiz', sub: 'Team Release Engineering · invitation', meta: 'Done' }),
+    A.row({ g: 'sliders', title: 'Dana Lee turned off public links', sub: 'Home settings', meta: 'Done' }),
+    A.row({ g: 'server', title: 'Jules Chen enrolled build-03', sub: 'Machine · confirmed by the machine', meta: 'Done' }),
+    A.row({ g: 'shield', title: 'Ben Ortiz changed an Action policy', sub: 'Deploy to production · Team owner only', meta: 'Refused' }),
+  ] })}`);
+
+export default { workspaceRoles, togetherHTML, mountTogether, HOME_ACTIVITY };

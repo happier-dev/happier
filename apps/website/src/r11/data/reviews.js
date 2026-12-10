@@ -950,6 +950,20 @@ const INCOMING_PR = `<div class="aui rv-in" role="img" aria-label="An incoming p
   </div>
 </div>`;
 
+/* ── Second opinion (#second-opinion): one read-only question to the Second opinion role from Work, and its result with
+   the verdict, the evidence it read and what it could not check. Shared .aui sheet (ItemGroup + Item, notice). ── */
+const secondOpinionHTML = `<div class="aui aui--sheet" role="img" aria-label="A read-only second opinion from Codex: the retry in charge() is not safe yet, two pieces of evidence, and one thing it could not check.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>Is the retry in charge() safe to run twice?</b><small>Second opinion · Codex · read-only</small></div>
+    ${auiNotice({ tone: 'quiet', title: 'Not safe yet', text: 'A timeout after the provider accepts the first call can lead to a second charge.' })}
+    ${auiGroup({ title: 'Evidence', rows: [
+      auiRow({ g: 'search', title: 'payments/charge.ts:88', sub: 'Retries without an idempotency key' }),
+      auiRow({ g: 'search', title: 'providerClient.ts:41', sub: 'Times out after the request is sent' }),
+      auiRow({ g: 'hourglass', title: 'Not checked', sub: 'Whether the provider dedupes by order id' }),
+    ] })}
+  </div>
+</div>`;
+
 export default {
   docs: 'https://docs.happier.dev/code/reviews',
 
@@ -1053,6 +1067,27 @@ export default {
           title: 'Nothing marks itself fixed.',
           text: 'Round 2 marks each finding New, Still there or Not found, on the same Review. You decide what’s fixed.',
           pic: { ...ROUND2, crop: ROUND_TWO, alt: 'Round 2: 2 findings not found in round 2, 1 new finding, and three steps: engines and Bots, the agents’ double-check, and required people.' },
+        },
+      ],
+    },
+
+    {
+      type: 'spotlights',
+      id: 'second-opinion',
+      label: 'Read-only second opinion',
+      items: [
+        {
+          flip: false,
+          eyebrow: 'SECOND OPINION',
+          title: 'Ask for a read&#8209;only second&nbsp;opinion',
+          text: 'From Work, ask another agent one question about a diff or a plan. It reads without editing and answers with a verdict, its evidence and what it could not check.',
+          points: [
+            '<b>Read-only by default.</b> The Second opinion role can read files and run read-only commands; it never edits.',
+            '<b>Uncertainty stays visible.</b> What it could not verify is listed apart from what it did.',
+          ],
+          link: { href: '/features/agents#orchestrate', label: 'Roles and Work in Agents →' },
+          pic: { html: secondOpinionHTML, ar: 1, w: 460 },
+          cap: 'One question, one verdict, its evidence and one open point.',
         },
       ],
     },

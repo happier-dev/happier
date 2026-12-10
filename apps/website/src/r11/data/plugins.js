@@ -388,7 +388,7 @@ export default {
           label: 'Prompts, / shortcuts & Memory',
           icon: 'bookmark',
           title: 'Saved prompts, / shortcuts, project context and memory',
-          text: 'Press <kbd>Ctrl+R</kbd> or <kbd>/</kbd> to pick from favourites, your library or what you sent recently. Save any message as a prompt with its own shortcut, layer account, profile and project context, and keep memory facts you can read and remove. <a class="ed-inline-link" href="/features/sessions#side-chat">Project Context in Sessions →</a>',
+          text: 'Press <kbd>Ctrl+R</kbd> or <kbd>/</kbd> to pick from favourites, your library or what you sent recently. Save any message as a prompt with its own shortcut, layer account, profile and project context, and keep memory facts you can read and remove. <a class="ed-inline-link" href="/features/sessions#project-context">Project Context in Sessions →</a>',
           pic: { html: PROMPT_PICKER, ar: 1.05, w: 540, alt: 'The prompt picker over the composer: a search field, two favourite prompts and two messages sent before.' },
           cap: 'Ctrl+R or / opens your prompts and what you sent before, right above the composer.',
         },

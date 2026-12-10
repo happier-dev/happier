@@ -82,6 +82,14 @@ const P = {
   phone: '<rect x="7" y="3" width="10" height="18" rx="2.2"/><path d="M11 18h2"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
+  server: '<rect x="4" y="4" width="16" height="7" rx="1.6"/><rect x="4" y="13" width="16" height="7" rx="1.6"/><path d="M8 7.5h.01M8 16.5h.01"/>',
+  box: '<path d="M12 3 20 7.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
+  stack: '<path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>',
+  image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="m4 18 5-5 4 4 2.5-2.5L20 19"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-3"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
+  webhook: '<circle cx="12" cy="6.5" r="2.5"/><circle cx="5.5" cy="17" r="2.5"/><circle cx="18.5" cy="17" r="2.5"/><path d="m11 9-4.2 6M8 17h8M13 9l4.2 6"/>',
 };
 
 /** A stroke glyph from the app's icon family (Lucide-style, 1.8 stroke), `currentColor`. */
@@ -216,6 +224,10 @@ export const group = ({ title, desc, rows: rs = [] }) =>
 export const toggle = (on = true) => `<span class="aui-switch"${on ? ' data-on' : ''} aria-hidden="true"><i></i></span>`;
 export const btn = (label, kind = 'quiet') => `<span class="aui-btn aui-btn--${kind}">${esc(label)}</span>`;
 export const masked = (dots = 12) => `<span class="aui-masked">${'•'.repeat(dots)}</span>`;
+/** A usage meter as a row accessory (the app's shared meter: a budget, a machine's load): a short track filled to `value`
+ *  (0–1) with its reading beside it. `tone: 'needs'` paints the fill amber when the value needs a person. */
+export const meter = (value, label = '', { tone = '' } = {}) =>
+  `<span class="aui-meter"${tone ? ` data-tone="${tone}"` : ''}><span class="aui-meter__track" aria-hidden="true"><i style="width:${Math.round(Math.max(0, Math.min(1, value)) * 100)}%"></i></span>${label ? `<span class="aui-meter__v">${esc(label)}</span>` : ''}</span>`;
 /** Choice rows (the app's HappierRadioChoiceList, as a question or a flow step draws them): a radio and a label per
  *  option, the chosen one tinted edge to edge. items: [{ label, sub?, on? }]. */
 export const choices = (items) =>

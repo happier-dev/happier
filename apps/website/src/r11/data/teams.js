@@ -1176,6 +1176,23 @@ const SOURCE_UPDATE_SHEET = sheet('northstar/web', 'Project source · Can use ·
   ] })}
   <div class="aui-acts">${A.btn('Not now', 'text')}${A.btn('Apply update', 'primary')}</div>`);
 
+/* ── Team Project Context (#team-context): a Team Project's context, where attaching a document never grants access to
+   it, beside the separate permissions for collaborators, clients and runtime approvals. Shared .aui sheet rows. ── */
+const TEAM_CONTEXT_HTML = `<div class="aui aui--sheet" role="img" aria-label="Northwind web, a Team Project: its context holds a brand voice guide teammates can read and a client contract only its owner can open; collaborators can steer, clients get a read-only link, and runtime approvals stay with two people.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>Northwind web</b><small>Team Project · Kestrel Labs</small></div>
+    ${A.group({ title: 'Project context', rows: [
+      A.row({ g: 'book', title: 'Brand voice guide', sub: 'Teammates can read' }),
+      A.row({ g: 'lock', title: 'Client contract', sub: 'Only Maya can open it' }),
+    ] })}
+    ${A.group({ title: 'Who can do what', rows: [
+      A.row({ g: 'user', title: 'Collaborators', meta: 'Can steer' }),
+      A.row({ g: 'globe', title: 'Clients', meta: 'Read-only link' }),
+      A.row({ g: 'shield', title: 'Runtime approvals', meta: 'Maya and Dana' }),
+    ] })}
+  </div>
+</div>`;
+
 export default {
 
   hero: {
@@ -1215,126 +1232,14 @@ export default {
     {
       type: 'gets',
       id: 'capabilities',
-      eyebrow: 'Everything for Teams',
-      title: 'One Home for live collaboration, brokered keys, shared compute, and enterprise identity',
+      eyebrow: 'How Teams work',
+      title: 'Invite people, share the work, keep approvals yours, reuse what works',
       items: [
-        { icon: 'team', title: 'Share almost everything', text: 'Sessions, discussions, boards, machines, sandbox presets, model accounts, secrets, workflows and repo setups.', href: '#share' },
-        { icon: 'check', title: 'Clear grants per person', text: 'See who can view, steer or use each thing; sharing one never shares another.', href: '#grants' },
-        { icon: 'key', title: 'Brokered or direct encrypted share', text: 'Let teammates use a key without seeing it, or give them the value end to end encrypted when they need it.', href: '#keys' },
-        { icon: 'sessions', title: 'Everyone at their own level', text: 'Can view, Can steer or Admin in one live session, with tool approvals kept separate, person by person.', href: '#together' },
-        { icon: 'bell', title: 'Follow levels & Post update', text: 'Share a session without forcing notifications: each teammate picks Everything, Important, Quiet or Not following.', href: '#follow' },
-        { icon: 'browser', title: 'Public links with real controls', text: 'Set expiry, max uses, consent logging, QR codes, and a no-network view for visuals.', href: '#public-links' },
-        { icon: 'plan', title: 'Team session policy', text: 'Default new Sessions to Private, Shared, or Always shared, with history and external-sharing rules.', href: '#session-policy' },
-        { icon: 'rocket', title: 'From invite to first commit in minutes', text: 'Invite link, Machine, preset, existing clones and a suggested first task, then everything shared applies in one click.', href: '#day-one' },
-        { icon: 'lock', title: 'End-to-end encrypted Teams', text: 'Home admins manage membership and policies without ever reading your encrypted Sessions.', href: '#encryption' },
-        { icon: 'check', title: 'Team & Group managed defaults', text: 'Preselect models, machines, permissions, and tightening approval profiles, always explaining why.', href: '#defaults' },
-        { icon: 'machines', title: 'Shared Machines & separate users', text: 'Lend a box at Can use or Can manage with separate Linux users and full custodian visibility.', href: '#shared-compute' },
-        { icon: 'server', title: 'Team server & cloud sandboxes', text: 'Teammates launch isolated Docker, Vercel or Daytona sandboxes from Team presets without ever seeing a cloud token.', href: '#shared-compute' },
-        { icon: 'key', title: 'Brokered model credentials', text: 'Everyone uses the Team’s model accounts while the raw key stays on the custodian’s Machine.', href: '#credentials' },
-        { icon: 'cube', title: 'Request policy & where to use', text: 'Restrict formats, models, reasoning effort, and whether a key works only in Team-visible Sessions.', href: '#credentials' },
-        { icon: 'gauge', title: 'Per-person & Group limits', text: 'Cap brokered requests, tokens, or reported cost per day, week, or month, with clear coverage.', href: '#limits' },
-        { icon: 'pulse', title: 'Usage, CSV export & Activity log', text: 'Inspect spend by person, model, or key, export formula-safe CSV, and audit admin key changes.', href: '#usage-activity' },
-        { icon: 'terminal', title: 'API keys for outside tools', text: 'Use Team models from scripts, editors and CI that speak the OpenAI or Anthropic formats.', href: '#external-api' },
-        { icon: 'folder', title: 'Templates, profiles, accounts & secrets', text: 'Share templates and Launch Profiles, connected accounts, saved secrets and 1Password references.', href: '#reusable' },
-        { icon: 'homes', title: 'OIDC, WorkOS SSO & Directory Sync', text: 'Test sign-in safely, sync WorkOS or GitHub org groups, and never lock people out during IdP outages.', href: '#company-sign-in' },
-        { icon: 'file', title: 'Organization policy', text: 'Lock your company Home, turn features off and set defaults on every managed desktop and CLI.', href: '#governance' },
-        { icon: 'homes', title: 'Home administration & audit', text: 'Control who can join, who creates Teams, Sign out everywhere, Disable account, and Activity logs.', href: '#governance' },
+        { icon: 'rocket', title: 'Invite', text: 'Bring people in by link, email or QR. A keyholder online prepares encrypted Team access once they accept.', href: '#day-one' },
+        { icon: 'team', title: 'Share', text: 'Sessions, machines, keys, workflows and setups, each at its own level for each person.', href: '#share' },
+        { icon: 'check', title: 'Approve', text: 'Steer together while tool approvals stay with the people you choose.', href: '#together' },
+        { icon: 'folder', title: 'Reuse', text: 'Project Context, templates, Launch Profiles and saved setups the whole Team starts from.', href: '#team-context' },
       ],
-    },
-
-    {
-      type: 'custom',
-      id: 'share',
-      eyebrow: 'What you can share',
-      title: 'You can share almost everything',
-      lede: 'Share sessions, discussions, boards, machines, sandbox presets, model accounts, secrets, workflows and project setups with a person, a Group, the whole Team or a friend at the level you pick. Choose any kind below to see how.',
-      html: shareCatalogHTML(),
-      mount: mountShareCatalog,
-    },
-
-    {
-      type: 'custom',
-      id: 'grants',
-      eyebrow: 'Who gets what',
-      title: 'See exactly who can see, steer and use each thing',
-      lede: 'Every share stands on its own: sharing a session never shares the machine it runs on, and lending a machine never shares your keys. Pick a person to see what they can do.',
-      html: grantsHTML(),
-      mount: mountGrants,
-    },
-
-    {
-      type: 'custom',
-      id: 'together',
-      eyebrow: 'Live session collaboration',
-      title: 'Run agents together, keep approvals yours',
-      lede: 'Everyone in a shared session works at their own level: some read along, some steer the agent, and approving its tools stays with you unless you hand that over, person by person.',
-      html: togetherHTML(),
-      mount: mountTogether,
-    },
-
-    {
-      type: 'custom',
-      id: 'team-sessions',
-      eyebrow: 'Team visibility',
-      title: 'See what your team is working on before you duplicate it',
-      lede: 'Open Team Sessions to scan active shared work, see who is responsible, open a linked Discussion or step in when a teammate hands the session over.',
-      html: teamSessionsHTML(),
-      mount: mountTeamSessions,
-    },
-
-    {
-      type: 'custom',
-      id: 'keys',
-      eyebrow: 'Credentials',
-      title: 'Share a key only if you want to, and pick how',
-      lede: 'Broker a model account and teammates run models with it while the key stays on your machine. When someone truly needs the value, give it as a direct share, encrypted end to end to their devices.',
-      html: keysHTML(),
-    },
-
-    {
-      type: 'spotlights',
-      id: 'collaboration',
-      label: 'Public links and Team defaults',
-      items: [
-        {
-          id: 'public-links',
-          eyebrow: 'External sharing',
-          title: 'Show a session to a client with a read-only link that expires',
-          text: 'Need to show a transcript to a client or an outside reviewer? Create a public link from the Share sheet: anyone with it can read along, nobody can steer or approve, and you decide how long it lives and how many times it opens. Embedded visuals load without reaching the network.',
-          points: [
-            '<b>Bounded exposure.</b> Choose 7 days, 30 days, or never; cap opens at 10, 50, or unlimited; regenerate or delete at any time.',
-            '<b>Consent &amp; access log.</b> Enable consent to record viewer IP and user agent for 90 days (with consent off, nothing is logged).',
-            '<b>Team policy holds.</b> Your Team’s external-sharing rule gates creating or widening links, and public viewers never borrow your credentials.',
-          ],
-          pic: { html: PUBLIC_LINK_SHEET, ar: 0.98, w: 500, alt: 'Share sheet for Fix checkout retries: an active public link with Copy link, Expires in 7 days, Maximum uses 50 with 12 used, Require consent on, and Delete or Regenerate.' },
-          cap: 'The public link lives in the Share sheet, next to everyone who has access.',
-        },
-        {
-          id: 'session-policy',
-          flip: true,
-          eyebrow: 'Team defaults & Groups',
-          title: 'Decide what new Sessions do on day one',
-          text: 'Set Team-wide defaults so new Sessions start Private, Shared, or Always shared at Can steer, choose whether newcomers see history From joining or Earlier too, and organize people into flat Groups like "On-call" or "Mobile" synced straight from your directory.<span id="defaults"></span>',
-          points: [
-            '<b>Team &amp; Group managed defaults.</b> Preselect model, Machine placement, connected service, permission mode, and approval profile, always showing where each choice came from.',
-            '<b>Defaults guide, never trap.</b> Managed defaults preselect without locking, while shared approval profiles only tighten.',
-            '<b>External sharing rules.</b> Set external sharing to Allowed, Team admins only, or Disabled, with a preview whenever a Session’s Primary Team changes.',
-            '<b>Groups &amp; history horizon.</b> Put a newcomer in the Release Group with history set to From joining so they see new Team shares without retroactive access to older grants.',
-          ],
-          pic: { ...TEAM_SETTINGS, alt: 'Team Settings with New sessions set to Private, Shared, or Always shared, Sharing outside the Team, and New members see From joining or Earlier too.' },
-          cap: 'New-session sharing, external sharing, and history for newcomers, set once per Team.',
-        },
-      ],
-    },
-
-    {
-      type: 'custom',
-      id: 'follow',
-      eyebrow: 'Follow levels & updates',
-      title: 'Share a session without forcing notifications on anyone',
-      lede: 'One live session, shared with the Team. Each teammate chooses Everything, Important, Quiet or Not following, and a lead session in the same Home can follow another session to receive its updates on the next turn without inheriting extra access or keys. Pick what happens, then change anyone’s level. <a href="/features/agents#orchestrate">See orchestrator sessions →</a>',
-      html: followTeamHTML(FOLLOW_TEAM),
-      mount: (sec) => mountFollowTeam(sec, FOLLOW_TEAM),
     },
 
     {
@@ -1384,12 +1289,202 @@ export default {
 
     {
       type: 'custom',
+      id: 'share',
+      eyebrow: 'What you can share',
+      title: 'You can share almost everything',
+      lede: 'Share sessions, discussions, boards, machines, sandbox presets, model accounts, secrets, workflows and project setups with a person, a Group, the whole Team or a friend at the level you pick. Choose any kind below to see how.',
+      html: shareCatalogHTML(),
+      mount: mountShareCatalog,
+    },
+
+    {
+      type: 'custom',
+      id: 'grants',
+      eyebrow: 'Who gets what',
+      title: 'See exactly who can see, steer and use each thing',
+      lede: 'Every share stands on its own: sharing a session never shares the machine it runs on, and lending a machine never shares your keys. Pick a person to see what they can do.',
+      html: grantsHTML(),
+      mount: mountGrants,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'collaboration',
+      label: 'Public links and Team defaults',
+      items: [
+        {
+          id: 'public-links',
+          eyebrow: 'External sharing',
+          title: 'Show a session to a client with a read-only link that expires',
+          text: 'Need to show a transcript to a client or an outside reviewer? Create a public link from the Share sheet: anyone with it can read along, nobody can steer or approve, and you decide how long it lives and how many times it opens. Embedded visuals load without reaching the network.',
+          points: [
+            '<b>Bounded exposure.</b> Choose 7 days, 30 days, or never; cap opens at 10, 50, or unlimited; regenerate or delete at any time.',
+            '<b>Consent &amp; access log.</b> Enable consent to record viewer IP and user agent for 90 days (with consent off, nothing is logged).',
+            '<b>Team policy holds.</b> Your Team’s external-sharing rule gates creating or widening links, and public viewers never borrow your credentials.',
+          ],
+          pic: { html: PUBLIC_LINK_SHEET, ar: 0.98, w: 500, alt: 'Share sheet for Fix checkout retries: an active public link with Copy link, Expires in 7 days, Maximum uses 50 with 12 used, Require consent on, and Delete or Regenerate.' },
+          cap: 'The public link lives in the Share sheet, next to everyone who has access.',
+        },
+        {
+          id: 'session-policy',
+          flip: true,
+          eyebrow: 'Team defaults & Groups',
+          title: 'Decide what new Sessions do on day one',
+          text: 'Set Team-wide defaults so new Sessions start Private, Shared, or Always shared at Can steer, choose whether newcomers see history From joining or Earlier too, and organize people into flat Groups like "On-call" or "Mobile" synced straight from your directory.<span id="defaults"></span>',
+          points: [
+            '<b>Team &amp; Group managed defaults.</b> Preselect model, Machine placement, connected service, permission mode, and approval profile, always showing where each choice came from.',
+            '<b>Defaults guide, never trap.</b> Managed defaults preselect without locking, while shared approval profiles only tighten.',
+            '<b>External sharing rules.</b> Set external sharing to Allowed, Team admins only, or Disabled, with a preview whenever a Session’s Primary Team changes.',
+            '<b>Groups &amp; history horizon.</b> Put a newcomer in the Release Group with history set to From joining so they see new Team shares without retroactive access to older grants.',
+          ],
+          pic: { ...TEAM_SETTINGS, alt: 'Team Settings with New sessions set to Private, Shared, or Always shared, Sharing outside the Team, and New members see From joining or Earlier too.' },
+          cap: 'New-session sharing, external sharing, and history for newcomers, set once per Team.',
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'follow',
+      eyebrow: 'Follow levels & updates',
+      title: 'Share a session without forcing notifications on anyone',
+      lede: 'One live session, shared with the Team. Each teammate chooses Everything, Important, Quiet or Not following, and a lead session in the same Home can follow another session to receive its updates on the next turn without inheriting extra access or keys. Pick what happens, then change anyone’s level. <a href="/features/agents#orchestrate">See orchestrator sessions →</a>',
+      html: followTeamHTML(FOLLOW_TEAM),
+      mount: (sec) => mountFollowTeam(sec, FOLLOW_TEAM),
+    },
+
+    {
+      type: 'custom',
+      id: 'team-sessions',
+      eyebrow: 'Team visibility',
+      title: 'See what your team is working on before you duplicate it',
+      lede: 'Open Team Sessions to scan active shared work, see who is responsible, open a linked Discussion or step in when a teammate hands the session over.',
+      html: teamSessionsHTML(),
+      mount: mountTeamSessions,
+    },
+
+    {
+      type: 'custom',
+      id: 'keys',
+      eyebrow: 'Credentials',
+      title: 'Share a key only if you want to, and pick how',
+      lede: 'Broker a model account and teammates run models with it while the key stays on your machine. When someone truly needs the value, give it as a direct share, encrypted end to end to their devices.',
+      html: keysHTML(),
+    },
+
+    {
+      type: 'custom',
+      id: 'together',
+      eyebrow: 'Live session collaboration',
+      title: 'Run agents together, keep approvals yours',
+      lede: 'Everyone in a shared session works at their own level: some read along, some steer the agent, and approving its tools stays with you unless you hand that over, person by person.',
+      html: togetherHTML(),
+      mount: mountTogether,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'team-context',
+      label: 'Team Project Context',
+      items: [
+        {
+          flip: false,
+          eyebrow: 'Team Project Context',
+          title: 'Give every Team session the same starting&nbsp;context',
+          text: 'Attach documents to a Team Project and every session there starts with them. Attaching never grants access; each person gets document access separately.',
+          points: [
+            '<b>Three kinds of permission.</b> Collaborators, clients and runtime approvals are set apart, so a client link never approves a tool.',
+            '<b>Changes apply at the next request.</b> Removing someone takes effect the next time they open or start work.',
+          ],
+          link: { href: '/features/sessions#project-context', label: 'How Project Context works →' },
+          pic: { html: TEAM_CONTEXT_HTML, ar: 1.05, w: 460 },
+          cap: 'One Team Project: shared context, and separate permissions for each kind of access.',
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
       id: 'team-setup',
       eyebrow: 'Team project setup',
       title: 'Review and apply your team’s project setup',
       lede: 'They see everything shared with them, what applies to their account, and what still needs setting up on their machine. One click handles it all with no .env files or setup wiki, pausing in place only when a sudo password or GitHub code needs them. If a step fails, Retry picks up from that step, and the finished setup becomes their defaults in New Session.',
       html: teamSetupHTML(),
       mount: mountTeamSetup,
+    },
+
+    {
+      type: 'tabs',
+      id: 'reusable',
+      eyebrow: 'Reusable setups',
+      title: 'Share all of it: templates, profiles, workflows, accounts and secrets',
+      lede: 'Bot templates, Launch Profiles, Workflows and Roles, connected accounts, saved secrets, 1Password references and repo setups can all be shared. Profiles and templates travel without raw values, and anything that gives someone a key says so.',
+      railLabel: 'Reusable setups and secrets',
+      items: [
+        {
+          id: 'connected-accounts',
+          label: 'Connected accounts',
+          icon: 'key',
+          title: 'Connected accounts',
+          text: 'Share a model account with a Team, then pick which machine its use runs through and who in the Team gets it. Members’ agents use it through your machine: they never see the sign-in, and you can remove access any time.',
+          pic: { ...CRED_SHARE, alt: 'Share ChatGPT Pro: choose a Team, the Platform Engineering Team has access, and members’ agents use it through your machine without seeing it.' },
+          cap: 'Connected accounts are used through your Machine, never handed over.',
+        },
+        {
+          id: 'bot-templates',
+          label: 'Bot templates',
+          icon: 'bot',
+          title: 'Bot templates',
+          text: 'A template has no field for credentials and starts with triggers paused. Teammates click Make my own to copy the setup and connect their own accounts.',
+          pic: { ...BOT_TPL, alt: 'Bot template Make my own setup without carried credentials.' },
+          cap: 'Templates carry instructions and skills, never raw credentials.',
+        },
+        {
+          id: 'launch-profiles',
+          label: 'Launch Profiles',
+          icon: 'plan',
+          title: 'Launch Profiles',
+          text: 'Publish Launch Profiles under Shared with you. Happier refuses raw secret values, so Saved Secrets travel strictly as references.',
+          pic: { html: LAUNCH_PROFILE_SHEET, ar: 1.05, w: 500, alt: 'A shared launch profile: NODE_ENV, a Stripe key and a Mapbox token as references, and a pasted database URL refused.' },
+          cap: 'Launch Profiles reject raw environment values and reference Saved Secrets instead.',
+        },
+        {
+          id: 'workflows-roles',
+          label: 'Workflows & Roles',
+          icon: 'workflow',
+          title: 'Workflows & Roles',
+          text: 'Share Workflows at Can use, Can edit, or Admin with Team-visible Runs and trigger History, share Roles, or Send a copy instead as JSON.',
+          pic: { ...WF_FLOW, alt: 'Shared Workflow graph and Role assignments.' },
+          cap: 'Share live Workflows with Team-visible Runs, or Send a copy instead as JSON.',
+        },
+        {
+          id: 'saved-secrets',
+          label: 'Saved Secrets',
+          icon: 'lock',
+          title: 'Saved Secrets',
+          text: 'Share a Saved Secret with people, a Group, or the Team ("Give them the value"). Recipients can see and copy it, with per-recipient readiness, reveal history, and a switch between Home-managed and end-to-end encrypted storage. For keys nobody should see, share a Connected account through the broker instead.',
+          pic: { ...SHARE_SECRET, alt: 'Saved Secret sharing sheet with Give them the value disclosure.' },
+          cap: 'Saved Secrets state clearly when you are giving someone the value.',
+        },
+        {
+          id: 'onepassword',
+          label: '1Password references',
+          icon: 'key',
+          title: '1Password references',
+          text: 'Share 1Password secret references with your Team so every member resolves values from their own vault, or Move to 1Password from Settings.',
+          pic: { ...SECRET_DETAIL, alt: 'Secret detail showing 1Password reference and vault resolution.' },
+          cap: 'Each member resolves 1Password references from their own vault.',
+        },
+        {
+          id: 'project-sources',
+          label: 'Project setups',
+          icon: 'folder',
+          title: 'Share how a repo runs, and keep your own choices',
+          text: 'Share a project’s setup (scripts, services, ports and machine presets) at Can use, even when you do not own the repository. A teammate imports it by link onto the clone they already have. Their own choices stay on top, every update from the Team is shown before it applies, and each worktree gets its own ports so two copies of a service never collide. A personal setup can move to the Team when it becomes shared.',
+          pic: { html: SOURCE_UPDATE_SHEET, ar: 1.0, w: 500, alt: 'An update from the Team for northstar/web: a new Storybook port, a changed test script and a new machine preset, and two worktrees running Storybook on different ports.' },
+          cap: 'Team updates are reviewed before they apply; each worktree runs on its own ports.',
+        },
+      ],
     },
 
     {
@@ -1482,80 +1577,6 @@ export default {
         { name: 'Mobile Group · tokens · weekly', pct: 61 },
       ],
       note: 'Limits cover brokered and external-API use only. Direct delivery bypasses limits; a cost limit requires a price for every allowed model, and unknown spend is marked incomplete, never $0.',
-    },
-
-    {
-      type: 'tabs',
-      id: 'reusable',
-      eyebrow: 'Reusable setups',
-      title: 'Share all of it: templates, profiles, workflows, accounts and secrets',
-      lede: 'Bot templates, Launch Profiles, Workflows and Roles, connected accounts, saved secrets, 1Password references and repo setups can all be shared. Profiles and templates travel without raw values, and anything that gives someone a key says so.',
-      railLabel: 'Reusable setups and secrets',
-      items: [
-        {
-          id: 'connected-accounts',
-          label: 'Connected accounts',
-          icon: 'key',
-          title: 'Connected accounts',
-          text: 'Share a model account with a Team, then pick which machine its use runs through and who in the Team gets it. Members’ agents use it through your machine: they never see the sign-in, and you can remove access any time.',
-          pic: { ...CRED_SHARE, alt: 'Share ChatGPT Pro: choose a Team, the Platform Engineering Team has access, and members’ agents use it through your machine without seeing it.' },
-          cap: 'Connected accounts are used through your Machine, never handed over.',
-        },
-        {
-          id: 'bot-templates',
-          label: 'Bot templates',
-          icon: 'bot',
-          title: 'Bot templates',
-          text: 'A template has no field for credentials and starts with triggers paused. Teammates click Make my own to copy the setup and connect their own accounts.',
-          pic: { ...BOT_TPL, alt: 'Bot template Make my own setup without carried credentials.' },
-          cap: 'Templates carry instructions and skills, never raw credentials.',
-        },
-        {
-          id: 'launch-profiles',
-          label: 'Launch Profiles',
-          icon: 'plan',
-          title: 'Launch Profiles',
-          text: 'Publish Launch Profiles under Shared with you. Happier refuses raw secret values, so Saved Secrets travel strictly as references.',
-          pic: { html: LAUNCH_PROFILE_SHEET, ar: 1.05, w: 500, alt: 'A shared launch profile: NODE_ENV, a Stripe key and a Mapbox token as references, and a pasted database URL refused.' },
-          cap: 'Launch Profiles reject raw environment values and reference Saved Secrets instead.',
-        },
-        {
-          id: 'workflows-roles',
-          label: 'Workflows & Roles',
-          icon: 'workflow',
-          title: 'Workflows & Roles',
-          text: 'Share Workflows at Can use, Can edit, or Admin with Team-visible Runs and trigger History, share Roles, or Send a copy instead as JSON.',
-          pic: { ...WF_FLOW, alt: 'Shared Workflow graph and Role assignments.' },
-          cap: 'Share live Workflows with Team-visible Runs, or Send a copy instead as JSON.',
-        },
-        {
-          id: 'saved-secrets',
-          label: 'Saved Secrets',
-          icon: 'lock',
-          title: 'Saved Secrets',
-          text: 'Share a Saved Secret with people, a Group, or the Team ("Give them the value"). Recipients can see and copy it, with per-recipient readiness, reveal history, and a switch between Home-managed and end-to-end encrypted storage. For keys nobody should see, share a Connected account through the broker instead.',
-          pic: { ...SHARE_SECRET, alt: 'Saved Secret sharing sheet with Give them the value disclosure.' },
-          cap: 'Saved Secrets state clearly when you are giving someone the value.',
-        },
-        {
-          id: 'onepassword',
-          label: '1Password references',
-          icon: 'key',
-          title: '1Password references',
-          text: 'Share 1Password secret references with your Team so every member resolves values from their own vault, or Move to 1Password from Settings.',
-          pic: { ...SECRET_DETAIL, alt: 'Secret detail showing 1Password reference and vault resolution.' },
-          cap: 'Each member resolves 1Password references from their own vault.',
-        },
-        {
-          id: 'project-sources',
-          label: 'Project setups',
-          icon: 'folder',
-          title: 'Share how a repo runs, and keep your own choices',
-          text: 'Share a project’s setup (scripts, services, ports and machine presets) at Can use, even when you do not own the repository. A teammate imports it by link onto the clone they already have. Their own choices stay on top, every update from the Team is shown before it applies, and each worktree gets its own ports so two copies of a service never collide. A personal setup can move to the Team when it becomes shared.',
-          pic: { html: SOURCE_UPDATE_SHEET, ar: 1.0, w: 500, alt: 'An update from the Team for northstar/web: a new Storybook port, a changed test script and a new machine preset, and two worktrees running Storybook on different ports.' },
-          cap: 'Team updates are reviewed before they apply; each worktree runs on its own ports.',
-        },
-      ],
     },
 
     {

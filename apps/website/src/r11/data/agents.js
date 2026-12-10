@@ -29,7 +29,7 @@ import { NAMED_AGENTS, REVIEW_ENGINES } from '../agentRoster';
 // with its checkpoint and session menus open (checkpoints, fork-share), notch ntconvo T (its open notch screen, cropped),
 // screen-capture an AN, bulk-compose results partial and compose perm, composer-references crpick P1, ideas-1118-picker r3
 // many, walkthrough wt5 R1 (review).
-import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, event as auiEvent } from '../engines/aui.js';
+import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, event as auiEvent, row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn, seg as auiSeg, field as auiField } from '../engines/aui.js';
 import R10_AGENTS from '../engines/diagram/agents.data.js';
 import { deviceHTML, screenOf } from '../engines/phone.js';
 import { theme } from '../engines/runtime.ts';
@@ -920,6 +920,37 @@ const QC = {
   ),
 };
 
+/* ── Orchestration setup (#orchestration-setup): Make coordinator and Put under on an existing session, then a saved Launch
+   Profile and a reusable Role with a per-session override. Shared .aui sheet rows (ItemGroup + Item, segmented, switch, field). ── */
+const coordinatorHTML = `<div class="aui aui--sheet" role="img" aria-label="Make coordinator on the release-train session: Project scope, it answers routine worker questions, and two existing sessions are put under it.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>Make coordinator</b><small>release-train · Claude Code</small></div>
+    ${auiGroup({ rows: [
+      auiRow({ title: 'Scope', right: auiSeg(['Project', 'Home'], 0) }),
+      auiRow({ title: 'Answer worker questions', sub: 'Routine ones. Your decisions still come to you.', right: auiToggle(true) }),
+    ] })}
+    ${auiGroup({ title: 'Put under release-train', rows: [
+      auiRow({ g: 'm:codex', title: 'api-rate-limits', sub: 'Keeps its machine and transcript', meta: 'Working' }),
+      auiRow({ g: 'm:claude', title: 'changelog-draft', sub: 'Keeps its machine and transcript', meta: 'Idle' }),
+    ] })}
+    <div class="aui-acts">${auiBtn('Cancel')}${auiBtn('Make coordinator', 'primary')}</div>
+  </div>
+</div>`;
+
+const launchProfileHTML = `<div class="aui aui--sheet" role="img" aria-label="New session from the saved Launch Profile Review on build-01: Codex on build-01, read-only, with the reusable Reviewer role adjusted for this session.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>New session</b><small>Payments API</small></div>
+    ${auiGroup({ rows: [
+      auiRow({ title: 'Launch profile', right: auiField('Review on build-01') }),
+      auiRow({ g: 'm:codex', title: 'Codex', sub: 'High reasoning', meta: 'From profile' }),
+      auiRow({ g: 'server', title: 'build-01', sub: 'Read-only', meta: 'From profile' }),
+    ] })}
+    ${auiGroup({ rows: [
+      auiRow({ g: 'user', title: 'Reviewer role', sub: 'Plus: check the migrations', meta: 'This session' }),
+    ] })}
+  </div>
+</div>`;
+
 export default {
   docs: 'https://docs.happier.dev/agents',
 
@@ -1068,6 +1099,41 @@ export default {
         { id: 'questions', label: 'Needs you', icon: 'bell', title: 'Your decisions pass up to you', text: 'A choice that belongs to you, or one the lead cannot answer, passes up to the next lead or to you. It waits in Needs you: answer in the Work tab, the Inbox or on your phone.', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [1916, 444, 844, 856], alt: 'Needs you in the Work tab: the Slack worker asks whether existing bindings keep channel replies or move to threads.' } },
         { id: 'reply', label: 'You reply', icon: 'phone', title: 'Your answer goes back to the worker', text: 'Your reply lands in the worker that asked, with its context intact, and it carries on.', html: QC.reply },
         { id: 'report', label: 'Report', icon: 'file', title: 'A report, then your review', text: 'Each worker hands back checks run, the PR, screenshots, a preview link and any deviation from the plan. When all are done, the lead marks the work ready for your review. <a href="/features/software-factory">Automate the loop in Software Factory →</a>', pic: { r11: 'agents/report-R1-lead', size: DESK, crop: [1072, 224, 1348, 1030], alt: 'Discord rate limits finished: 64 tests passed, PR #2493 with checks passed, two screenshots, a preview link and one deviation from the plan.' } },
+      ],
+    },
+
+    {
+      type: 'spotlights',
+      id: 'orchestration-setup',
+      label: 'Coordinators, launch profiles and roles',
+      items: [
+        {
+          id: 'make-coordinator',
+          flip: false,
+          eyebrow: 'MAKE COORDINATOR',
+          title: 'Turn a session you already have into the&nbsp;lead',
+          text: 'Choose <b>Make coordinator</b> on any session, pick Project or Home scope, then <b>Put under</b> the sessions it should run. They keep their machine and transcript.',
+          points: [
+            '<b>Routine answers stay with the lead.</b> It replies to questions the brief settles; your decisions still reach you.',
+            '<b>One work tree.</b> Every worker shows under its lead in Work, on desktop and phone.',
+          ],
+          link: { href: '/use-cases/orchestration', label: 'Follow the orchestration walkthrough →' },
+          pic: { html: coordinatorHTML, ar: 1.05, w: 460 },
+          cap: 'Two running sessions put under a new coordinator.',
+        },
+        {
+          id: 'launch-profiles',
+          flip: true,
+          eyebrow: 'LAUNCH PROFILES & ROLES',
+          title: 'Start from a saved profile and a reusable&nbsp;role',
+          text: 'A Launch Profile fills in the agent, machine and permissions in New Session. A Role from Settings brings its instructions, and you can adjust it for one session without changing the saved one.',
+          points: [
+            '<b>Review before you send.</b> New Session shows every setting the profile filled in.',
+            '<b>Update a role once.</b> Apply the change to the workers under a lead in one step.',
+          ],
+          pic: { html: launchProfileHTML, ar: 1.12, w: 460 },
+          cap: 'A saved profile and the Reviewer role, edited for this session.',
+        },
       ],
     },
 
