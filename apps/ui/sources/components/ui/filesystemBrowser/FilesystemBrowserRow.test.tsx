@@ -69,8 +69,11 @@ describe('FilesystemBrowserRow folder error', () => {
         );
 
         expect(screen.getTextContent()).toContain(t('errors.agentIsolationUnavailable'));
-        expect(screen.findByTestId('tree-row-src-folder-error-diagnostic-agent_isolation_unavailable')).toBeTruthy();
+        expect(screen.getTextContent()).not.toContain('agent_isolation_unavailable');
         expect(screen.findAllByTestId('tree-row-src-folder-error-action')).toHaveLength(0);
+        await screen.pressByTestIdAsync('tree-row-src-folder-error-details-toggle');
+        expect(screen.findByTestId('tree-row-src-folder-error-details-code')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('agent_isolation_unavailable');
     });
 
     it('states what failed and why, and retries that folder', async () => {
@@ -90,8 +93,10 @@ describe('FilesystemBrowserRow folder error', () => {
         expect(text).toContain(t('files.repositoryFolderLoadFailed'));
         expect(text).toContain(t('errors.permissionDenied'));
         expect(text).not.toContain(t('errors.tryAgain'));
-        // The raw error is QA-only, never the sentence.
-        expect(screen.findByTestId('tree-row-src-folder-error-diagnostic-EACCES')).toBeTruthy();
+        expect(text).not.toContain('EACCES');
+        await screen.pressByTestIdAsync('tree-row-src-folder-error-details-toggle');
+        expect(screen.findByTestId('tree-row-src-folder-error-details-code')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('EACCES');
 
         await act(async () => {
             screen.pressByTestId('tree-row-src-folder-error-action');
