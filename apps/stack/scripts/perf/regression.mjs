@@ -186,14 +186,51 @@ const exportPath = href => {
   return href.slice(1);
 };
 
+function readRouteDependencyMap(source, pathsAt) {
+  const internedPrefix = ',(function(u){return ';
+  const plainAt = source.lastIndexOf(',{"0":', pathsAt);
+  const internedAt = source.lastIndexOf(internedPrefix + '{"0":', pathsAt);
+  const interned = internedAt > plainAt;
+  const beforeMap = Math.max(plainAt, internedAt);
+  if (beforeMap < 0) throw new Error('The route context has no readable dependency map');
+  const mapStart = beforeMap + (interned ? internedPrefix.length : 1);
+  let depth = 1;
+  let end = mapStart + 1;
+  let quoted = false;
+  for (; end < source.length; end++) {
+    const character = source[end];
+    if (quoted && character === '\\') end++;
+    else if (character === '"') quoted = !quoted;
+    else if (!quoted && character === '{') depth++;
+    else if (!quoted && character === '}' && --depth === 0) break;
+  }
+  if (depth !== 0) throw new Error('The route context has no readable dependency map');
+  let mapText = source.slice(mapStart, end + 1);
+  if (interned) {
+    // Decode the serializer's literal URL table without executing bundle code.
+    const tablePattern = /;\}\)\((\[(?:"(?:[^"\\]|\\.)*"(?:,"(?:[^"\\]|\\.)*")*)?\])\)/uy;
+    tablePattern.lastIndex = end + 1;
+    const tableMatch = tablePattern.exec(source);
+    if (!tableMatch) throw new Error('The route context has no readable URL table');
+    const urls = JSON.parse(tableMatch[1]);
+    mapText = mapText.replace(/"(?:[^"\\]|\\.)*"|u\[(\d+)\]/gu, (token, index) => {
+      if (index === undefined) return token;
+      const url = urls[Number(index)];
+      if (typeof url !== 'string') throw new Error('The route context refers to a missing URL table entry');
+      return JSON.stringify(url);
+    });
+  }
+  return { map: JSON.parse(mapText), beforeMap };
+}
+
 /**
  * Every route of Expo Router's route context and the chunks it loads. Metro's
  * production web output keeps the context as getters
  * `"./(app)/index.tsx":{…get:()=>r(d[1])(d[N],d.paths)}` followed by the
  * module's dependency map `{"N":<moduleId>,…,"paths":{"<moduleId>":<path>}}`.
  * A path is the route's chunk, or `[prerequisite…, chunk]` when the chunk needs
- * the shared `__common` chunk first (patches/@expo__metro-config: common is no
- * longer an index.html script). A synchronous route (no `.paths` argument) is
+ * shared chunks first. Expo 58 can emit method getters and a literal table
+ * for repeated path URLs. A synchronous route (no `.paths` argument) is
  * inside the entry and loads no file.
  * @returns {Map<string, { files: string[], shared: string[] }>}
  */
@@ -203,18 +240,15 @@ function resolveRouteChunks(entrySources) {
     if (at < 0) continue;
     // The route context module's dependency map follows its factory.
     const pathsAt = source.indexOf('"paths":{', at);
-    const mapStart = source.lastIndexOf(',{"0":', pathsAt) + 1;
-    if (pathsAt < 0 || mapStart <= at) throw new Error('The route context has no readable dependency map');
-    let depth = 0, end = mapStart;
-    for (; end < source.length; end++) {
-      if (source[end] === '{') depth++;
-      else if (source[end] === '}' && --depth === 0) break;
-    }
-    const map = JSON.parse(source.slice(mapStart, end + 1));
+    if (pathsAt < 0) throw new Error('The route context has no readable dependency map');
+    const { map, beforeMap } = readRouteDependencyMap(source, pathsAt);
+    if (beforeMap <= at) throw new Error('The route context has no readable dependency map');
     const routes = new Map();
     // Keys are in Expo's order (`./(app)/…` before `./_layout.tsx`): read the whole factory.
     const factoryStart = source.lastIndexOf('__d(', at);
-    for (const [, key, getter] of source.slice(factoryStart, mapStart).matchAll(/"(\.\/[^"]+)":\{[^{}]*?get:\(\)=>([^{}]*)\}/gu)) {
+    const routePattern = /"(\.\/[^"]+)":\{[^{}]*?(?:get:\(\)=>([^{}]*)|get\(\)\{return ([^{}]*)\})\}/gu;
+    for (const [, key, arrowGetter, methodGetter] of source.slice(factoryStart, beforeMap).matchAll(routePattern)) {
+      const getter = arrowGetter ?? methodGetter;
       const async = getter.match(/\((\w+)\[(\d+)\],\1\.paths\)/u);
       if (!async) { routes.set(key, { files: [], shared: [] }); continue; }
       const path = map.paths?.[map[async[2]]];

@@ -9,6 +9,9 @@ const maxSharedChunkBytes = Math.floor(13_331_749 * 1.25);
 // A11's 218 script preloads plus the index and Metro runtime scripts.
 const maxDocumentScriptBytes = 56_641_404 + 9_812_962 + 4_394;
 const minSharedChunks = 2;
+// P03 Expo 58 budgets from the A13 request storm and repeated route URLs.
+const maxSharedChunks = 200;
+const entryScriptCeilingBytes = 2 * 1024 * 1024;
 
 function getDocumentScriptNames(html) {
     const scripts = new Set();
@@ -37,13 +40,17 @@ export async function verifyWebChunkCost(exportDir) {
     const sharedChunks = scripts.filter(({ name }) => /^__(?:common|shared)-/.test(name));
     const largestShared = sharedChunks[0];
     const documentScripts = getDocumentScriptNames(await readFile(join(exportDir, 'index.html'), 'utf8'));
-    const documentScriptBytes = scripts.filter(({ name }) => documentScripts.has(name))
-        .reduce((total, { bytes }) => total + bytes, 0);
-    if (sharedChunks.length < minSharedChunks || !largestShared || largestShared.bytes > maxSharedChunkBytes
+    const linkedScripts = scripts.filter(({ name }) => documentScripts.has(name));
+    const entryScript = linkedScripts.find(({ name }) => /^index-.+\.js$/u.test(name));
+    const documentScriptBytes = linkedScripts.reduce((total, { bytes }) => total + bytes, 0);
+    if (sharedChunks.length < minSharedChunks || sharedChunks.length > maxSharedChunks
+        || !largestShared || largestShared.bytes > maxSharedChunkBytes
+        || (entryScript?.bytes ?? 0) >= entryScriptCeilingBytes
         || documentScriptBytes === 0 || documentScriptBytes > maxDocumentScriptBytes) {
         throw new Error(
-            `Web chunk cost exceeded A11 limits. Shared chunks ${sharedChunks.length} (minimum ${minSharedChunks}). ` +
+            `Web chunk cost exceeded limits. Shared chunks ${sharedChunks.length} (minimum ${minSharedChunks}) (maximum ${maxSharedChunks}). ` +
             `Largest shared chunk ${largestShared?.name ?? 'missing'} ${largestShared?.bytes ?? 0} bytes (maximum ${maxSharedChunkBytes}). ` +
+            `Entry script ${entryScript?.name ?? 'missing'} ${entryScript?.bytes ?? 0} bytes (must be below ${entryScriptCeilingBytes}). ` +
             `Document scripts ${documentScriptBytes} bytes (maximum ${maxDocumentScriptBytes}).`,
         );
     }

@@ -25,29 +25,35 @@ async function writeExport(t, scripts) {
     return root.root;
 }
 
-test('accepts multiple shared groups at the recorded A11 size', async t => {
+test('accepts multiple shared groups at the recorded A11 size with a small web entry', async t => {
     const root = await writeExport(t, [
         ['__common-main.js', 13_331_749],
         ['__common-route.js', 4_848_505],
-        ['index-entry.js', 9_812_962],
+        ['index-entry.js', 1_884_641],
     ]);
     assert.deepEqual(await verifyWebChunkCost(root), {
         scripts: 3,
         sharedChunks: 2,
         largestShared: { name: '__common-main.js', bytes: 13_331_749 },
-        documentScriptBytes: 27_993_216,
+        documentScriptBytes: 20_064_895,
     });
 });
 
-test('allows an entry above the shared chunk ceiling when the document fits', async t => {
+test('rejects a swollen web entry even when document JavaScript fits', async t => {
     const root = await writeExport(t, [
-        ['index-entry.js', 30_410_357],
+        ['index-entry.js', 2 * 1024 * 1024],
         ['__shared-first.js', 100],
         ['__shared-second.js', 100],
     ]);
-    const result = await verifyWebChunkCost(root);
-    assert.equal(result.documentScriptBytes, 30_410_557);
-    assert.equal(result.largestShared.bytes, 100);
+    await assert.rejects(verifyWebChunkCost(root), /Entry script .*2097152 bytes/);
+});
+
+test('rejects request fan-out from too many individually small shared chunks', async t => {
+    const root = await writeExport(t, [
+        ['index-entry.js', 1_884_641],
+        ...Array.from({ length: 201 }, (_, index) => [`__shared-${index}.js`, 100]),
+    ]);
+    await assert.rejects(verifyWebChunkCost(root), /Shared chunks 201 .*maximum 200/);
 });
 
 test('rejects document JavaScript above A11 even when individual chunks fit', async t => {
