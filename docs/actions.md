@@ -8947,7 +8947,9 @@ the notification owner delivers them to the selected channels. For an E2EE
 Account, the caller must explicitly set `discloseSnapshotToHomeForRender` to
 send the frozen snapshot to Home for that render request. Home sees those
 snapshot bytes in transit; the stored Artifact remains encrypted. The Action
-returns the Artifact id and attempted/delivered channel counts.
+returns the Artifact id and attempted/delivered channel counts. An explicit
+empty channel list still captures and renders the digest, and returns zero
+attempted and delivered channels.
 
 ## Session-spawn model choices (0.3 development source)
 

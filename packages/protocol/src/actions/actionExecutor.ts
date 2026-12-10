@@ -5676,6 +5676,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         const prepared = await deps.reportsBoardDigest(parsed.data as z.infer<typeof ReportsBoardDigestInputV1Schema>, ctx);
         if ('ok' in prepared) return prepared;
+        if (prepared.notification.channels?.length === 0) {
+          return { ok: true, result: ReportsBoardDigestResultV1Schema.parse({
+            artifactId: prepared.artifactId, attemptedChannels: 0, deliveredChannels: 0,
+          }) };
+        }
         const caller = ctx.actionCaller;
         const delivery = await deps.notificationsNotifyMe(
           prepared.notification.open === undefined && caller?.kind === 'workflowRun'

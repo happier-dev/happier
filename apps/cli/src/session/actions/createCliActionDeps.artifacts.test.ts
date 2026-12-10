@@ -186,11 +186,12 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         const token = `header.${Buffer.from(JSON.stringify({ sub: existing })).toString('base64url')}.signature`;
         const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
           ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl });
-        const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const, approvedActionReplay: {},
           externalActionExecutionAuthorization: authorization, externalActionTarget: target };
         const input = { boardId: artifactId, channels: [], discloseSnapshotToHomeForRender: true };
-        const report = await host.reportsBoardDigest!(input, context);
-        expect(report).toMatchObject({ notification: { html: '<p>Private Board</p>', channels: [] } });
+        await expect(createActionExecutor(host).execute(actionId, input, context)).resolves.toEqual({
+          ok: true, result: { artifactId: expect.any(String), attemptedChannels: 0, deliveredChannels: 0 },
+        });
         expect(rows.size).toBe(2);
         expect(http.get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([`/v1/artifacts/${artifactId}`]);
         const effects = http.post.mock.calls.length;
