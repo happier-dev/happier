@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { createCapturingLegendListMock } from '@/dev/testkit/mocks/legendList';
+import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 
 import type { SelectionListOption, SelectionListProps, SelectionListStep } from '../_types';
+import { selectionListTestId } from '../_shared';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -137,7 +139,7 @@ describe('SelectionList virtualized viewport height', () => {
         expect(virtualizedViewportHeights(screen)).toEqual([480]);
     });
 
-    it('sizes the flattened multi-section virtualized body to the caller maxHeight', async () => {
+    it('caps the flattened multi-section virtualized body at the caller maxHeight on web', async () => {
         const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(<SelectionList {...defaultProps(
             {
@@ -147,8 +149,9 @@ describe('SelectionList virtualized viewport height', () => {
             },
             { maxHeight: 480 },
         )} />);
-        expect(virtualizedViewportHeights(screen).every((height) => height === 480)).toBe(true);
-        expect(virtualizedViewportHeights(screen).length).toBeGreaterThan(0);
+        const body = screen.tree.root.find((node) => typeof node.type === 'string'
+            && node.props.testID === selectionListTestId('sl', 'body'));
+        expect(flattenTestStyle(body.props.style)).toMatchObject({ height: 'auto', maxHeight: 480 });
     });
 
     it('keeps the four-row viewport when the caller gives no bound', async () => {
