@@ -11,6 +11,7 @@ import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/w
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRetryableSavedReviewWorkCwd } from '@/agent/runtime/bridges/executionRun/reviewSavedWork';
@@ -954,10 +955,15 @@ async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string):
   const prior = previous.state;
   const priorInput = readRecord(prior.intentInput);
   const priorRound = ReviewRoundBindingV1Schema.safeParse(priorInput.reviewRound);
+  const priorProfileSource = prior.profileSourceCustody;
+  const retryProfileSource = run.profileSourceCustody;
+  const sameProfileSource = priorProfileSource && retryProfileSource
+    ? pluginSourceCustodyV1Equal(priorProfileSource, retryProfileSource)
+    : priorProfileSource === retryProfileSource;
   if (readRetryableSavedReviewWorkCwd(prior) !== cwd
     || prior.sessionId !== run.sessionId
     || !isDeepStrictEqual(prior.launch?.projectSourceRef, run.launch?.projectSourceRef)
-    || prior.profileId !== run.profileId || !isDeepStrictEqual(prior.profileSourceCustody, run.profileSourceCustody)
+    || prior.profileId !== run.profileId || !sameProfileSource
     || buildBackendTargetKeyV2(readBackendTargetRefV2(prior.backendTarget))
       !== buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget))
     || priorInput.scope !== input.scope || priorInput.reviewReviewerId !== input.reviewReviewerId

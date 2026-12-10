@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { DaemonExecutionRunMarkerSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { normalizePluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { reloadConfiguration } from '@/configuration';
 import * as executionRunRegistry from './executionRunRegistry';
 import { createManagedActivityInventory } from './lifecycle/managedActivity';
@@ -77,11 +78,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('executionRunRegistry', () => {
-  it('retries only the admitted reviewer’s saved work and removes it with Run history', async () => {
+  it('retries saved work with the same live Profile custody and removes it with Run history', async () => {
     const requester = { serverId: 'home', accountId: 'reviewer', machineId: 'machine', installationId: 'installation' };
+    const custody = (packageName: string) => normalizePluginSourceCustodyV1({
+      kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName },
+    });
     const previous = {
       runId: 'prior-review', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
       intent: 'review', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      profileId: 'acme.review/finite', profileSourceCustody: custody('@acme/review'),
       instructions: 'Review the repository', permissionMode: 'read_only', retentionPolicy: 'resumable',
       runClass: 'bounded', ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2,
       launch: { cwd: happyHomeDir },
@@ -112,6 +117,11 @@ describe('executionRunRegistry', () => {
     await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'refused-retry',
       intentInput: { ...next.intentInput, reviewRoundSettlement: 'execution' },
       requesterWorkAttributionV1: { ...requester, accountId: 'other' },
+    }, happyHomeDir, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
+
+    await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'other-profile-source',
+      intentInput: { ...next.intentInput, reviewRoundSettlement: 'execution' },
+      profileSourceCustody: custody('@acme/other-review'),
     }, happyHomeDir, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
 
     await executionRunRegistry.deleteRetainedExecutionRunHistory(previous.runId);
