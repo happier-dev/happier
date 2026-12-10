@@ -4107,7 +4107,7 @@ describe('Database workbench surfaces', () => {
         pluginId: 'happier.database', localId: container === 'servicesPanel' ? 'databases-panel' : 'database-session-rail',
       }, container }, target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-      handlers: { executeAction: async () => {
+      handlers: { executeAction: async (): Promise<JsonValue> => {
         if (!reachable) throw refusal;
         if (partial) return { targets: [descriptor], dotenvFilesRead: ['.env.local'],
           completeness: { complete: false, reason: 'transport_unproven' }, dotenvUnavailable: [{
