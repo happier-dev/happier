@@ -23,6 +23,8 @@ import {
 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { peekObservedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { logger } from '@/ui/logger';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
@@ -771,15 +773,41 @@ export async function mutateProjectAccountOrganization(input: ReadInput & Readon
         return { status: 'updated', key, revision: observedRow.revision, value: observedRow.value };
       }
     }
-    const { mode, snapshot } = await withSnapshotReadFailurePolicy(input, async () => {
-      const mode = await readMode(input);
-      return { mode, snapshot: await fetchSnapshot(input, mode, { key }) };
-    });
     const identity = buildProjectAccountRowPhysicalKeyV1(key);
-    const row = snapshot.organizations.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === identity);
-    const observedRevision = snapshot.rows.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === identity)?.revision ?? 'absent';
-    if (input.expectedRevision !== undefined && input.expectedRevision !== observedRevision) return { status: 'conflict', revision: observedRevision === 'absent' ? -1 : observedRevision };
-    const value = await input.mutate(row?.value ?? {}, mode);
+    const readOrganization = async (mode: ActiveProjectAccountRowsSnapshot['accountMode']) => {
+      const snapshot = await fetchSnapshot(input, mode, { key });
+      return { mode, snapshot,
+        row: snapshot.organizations.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === identity),
+        revision: snapshot.rows.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === identity)?.revision ?? 'absent' as const };
+    };
+    let borrowedMode = input.expectedRevision === undefined && input.sessionCustody !== undefined && input.credentials !== undefined
+      && peekObservedAccountEncryptionCurrentness({ token: input.credentials.token, serverBaseUrl: baseUrl(input) }) !== null;
+    let organization = await withSnapshotReadFailurePolicy(input, async () => {
+      if (borrowedMode) {
+        try {
+          return await readOrganization(await readMode(input, 'identity'));
+        } catch (error) {
+          if (!(error instanceof Error) || !('code' in error) || (error.code !== 'project_account_mode_mismatch'
+            && error.code !== 'project_account_rows_account-mode-mismatch')) throw error;
+          logger.infoFile('[projectRows] refresh Account mode after an organization row mode mismatch');
+          borrowedMode = false;
+        }
+      }
+      return await readOrganization(await readMode(input));
+    });
+    if (input.expectedRevision !== undefined && input.expectedRevision !== organization.revision) {
+      return { status: 'conflict', revision: organization.revision === 'absent' ? -1 : organization.revision };
+    }
+    let value = await input.mutate(organization.row?.value ?? {}, organization.mode);
+    if (borrowedMode && (!organization.row || !isDeepStrictEqual(value, organization.row.value))) {
+      // The admitted mode was sufficient to open the existing row. A real write must acquire fresh sealing authority.
+      const writeMode = await withSnapshotReadFailurePolicy(input, () => readMode(input));
+      if (writeMode !== organization.mode) {
+        organization = await withSnapshotReadFailurePolicy(input, () => readOrganization(writeMode));
+        value = await input.mutate(organization.row?.value ?? {}, writeMode);
+      }
+    }
+    const { mode, snapshot, row, revision: observedRevision } = organization;
     if (row && isDeepStrictEqual(value, row.value)) {
       if (active?.scopeKey === snapshot.scopeKey) acceptSnapshot(input, snapshot);
       heldSlot?.store(snapshot);

@@ -14,6 +14,7 @@ import { createProjectWorkspaceRetirement } from './projectWorkspaceRetirement';
 import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary as boundary } from './projectAccountRows.testkit';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readWorkspaceSyncWorkerTargetSnapshot } from './sync/workspaceSyncPreparation';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -360,6 +361,39 @@ describe('Project snapshot refresh availability', () => {
       sourceWorkspaceRefId: ref.id, targetMachineId: other.machineId, readRelationshipStatuses };
     await expect(readWorkspaceSyncWorkerTargetSnapshot(input)).resolves.toMatchObject({ relationshipStatuses: [] });
     await expect(readWorkspaceSyncWorkerTargetSnapshot(input)).rejects.toBe(refusal);
+  });
+
+  it.each([false, true])('reads fresh Account mode only for a changed organization (changed=%s)', async changed => {
+    const serverId = configuration.activeServerId;
+    const scope = { accountId: 'organization-account', token: credentials.token, serverBaseUrl: 'http://localhost:3005' };
+    const sessionCustody = { ...scope, serverId, serverHttpBaseUrl: scope.serverBaseUrl, isCurrent: async () => true };
+    const organizationKey = { kind: 'project-organization' as const, serverId, projectKey: 'native-project' };
+    const post = boundary([{ key: organizationKey, revision: 1,
+      content: { t: 'plain', v: { key: organizationKey, value: { label: 'Project' } } } }]);
+    const get = vi.mocked(axios.get).mockImplementation(async url => ({
+      status: 200,
+      data: url.endsWith('/currentness')
+        ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+        : { mode: 'plain', updatedAt: 1 },
+    }));
+    const currentness = createCredentialAccountEncryptionCurrentness({ ...scope, readToken: () => credentials.token });
+    currentness.connected({ refresh: false });
+    const unregister = registerConnectedAccountEncryptionCurrentness(scope, currentness);
+    const hold = holdSessionProjectAccountRows(sessionCustody);
+    try {
+      await currentness.read();
+      get.mockClear();
+      const label = changed ? 'Renamed' : 'Project';
+      await expect(mutateProjectAccountOrganization({ credentials, serverId, sessionCustody,
+        projectKey: organizationKey.projectKey, mutate: value => ({ ...value, label }) }))
+        .resolves.toMatchObject({ status: 'updated', revision: changed ? 2 : 1, value: { label } });
+      expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(changed ? ['/v1/account/encryption'] : []);
+      expect(post.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(changed ? ['read', 'mutate'] : ['read']);
+    } finally {
+      hold.release();
+      unregister();
+      currentness.dispose();
+    }
   });
 
   it('reads one organization row without opening a 1,024-row Account census', async () => {
