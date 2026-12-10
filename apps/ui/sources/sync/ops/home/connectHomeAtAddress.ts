@@ -125,7 +125,8 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
         if (isWebMixedContentBlocked(advertisedUrl)) {
             if (!learnedIdentity) return { kind: 'mixed_content' };
             useCanonical = false;
-        } else {
+        } else if (learnedIdentity) {
+            // The answer can only be saved against the Home's identity, so it is asked only then.
             useCanonical = previousSelection?.enteredUrl === enteredUrl
                 && previousSelection.canonicalServerUrl === advertisedUrl
                 ? previousSelection.useCanonical
@@ -137,14 +138,14 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
     if (useCanonical && advertisedUrl && advertisedUrl !== enteredUrl && isInsecureRemoteHttpServerUrl(advertisedUrl)) {
         const accepted = await input.confirmInsecureHttp();
         throwIfAborted(input.signal);
+        if (!accepted && !learnedIdentity) return { kind: 'declined' };
         if (!accepted) useCanonical = false;
     }
 
     const canonicalServerUrl = advertisedUrl || existing?.canonicalServerUrl || existing?.serverUrl || enteredUrl;
-    // The answer persists as a selection beside the advertised canonical address, with or without a
-    // portable identity: this device connects at the entered address, everyone else at the canonical.
-    const addressSelection: HomeAddressSelection | undefined = advertisedUrl && advertisedUrl !== enteredUrl
-        ? { ...(learnedIdentity ? { serverIdentityId: learnedIdentity } : {}), enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
+    // The answer persists only as a selection against the Home's portable identity, so it is asked only then.
+    const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl && advertisedUrl !== enteredUrl
+        ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
         : undefined;
     throwIfAborted(input.signal);
     if (existing && learnedIdentity) {

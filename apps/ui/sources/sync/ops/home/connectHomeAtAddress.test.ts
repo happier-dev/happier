@@ -523,25 +523,51 @@ describe('connectHomeAtAddress', () => {
         expect(reloaded.profiles.resolveSavedServerProfileByUrl(enteredUrl)).toMatchObject({ kind: 'resolved', profile: { id: existing.id } });
     });
 
-    it('honours Keep for a Home that publishes no portable identity by saving the address the person entered', async () => {
+    it('does not offer Keep to a Home that publishes no portable identity, because the answer could not be saved', async () => {
         advertisedFeatures = createRootLayoutFeaturesResponse({ capabilities: { server: { canonicalServerUrl: canonicalUrl } } });
         const { operation } = await owner();
         const confirmCanonicalUrl = vi.fn(async () => false);
         const result = await operation.connectHomeAtAddress(input({ confirmCanonicalUrl }));
-        expect(confirmCanonicalUrl).toHaveBeenCalledTimes(1);
-        expect(result.kind).toBe('connected');
-        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        expect(confirmCanonicalUrl).not.toHaveBeenCalled();
         if (result.kind !== 'connected') throw new Error('expected a connected Home');
         expect(result.profile.serverIdentityId).toBeFalsy();
-        // Two facts survive: this device connects at the entered address, and the advertised
-        // canonical address stays the Home's canonical (shared) one.
-        expect(resolveHomeConnectionAddress(result.profile)).toBe(enteredUrl);
+        expect(result.profile.addressSelection).toBeUndefined();
         expect(result.profile.canonicalServerUrl).toBe(canonicalUrl);
+    });
+
+    it('keeps one answer through add, Keep, reload, identity observation, re-add and the names a person reads', async () => {
+        const { operation } = await owner();
+        const confirmCanonicalUrl = vi.fn(async (change?: { previousUrl: string; nextUrl: string }) => change ? true : false);
+        const added = await operation.connectHomeAtAddress(input({ confirmCanonicalUrl }));
+        if (added.kind !== 'connected') throw new Error('expected a connected Home');
+        expect(added.profile.canonicalServerUrl).toBe(canonicalUrl);
+
         vi.resetModules();
         const reloaded = await owner();
-        const saved = reloaded.profiles.listServerProfiles().find((profile) => profile.id === result.profile.id)!;
-        expect(saved.canonicalServerUrl).toBe(canonicalUrl);
-        expect((await import('@/sync/domains/server/homeAddressSelection')).resolveHomeConnectionAddress(saved)).toBe(enteredUrl);
+        const descriptor = {
+            v: 1 as const, homeServerIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl, revision: 1,
+            endpoints: [{ kind: 'https' as const, url: canonicalUrl }],
+        };
+        expect((await reloaded.profiles.reconcileServerProfileHomeConnectionDescriptor({
+            serverUrl: canonicalUrl, observedServerIdentityId: homeIdentity, descriptor, observation: 'exact',
+        })).kind).not.toBe('conflict');
+
+        const again = await reloaded.operation.connectHomeAtAddress(input({ confirmCanonicalUrl }));
+        if (again.kind !== 'connected') throw new Error('expected a connected Home');
+        expect(confirmCanonicalUrl.mock.calls.filter(([change]) => change === undefined)).toHaveLength(1);
+        expect(again.profile.id).toBe(added.profile.id);
+        expect(again.profile.canonicalServerUrl).toBe(canonicalUrl);
+
+        const { resolveHomeDisplayAddress } = await import('@/components/settings/server/homeDisplayName');
+        const { authenticationErrorMessage } = await import('@/auth/flows/authenticationErrorMessage');
+        const { HappyError } = await import('@/utils/errors/errors');
+        const { t } = await import('@/text');
+        expect(reloaded.profiles.getSavedHomeConnectionAddress({ serverIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl })).toBe(enteredUrl);
+        expect(resolveHomeDisplayAddress(again.profile)).toContain('home.example.test');
+        expect(resolveHomeDisplayAddress(again.profile)).not.toContain('canonical.example.test');
+        const notice = authenticationErrorMessage(new HappyError('no account', false, { kind: 'auth', code: 'account-not-found', status: 401 }), canonicalUrl);
+        expect(notice).toBe(t('errors.recoveryKeyAccountNotFound', { home: resolveHomeDisplayAddress(again.profile) }));
+        expect(notice).not.toContain('canonical.example.test');
     });
 
     it('asks the Keep/Use question with the address entered and the address the Home advertises', async () => {
