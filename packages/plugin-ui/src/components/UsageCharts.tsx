@@ -108,7 +108,7 @@ export type {
   UsageWeekHourModel, UsageWeekTideLabels, UsageDaylightModel, UsageDaylightLabels,
   UsageDayModel, UsageDayLabels, UsageScoreModel, UsageScoreLabels, UsageAgentShare,
   UsageOrbitLabels, UsageCrewLabels, UsageRiverModel, UsageRiverLabels, UsageShippedModel, UsageShippedLabels,
-  UsageConstellationModel, UsageConstellationLabels, UsageCollaborationKind,
+  UsageConstellationModel, UsageConstellationLabels,
   UsagePortraitModel, UsagePortraitLabels, UsageRecordsModel, UsageSteeringTideModel, UsageSteeringTideLabels,
   UsageRunLengthModel, UsageRunLengthLabels,
   UsageCalendarArtModel, UsageCalendarLevel, UsageCalendarLabels, UsageSurfaceLabels, UsageRingsLabels,

@@ -18,7 +18,7 @@ export { UsageChartGhost, type UsageChartGhostShape } from './UsageChartGhost.js
 export {
   UsageScore, UsageOrbit, UsageCrew, UsageAgentRiver, UsageShipped, UsageConstellation,
   type UsageScoreModel, type UsageScoreLabels, type UsageAgentShare, type UsageOrbitLabels, type UsageCrewLabels, type UsageRiverModel, type UsageRiverLabels,
-  type UsageShippedModel, type UsageShippedLabels, type UsageConstellationModel, type UsageConstellationLabels, type UsageCollaborationKind,
+  type UsageShippedModel, type UsageShippedLabels, type UsageConstellationModel, type UsageConstellationLabels,
 } from './UsageAgentsCharts.js';
 export {
   UsagePlanetPortrait, UsagePersonalRecords, UsageSteeringTide, UsageRunLength,

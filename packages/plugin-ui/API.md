@@ -1610,7 +1610,6 @@ Declaration: `dist/index.d.ts`
 - type `UsageChartAgent` from `dist/index.d.ts`
 - type `UsageChartPaint` from `dist/index.d.ts`
 - type `UsageChartValuesLabels` from `dist/index.d.ts`
-- type `UsageCollaborationKind` from `dist/index.d.ts`
 - value `UsageConstellation` from `dist/index.d.ts`
 - type `UsageConstellationLabels` from `dist/index.d.ts`
 - type `UsageConstellationModel` from `dist/index.d.ts`
@@ -3679,7 +3678,6 @@ Declaration: `dist/components/index.d.ts`
 - type `UsageChartAgent` from `dist/components/index.d.ts`
 - type `UsageChartPaint` from `dist/components/index.d.ts`
 - type `UsageChartValuesLabels` from `dist/components/index.d.ts`
-- type `UsageCollaborationKind` from `dist/components/index.d.ts`
 - value `UsageConstellation` from `dist/components/index.d.ts`
 - type `UsageConstellationLabels` from `dist/components/index.d.ts`
 - type `UsageConstellationModel` from `dist/components/index.d.ts`

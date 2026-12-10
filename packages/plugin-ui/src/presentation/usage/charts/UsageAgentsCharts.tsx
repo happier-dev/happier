@@ -1,5 +1,4 @@
 import { useId, type ReactNode } from 'react';
-import type { UsageCollaborationRelation } from '@happier-dev/protocol/usage/usageCollaboration';
 import { View } from 'react-native';
 import { Circle, Defs, Ellipse, G, Marker, Path, Pattern, Rect } from 'react-native-svg';
 import { HAPPIER_WIDGET_FRAME_METRICS } from '../../layout/WidgetFrame.js';
@@ -743,7 +742,6 @@ export function UsageShipped(props: AgentsProps & Readonly<{ model: UsageShipped
 
 /* ═════ Constellation (new body): how Agents worked together, from witnessed directed typed relations ═════ */
 
-export type UsageCollaborationKind = UsageCollaborationRelation;
 export type UsageConstellationModel = Readonly<{
   /** Each Agent's share sizes its planet; null = unknown share (drawn small, never estimated). */
   nodes: readonly Readonly<{ agentId: string | null; share: number | null }>[];
