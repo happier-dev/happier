@@ -543,7 +543,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 import('@/app/session/messages/sessionMessageContentByteUpgrade'),
                 import('@/app/monitoring/instanceHeartbeat'),
             ]);
-            const billingReconciliationWorker = startBillingReconciliationWorker();
+            const billingReconciliationWorker = startBillingReconciliationWorker({ redisEnabled: shouldEnableRedisAdapter });
             onShutdown('billing-reconciliation-worker', billingReconciliationWorker.stop);
             const hostedPresetWorker = startHostedPresetWorker({
                 provisionSandbox: createHostedPresetSandboxProvisioner({ env: process.env }),

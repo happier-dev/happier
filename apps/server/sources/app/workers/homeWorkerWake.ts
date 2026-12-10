@@ -9,6 +9,7 @@ const channels = {
     deployment: 'happier:home-deployments:changed',
     directory: 'happier:home-directory:changed',
     growth: 'happier:home-growth:changed',
+    'billing-grants': 'happier:home-billing-grants:changed',
 } as const;
 type Topic = keyof typeof channels;
 type Listener = Readonly<{ wake: (runId?: string) => void; redisEnabled: boolean }>;

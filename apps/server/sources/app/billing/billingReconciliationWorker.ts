@@ -1,6 +1,7 @@
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { listBackupVaultPolarProductIds, readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
+import { subscribeHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import { db } from "@/storage/db";
 import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, readGlobalLockExpiryMs, startGlobalLockLeaseMaintenance } from "@/storage/globalLock";
 import { inTx } from "@/storage/inTx";
@@ -10,7 +11,7 @@ import { log } from "@/utils/logging/log";
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient } from "./polarClient";
-import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds, readDueLocalPlanGrantAccountIds } from "./providerPlanCandidates";
+import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds, readDueLocalPlanGrantAccountIds, readNextLocalPlanGrantBoundary } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
@@ -28,6 +29,7 @@ function utcDayStartMs(nowMs: number): number {
 export function startBillingReconciliationWorker(input: Readonly<{
     env?: NodeJS.ProcessEnv;
     fetchImpl?: typeof fetch;
+    redisEnabled?: boolean;
 }> = {}): { stop: () => Promise<void> } {
     const { polar: polarConfig, revenueCat: revenueCatConfig } = readBillingConfig(input.env ?? process.env);
     const polar = polarConfig ? createPolarClient(polarConfig, input.fetchImpl) : null;
@@ -35,7 +37,50 @@ export function startBillingReconciliationWorker(input: Readonly<{
 
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let active: Promise<void>;
+    let active: Promise<void> | undefined;
+    let localTimer: ReturnType<typeof setTimeout> | undefined;
+    let activeLocal: Promise<void> | undefined;
+    let localWakePending = false;
+    let lastLocalScan: Date | undefined;
+
+    function wakeLocal(): void {
+        if (stopped) return;
+        if (activeLocal) {
+            localWakePending = true;
+            return;
+        }
+        clearTimeout(localTimer);
+        const now = new Date();
+        const nextDay = utcDayStartMs(now.getTime()) + UTC_DAY_MS;
+        activeLocal = (async () => {
+            // A daily scan recovers any grant write missed while a wake subscriber was unavailable.
+            const since = lastLocalScan && utcDayStartMs(lastLocalScan.getTime()) === utcDayStartMs(now.getTime())
+                ? lastLocalScan : undefined;
+            const accounts = readDueLocalPlanGrantAccountIds(now, since);
+            let env: NodeJS.ProcessEnv | undefined;
+            for await (const id of accounts) {
+                if (stopped) return;
+                env ??= await readHomeEffectiveEnv({ env: input.env });
+                const effectiveEnv = env;
+                await inTx(tx => reconcileLocalBillingInTx(tx, id, { env: effectiveEnv, now }),
+                    { isolationLevel: "Serializable" });
+            }
+            lastLocalScan = now;
+            const boundary = await readNextLocalPlanGrantBoundary(now);
+            return Math.min(boundary ?? nextDay, nextDay);
+        })().catch((error: unknown) => {
+            log({ module: "billing", level: "warn" }, "Local plan grant reconciliation deferred",
+                error instanceof Error ? error.name : "Error");
+            return Date.now() + MIN_GLOBAL_LOCK_TTL_MS;
+        }).then((wakeAtMs) => {
+            activeLocal = undefined;
+            if (stopped || wakeAtMs === undefined) return;
+            const delay = localWakePending ? 0 : Math.max(0, wakeAtMs - Date.now());
+            localWakePending = false;
+            localTimer = setTimeout(wakeLocal, delay);
+            localTimer.unref();
+        });
+    }
 
     const reconcile = async (now: Date, shouldStop: () => boolean): Promise<boolean> => {
         const env = await readHomeEffectiveEnv({ env: input.env });
@@ -50,12 +95,6 @@ export function startBillingReconciliationWorker(input: Readonly<{
             }
         };
 
-        // Settle local entitlements before any provider I/O, including other Accounts' reads.
-        for await (const id of readDueLocalPlanGrantAccountIds(now)) {
-            if (shouldStop()) return false;
-            await apply("account", id, () => inTx(tx => reconcileLocalBillingInTx(tx, id, { env, now }),
-                { isolationLevel: "Serializable" }));
-        }
         if (!polar && !revenueCat) return !shouldStop();
 
         let sweepComplete = true;
@@ -138,6 +177,9 @@ export function startBillingReconciliationWorker(input: Readonly<{
     };
 
     const run = async (): Promise<number> => {
+        // Drain local work already due before starting provider I/O. Deadlines keep their own timer.
+        await activeLocal;
+        if (stopped) return Date.now();
         const now = new Date();
         const dayEndsAtMs = utcDayStartMs(now.getTime()) + UTC_DAY_MS;
         const lease = await acquireGlobalLock({ key: BILLING_SWEEP_LOCK_KEY, now, ttlMs: MIN_GLOBAL_LOCK_TTL_MS });
@@ -171,12 +213,16 @@ export function startBillingReconciliationWorker(input: Readonly<{
             timer.unref();
         });
     };
-    tick();
+    const unsubscribe = subscribeHomeWorkerWake('billing-grants', wakeLocal, input.redisEnabled ?? false);
+    wakeLocal();
+    if (polar || revenueCat) tick();
     return {
         async stop() {
             stopped = true;
+            unsubscribe();
+            clearTimeout(localTimer);
             clearTimeout(timer);
-            await active;
+            await Promise.all([active, activeLocal]);
         },
     };
 }

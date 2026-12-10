@@ -31,7 +31,8 @@ import {
     assertTeamOwnershipAllowsAccountErasureInTx,
     readTeamOwnershipErasureDecisionsInTx,
 } from "@/app/teams/memberships/erasurePrecondition";
-import { inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { publishHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { applyUsageGrantInTx, applyUsageGrantsInTx, publishUsageGrantChangesInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
 import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
@@ -497,6 +498,7 @@ export async function setHomeBillingPlanGrantInTx(tx: Tx, input: Readonly<{
             planId: input.planId, reason: input.reason, grantId: grant.id, effectiveAt: "now",
         } },
     });
+    afterTx(tx, () => publishHomeWorkerWake('billing-grants'));
     return { status: "ok", result: { kind: "grant", grantId: grant.id,
         providerRecoveryNeeded: reconciled.providerRecoveryNeeded === true } };
 }
@@ -537,6 +539,7 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
         target: { kind: "account", id: target.id },
         detail: { action: "billing.plan.cancel", summary: { reason: input.reason, revoked: revoked.count } },
     });
+    if (revoked.count > 0) afterTx(tx, () => publishHomeWorkerWake('billing-grants'));
     return { status: "ok", result: { kind: "grant", revoked: revoked.count,
         providerRecoveryNeeded: reconciled.providerRecoveryNeeded === true } };
 }

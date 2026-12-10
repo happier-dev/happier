@@ -41,9 +41,9 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
-it("applies a scheduled grant and restores the verified paid floor without provider credentials", async () => {
+it("restores the verified paid floor at a non-midnight grant expiry without provider credentials", async () => {
     const now = new Date(Math.floor(Date.now() / DAY_MS) * DAY_MS);
-    const endsAt = new Date(now.getTime() + DAY_MS);
+    const endsAt = new Date(now.getTime() + DAY_MS / 4);
     const paidUntil = new Date(now.getTime() + 30 * DAY_MS);
     const { POLAR_ACCESS_TOKEN: _token, ...localEnv } = env;
     const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -52,16 +52,24 @@ it("applies a scheduled grant and restores the verified paid floor without provi
     const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }));
     await inTx(tx => writeProviderPlanCandidatesInTx(tx, account.id, []));
-    await db.planGrant.create({ data: { accountId: account.id, planId: "plus", source: "manual", startsAt: now, endsAt } });
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: "owner", encryptionMode: "plain" } });
+    const { setHomeBillingPlanGrantInTx } = await import("@/app/home/governance/homeGovernanceService");
     const readAccount = () => db.account.findUniqueOrThrow({ where: { id: account.id } });
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setSystemTime(now);
     const timers = vi.spyOn(globalThis, "setTimeout");
     const worker = startBillingReconciliationWorker({ env: localEnv, fetchImpl });
     try {
-        await vi.waitFor(async () => {
-            expect(await readAccount()).toMatchObject({ plan: "plus", planSource: "manual", planEndsAt: endsAt });
+        await vi.waitFor(() => {
             expect(timers.mock.calls.some(([, delayMs]) => (delayMs ?? 0) > DAY_MS / 2)).toBe(true);
+        });
+        expect(await inTx(tx => setHomeBillingPlanGrantInTx(tx, {
+            actorAccountId: owner.id, accountId: account.id, planId: "plus", endsAt: endsAt.getTime(),
+            now: new Date(), env: localEnv,
+        }))).toMatchObject({ status: "ok" });
+        expect(await readAccount()).toMatchObject({ plan: "plus", planSource: "manual", planEndsAt: endsAt });
+        await vi.waitFor(() => {
+            expect(timers.mock.calls.some(([, delayMs]) => (delayMs ?? 0) > DAY_MS / 8 && (delayMs ?? 0) <= DAY_MS / 4)).toBe(true);
         });
         await inTx(tx => writeProviderPlanCandidatesInTx(tx, account.id, [{ planId: "plus", source: "polar",
             endsAt: paidUntil, renews: true, voiceBillingBlocked: false }]));
@@ -75,7 +83,7 @@ it("applies a scheduled grant and restores the verified paid floor without provi
         timers.mockRestore();
         vi.useRealTimers();
         await db.globalLock.deleteMany({ where: { key: "server.billing.daily-reconciliation" } });
-        await db.account.delete({ where: { id: account.id } });
+        await db.account.deleteMany({ where: { id: { in: [account.id, owner.id] } } });
     }
 });
 

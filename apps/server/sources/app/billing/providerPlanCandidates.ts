@@ -52,14 +52,14 @@ function parseProviderPlanSnapshot(value: string | undefined) {
 export const BILLING_RECONCILE_PAGE_SIZE = portableQueryMaxChunkSize({ bindingsPerValue: 1 });
 
 /** Local grants can change the plan even when the provider snapshot is still current. */
-export async function* readDueLocalPlanGrantAccountIds(now: Date): AsyncGenerator<string> {
+export async function* readDueLocalPlanGrantAccountIds(now: Date, lastScan?: Date): AsyncGenerator<string> {
     let afterId: string | undefined;
     do {
         const accounts: { id: string }[] = await db.account.findMany({
             where: {
                 ...(afterId ? { id: { gt: afterId } } : {}),
                 OR: [
-                    { planGrants: { some: { revokedAt: null, startsAt: { lte: now },
+                    { planGrants: { some: { revokedAt: null, startsAt: { lte: now, ...(lastScan ? { gt: lastScan } : {}) },
                         OR: [{ endsAt: null }, { endsAt: { gt: now } }] } } },
                     { planSource: "manual", planEndsAt: { lte: now }, planGrants: { some: {} } },
                 ],
@@ -71,6 +71,19 @@ export async function* readDueLocalPlanGrantAccountIds(now: Date): AsyncGenerato
         for (const { id } of accounts) yield id;
         afterId = accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.id : undefined;
     } while (afterId);
+}
+
+/** The next persisted grant boundary, independent of provider refresh cadence. */
+export async function readNextLocalPlanGrantBoundary(now: Date): Promise<number | null> {
+    const [start, end] = await Promise.all([
+        db.planGrant.findFirst({ where: { revokedAt: null, startsAt: { gt: now } },
+            orderBy: { startsAt: "asc" }, select: { startsAt: true } }),
+        db.planGrant.findFirst({ where: { revokedAt: null, endsAt: { gt: now },
+            account: { planSource: "manual", planEndsAt: { gt: now } } },
+            orderBy: { endsAt: "asc" }, select: { endsAt: true } }),
+    ]);
+    const next = Math.min(start?.startsAt.getTime() ?? Infinity, end?.endsAt?.getTime() ?? Infinity);
+    return Number.isFinite(next) ? next : null;
 }
 
 async function readDueAccountBillingPage(afterId: string | undefined, nowMs: number) {
