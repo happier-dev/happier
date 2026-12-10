@@ -3,11 +3,13 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { createDeferred, createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -32,6 +34,7 @@ vi.mock('@/components/terminal/xterm/XtermTerminalView.web', () => ({
 
 const { MachinePageHeader } = await import('./MachinePageHeader');
 const { MachinePagePresenceProvider } = await import('./machinePagePresence');
+await import('@/sync/ops/actions/defaultActionExecutor');
 afterEach(() => standardCleanup());
 
 it.each([
@@ -53,7 +56,7 @@ it.each([
     const openedShells: unknown[] = [];
     const failure = refusal ? { ok: false as const, errorCode: refusal, error: refusal } : null;
     const listBoundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'bob',
-        custodian: { accountId: 'alice', displayName: 'Alice' }, machineId: machine.id,
+        custodian: { accountId: 'alice', displayName: 'Alice' }, sharedMachineRole: role, machineId: machine.id,
         actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials', execute: input => {
             availabilityReads.push({ input });
             if (refusal === 'machine_manage_required') return { ok: true, terminals: [], machineShell: failure };
@@ -61,15 +64,25 @@ it.each([
                 ?? { ok: true, terminals: [], machineShell: { ok: true, cwd, ...(role === 'use' ? { preparation: 'member_not_prepared' } : {}) } };
         }, failure: () => refusal === 'machine_manage_required' ? null : failure });
     const openBoundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'bob',
-        custodian: { accountId: 'alice', displayName: 'Alice' }, machineId: machine.id,
+        custodian: { accountId: 'alice', displayName: 'Alice' }, sharedMachineRole: role, machineId: machine.id,
         actionId: 'machines.terminal.open', tokenEpoch: 0, requesterInvocation: 'credentials', execute: input => {
             openedShells.push(input);
             return { ok: false, errorCode: 'terminal_forbidden', error: 'foreign_terminal' };
         } });
-    const row = () => ({ ...createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine }),
-        installationPublicKey: listBoundary.machine.installationPublicKey });
-    const home = await serveActionHomes({ homes: [{ key: 'member', serverUrl, serverIdentityId, accountId: 'bob', currentAccount: true }],
+    machine = createHydratedPlainMachineFixture({ id: machine.id, accountId: 'alice', machine: {
+        ...machine, installationId: listBoundary.machine.installationId,
+        installationPublicKey: listBoundary.machine.installationPublicKey,
+    } });
+    const row = () => createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: 'alice', role, machine });
+    const home = await serveActionHomes({ homes: [{ key: 'member', serverUrl, serverIdentityId, accountId: 'bob', currentAccount: true,
+        settings: { featureToggles: { 'terminal.embeddedPty': true },
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.terminal.open': ['ui'] } } } }],
         route: async request => {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: {
+                    terminal: { embeddedPty: { enabled: true }, transport: { byteStream: { enabled: true } } },
+                } }));
+            }
             if (request.path === '/v1/machines') return Response.json([row()]);
             if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body, () => row());
             if (request.path === `/v1/machines/${machine.id}`) return Response.json({ machine: row() });
@@ -79,6 +92,7 @@ it.each([
         } });
     const serverId = home.homes.member!.id;
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    await getServerFeaturesSnapshot({ serverId, force: true });
     await publishMachineInventoryForTest({ serverId, accountId: 'bob' }, [machine]);
     rpc.mockReset();
     rpc.mockResolvedValue({ ok: false, errorCode: 'terminal_forbidden', error: 'foreign_terminal' });
@@ -109,7 +123,9 @@ it.each([
             const reason = refusal === 'terminal_forbidden' ? 'machines.terminals.denied' : 'machines.terminals.unavailable';
             expect(line.props.reason).toBe(t(reason));
             await act(async () => line.props.action.onPress());
-            expect(vi.mocked(Modal.alert).mock.calls.at(-1)).toEqual([t('approvals.technicalDetails'), refusal]);
+            expect(vi.mocked(Modal.alert).mock.calls.at(-1)).toEqual([
+                t('approvals.technicalDetails'), `${t('common.error')}: ${refusal}`,
+            ]);
             expect(listReads()).toHaveLength(1);
             expect(openedShells).toHaveLength(0);
             return;
@@ -166,8 +182,10 @@ it.each([
     const list = vi.fn(() => ({ ok: true, terminals: [], ...(machineShell ? { machineShell } : {}) }));
     const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'bob',
         machineId, actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials', execute: list });
-    const machine = createMachineFixture({ id: machineId, activeAt: Date.now(), access: boundary.machine.access,
-        installationPublicKey: boundary.machine.installationPublicKey });
+    const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'bob', machine: {
+        activeAt: Date.now(), access: boundary.machine.access, installationId: boundary.machine.installationId,
+        installationPublicKey: boundary.machine.installationPublicKey,
+    } });
     const home = await serveActionHomes({ homes: [{ key: 'owner', serverUrl, serverIdentityId,
         accountId: 'bob', currentAccount: true }], route: async request => await boundary.handle(request.url, {
         method: request.method, headers: request.headers,
@@ -191,7 +209,9 @@ it.each([
         if (machineShell) {
             expect(screen.findByType(SurfaceFreshnessLine).props.reason).toBe(t('terminalEmbedded.errors.cwdDenied'));
             await act(async () => screen.findByType(SurfaceFreshnessLine).props.action.onPress());
-            expect(vi.mocked(Modal.alert).mock.calls.at(-1)).toEqual([t('approvals.technicalDetails'), machineShell.errorCode]);
+            expect(vi.mocked(Modal.alert).mock.calls.at(-1)).toEqual([
+                t('approvals.technicalDetails'), `${t('common.error')}: ${machineShell.errorCode}`,
+            ]);
         }
     } finally { await screen.unmount(); await home.dispose(); }
 });
