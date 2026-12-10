@@ -72,8 +72,6 @@ export function useProviderModelProjection(input: Readonly<{
     favoriteSelections?: readonly ProviderBoundModelRef[];
     /** One gathered Home catalog; only the exact execution Machine resolves delivery. */
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
-    /** Exact admitted catalog bodies behind a gathered Home projection; progress does not replace them. */
-    teamCredentialCatalogSources?: readonly (readonly TeamCredentialResourceCatalogEntryV1[] | null | undefined)[];
 }>) {
     const scopeEnabled = Boolean(input.enabled && input.agentTargetKey);
     // Provider projection accepts Account/native refs. A Team source is already

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import * as React from 'react';
-import { NO_TEAM_CAPABILITIES_V1, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, TeamsListInputV1Schema, teamDirectoryQueryKeyV1, type TeamSummaryV1 } from '@happier-dev/protocol/teams';
+import { NO_TEAM_CAPABILITIES_V1, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, TeamsListInputV1Schema, teamDirectoryQueryKeyV1, type TeamCredentialResourceDiscoverInputV1, type TeamSummaryV1 } from '@happier-dev/protocol/teams';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { HomeGovernanceEligibilityV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
@@ -340,14 +340,10 @@ describe('useTeamsDirectory', () => {
                 provenance: row.provenance, sourceKind: 'bundled', definition: row.definition,
             }])) } },
         });
-        home.answer(serverId, path, { select: (input) => {
-            const { application } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
-            if (application && applicationUnreachable) throw new TypeError('fetch failed');
-            if (application && applicationFailureStatus) return { respondAfter, status: applicationFailureStatus,
-                body: { error: applicationFailureStatus === 403 ? 'forbidden' : 'unavailable' } };
+        const resourceFor = (application?: TeamCredentialResourceDiscoverInputV1['application']) => {
             const modelId = application?.agentTargetKey === multiProtocolAgent ? 'shared-model'
                 : application ? `${application.protocol}-${revision}` : '';
-            const resource = {
+            return {
                 id: 'shared', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Shared gateway'), resourceRevision: revision,
                 readiness: { kind: 'available' }, recoveryAction: null,
                 mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
@@ -358,11 +354,24 @@ describe('useTeamsDirectory', () => {
                 }] : [], connectedServiceSelections: [],
                 sourcePresentation: { kind: 'provider', provider: { identity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, definitionRevision: 1 } },
             };
-            return { respondAfter, body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: application ? [resource]
-                : [resource, { ...resource, id: 'generic-only',
+        };
+        home.answer(serverId, `POST ${path}`, { select: (input) => {
+            const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+            if ((application || applications) && applicationUnreachable) return { dispatchThenFail: true };
+            if ((application || applications) && applicationFailureStatus) return { respondAfter, status: applicationFailureStatus,
+                body: { error: applicationFailureStatus === 403 ? 'forbidden' : 'unavailable' } };
+            const resource = resourceFor(application);
+            return { respondAfter, body: TeamCredentialResourceDiscoveryPageV1Schema.parse({
+                resources: application ? [resource] : [resource, { ...resource, id: 'generic-only',
                     sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.service.test', localId: 'chat' } },
                     connectedServiceSelections: [{ source: 'team_resource', resourceId: 'generic-only', deliveryMode: 'brokered' }],
-                }], nextCursor: null, failures: [] }) };
+                }],
+                ...(applications ? { applicationPages: applications.map(binding => ({
+                    resources: [resourceFor(binding)], nextCursor: null,
+                })) } : {}),
+                nextCursor: null,
+                failures: [],
+            }) };
         } });
         getCredentialsForServerUrlMock.mockImplementation(async (url) => {
             const token = home.findByServerUrl(url)?.token;
@@ -518,6 +527,7 @@ describe('useTeamsDirectory', () => {
             applicationUnreachable = true;
             await act(async () => { await rendered.getCurrent().selected.reload(); });
             expect((rendered.getCurrent().selected.resourceStatusByKey.get('team-1:shared')?.kind === 'current')).toBe(false);
+            await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
             expect(screen.findByTestId(optionId)?.props.disabled).toBe(true);
             onSelect.mockClear();
             await screen.pressByTestIdAsync(optionId);
@@ -538,7 +548,9 @@ describe('useTeamsDirectory', () => {
             await rendered.rerender({ agentTargetKey: 'agent:acme.unknown/agent' });
             expect(models()).toEqual([]);
             expect(rendered.getCurrent().selected.current).toBe(false);
-            // Generic Connected Account choices are independent of Agent model requirements.
+            // The 403 covered the entire batched read. With no application demand,
+            // refresh the generic Connected Account choices on their own.
+            await act(async () => { await rendered.getCurrent().selected.reload(); });
             expect(rendered.getCurrent().selected.resources.find(row => row.id === 'generic-only')
                 ?.connectedServiceSelections).toEqual([
                 { source: 'team_resource', resourceId: 'generic-only', deliveryMode: 'brokered' },

@@ -28,15 +28,9 @@ describe('model projection query identity', () => {
         try {
             const first = modelProjectionScopeKey(input);
             for (let i = 0; i < 22; i += 1) expect(modelProjectionScopeKey(input)).toBe(first);
-            expect(catalogSerializations).toBe(0);
             const changed = resources.map((row, id) => id === 200 ? { ...row, displayName: 'Renamed' } : row);
             expect(modelProjectionScopeKey({ ...input, teamCredentialResources: changed })).not.toBe(first);
-            // Refresh/currentness may recompose a gathered array while its admitted source bodies stay unchanged.
-            const gathered = { ...input, teamCredentialCatalogSources: [resources] };
-            const admittedKey = modelProjectionScopeKey(gathered);
-            expect(modelProjectionScopeKey({ ...gathered, teamCredentialResources: [...resources] })).toBe(admittedKey);
-            expect(modelProjectionScopeKey({ ...gathered, teamCredentialResources: changed,
-                teamCredentialCatalogSources: [changed] })).not.toBe(admittedKey);
+            expect(catalogSerializations).toBe(0);
         } finally { serialization.mockRestore(); }
     });
 });

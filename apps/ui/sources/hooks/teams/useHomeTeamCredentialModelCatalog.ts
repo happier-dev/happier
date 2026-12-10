@@ -14,8 +14,9 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { useTeamsDirectory } from './useTeamsDirectory';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamCredentialResourceStatus, TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 
 export type HomeTeamCredentialModelCatalog = Readonly<{
@@ -133,7 +134,10 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         enabled ? scope : null, catalogSelections,
     ), [enabled, scope, catalogSelections]);
     const pages = React.useSyncExternalStore(subscribeCatalogs, readCatalogs, () => EMPTY_CATALOG_SNAPSHOTS);
-    const catalogSources = React.useMemo(() => pages.map(snapshot => snapshot?.data), [pages]);
+    const retainedCatalog = React.useRef<Readonly<{
+        scope: ServerAccountScope;
+        resources: readonly TeamCredentialResourceCatalogEntryV1[];
+    }> | null>(null);
 
     const discovered = React.useMemo(() => {
         const unavailable = directory.unavailableHomes.find((home) => home.serverId === serverId);
@@ -141,6 +145,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             ? { reason: unavailable.reason, retryable: unavailable.retryable }
             : null;
         if (!enabled || !scope) {
+            retainedCatalog.current = null;
             return {
                 resources: EMPTY_RESOURCES,
                 teamNameById: {},
@@ -166,7 +171,15 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         }
         const projected = projectHomeCatalogSnapshots(pages, demand, unavailable?.reason === 'offline');
         current = current && projected.current;
-        const { resources, resourceStatusByKey } = projected;
+        const { resourceStatusByKey } = projected;
+        // A generic source can change without altering this Agent's admitted rows.
+        // Keep the actual Machine query and its subscribers on the same projection.
+        const previous = retainedCatalog.current;
+        const resources = projected.resources.length > 0
+            ? retainKeyedRows(previous && areServerAccountScopesEqual(previous.scope, scope) ? previous.resources : null,
+                projected.resources, row => `${row.teamId}:${row.id}`)
+            : EMPTY_RESOURCES;
+        retainedCatalog.current = { scope, resources };
         if ((!condition || condition.reason === 'loading')
             && (declarationState.phase === 'error' || declarationState.phase === 'unsupported')) {
             const kind = declarationState.phase === 'unsupported' ? 'unsupported'
@@ -178,7 +191,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         // declarations. It supplies the share, but cannot settle its models yet.
         if (!condition && awaitingDeclarations) condition = { reason: 'loading', retryable: false };
         return Object.freeze({
-            resources: resources.length > 0 ? Object.freeze(resources) : EMPTY_RESOURCES,
+            resources,
             teamNameById: Object.freeze(teamNameById),
             homeNameByTeamId: Object.freeze(homeNameByTeamId),
             resourceStatusByKey,
@@ -202,7 +215,6 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         machineId: catalogMachineId ?? null,
         agentTargetKey: input.agentTargetKey ?? null,
         teamCredentialResources: discovered.resources,
-        teamCredentialCatalogSources: catalogSources,
     });
     const reload = React.useCallback(async () => {
         if (loadDeclarations && input.loadMachineDeclarations !== false && declarationState.phase === 'error') {
