@@ -217,7 +217,8 @@ function closeWakeSubscriberIfIdle(): void {
 
 /** One split-role connection owner. API processes publish and the singleton worker subscribes. */
 export function startSplitRoleWakes(channelPrefix: string, voiceWake?: () => void) {
-    const { promise: ready, resolve } = Promise.withResolvers<void>();
+    let resolve!: () => void;
+    const ready = new Promise<void>((complete) => { resolve = complete; });
     let initializing = true;
     const worker = voiceWake && {
         wakeVoice: voiceWake,
