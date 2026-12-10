@@ -13,7 +13,7 @@ import type { MachineAgentUpdateFact } from '@/agents/machineAgents/useMachineAg
 import { buildMachineUpdateGroups } from './buildMachineUpdateGroups';
 import type { UpdateItem } from './items/updateItem';
 import { useMachinesCapabilitySnapshots } from './machineCapabilitySnapshots';
-import { refreshMachineUpdateFacts, runMachineItemUpdate, useMachineUpdateRuns } from './machineUpdateRuns';
+import { useMachineUpdateRuns } from './machineUpdateRuns';
 import { registerUpdatesActionOwner, type UpdatesActionOwner } from './updatesActionRuntime';
 import { useInstalledUpdates } from './useInstalledUpdates';
 
@@ -53,7 +53,7 @@ export function useMachineUpdatesRowFacts(input: Readonly<{
     const updateScope = execution.ready && activeHomeScope?.accountId === execution.binding?.scope.accountId
         ? execution.binding?.scope ?? null
         : null;
-    const { execute: executeAction, isCurrent } = execution;
+    const { execute: executeAction } = execution;
 
     const installedQuery = React.useMemo(
         () => ({ scope: activeHomeScope, machine: { serverIdentityId: serverId, machineId }, projectKey: null }),
@@ -70,43 +70,25 @@ export function useMachineUpdatesRowFacts(input: Readonly<{
     const runs = useMachineUpdateRuns(updateScope);
     const snapshots = useMachinesCapabilitySnapshots(serverId, machineIds, activeHomeScope?.accountId);
 
-    const { groups, remotes } = React.useMemo(() => {
-        const built = buildMachineUpdateGroups({
-            accountScope: updateScope,
-            storeUpdates: installed.view,
-            machines,
-            thisMachineId: null,
-            thisComputerItem: null,
-            runs,
-            machineAgents: EMPTY_AGENTS_MAP,
-            snapshots,
-            installables: EMPTY_INSTALLABLES,
-        });
-        return { groups: built.groups, remotes: built.remotes };
-    }, [installed.view, machines, runs, snapshots, updateScope]);
-
-    const lastUpdateSignature = remotes[0]?.lastUpdateSignature;
-    const executeItem = React.useCallback(async (item: UpdateItem) => {
-        if (item.subject.kind !== 'happier-cli') return;
-        if (!item.machineId || !updateScope) return;
-        await runMachineItemUpdate(item, { scope: updateScope, lastUpdateSignature });
-    }, [lastUpdateSignature, updateScope]);
+    const { groups } = React.useMemo(() => buildMachineUpdateGroups({
+        accountScope: updateScope,
+        storeUpdates: installed.view,
+        machines,
+        thisMachineId: null,
+        thisComputerItem: null,
+        runs,
+        machineAgents: EMPTY_AGENTS_MAP,
+        snapshots,
+        installables: EMPTY_INSTALLABLES,
+    }), [installed.view, machines, runs, snapshots, updateScope]);
 
     const runItem = React.useCallback(async (item: UpdateItem) => {
         if (item.action.kind !== 'run' || item.subject.kind !== 'happier-cli') return;
         await executeAction('machines.cli.update', { target: { kind: 'machine', machineId: item.machineId } });
     }, [executeAction]);
 
-    const check = React.useCallback(async () => {
-        if (!updateScope || !isCurrent()) return;
-        await Promise.allSettled([
-            installed.checkNow(),
-            refreshMachineUpdateFacts(serverId, machineId, { accountScope: updateScope }),
-        ]);
-    }, [installed.checkNow, isCurrent, machineId, serverId, updateScope]);
-
-    const actionOwner = React.useRef<UpdatesActionOwner>({ scope: updateScope, groups, check, executeItem });
-    actionOwner.current = { scope: updateScope, groups, check, executeItem };
+    const actionOwner = React.useRef<UpdatesActionOwner>({ scope: updateScope, machineOnly: true, groups });
+    actionOwner.current = { scope: updateScope, machineOnly: true, groups };
     React.useEffect(() => registerUpdatesActionOwner(() => actionOwner.current), []);
 
     const sessionsRunning = useSessionActiveOnMachine(machineId);

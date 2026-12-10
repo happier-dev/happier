@@ -5,21 +5,22 @@ import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { buildManagedInstallationRetryInput } from '@/components/settings/machines/managed/managedCreationPresentation';
+import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { HappyError } from '@/utils/errors/errors';
 import type { UpdatesGroup } from './buildMachineUpdateGroups';
 import { isUpdateItemActionable, type UpdateItem } from './items/updateItem';
-import { readUpdateBatch, runUpdateBatch, stopUpdateBatch } from './machineUpdateRuns';
-import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
+import { observeRemoteCliUpdate, readUpdateBatch, runUpdateBatch, stopUpdateBatch } from './machineUpdateRuns';
 
 export type UpdatesActionOwner = Readonly<{
     scope: ServerAccountScope | null;
-    machineOnly?: boolean;
     groups: readonly UpdatesGroup[];
-    check: () => Promise<void>;
-    executeItem: (item: UpdateItem) => Promise<void>;
-}>;
+}> & (
+    | Readonly<{ machineOnly: true; executeItem?: (item: UpdateItem) => Promise<void> }>
+    | Readonly<{ machineOnly?: false; check: () => Promise<void>; executeItem: (item: UpdateItem) => Promise<void> }>
+);
 
 // The mounted detail exposes its current selection, never another updater or batch store.
 const owners = new Set<() => UpdatesActionOwner>();
@@ -61,8 +62,8 @@ export function createUpdatesAction(
         // The full Updates surface owns the Home-wide list, Check, and Batch.
         // Single-Machine tabs (`machineOnly: true`) supply only their target's rows
         // for `machines.cli.update` and never stand in for the Home-wide surface.
-        const homeOwner = currentOwners.find(candidate => !candidate.machineOnly && candidate.groups.some(group => group.kind === 'app'))
-            ?? currentOwners.find(candidate => !candidate.machineOnly);
+        const homeOwners = currentOwners.filter(candidate => candidate.machineOnly !== true);
+        const homeOwner = homeOwners.find(candidate => candidate.groups.some(group => group.kind === 'app')) ?? homeOwners[0];
         const executeItem = async (targetOwner: UpdatesActionOwner, group: UpdatesGroup, item: UpdateItem) => {
             context.signal?.throwIfAborted();
             if (item.subject.kind === 'happier-cli') {
@@ -75,19 +76,20 @@ export function createUpdatesAction(
                     requireActionSuccess(updated, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
                     return;
                 }
-                if (group.kind === 'machine' && item.machineId) {
-                    const updated = await executeChild(
-                        actionId,
-                        MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1,
-                        { serverId: scope.serverId, machineId: item.machineId },
-                        context,
-                    );
-                    requireActionSuccess(updated, MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1);
+                const machineId = item.machineId;
+                if (group.kind === 'machine' && machineId) {
+                    await observeRemoteCliUpdate(scope, item.id, machineId, group.lastCliUpdateSignature ?? '', async () => {
+                        const updated = await executeChild(
+                            actionId,
+                            MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1,
+                            { serverId: scope.serverId, machineId },
+                            context,
+                        );
+                        requireActionSuccess(updated, MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1);
+                    });
                     return;
                 }
-                return targetOwner.executeItem(item);
-            }
-            if (item.subject.kind === 'agent-cli' && item.machineId) {
+            } else if (item.subject.kind === 'agent-cli' && item.machineId) {
                 const started = await executeChild(
                     actionId,
                     'machines.agents.install',
@@ -96,8 +98,7 @@ export function createUpdatesAction(
                 );
                 requireActionSuccess(started, 'machines.agents.install');
                 return;
-            }
-            if (item.subject.kind === 'installable' && item.machineId) {
+            } else if (item.subject.kind === 'installable' && item.machineId) {
                 const key = item.subject.key;
                 const entry = getInstallablesRegistryEntries().find(candidate => candidate.key === key);
                 if (!entry) throw new Error('update_target_unavailable');
@@ -110,6 +111,7 @@ export function createUpdatesAction(
                 requireActionSuccess(installed, 'machines.capabilities.install');
                 return;
             }
+            if (!targetOwner.executeItem) throw new HappyError('update_target_unavailable', false, { code: 'update_target_unavailable' });
             return targetOwner.executeItem(item);
         };
         if (actionId === 'updates.get') {

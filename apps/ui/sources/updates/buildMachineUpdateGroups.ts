@@ -13,7 +13,7 @@ import { buildAgentCliUpdateItem, buildInstallableUpdateItem, buildProbeFailedIt
 import type { UpdateItem } from './items/updateItem';
 import { readCapabilityResultData } from './machineCapabilitySnapshots';
 import { observeMachineUpdateRun, type useMachineUpdateRuns } from './machineUpdateRuns';
-import { buildRemoteMachineUpdateFacts, buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, remoteCliUpdateItemId, type RemoteMachineUpdateFacts } from './remoteCliUpdateItems';
+import { buildRemoteMachineUpdateFacts, buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, remoteCliUpdateItemId } from './remoteCliUpdateItems';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 
 export type UpdatesGroup = Readonly<{
@@ -27,6 +27,7 @@ export type UpdatesGroup = Readonly<{
     /** Connectivity membership is separate from permission to execute an update. */
     fleetPresence?: MachineFleetPresence;
     executionEligible?: boolean;
+    lastCliUpdateSignature?: string;
     /** When the machine was last seen (its own `activeAt`); `null` for this app and this computer. */
     lastSeenAt: number | null;
     items: readonly UpdateItem[];
@@ -136,7 +137,6 @@ export function buildMachineUpdateSummaryFacts(params: MachineUpdateItemInputs &
 /** Names, group order, Store placement and check times belong to open Updates detail. */
 export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Readonly<{
     groups: UpdatesGroup[];
-    remotes: RemoteMachineUpdateFacts[];
     uncheckedMachineCount: number;
     /** The newest answer to the update-facts request on any machine; `null` when none is cached. */
     checkedAt: number | null;
@@ -188,6 +188,7 @@ export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Read
             online: remote.online,
             fleetPresence: remote.fleetPresence,
             executionEligible: remote.executionOnline === true,
+            lastCliUpdateSignature: remote.lastUpdateSignature,
             lastSeenAt: typeof activeAt === 'number' && activeAt > 0 ? activeAt : null,
             items,
         });
@@ -207,7 +208,7 @@ export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Read
             groups[index] = { ...group, storeItems: group.machineId ? byMachine.get(group.machineId) ?? [] : [] };
         }
     }
-    return { groups, remotes, uncheckedMachineCount, checkedAt };
+    return { groups, uncheckedMachineCount, checkedAt };
 }
 
 type SnapshotResults = MachineCapabilitiesSnapshot['response']['results'];

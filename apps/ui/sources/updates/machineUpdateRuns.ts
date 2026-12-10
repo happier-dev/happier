@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { runRemoteCliUpdateTask } from '@happier-dev/protocol/system/tasks/spec';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 
 import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
 import { buildMachineUpdateFactsRequest } from '@/capabilities/requests';
@@ -11,6 +11,8 @@ import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api'
 import type { MachineAgentJob } from '@/agents/machineAgents/machineAgentTypes';
 import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -289,6 +291,7 @@ function describeRemoteFailure(code: string | undefined): string {
     if (code === 'cli_update_in_progress') return t('updates.row.anotherUpdateRunning');
     if (code === 'cli_not_managed') return t('updates.row.cliNotManaged');
     if (code === 'cli_remote_update_unsupported') return t('updates.row.remoteUnsupported');
+    if (code === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return t('updates.row.outcomeUnknown');
     return t('updates.row.failedGeneric');
 }
 
@@ -312,20 +315,25 @@ function describeInstallFailure(code: string | undefined): string {
 /** Five minutes: the existing installer invoke budget (`InstallableDepInstaller`). */
 const INSTALL_INVOKE_TIMEOUT_MS = 5 * 60_000;
 
-async function runRemoteCliUpdate(scope: ServerAccountScope, itemId: string, machineId: string, lastUpdateSignature: string): Promise<void> {
-    const outcome = await runRemoteCliUpdateTask(request => machineCapabilitiesInvoke(machineId, request, scope));
-    if (outcome.kind === 'unknown') {
-        setRecord(scope, itemId, { status: 'failed', message: t('updates.row.outcomeUnknown') });
-        return;
-    }
-    if (outcome.kind === 'failed') {
-        setRecord(scope, itemId, { status: 'failed', message: describeRemoteFailure(outcome.code) });
-        return;
+export async function observeRemoteCliUpdate(
+    scope: ServerAccountScope,
+    itemId: string,
+    machineId: string,
+    lastUpdateSignature: string,
+    dispatch: () => Promise<void>,
+): Promise<void> {
+    setRecord(scope, itemId, { status: 'running' });
+    try {
+        await dispatch();
+    } catch (error) {
+        setRecord(scope, itemId, { status: 'failed', message: describeRemoteFailure(error instanceof HappyError ? error.code : undefined) });
+        throw error;
     }
     // Admitted: from here the machine's own `cliUpdate.lastUpdate` says how it ended, including a
     // failure before activation.
     setRecord(scope, itemId, { status: 'accepted', baseline: lastUpdateSignature });
     recordUpdateCompleted(scope, itemId, 'pendingRemote');
+    fireAndForget(refreshMachineUpdateFacts(scope.serverId, machineId, { accountScope: scope }), { tag: 'observeRemoteCliUpdate.refreshFacts' });
 }
 
 /**
@@ -394,13 +402,12 @@ export async function startMachineAgentItemUpdate(item: UpdateItem, scope: Serve
  */
 export async function runMachineItemUpdate(
     item: UpdateItem,
-    context: Readonly<{ scope: ServerAccountScope; lastUpdateSignature?: string }>,
+    context: Readonly<{ scope: ServerAccountScope }>,
 ): Promise<void | MachineCapabilitiesInvokeResult> {
     const machineId = item.machineId;
     if (!machineId || item.action.kind !== 'run') return;
     // Captured once: the mutation and its observation authenticate as the account that initiated this row.
     const scope = context.scope;
-    const serverId = scope.serverId;
     if (readMachineUpdateRuns(scope).get(item.id)?.status === 'running') return;
     if (item.subject.kind === 'agent-cli') {
         try {
@@ -410,18 +417,6 @@ export async function runMachineItemUpdate(
         return;
     }
     const subject = item.subject;
-    if (subject.kind === 'happier-cli') {
-        setRecord(scope, item.id, { status: 'running' });
-        try {
-            await runRemoteCliUpdate(scope, item.id, machineId, context.lastUpdateSignature ?? '');
-        } catch {
-            setRecord(scope, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
-            return { supported: false, reason: 'error' };
-        } finally {
-            await refreshMachineUpdateFacts(serverId, machineId, { accountScope: scope });
-        }
-        return;
-    }
     const entry = subject.kind === 'installable'
         ? getInstallablesRegistryEntries().find(candidate => candidate.key === subject.key)
         : undefined;

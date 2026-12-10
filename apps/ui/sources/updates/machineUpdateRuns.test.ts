@@ -2,16 +2,16 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
+import { HappyError } from '@/utils/errors/errors';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock();
 });
 
-// The machine RPC is the boundary: `tool.systemTasks` start returns a task id, the terminal
-// result arrives through `wait`, or through `poll` on older peers.
+// Machine RPC and the dispatch of the admitted Remote Update are the system boundaries.
 const rpc = vi.hoisted(() => ({
-    pollResults: [] as unknown[],
     invoke: vi.fn(),
     detect: vi.fn(async (..._args: unknown[]) => ({ supported: true, response: { protocolVersion: 1, results: {} } })),
     jobs: new Map<string, import('@happier-dev/protocol/daemon/agent-install-jobs').AgentInstallJob[]>(),
@@ -53,17 +53,8 @@ const remoteCli: UpdateItem = {
     skipped: false,
 };
 
-function installRpc() {
-    rpc.invoke.mockImplementation(async (_machineId: string, request: { method: string }) => {
-        if (request.method === 'start') return { supported: true, response: { ok: true, result: { taskId: 'task-1' } } };
-        if (request.method === 'wait') return { supported: true, response: { ok: true, result: rpc.pollResults.at(-1) } };
-        const next = rpc.pollResults.length > 1 ? rpc.pollResults.shift() : rpc.pollResults[0];
-        return { supported: true, response: { ok: true, result: { events: [], nextCursor: 0, result: next ?? null, pendingPrompt: null } } };
-    });
-}
-
-async function advance(ms: number) {
-    await vi.advanceTimersByTimeAsync(ms);
+function observeCliUpdate(dispatch: () => Promise<void> = async () => {}) {
+    return runs.observeRemoteCliUpdate({ serverId: serverA, accountId: 'account-a' }, remoteCli.id, 'studio', '', dispatch);
 }
 
 describe('runMachineItemUpdate — a remote CLI update is started, then observed', () => {
@@ -78,7 +69,6 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         let release!: () => void;
         const pending = new Promise<void>((resolve) => { release = resolve; });
         const transport = rpc.machineRpc.getMockImplementation()!;
-        rpc.pollResults = [{ protocolVersion: 1, taskId: 'task-1', ok: true }];
         rpc.machineRpc.mockImplementation(async (request) => {
             if (request.method === 'daemon.agents.install.read') {
                 if (request.payload.jobId === 'job-claude') await pending;
@@ -87,7 +77,10 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
             }
             return transport(request);
         });
-        const execute = (item: UpdateItem) => runs.runMachineItemUpdate(item, { scope });
+        const startCliUpdate = vi.fn(async () => {});
+        const execute = (item: UpdateItem) => item.id === cli.id
+            ? runs.observeRemoteCliUpdate(scope, item.id, 'ordered', '', startCliUpdate)
+            : runs.runMachineItemUpdate(item, { scope });
         const initial = await renderHook(() => runs.useUpdateBatch(scope, [cli, agent, parallel], execute));
         let completion!: Promise<void>;
         await act(async () => { completion = initial.getCurrent().updateAll(); });
@@ -98,9 +91,9 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         await act(async () => { switched.getCurrent().stopAfterCurrent(); });
         const original = await renderHook(() => runs.useUpdateBatch(scope, [], execute));
         expect(original.getCurrent().batch).toEqual({ done: 2, total: 3, stopping: false });
-        const actions = () => rpc.machineRpc.mock.calls.filter(([request]) =>
-            request.method === 'daemon.agents.install.start' || request.payload?.method === 'start');
-        expect(actions().map(([request]) => request.method === 'daemon.agents.install.start' ? request.payload.agentId : 'happier-cli')).toEqual(['codex', 'claude', 'happier-cli']);
+        const actions = () => rpc.machineRpc.mock.calls.filter(([request]) => request.method === 'daemon.agents.install.start');
+        expect(actions().map(([request]) => request.payload.agentId)).toEqual(['codex', 'claude']);
+        expect(runs.readMachineUpdateRuns(scope).get(cli.id)).toMatchObject({ status: 'accepted' });
         await act(async () => { release(); await completion; });
         expect(original.getCurrent().batch).toBeNull();
         for (const [request] of actions()) expect(request.serverId).toBe(scope.serverId);
@@ -194,7 +187,6 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         serverA = `server-a-${++testSequence}`;
         vi.useFakeTimers();
         rpc.invoke.mockReset();
-        rpc.pollResults = [];
         rpc.jobs = new Map();
         rpc.jobOutcome = { kind: 'succeeded', version: '2.1.283' };
         rpc.machineRpc.mockReset().mockImplementation(async (request: { machineId: string; serverId: string; method: string; payload: { agentId?: string; intent?: 'install' | 'update'; jobId?: string } }) => {
@@ -210,76 +202,35 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
             const response = await rpc.invoke(request.machineId, request.payload, { serverId: request.serverId });
             return response.supported ? response.response : { error: 'machine unavailable' };
         });
-        installRpc();
     });
     afterEach(() => {
         vi.useRealTimers();
     });
 
     it('an asynchronous refusal shows its failure and never "waiting to reconnect"', async () => {
-        rpc.pollResults = [
-            null,
-            { protocolVersion: 1, taskId: 'task-1', ok: false, error: { code: 'cli_remote_update_unsupported', message: 'no' } },
-        ];
-        const seenSteps: string[] = [];
+        const terminal = createDeferred<void>();
+        const error = new HappyError('Unsupported', false, { code: 'cli_remote_update_unsupported' });
         const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' });
-
-        const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
-        await advance(0);
-        seenSteps.push(String(read().step));
-        await advance(5_000);
-        await done;
-        seenSteps.push(String(read().step));
-
+        const refused = expect(observeCliUpdate(() => terminal.promise)).rejects.toBe(error);
+        expect(read().step).toBe('installing');
+        terminal.reject(error);
+        await refused;
         expect(read()).toMatchObject({ running: false, errorMessage: 'updates.row.remoteUnsupported' });
-        expect(seenSteps).not.toContain('reconnecting');
-        expect(rpc.invoke.mock.calls.map(([, request]) => request.method)).toEqual(['start', 'wait']);
     });
 
-    it('uses one terminal wait and enters "waiting to reconnect" only once the updater starts', async () => {
-        rpc.pollResults = [
-            null,
-            { protocolVersion: 1, taskId: 'task-1', ok: true, data: { started: true, currentVersion: '0.2.12', channel: 'stable', logPath: '/l' } },
-        ];
+    it('enters "waiting to reconnect" when the machine accepts the update', async () => {
         const terminal = createDeferred<void>();
-        const transport = rpc.invoke.getMockImplementation()!;
-        rpc.invoke.mockImplementation(async (machineId: string, request: { method: string }, scope: unknown) => {
-            if (request.method !== 'wait') return transport(machineId, request, scope);
-            await terminal.promise;
-            return { supported: true, response: { ok: true, result: rpc.pollResults.at(-1) } };
-        });
         const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' });
-
-        const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
-        await advance(0);
+        const done = observeCliUpdate(() => terminal.promise);
         expect(read()).toMatchObject({ running: true, step: 'installing' });
         terminal.resolve();
-        await advance(5_000);
         await done;
         expect(read()).toMatchObject({ running: true, step: 'reconnecting' });
-        expect(rpc.invoke.mock.calls.map(([, request]) => [request.method, request.params?.taskId]))
-            .toEqual([['start', undefined], ['wait', 'task-1']]);
-    });
-
-    it('settles an explicitly unsupported wait without querying task status', async () => {
-        rpc.pollResults = [null, { protocolVersion: 1, taskId: 'task-1', ok: true }];
-        const transport = rpc.invoke.getMockImplementation()!;
-        rpc.invoke.mockImplementation(async (machineId: string, request: { method: string }, scope: unknown) =>
-            request.method === 'wait'
-                ? { supported: true, response: { ok: false, error: { code: 'unsupported-method', message: 'Unsupported method' } } }
-                : transport(machineId, request, scope));
-        const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' } });
-        await advance(5_000);
-        await done;
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id)).toMatchObject({ running: false });
-        expect(rpc.invoke.mock.calls.slice(1).map(([, request]) => [request.method, request.params]))
-            .toEqual([['wait', { taskId: 'task-1' }]]);
     });
 
     it('exposes a changed failed outcome after admission even when the target version is current', async () => {
         vi.useRealTimers();
-        rpc.pollResults = [{ protocolVersion: 1, taskId: 'task-1', ok: true, data: { started: true, currentVersion: '0.2.12', channel: 'stable', logPath: '/l' } }];
-        await runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
+        await observeCliUpdate();
         const lastUpdate = { targetVersion: '0.2.14', outcome: 'failed', at: 2, message: 'Restoring the old daemon failed.' } as const;
         const task = runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: runs.signatureOfLastUpdate(lastUpdate) });
         expect(task.running).toBe(false);
@@ -291,56 +242,29 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
     });
 
     it('another update holding the lock is a retryable refusal, never "installing" (its lock may not be this update)', async () => {
-        rpc.pollResults = [
-            { protocolVersion: 1, taskId: 'task-1', ok: false, error: { code: 'cli_update_in_progress', message: 'busy' } },
-        ];
         vi.useRealTimers();
         const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' });
-        const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
-        await done;
+        const error = new HappyError('Busy', true, { code: 'cli_update_in_progress' });
+        await expect(observeCliUpdate(async () => { throw error; })).rejects.toBe(error);
         expect(read()).toMatchObject({ running: false, errorMessage: 'updates.row.anotherUpdateRunning' });
-
-        rpc.pollResults = [
-            { protocolVersion: 1, taskId: 'task-1', ok: true, data: { started: true, currentVersion: '0.2.12', channel: 'stable', logPath: '/l' } },
-        ];
-        await runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
-        expect(rpc.invoke.mock.calls.filter((call) => call[1]?.method === 'start')).toHaveLength(2);
+        await observeCliUpdate();
         expect(read()).toMatchObject({ running: true, step: 'reconnecting', errorMessage: null });
     });
 
     it('losing the machine before the task confirmed admission is "outcome unknown" (Retry), never admitted', async () => {
-        rpc.invoke.mockImplementation(async (_machineId: string, request: { method: string }) => (
-            request.method === 'start'
-                ? { supported: true, response: { ok: true, result: { taskId: 'task-1' } } }
-                : { supported: false, reason: 'error' }
-        ));
         vi.useRealTimers();
-        const seen: string[] = [];
         const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' });
-        const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
-        await done;
-        seen.push(String(read().step));
+        const error = new HappyError('Admission could not be confirmed', false, { code: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+        await expect(observeCliUpdate(async () => { throw error; })).rejects.toBe(error);
         expect(read()).toMatchObject({ running: false, errorMessage: 'updates.row.outcomeUnknown' });
-        expect(rpc.invoke.mock.calls.map(([, request]) => request.method)).toEqual(['start', 'wait']);
-        expect(seen).not.toContain('reconnecting');
         expect(runs.readUnseenUpdateCompletions({ serverId: serverA, accountId: 'account-a' }).size).toBe(0);
-
-        installRpc();
-        rpc.pollResults = [
-            { protocolVersion: 1, taskId: 'task-1', ok: true, data: { started: true, currentVersion: '0.2.12', channel: 'stable', logPath: '/l' } },
-        ];
-        await runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
+        await observeCliUpdate();
         expect(read()).toMatchObject({ running: true, step: 'reconnecting', errorMessage: null });
         expect(runs.readUnseenUpdateCompletions({ serverId: serverA, accountId: 'account-a' }).get(remoteCli.id)).toBe('pendingRemote');
     });
 
     it('a machine\'s unseen "Updated" belongs to its server: opening Updates on another server keeps it', async () => {
-        rpc.pollResults = [
-            { protocolVersion: 1, taskId: 'task-1', ok: true, data: { started: true, currentVersion: '0.2.12', channel: 'stable', logPath: '/l' } },
-        ];
-        const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
-        await advance(5_000);
-        await done;
+        await observeCliUpdate();
         runs.markUpdateCompletionsSeen({ serverId: 'server-b', accountId: 'account-a' });
         expect(runs.readUnseenUpdateCompletions({ serverId: serverA, accountId: 'account-a' }).get(remoteCli.id)).toBe('pendingRemote');
         expect(runs.readUnseenUpdateCompletions({ serverId: 'server-b', accountId: 'account-a' }).size).toBe(0);
@@ -376,19 +300,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
     });
 
     it('an in-flight update stays attached to the server it started on, even after switching servers', async () => {
-        rpc.pollResults = [
-            null,
-            null,
-            { protocolVersion: 1, taskId: 'task-1', ok: true, data: { started: true, currentVersion: '0.2.12', channel: 'stable', logPath: '/l' } },
-        ];
-        const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
-        await advance(5_000);
-        await done;
-
-        // Both task calls go to the original server.
-        expect(rpc.invoke.mock.calls.map(([, request]) => request.method)).toEqual(['start', 'wait']);
-        for (const call of rpc.invoke.mock.calls) expect(call[2]).toMatchObject({ serverId: serverA });
-        // The run belongs to that server's rows only.
+        await observeCliUpdate();
         expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' }).running).toBe(true);
         expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: 'server-b', accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' }).running).toBe(false);
     });

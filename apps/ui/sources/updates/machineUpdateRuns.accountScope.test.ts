@@ -1,7 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { parseCapabilityId } from '@happier-dev/protocol/capabilities';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { CapabilitiesInvokeRequest } from '@/sync/api/capabilities/capabilitiesProtocol';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -141,9 +144,9 @@ describe('machine update account scope at the real RPC credential boundary', () 
         }
     });
 
-    it.each(['happier-cli', 'installable'] as const)('rejects a queued %s update after same-server account replacement', async (kind) => {
-        const first = item(`first-${kind}`, { kind: 'installable', key: 'gh' });
-        const second = item(`second-${kind}`, kind === 'happier-cli' ? { kind } : { kind, key: 'gh' });
+    it('rejects a queued installable update after same-server account replacement', async () => {
+        const first = item('first-installable', { kind: 'installable', key: 'gh' });
+        const second = item('second-installable', { kind: 'installable', key: 'gh' });
         let release!: () => void;
         const pending = new Promise<void>((resolve) => { release = resolve; });
         let entered!: () => void;
@@ -167,36 +170,51 @@ describe('machine update account scope at the real RPC credential boundary', () 
         });
     });
 
-    it('admits the remote CLI update when start and wait retain the initiating account', async () => {
-        const cli = item('cli-retained-account', { kind: 'happier-cli' });
-        boundary.invoke.mockImplementation(async (_accountId, request) => ({
-            ok: true, result: request.method === 'wait'
-                ? { protocolVersion: 1, taskId: 'task-retained', ok: true }
-                : { taskId: 'task-retained' },
+    it.each(['accepted', 'outcome_unknown'] as const)('keeps a remote CLI %s reply in the initiating Account', async (outcome) => {
+        const cli = item(`cli-remote-${outcome}`, { kind: 'happier-cli' });
+        const other = { ...scope, accountId: 'account-b' };
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
+        const { createUpdatesAction, registerUpdatesActionOwner } = await import('./updatesActionRuntime');
+        const { parseToken } = await import('@/utils/auth/parseToken');
+        const account = await captureLazyActionAccountContext(scope.serverId);
+        const unregister = registerUpdatesActionOwner(() => ({
+            scope, machineOnly: true,
+            groups: [{ id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Studio', online: true,
+                lastSeenAt: null, lastCliUpdateSignature: 'previous-update', items: [cli] }],
         }));
-        await runUpdateBatch(scope, [cli], (update) => runMachineItemUpdate(update, { scope }));
-
-        expect(boundary.invoke.mock.calls.map(([accountId, request]) => [accountId, request.method])).toEqual([
-            ['account-a', 'start'], ['account-a', 'wait'],
-        ]);
-        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope), cli.id)).toMatchObject({
-            running: true, errorMessage: null,
+        network.setRpcResponder(async (request) => {
+            if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
+            expect(request.method).toBe(RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
+            expect(request).toMatchObject({ serverUrl: homeUrl, targetId: 'studio', payload: { machineId: 'studio' } });
+            if (!request.token) throw new Error('Remote Update fixture requires Account credentials');
+            expect(parseToken(request.token)).toBe(scope.accountId);
+            if (outcome === 'accepted') return { status: 'accepted' };
+            await network.setAccount(homeUrl, other.accountId);
+            return { ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, error: 'Update admission could not be confirmed' };
         });
-    });
-
-    it('reports an unknown outcome without waiting through replacement-account credentials', async () => {
-        const cli = item('cli-start-wait-account', { kind: 'happier-cli' });
-        boundary.invoke.mockImplementation(async (_accountId, request) => {
-            await network.setAccount(homeUrl, 'account-b');
-            return { ok: true, result: request.method === 'wait'
-                ? { protocolVersion: 1, taskId: 'task-started', ok: true }
-                : { taskId: 'task-started' } };
-        });
-        await runUpdateBatch(scope, [cli], (update) => runMachineItemUpdate(update, { scope }));
-
-        expect(boundary.invoke.mock.calls.map(([accountId, request]) => [accountId, request.method])).toEqual([['account-a', 'start']]);
-        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope), cli.id)).toMatchObject({
-            running: false, errorMessage: expect.any(String),
-        });
+        const childExecutor = createActionExecutor({
+            ...createMachineConnectionActionDeps({ account }),
+            readActionsSettings: (context) => normalizeActionsSettingsV1(context.actionsSettings),
+        } satisfies Partial<ActionExecutorDeps> as unknown as ActionExecutorDeps);
+        const action = createUpdatesAction(account, (_parent, id, input, context) => childExecutor.execute(id, input, context));
+        try {
+            const result = action({
+                actionId: 'machines.cli.update', input: { target: { kind: 'machine', machineId: 'studio' } },
+                context: { surface: 'ui', authority: 'account_automation', serverId: scope.serverId,
+                    runtimeAccountId: scope.accountId, bypassApprovals: true },
+            });
+            if (outcome === 'accepted') {
+                await expect(result).resolves.toEqual({ status: 'requested' });
+                expect(readMachineUpdateRuns(scope).get(cli.id)).toEqual({ status: 'accepted', baseline: 'previous-update' });
+            } else {
+                await expect(result).rejects.toMatchObject({ code: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+                expect(readMachineUpdateRuns(scope).get(cli.id)).toMatchObject({ status: 'failed' });
+            }
+            expect(readMachineUpdateRuns(other).has(cli.id)).toBe(false);
+        } finally {
+            unregister();
+            account.dispose();
+        }
     });
 });

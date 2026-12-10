@@ -118,7 +118,7 @@ export function useUpdatesContentModel(options: Readonly<{
 
     // This computer's group belongs to the surface only when it is the selected Machine (or no Machine is).
     const ownsThisComputer = only === null || only === thisComputer.machineId;
-    const { groups, remotes, uncheckedMachineCount, factsCheckedAt } = React.useMemo(() => {
+    const { groups, uncheckedMachineCount, factsCheckedAt } = React.useMemo(() => {
         const built = buildMachineUpdateGroups({
             accountScope: updateScope,
             storeUpdates: installed.view,
@@ -131,7 +131,7 @@ export function useUpdatesContentModel(options: Readonly<{
             installables,
         });
         const app: UpdatesGroup = { id: 'app', kind: 'app', machineName: null, machineId: null, online: true, lastSeenAt: null, items: [appItem] };
-        return { groups: only === null ? [app, ...built.groups] : built.groups, remotes: built.remotes, uncheckedMachineCount: built.uncheckedMachineCount, factsCheckedAt: built.checkedAt };
+        return { groups: only === null ? [app, ...built.groups] : built.groups, uncheckedMachineCount: built.uncheckedMachineCount, factsCheckedAt: built.checkedAt };
     }, [appItem, installed.view, installables, machineAgents, machines, only, ownsThisComputer, runs, snapshots, thisComputer.item, thisComputer.machineId, updateScope, reachabilityRevision, presenceNowMs, presence]);
 
     const allItems = React.useMemo(() => groups.flatMap((group) => group.items), [groups]);
@@ -148,17 +148,13 @@ export function useUpdatesContentModel(options: Readonly<{
         [allItems, uncheckedMachineCount],
     );
 
-    const lastUpdateSignatureByMachine = React.useMemo(
-        () => new Map(remotes.map((remote) => [remote.machine.id, remote.lastUpdateSignature])),
-        [remotes],
-    );
     const executeItem = React.useCallback(async (item: UpdateItem) => {
         if (item.subject.kind === 'app') return app.run();
         if (item.subject.kind === 'happier-cli' && item.machineId === thisComputer.machineId) return thisComputer.run();
         const machineId = item.machineId;
         if (!machineId || !updateScope) return;
-        await runMachineItemUpdate(item, { scope: updateScope, lastUpdateSignature: lastUpdateSignatureByMachine.get(machineId) });
-    }, [app, lastUpdateSignatureByMachine, updateScope, thisComputer]);
+        await runMachineItemUpdate(item, { scope: updateScope });
+    }, [app, updateScope, thisComputer]);
 
     // Intent goes through the configurable Action policy; admitted updater progress stays inline.
     const runItem = React.useCallback(async (item: UpdateItem) => {
@@ -242,8 +238,11 @@ export function useUpdatesContentModel(options: Readonly<{
     const skipAppVersion = React.useCallback(() => {
         if (appItem.latestVersion) void executeAction('app.updates.skip', { version: appItem.latestVersion });
     }, [appItem.latestVersion, executeAction]);
-    const actionOwner = React.useRef<UpdatesActionOwner>({ scope: updateScope, machineOnly: only !== null, groups, check: runCheck, executeItem });
-    actionOwner.current = { scope: updateScope, machineOnly: only !== null, groups, check: runCheck, executeItem };
+    const actionOwnerValue: UpdatesActionOwner = only === null
+        ? { scope: updateScope, groups, check: runCheck, executeItem }
+        : { scope: updateScope, groups, machineOnly: true, executeItem };
+    const actionOwner = React.useRef(actionOwnerValue);
+    actionOwner.current = actionOwnerValue;
     React.useEffect(() => registerUpdatesActionOwner(() => actionOwner.current), []);
 
     const sessionsRunningOn = useActiveSessionMachineIds();

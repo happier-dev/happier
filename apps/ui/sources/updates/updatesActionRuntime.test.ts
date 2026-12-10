@@ -5,6 +5,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import type { UpdateItem } from './items/updateItem';
 import type { UpdatesGroup } from './buildMachineUpdateGroups';
 import { createUpdatesAction, registerUpdatesActionOwner } from './updatesActionRuntime';
+import { readMachineUpdateRuns } from './machineUpdateRuns';
 
 const scope = { serverId: 'srv_updates_runtime', accountId: 'alice' } as const;
 
@@ -69,7 +70,8 @@ describe('createUpdatesAction', () => {
         const executeItemSpy = vi.fn(async () => {});
         const groups: UpdatesGroup[] = [
             { id: 'app', kind: 'app', machineId: null, machineName: null, online: true, lastSeenAt: null, items: [homeAppItem] },
-            { id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Studio', online: true, lastSeenAt: null, items: [cliItem, agentItem, installableItem] },
+            { id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Studio', online: true, lastSeenAt: null,
+                lastCliUpdateSignature: 'previous-update', items: [cliItem, agentItem, installableItem] },
         ];
         unregisters.push(registerUpdatesActionOwner(() => ({
             scope,
@@ -102,6 +104,8 @@ describe('createUpdatesAction', () => {
             context,
         });
         expect(cliResult).toEqual({ status: 'requested' });
+        expect(readMachineUpdateRuns(scope).get(cliItem.id)).toEqual({ status: 'accepted', baseline: 'previous-update' });
+        expect(readMachineUpdateRuns({ ...scope, accountId: 'bob' }).has(cliItem.id)).toBe(false);
         expect(executeChild).toHaveBeenCalledWith(
             'machines.cli.update',
             MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1,
@@ -136,8 +140,6 @@ describe('createUpdatesAction', () => {
     });
 
     it('does not silently fall back from home-wide Updates actions to a single-Machine tab owner', async () => {
-        const checkSpy = vi.fn(async () => {});
-        const executeItemSpy = vi.fn(async () => {});
         const singleMachineGroups: UpdatesGroup[] = [
             { id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Studio', online: true, lastSeenAt: null, items: [cliItem] },
         ];
@@ -145,8 +147,6 @@ describe('createUpdatesAction', () => {
             scope,
             machineOnly: true,
             groups: singleMachineGroups,
-            check: checkSpy,
-            executeItem: executeItemSpy,
         })));
 
         const executeChild = vi.fn(async () => ({ ok: true as const, result: { status: 'accepted' } }));
@@ -174,9 +174,7 @@ describe('createUpdatesAction', () => {
             ok: false,
             errorCode: 'update_target_unavailable',
         });
-        expect(checkSpy).not.toHaveBeenCalled();
         expect(executeChild).not.toHaveBeenCalled();
-        expect(executeItemSpy).not.toHaveBeenCalled();
 
         // Targeted single-Machine CLI update still works via the mounted Machine tab owner.
         expect(await action({
