@@ -19,6 +19,7 @@ import { ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { sessionProcessEnvironment, readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { accountSettingsParse, FeaturesResponseSchema, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, ExecutionRunListResponseSchema,
   verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol';
@@ -726,6 +727,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         await managedTarget?.bindSession();
         return homeResponse({ session: row, created: true, organizationPlacement: { folderId: null, tagIds: [] } });
       }
+      // Binding the requester's Session custody grants this Machine control of the new Session.
+      if (path === `/v1/access-keys/${sessionId}/${attribution.machineId}`) return homeResponse({ accessKey: 'placed-machine-control' });
       if (path === `/v1/sessions/${sessionId}/turns/mutations`) {
         const mutation = SessionTurnMutationV1Schema.parse(body);
         mutations.push(mutation);
@@ -764,6 +767,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         homeServerIdentityId: 'srv_df38_owner', boundary: { serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
         verifyMachineAdmissionCurrent: async () => true });
       if (!prepared) throw new Error('Requester bootstrap preparation failed');
+      // The daemon binds runtime Machine admission before a Session custody can bind; this fixture's Machine admission stays current.
+      prepared.admitted.bindRuntimeMachineAdmissionCurrentness(async () => true);
       requester = await createRequesterSessionRuntimeContext({ providerAccountUsageStore: createProviderAccountUsageStore(), bootstrap: prepared.admitted,
         activeServerDir: configuration.activeServerDir, connectedServicesMaterializationBaseDir: join(storage.home, 'connected-services'),
         resolveQualifiedConnectedAccountV4Support: () => 'indeterminate', coordinatorInput: {
@@ -774,6 +779,17 @@ describe('Custom ACP fresh daemon launch composition', () => {
         } });
       if (!requester) throw new Error('Requester runtime preparation failed');
       const launch = params('alpha', async () => { throw new Error('Target refusal must prevent runner launch'); });
+      // A requester Session binds its custody to the creation correspondence the Home row carries.
+      const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'local-sandbox', creationKey: `placed-${outcome}` });
+      const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
+        execution: { machineId: 'df38-machine', directory: { kind: 'path', path: storage.home } },
+        organization: { folderId: null, tagIds: [] }, agentTarget: launch.options.agentTarget,
+        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+        configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: 'persisted', terminal: null,
+        agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+        managedCreation: { homeId: 'srv_df38_owner', managedId: managedTarget?.id ?? 'unavailable-target',
+          controller: { machineId: 'df38-machine', installationId: 'requester-installation' } },
+      } });
       const isolated: unknown[] = [];
       const placed: string[] = [];
       const placedBirths: unknown[] = [];
@@ -797,7 +813,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         execute: async operation => {
           result = await executeSpawnSessionRequest({ ...launch, requesterSessionRuntimeContext: requester,
             options: { ...launch.options, requesterSessionBootstrap: prepared.admitted, projectSetupOperation: operation,
-              spawnNonce: 'target-holder-nonce',
+              spawnNonce: 'target-holder-nonce', sessionCreationTag, sessionCreationCorrespondence: correspondence,
               requesterWorkAttributionV1: { ...attribution, accountId: 'different-inherited-account' },
               managedTargetPlacement: { managedId: managedTarget?.id ?? 'unavailable-target', workspaceRoot: '/workspace' } } });
           return { ok: true, result: {} };
@@ -1360,8 +1376,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         definitionId: 'alpha' }, connectedServices: { v: 2, bindingsByServiceId: {} } });
     try {
       const ownerRaw = await relay.invokeUi(RPC_METHODS.SESSION_SPAWN_NEW, request('owner', ownerDirectory));
-      // Registered Actions project a refusal as an Action result envelope.
-      expect(ownerRaw, JSON.stringify(ownerRaw)).toMatchObject({ ok: false, errorCode: expect.any(String) });
+      // The declared RPC binding carries a Session spawn refusal as its typed result, not an Action envelope.
+      expect(ownerRaw, JSON.stringify(ownerRaw)).toMatchObject({ type: 'error', code: expect.any(String) });
       expect(preflightDirectories, JSON.stringify(ownerRaw)).toEqual([ownerDirectory]);
       expect((await lstat(ownerDirectory)).isDirectory()).toBe(true);
       for (const actorAccountId of ['member-use', 'member-manage']) {
@@ -1482,9 +1498,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
     });
     if (admittedControl || nativeResume) {
       // The installed external ingress derives its Account from the issued
-      // credential, just as the incumbent signed-Action fixture does.
+      // credential, just as the incumbent signed-Action fixture does. The CLI
+      // login stores a terminal credential; a stored Account bearer is refused.
       storage.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'df38-owner', tokenEpoch: 1,
-        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
+        provenance: { v: 1, kind: 'terminal', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
       storage.persistedToken = storage.credentials.token;
       const account = getActiveAccountSettingsSnapshot();
       if (account) setActiveAccountSettingsSnapshot({ ...account, scopeKey: resolveAccountSettingsScopeKey(storage.credentials) });
@@ -2016,7 +2033,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
             child = new ChildProcess();
             Object.defineProperty(child, 'pid', { value: storage.runnerWrapperPid });
             child.kill = () => true;
-            report = Promise.resolve().then(async () => {
+            // The synthetic runner is its own process: it never inherits the daemon's shared-host Session scope.
+            report = hostedSessionScope.exit(() => Promise.resolve().then(async () => {
               const trackingKey = environment[SESSION_TRACKING_KEY_ENV];
               // The real host starts its command while the daemon consumes the
               // add acknowledgement. Observe the daemon's resulting registration.
@@ -2135,7 +2153,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
                   throw new Error(`Resumed native launch failed (${nativePhase}: ${failure.originalCode}/${failure.reason}; ${JSON.stringify(witness)})`);
                 } finally { lifetime.abort(); await source.retire?.(); }
               }
-            });
+            }));
             void report.catch(() => {});
             return child;
           };
@@ -2262,7 +2280,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           expect(result).toMatchObject({ type: 'error', errorCode: outcome === 'retained-requester-automatic-home-replaced-during-read-resume'
             ? 'DAEMON_RPC_UNAVAILABLE' : 'SPAWN_VALIDATION_FAILED',
             errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable' } });
-        } else expect(result).toMatchObject({ ok: false, code: 'resume_failed' });
+        } else expect(result).toMatchObject({ ok: false, code: 'requester_session_custody_unavailable' });
         expect(beforePhysicalLaunchCalls).toBe(outcome === 'retained-requester-automatic-home-replaced-in-hook-resume' ? 1 : 0);
         expect(physicalLaunches).toBe(0);
         // A Home change during the admission read can precede its catalog
@@ -3228,9 +3246,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
           launchAdmissionChecks += 1;
           await preparePhysicalLaunchSentinel();
           if (retirement === 'late-stop') {
-            // Source subprocesses no longer build workspace dists. Retire at
-            // the route's final public launch-admission hook instead.
-            if (launchAdmissionChecks === 2) {
+            // Source subprocesses no longer build workspace dists. The spawn
+            // owner admits a launch once, at its final commit; retire there.
+            if (launchAdmissionChecks === 1) {
               await daemon?.stopSession(sessionId);
               signalSent = true;
             }
@@ -3336,6 +3354,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
         resolveCurrentMachineExecutionOriginContext: async () => ({
           serverIdentityId: 'srv_df38_owner', machineId: 'df38-machine' }),
         daemonSessionMutationCustody: daemonMutationCustody, externalActionAccountId: 'df38-owner',
+        // A late Stop reaches final launch admission only after the accepted spawn marker is persisted.
+        ...(retirement === 'late-stop'
+          ? { deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile }) } : {}),
         connectedServicesMaterializationBaseDir: join(storage.home, 'connected-services'),
         getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
         trackedSessionsByKey: trackedSessions, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
@@ -3691,7 +3712,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }))).toMatchObject({ code: 'spawn_failed', launchError: { code, message: result.errorDetail?.kind === 'launch_error' ? result.errorDetail.message : '' } });
   });
 
-  it('starts the speculative host hold after request admission and before provider authorization finishes', async () => {
+  it('starts the speculative host hold with the plain launch and before provider authorization finishes', async () => {
     const phases: string[] = [];
     const log = logger.infoFile.bind(logger);
     const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation((message, ...args) => {
@@ -3727,7 +3748,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       });
       expect(result).toMatchObject({ type: 'error' });
       expect(phases.filter(phase => ['request_admission', 'host_prestart', 'provider_authorization'].includes(phase)))
-        .toEqual(['request_admission', 'host_prestart', 'provider_authorization']);
+        .toEqual(['host_prestart', 'request_admission', 'provider_authorization']);
       expect(hostSignal?.aborted).toBe(true);
     } finally {
       demand.abort();
