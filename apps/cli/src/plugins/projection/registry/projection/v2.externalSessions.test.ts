@@ -5,8 +5,11 @@ import {
     PluginContributesV2Schema,
     PluginProjectionV2Schema,
     createPluginContributionIdentity,
+    ingestPluginManifestV2,
 } from '@happier-dev/protocol';
 
+import { readIndexedBundledDeclarationManifest } from '../builtIn/declarationAssetFormat.mjs';
+import { projectManifestAgentContribution } from '../projectManifestAgentContribution';
 import type { ResolvedContributionRegistry } from '../types';
 import { buildPluginProjectionV2 } from './v2';
 
@@ -15,6 +18,28 @@ function createEmptyResolvedContributionRegistry(): ResolvedContributionRegistry
 }
 
 describe('buildPluginProjectionV2 external sessions', () => {
+    it('admits the bundled Cursor Cloud history source to the strict daemon roster', () => {
+        const path = new URL('../../../../../assets/bundled-plugin-manifests/cursor.json', import.meta.url);
+        const ingress = ingestPluginManifestV2(readIndexedBundledDeclarationManifest(path));
+        if (!ingress.ok) throw new Error('The bundled Cursor declaration failed manifest admission');
+        const definition = ingress.manifest.contributes.agents[0]!;
+        const agent = projectManifestAgentContribution({ definition, provenance: 'first_party',
+            source: { kind: 'bundled' }, pluginId: ingress.manifest.id });
+        const registry = createResolvedContributionRegistry({ agents: [agent] });
+
+        const roster = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry, generation: 1 }));
+
+        expect(roster.agentsById[agent.id]?.externalSessions?.sources.find(source => source.sourceKind === 'cursorCloud'))
+            .toMatchObject({ instances: [{
+                kind: 'qualifiedConnectedAccounts',
+                service: { pluginId: ingress.manifest.id, localId: 'cursor-account' },
+                field: 'accountId',
+                authenticationModeId: 'api-key',
+                purpose: 'cloud-external-history',
+                materialization: { kind: 'httpHeaders', origin: 'https://api.cursor.com', headerNames: ['authorization'] },
+            }] });
+    });
+
     it('preserves the closed configured-path override instance in the canonical projection', () => {
         const definition = PluginContributesV2Schema.parse({
             agents: [{

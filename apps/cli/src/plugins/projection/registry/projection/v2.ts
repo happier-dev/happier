@@ -202,61 +202,7 @@ function projectAgentExternalSessions(
             pageTranscript: true,
             readAfterTranscript: true,
         },
-        sources: sources.map((source) => {
-            const { instances, ...declaration } = source;
-            return {
-                ...declaration,
-                schema: {
-                    ...source.schema,
-                    fields: source.schema.fields.map((field) => ({ ...field })),
-                },
-                key: {
-                    segments: source.key.segments.map((segment) => ({ ...segment })),
-                },
-                ...(instances
-                    ? {
-                        instances: instances.map((instance) => {
-                            if (instance.kind === 'connectedServiceProfiles') {
-                                return {
-                                    kind: instance.kind,
-                                    serviceId: instance.serviceId,
-                                    constants: { ...(instance.constants ?? {}) },
-                                    fields: { ...instance.fields },
-                                };
-                            }
-                            if (instance.kind === 'agentSetting') {
-                                return {
-                                    kind: instance.kind,
-                                    settingId: instance.settingId,
-                                    ...(instance.byServerIdSettingId
-                                        ? { byServerIdSettingId: instance.byServerIdSettingId }
-                                        : {}),
-                                    field: instance.field,
-                                    normalization: instance.normalization,
-                                    constants: { ...(instance.constants ?? {}) },
-                                };
-                            }
-                            if (instance.kind === 'agentSettingOverride') {
-                                return {
-                                    kind: instance.kind,
-                                    settingId: instance.settingId,
-                                    ...(instance.byServerIdSettingId
-                                        ? { byServerIdSettingId: instance.byServerIdSettingId }
-                                        : {}),
-                                    field: instance.field,
-                                    normalization: instance.normalization,
-                                    constants: { ...(instance.constants ?? {}) },
-                                };
-                            }
-                            return {
-                                kind: instance.kind,
-                                constants: { ...(instance.constants ?? {}) },
-                            };
-                        }),
-                    }
-                    : {}),
-            };
-        }),
+        sources,
     };
 }
 
