@@ -34,7 +34,11 @@ export async function readControllerConnectedAccountReadiness({
     if (!credentialTeamSelection && (catalog?.status !== 'ready' || catalog.record.key !== 'purposes')) return null;
     let profile: ReturnType<typeof AccountProfileSchema.parse> | null = null;
     if (!credentialTeamSelection) {
-      const response = await account.request('/v1/account/profile', { method: 'GET', signal }, { retry: 'none' });
+      const response = await account.request('/v1/account/profile', {
+        method: 'GET',
+        headers: { Accept: 'application/json;happier-account-profile-projection=connected-accounts-v1' },
+        signal,
+      }, { retry: 'none' });
       account.assertCurrent();
       if (!response.ok) return null;
       profile = AccountProfileSchema.parse(await response.json());

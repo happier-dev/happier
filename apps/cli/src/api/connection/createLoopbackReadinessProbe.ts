@@ -106,6 +106,7 @@ export function createLoopbackReadinessProbe(params: Readonly<{
         headers: {
           ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
           Authorization: `Bearer ${params.token}`,
+          ...(restrictedScope ? { Accept: 'application/json;happier-machine-projection=host-facts' } : {}),
         },
       });
 

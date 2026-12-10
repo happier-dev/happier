@@ -33,7 +33,12 @@ const ERROR_SCHEMA = z.object({ error: z.string() });
 const PAGE_QUERY = z.optional(z.object({
     cursor: z.optional(z.string()),
     limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(200)), 50),
+    projection: z.optional(z.enum(["full", "ids"])),
 }));
+const LEAVING_ID_ROW_SCHEMA = z.strictObject({
+    id: z.string(),
+    leavesAt: z.int(),
+});
 
 async function readNoticeRule(accountId: string, now: Date, env: NodeJS.ProcessEnv) {
     const policy = readRetentionPolicyFromEnv(env);
@@ -76,7 +81,10 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                     rule: RULE_SCHEMA,
                     count: z.int(),
                     newestLeavesAt: z.nullable(z.int()),
-                    sessions: z.array(z.intersection(V2SessionRecordSchema, z.object({ leavesAt: z.int() }))),
+                    sessions: z.union([
+                        z.array(z.intersection(V2SessionRecordSchema, z.object({ leavesAt: z.int() }))),
+                        z.array(LEAVING_ID_ROW_SCHEMA),
+                    ]),
                     nextCursor: z.nullable(z.string()),
                 }),
                 400: ERROR_SCHEMA,
@@ -90,16 +98,46 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         if (!notice) return reply.code(404).send({ error: 'Retention notice unavailable' });
         const { rule, notice: identity } = notice;
 
-        const { limit = 50, cursor } = request.query ?? {};
+        const { limit = 50, cursor, projection } = request.query ?? {};
         const afterId = cursor ? decodeV2SessionListCursorV1(cursor) : null;
         if (cursor && !afterId) return reply.code(400).send({ error: 'Invalid cursor format' });
 
         const cutoff = new Date(now.getTime() + (rule.noticeDays - rule.retentionDays) * RETENTION_DAY_MS + 1);
         const where = { accountId: userId, ...retentionEligibleSessionWhere(cutoff, identity.mode) };
+        const pageWhere = { ...where, ...(afterId ? { id: { gt: afterId } } : {}) };
+        if (projection === "ids") {
+            const [totals, rows] = await Promise.all([
+                db.session.aggregate({ where, _count: true, _max: { updatedAt: true, lastActiveAt: true } }),
+                db.session.findMany({
+                    where: pageWhere,
+                    select: { id: true, updatedAt: true, lastActiveAt: true },
+                    orderBy: { id: 'asc' },
+                    take: limit + 1,
+                }),
+            ]);
+            const { updatedAt, lastActiveAt } = totals._max;
+            const page = rows.slice(0, limit);
+            reply.raw.once('finish', () => {
+                void recordDeliveredSessionRetentionNotice(identity, userId, now)
+                    .catch(() => request.log.warn('Session retention notice delivery could not be recorded'));
+            });
+            return reply.send({
+                rule,
+                count: totals._count,
+                newestLeavesAt: updatedAt && lastActiveAt
+                    ? computeSessionLeavesAt(latestActivityMs(updatedAt, lastActiveAt), rule)
+                    : null,
+                sessions: page.map(row => ({
+                    id: row.id,
+                    leavesAt: computeSessionLeavesAt(latestActivityMs(row.updatedAt, row.lastActiveAt), rule),
+                })),
+                nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,
+            });
+        }
         const [totals, rows] = await Promise.all([
             db.session.aggregate({ where, _count: true, _max: { updatedAt: true, lastActiveAt: true } }),
             db.session.findMany({
-                where: { ...where, ...(afterId ? { id: { gt: afterId } } : {}) },
+                where: pageWhere,
                 select: createV2SessionOwnerRowSelect(userId),
                 orderBy: { id: 'asc' },
                 take: limit + 1,

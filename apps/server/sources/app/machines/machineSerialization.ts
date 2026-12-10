@@ -14,6 +14,38 @@ import { projectManagedMachine } from './managed/managedMachineProjection';
 import type { StoredManagedMachine } from './managed/managedRows';
 import type { DeploymentAppMachineAssociationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 
+/** Narrow Prisma select covering every field read by `decodeMachineStoredContent`, `withManagedWakeAvailabilityInTx`, and `serializeMachineRow`, omitting unused PQ installation keys, JSON policy blobs, and presence logs. */
+export const MACHINE_SERIALIZATION_ROW_SELECT = {
+    id: true,
+    accountId: true,
+    kind: true,
+    metadata: true,
+    metadataBytes: true,
+    metadataVersion: true,
+    daemonState: true,
+    daemonStateBytes: true,
+    daemonStateVersion: true,
+    dataEncryptionKey: true,
+    runnerContentKeyBinding: true,
+    installationId: true,
+    installationPublicKey: true,
+    contentPublicKeyFingerprint: true,
+    operationProtocolCapabilities: true,
+    operationProtocolCapabilitiesRevision: true,
+    replacedByMachineId: true,
+    replacedAt: true,
+    replacementReason: true,
+    replacementSource: true,
+    replacementActorUserId: true,
+    seq: true,
+    active: true,
+    lastActiveAt: true,
+    revokedAt: true,
+    createdAt: true,
+    updatedAt: true,
+    managedResource: true,
+} as const;
+
 export type MachineSerializationRow = Readonly<{
     id: string;
     managedResource: Readonly<{ id: string; homeId: string }> | StoredManagedMachine | null;

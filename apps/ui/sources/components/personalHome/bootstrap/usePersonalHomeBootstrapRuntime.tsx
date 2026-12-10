@@ -115,7 +115,7 @@ function isExactTokenOnlyCredential(
 /** Reads the account identity at the explicit endpoint with this Home's scoped token only. */
 async function readAccountIdAtEndpoint(endpointUrl: string, token: string): Promise<string | null> {
     const fetchAt = createServerFetchAtEndpoint({ endpointUrl, credentials: null });
-    const response = await fetchAt('/v1/account/profile', {
+    const response = await fetchAt('/v1/account/profile?projection=self', {
         method: 'GET',
         headers: { 'Authorization': `Bearer ${token}` },
     }, { includeAuth: false });

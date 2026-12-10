@@ -127,12 +127,13 @@ function addAuthGroupsToServices(params: Readonly<{
     }
 }
 
-export async function buildAccountConnectedServicesProjection(params: Readonly<{
+async function readAccountConnectedServicesRowsInTx(params: Readonly<{
     tx: AccountConnectedServicesProjectionStorage;
     accountId: string;
-    includeGroups: boolean;
-    env: NodeJS.ProcessEnv;
-}>): Promise<AccountConnectedServicesProjection> {
+}>): Promise<Readonly<{
+    accountProjections: QualifiedConnectedAccountLegacyProjection[];
+    rawGroups: QualifiedConnectedAccountGroupV4[];
+}>> {
     let hasTokens = true;
     let hasGroups = true;
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres'
@@ -149,13 +150,7 @@ export async function buildAccountConnectedServicesProjection(params: Readonly<{
         }
     }
     if (!hasTokens && !hasGroups) {
-        return {
-            connectedServices: [],
-            connectedServicesV2: [],
-            connectedServiceCredentialRevisionsV1: [],
-            connectedAccountsV4: [],
-            connectedAccountGroupsV4: [],
-        };
+        return { accountProjections: [], rawGroups: [] };
     }
     const [accountProjections, rawGroups] = await Promise.all([
         hasTokens
@@ -171,6 +166,37 @@ export async function buildAccountConnectedServicesProjection(params: Readonly<{
             )
             : Promise.resolve([]),
     ]);
+    return { accountProjections, rawGroups };
+}
+
+export async function buildAccountConnectedAccountsV4Projection(params: Readonly<{
+    tx: AccountConnectedServicesProjectionStorage;
+    accountId: string;
+    env: NodeJS.ProcessEnv;
+}>): Promise<Pick<AccountConnectedServicesProjection, 'connectedAccountsV4' | 'connectedAccountGroupsV4'>> {
+    const { accountProjections, rawGroups } = await readAccountConnectedServicesRowsInTx(params);
+    return {
+        connectedAccountsV4: accountProjections.map((projection) => projection.account),
+        connectedAccountGroupsV4: rawGroups.map(projectGroupPolicyForFeature(params.env)),
+    };
+}
+
+export async function buildAccountConnectedServicesProjection(params: Readonly<{
+    tx: AccountConnectedServicesProjectionStorage;
+    accountId: string;
+    includeGroups: boolean;
+    env: NodeJS.ProcessEnv;
+}>): Promise<AccountConnectedServicesProjection> {
+    const { accountProjections, rawGroups } = await readAccountConnectedServicesRowsInTx(params);
+    if (accountProjections.length === 0 && rawGroups.length === 0) {
+        return {
+            connectedServices: [],
+            connectedServicesV2: [],
+            connectedServiceCredentialRevisionsV1: [],
+            connectedAccountsV4: [],
+            connectedAccountGroupsV4: [],
+        };
+    }
     const servicesById = new Map<ConnectedServiceId, ConnectedServiceServiceProjection>();
     addAccountProfilesToServices({
         accounts: accountProjections,

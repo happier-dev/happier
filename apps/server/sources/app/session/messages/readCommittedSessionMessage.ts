@@ -74,9 +74,29 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
                 failureCause: { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: delivery.reason } }
             : null)
         : null;
-    const turnRow = 'localId' in input && witnessedTurnId ? await tx.sessionTurn.findUnique({ where: {
-        sessionId_turnId: { sessionId: input.sessionId, turnId: witnessedTurnId },
-    } }) : null;
+    const turnRow = 'localId' in input && witnessedTurnId ? await tx.sessionTurn.findUnique({
+        where: { sessionId_turnId: { sessionId: input.sessionId, turnId: witnessedTurnId } },
+        select: {
+            turnId: true,
+            agentId: true,
+            agentTurnId: true,
+            status: true,
+            initiator: true,
+            workDepth: true,
+            workflowInvocationJson: true,
+            automationLifecycleFactsJson: true,
+            startedAt: true,
+            updatedAt: true,
+            terminalAt: true,
+            lastRuntimeIssueJson: true,
+            transcriptAnchorsJson: true,
+            rollbackState: true,
+            rollbackReason: true,
+            agentRollbackOrdinal: true,
+            rollbackUpdatedAt: true,
+            lastMutationId: true,
+        },
+    }) : null;
     const turn = turnRow && isExternalShareableSessionTurnVisible({ row: turnRow, publication })
         ? parseStoredSessionTurn(turnRow) : null;
     return {

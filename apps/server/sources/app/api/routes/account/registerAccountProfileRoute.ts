@@ -5,7 +5,7 @@ import { type Fastify } from "../../types";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { buildAccountConnectedServicesProjection, type AccountConnectedServicesProjection } from "./connectedServicesProjection";
+import { buildAccountConnectedAccountsV4Projection, buildAccountConnectedServicesProjection, type AccountConnectedServicesProjection } from "./connectedServicesProjection";
 import { db } from "@/storage/db";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { prismaRuntime } from "@/storage/prisma";
@@ -41,6 +41,8 @@ async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Prom
     ]);
     return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades };
 }
+
+const ACCOUNT_PROFILE_CONNECTED_ACCOUNTS_ACCEPT_V1 = 'application/json;happier-account-profile-projection=connected-accounts-v1';
 
 const EMPTY_CONNECTED_SERVICES_PROJECTION: AccountConnectedServicesProjection = {
     connectedServices: [],
@@ -202,6 +204,20 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 ...projectAccountNameToLegacyFieldsV1(user.name),
                 username: user.username,
                 avatar: projectPublicImageRef(user.avatar),
+            });
+        }
+        if (request.headers.accept === ACCOUNT_PROFILE_CONNECTED_ACCOUNTS_ACCEPT_V1) {
+            const requestHomeEnv = await readRequestHomeEnv(request);
+            const connectedAccounts = await inReadSnapshot(tx => buildAccountConnectedAccountsV4Projection({
+                tx,
+                accountId: userId,
+                env: requestHomeEnv,
+            }));
+            return reply.send({
+                id: userId,
+                timestamp: Date.now(),
+                connectedAccountsV4: connectedAccounts.connectedAccountsV4,
+                connectedAccountGroupsV4: connectedAccounts.connectedAccountGroupsV4,
             });
         }
         const [requestHomeEnv, homeGovernancePolicy] = await Promise.all([

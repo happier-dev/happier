@@ -29,7 +29,7 @@ export async function fetchSessionLeavingPage(
     cursor?: string,
     request: ServerFetch = serverFetch,
 ): Promise<SessionLeavingReadResult> {
-    const query = new URLSearchParams({ limit: String(SESSION_LEAVING_PAGE_LIMIT) });
+    const query = new URLSearchParams({ limit: String(SESSION_LEAVING_PAGE_LIMIT), projection: 'ids' });
     if (cursor) query.set('cursor', cursor);
     const response = await request(`/v2/sessions/leaving?${query}`, { method: 'GET', signal }, { recoveryRead: 'paged' });
     if (response.status === 404) return { kind: 'off' };

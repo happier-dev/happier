@@ -25,6 +25,7 @@ import { AccountScopedKvReservedKeyError } from "@/app/kv/accountScopedKv";
 import { log } from "@/utils/logging/log";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
+import { makeHttpEntityTag, matchesHttpIfNoneMatch } from "@/app/api/utils/httpEntityTag";
 
 const KvEntry200Schema = z.object({
     key: z.string(),
@@ -72,6 +73,7 @@ export function kvRoutes(app: Fastify) {
             }),
             response: {
                 200: KvGet200Schema,
+                304: z.optional(z.null()),
                 404: z.object({
                     error: z.literal('Key not found')
                 }),
@@ -110,6 +112,11 @@ export function kvRoutes(app: Fastify) {
                 [result],
             );
 
+            const etag = makeHttpEntityTag(JSON.stringify(["kv:v1", result.key, result.version]));
+            reply.header("ETag", etag);
+            if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
+                return reply.code(304).send(undefined);
+            }
             return reply.send(recordAssembledResponse(KvGet200Schema, result));
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
@@ -137,6 +144,7 @@ export function kvRoutes(app: Fastify) {
             }),
             response: {
                 200: KvList200Schema,
+                304: z.optional(z.null()),
                 400: z.object({
                     error: z.literal('Invalid parameters')
                 }),
@@ -167,6 +175,17 @@ export function kvRoutes(app: Fastify) {
                 userId,
                 result.items,
             );
+            const etag = makeHttpEntityTag(JSON.stringify([
+                "kv-list:v1",
+                prefix ?? null,
+                afterKey ?? null,
+                limit,
+                result.items.map(item => [item.key, item.version]),
+            ]));
+            reply.header("ETag", etag);
+            if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
+                return reply.code(304).send(undefined);
+            }
             return reply.send(recordAssembledResponse(KvList200Schema, result));
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {

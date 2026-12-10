@@ -20,7 +20,7 @@ import { afterTx, type Tx } from "@/storage/inTx";
 import { buildUpdateMachineUpdate, eventRouter } from "@/app/events/eventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { compareAndSwapMachineContentInTx } from "./compareAndSwapMachineContentInTx";
-import { serializeMachineKeyBasis, serializeMachineRow } from "./machineSerialization";
+import { MACHINE_SERIALIZATION_ROW_SELECT, serializeMachineKeyBasis, serializeMachineRow } from "./machineSerialization";
 import { readMachineDevcontainerChildInTx } from './managed/managedRows';
 import { resolveCurrentMachineRecipientAccountIdsInTx } from "./machineAccess";
 import { classifyMachineAvailabilityState } from './machineStateGuards';
@@ -33,7 +33,7 @@ export async function readMachineContentKeySnapshotInTx(params: Readonly<{
     machineId: string;
 }>): Promise<MachineContentKeyTransitionSnapshotV1 | null> {
     const machine = await params.tx.machine.findUnique({ where: { id: params.machineId },
-        include: { managedResource: true } }).then(decodeMachineStoredContent);
+        select: MACHINE_SERIALIZATION_ROW_SELECT }).then(decodeMachineStoredContent);
     if (!machine || machine.accountId !== params.accountId || machine.kind !== "persistent"
         || classifyMachineAvailabilityState(machine) !== 'available') return null;
     const account = await params.tx.account.findUnique({ where: { id: params.accountId }, select: {
@@ -144,7 +144,7 @@ export async function transitionMachineContentKeyInTx(params: Readonly<{
         return { kind: "conflict", current: serializeMachineKeyBasis(fresh) };
     }
     const committed = await tx.machine.findUniqueOrThrow({ where: { id: machine.id },
-        include: { managedResource: true } }).then(decodeMachineStoredContent);
+        select: MACHINE_SERIALIZATION_ROW_SELECT }).then(decodeMachineStoredContent);
     const devcontainerChild = await readMachineDevcontainerChildInTx(tx, machine.id);
     // Recipient tuples are bound to the retired owner wrapping. Wake their
     // existing row readers without publishing the new owner-only wrapping as a

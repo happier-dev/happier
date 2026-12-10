@@ -1,5 +1,5 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { randomBytes as nodeRandomBytes } from 'node:crypto';
+import { createHash, randomBytes as nodeRandomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
@@ -260,6 +260,31 @@ type AccountSettingsV2WriteBaseline = Readonly<{
   supportsRemoteAlertPolicy?: boolean;
 }>;
 
+type CachedAccountSettingsV2EtagEntry = Readonly<{
+  etag: string;
+  baseline: AccountSettingsV2WriteBaseline;
+}>;
+
+const settingsV2EtagByScope = new Map<string, CachedAccountSettingsV2EtagEntry>();
+
+function buildAccountSettingsV2EtagScopeKey(baseUrl: string, token: string): string {
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+  return JSON.stringify([baseUrl, tokenHash]);
+}
+
+function readAxiosResponseHeaderString(headers: unknown, name: string): string | null {
+  if (!headers || typeof headers !== 'object') return null;
+  const record = headers as Record<string, unknown>;
+  const raw = record[name] ?? record[name.toLowerCase()] ?? record[name.toUpperCase()];
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function resetAccountSettingsV2EtagCacheForTests(): void {
+  settingsV2EtagByScope.clear();
+}
+
 export type AccountSettingsUpdateV2Deps = Readonly<{
   fetchSettings?: () => Promise<AccountSettingsV2WriteBaseline>;
   updateSettings?: (req: AccountSettingsUpdateRequestV2) => Promise<AccountSettingsV2UpdateResponse>;
@@ -382,20 +407,42 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
 
   const fetchSettingsFromServer = async (signal?: AbortSignal) => {
     const accountSettingsBaseUrl = resolveAccountSettingsHttpBaseUrl();
+    const etagScopeKey = buildAccountSettingsV2EtagScopeKey(accountSettingsBaseUrl, params.credentials.token);
+    const cachedEtagEntry = settingsV2EtagByScope.get(etagScopeKey);
     const response = await axios.get(`${accountSettingsBaseUrl}/v2/account/settings`, {
       headers: {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         Authorization: `Bearer ${params.credentials.token}`,
         'Content-Type': 'application/json',
+        ...(cachedEtagEntry ? { 'If-None-Match': cachedEtagEntry.etag } : {}),
       },
       timeout: 15_000,
       validateStatus: () => true,
       ...(signal ? { signal } : {}),
     });
+    if (response.status === 304 && cachedEtagEntry) {
+      const refreshedEtag = readAxiosResponseHeaderString(response.headers, 'etag') ?? cachedEtagEntry.etag;
+      const remoteAlertPolicyHeader = readAxiosResponseHeaderString(
+        response.headers,
+        ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER,
+      );
+      const baseline: AccountSettingsV2WriteBaseline = remoteAlertPolicyHeader === null
+        ? cachedEtagEntry.baseline
+        : {
+          ...cachedEtagEntry.baseline,
+          supportsRemoteAlertPolicy: remoteAlertPolicyHeader === ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE,
+        };
+      settingsV2EtagByScope.set(etagScopeKey, { etag: refreshedEtag, baseline });
+      return baseline;
+    }
     if (response.status === 404) {
+      settingsV2EtagByScope.delete(etagScopeKey);
       throw Object.assign(new Error('settings_v2_not_supported'), { code: 'settings_v2_not_supported' });
     }
     if (response.status < 200 || response.status >= 300) {
+      if (response.status === 401 || response.status === 403 || response.status === 503) {
+        settingsV2EtagByScope.delete(etagScopeKey);
+      }
       const refusalCode = readBoundaryRefusalCode(response.data);
       throw Object.assign(
         new Error(`Failed to fetch /v2/account/settings (${response.status})`),
@@ -407,12 +454,19 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
     }
     const parsed = AccountSettingsV2GetResponseSchema.safeParse(response.data);
     if (!parsed.success) throw new Error('Failed to parse account settings v2 response');
-    return {
+    const baseline: AccountSettingsV2WriteBaseline = {
       content: parsed.data.content,
       version: parsed.data.version,
       supportsRemoteAlertPolicy: response.headers?.[ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER]
         === ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE,
     };
+    const responseEtag = readAxiosResponseHeaderString(response.headers, 'etag');
+    if (responseEtag) {
+      settingsV2EtagByScope.set(etagScopeKey, { etag: responseEtag, baseline });
+    } else {
+      settingsV2EtagByScope.delete(etagScopeKey);
+    }
+    return baseline;
   };
 
   const fetchSettings = params.deps?.fetchSettings
@@ -424,6 +478,7 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
 
   const updateSettings = params.deps?.updateSettings ?? (async (req) => {
     const accountSettingsBaseUrl = resolveAccountSettingsHttpBaseUrl();
+    const etagScopeKey = buildAccountSettingsV2EtagScopeKey(accountSettingsBaseUrl, params.credentials.token);
     const response = await axios.post(`${accountSettingsBaseUrl}/v2/account/settings`, AccountSettingsV2UpdateRequestSchema.parse(req), {
       headers: {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -434,6 +489,7 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
       validateStatus: () => true,
       ...(params.signal ? { signal: params.signal } : {}),
     });
+    settingsV2EtagByScope.delete(etagScopeKey);
     if (response.status === 404) {
       throw Object.assign(new Error('settings_v2_not_supported'), { code: 'settings_v2_not_supported' });
     }

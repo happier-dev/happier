@@ -22,6 +22,7 @@ import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery, 
 import { prepareUsageAnalyticsBatchResultDelivery, projectUsageAnalyticsBatchContributionPages,
     USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
+import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
 import { UsageQueryTiming } from '@/app/usage/query/usageQueryTiming';
 import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
 import { UsageSourceInventoryScopeSchema } from '@happier-dev/protocol/inputs/usageQuery';
@@ -55,9 +56,22 @@ async function ensureReadableSessionIds(tx: Tx, accountId: string, sessionIds: r
 export function registerAccountUsageRoutes(app: Fastify): void {
     registerSessionEvidenceRoute(app);
     app.get(accountUsageRoutePaths.prices, {
-        schema: { response: { 200: UsageModelPriceCatalogSchema } },
+        schema: { response: { 200: UsageModelPriceCatalogSchema, 304: z.optional(z.null()) } },
         preHandler: app.authenticate,
-    }, async (_request, reply) => reply.send(await readUsageModelPriceCatalog()));
+    }, async (request, reply) => {
+        const catalog = await readUsageModelPriceCatalog();
+        const etag = makeHttpEntityTag(JSON.stringify([
+            'usage-prices:v1',
+            getUsageModelPriceCatalogVersion(catalog),
+            catalog.provenance.fetchStatus,
+            catalog.provenance.errorCode ?? null,
+        ]));
+        reply.header('ETag', etag);
+        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+            return reply.code(304).send(undefined);
+        }
+        return reply.send(catalog);
+    });
 
     app.post(accountUsageRoutePaths.pricesRefresh, {
         schema: { body: z.strictObject({}), response: { 200: UsageModelPriceCatalogSchema } },

@@ -75,6 +75,11 @@ const publicCache = new AsyncTtlCache<CliServerFeaturesSnapshot>({
   successTtlMs: READY_TTL_MS,
   errorTtlMs: TRANSIENT_TTL_MS,
 });
+type RetainedPublicFeaturesEtag = Readonly<{
+  etag: string;
+  snapshot: Extract<CliServerFeaturesSnapshot, { status: 'ready' }>;
+}>;
+const publicEtags = new Map<string, RetainedPublicFeaturesEtag>();
 
 function withRetryLater(hints: RetryLaterHints): Readonly<{ retryLater?: RetryLaterHints }> {
   return hints.retryAfterMs === undefined && hints.reason === undefined ? {} : { retryLater: hints };
@@ -112,6 +117,7 @@ function writePublicSnapshot(key: string, snapshot: CliServerFeaturesSnapshot): 
 
 async function requestServerFeaturesSnapshot(
   params: FetchServerFeaturesSnapshotParams,
+  conditionalPublic?: Readonly<{ key: string; retained: RetainedPublicFeaturesEtag | undefined }>,
 ): Promise<CliServerFeaturesSnapshot> {
   const token = params.token?.trim();
   const projection = params.projection ?? (token ? 'authenticated' : 'public');
@@ -127,12 +133,17 @@ async function requestServerFeaturesSnapshot(
       if (params.resolveAuthorizationHeaders && !authorizationHeaders) {
         return { status: 'error', reason: 'response_status' };
       }
+      const conditionalEtag = projection === 'public' ? conditionalPublic?.retained?.etag : undefined;
+      const baseHeaders: Record<string, string> | undefined = authorizationHeaders
+        ? { ...authorizationHeaders }
+        : token ? { Authorization: `Bearer ${token}` } : undefined;
+      const requestHeaders = conditionalEtag
+        ? { ...(baseHeaders ?? {}), 'If-None-Match': conditionalEtag }
+        : baseHeaders;
       let response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(params.serverUrl)}${requestPath}`, {
         method: 'GET',
         redirect: 'manual',
-        ...(authorizationHeaders
-          ? { headers: authorizationHeaders }
-          : token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        ...(requestHeaders ? { headers: requestHeaders } : {}),
         signal,
       }, fetchImpl);
 
@@ -143,6 +154,17 @@ async function requestServerFeaturesSnapshot(
           redirect: 'manual',
           signal,
         }, fetchImpl);
+      }
+
+      if (response.status === 304 && projection === 'public' && conditionalPublic?.retained) {
+        const refreshedEtag = response.headers.get('etag')?.trim();
+        if (refreshedEtag) {
+          publicEtags.set(conditionalPublic.key, {
+            etag: refreshedEtag,
+            snapshot: conditionalPublic.retained.snapshot,
+          });
+        }
+        return conditionalPublic.retained.snapshot;
       }
 
       if (!response.ok) {
@@ -168,7 +190,13 @@ async function requestServerFeaturesSnapshot(
       signal.throwIfAborted();
       if (!parsed) return { status: 'unsupported', reason: 'invalid_payload' };
 
-      return { status: 'ready', features: parsed, provenance };
+      const ready: Extract<CliServerFeaturesSnapshot, { status: 'ready' }> = { status: 'ready', features: parsed, provenance };
+      if (conditionalPublic && projection === 'public') {
+        const responseEtag = response.headers.get('etag')?.trim();
+        if (responseEtag) publicEtags.set(conditionalPublic.key, { etag: responseEtag, snapshot: ready });
+        else publicEtags.delete(conditionalPublic.key);
+      }
+      return ready;
     }, params.signal);
   } catch (error) {
     if (params.signal?.aborted) params.signal.throwIfAborted();
@@ -199,7 +227,13 @@ async function readSharedPublicSnapshot(
     : undefined;
   try {
     return await publicCache.runDedupe(key, async (context) => {
-      const snapshot = await requestServerFeaturesSnapshot({ serverUrl: key, signal: context.signal });
+      const snapshot = await requestServerFeaturesSnapshot(
+        { serverUrl: key, signal: context.signal },
+        { key, retained: publicEtags.get(key) },
+      );
+      if (snapshot.status !== 'ready' && !isServerFeaturesProbeRetryable(snapshot)) {
+        publicEtags.delete(key);
+      }
       return context.isCurrent() ? writePublicSnapshot(key, snapshot) : snapshot;
     }, { signal });
   } catch (error) {
@@ -263,4 +297,5 @@ export async function observeServerFeaturesSnapshot(
 
 export function resetServerFeaturesClientForTests(): void {
   publicCache.clear();
+  publicEtags.clear();
 }

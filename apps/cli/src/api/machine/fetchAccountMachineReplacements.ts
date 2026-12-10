@@ -25,7 +25,11 @@ export async function fetchAccountMachineReplacements(params: Readonly<{
 }>): Promise<readonly MachineReplacementRecord[] | null> {
   try {
     const response = await axios.get(`${params.serverUrl ?? resolveServerHttpBaseUrl()}/v1/machines?includeRevoked=true&daemonStateScope=active`, {
-      headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials.token}` },
+      headers: {
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        Authorization: `Bearer ${params.credentials.token}`,
+        Accept: 'application/json;happier-machine-projection=host-facts',
+      },
       timeout: params.timeoutMs && params.timeoutMs > 0 ? params.timeoutMs : 15_000,
     });
     if (!Array.isArray(response.data)) return null;

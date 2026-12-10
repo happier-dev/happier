@@ -80,7 +80,24 @@ const StoredPublicSnapshotSchema = z.object({
     updatedAt: z.number(),
     expiresAt: z.number(),
     features: createStoredReadSchema(FeaturesResponseSchema),
+    etag: z.optional(z.string()),
 });
+
+type CachedServerFeaturesEtagEntry = Readonly<{
+    etag: string;
+    endpointPath: '/v1/features' | '/v1/features/authenticated';
+    serverUrl: string;
+    snapshot: Extract<ServerFeaturesSnapshot, { status: 'ready' }>;
+}>;
+
+const etagByCacheKey = new Map<string, CachedServerFeaturesEtagEntry>();
+
+function readFeaturesResponseEtag(response: Response): string | null {
+    const raw = response.headers?.get?.('etag');
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+}
 
 function publicSnapshotServerUrl(cacheKey: string): string | null {
     const active = getActiveServerSnapshot();
@@ -97,9 +114,22 @@ function restorePublicSnapshot(cacheKey: string): void {
         if (!raw) return;
         const parsed = StoredPublicSnapshotSchema.safeParse(JSON.parse(raw));
         if (!parsed.success || parsed.data.serverUrl !== publicSnapshotServerUrl(cacheKey)) return;
-        const { features, updatedAt, expiresAt } = parsed.data;
-        cache.setSuccess(cacheKey, { status: 'ready', features, serverIdentityId: features.capabilities.serverIdentity.serverIdentityId },
+        const { features, updatedAt, expiresAt, etag } = parsed.data;
+        const restoredSnapshot: Extract<ServerFeaturesSnapshot, { status: 'ready' }> = {
+            status: 'ready',
+            features,
+            serverIdentityId: features.capabilities.serverIdentity.serverIdentityId,
+        };
+        cache.setSuccess(cacheKey, restoredSnapshot,
             { nowMs: updatedAt, ttlMs: expiresAt - updatedAt });
+        if (typeof etag === 'string' && etag.trim().length > 0 && !etagByCacheKey.has(cacheKey)) {
+            etagByCacheKey.set(cacheKey, {
+                etag: etag.trim(),
+                endpointPath: '/v1/features',
+                serverUrl: parsed.data.serverUrl,
+                snapshot: restoredSnapshot,
+            });
+        }
     } catch {
         // Unreadable derived storage is a cold start; network discovery still owns the answer.
     }
@@ -115,9 +145,18 @@ function persistPublicSnapshot(cacheKey: string): void {
         }
         const serverUrl = publicSnapshotServerUrl(cacheKey);
         if (!serverUrl) return;
+        const cachedEtag = etagByCacheKey.get(cacheKey);
+        const persistedEtag = cachedEtag && cachedEtag.endpointPath === '/v1/features' && cachedEtag.serverUrl === serverUrl
+            ? cachedEtag.etag
+            : undefined;
         // A reload is a new connection: a per-connection answer restores as last-known, not fresh.
-        getPersistenceStorage().set(key, JSON.stringify({ serverUrl, updatedAt: entry.updatedAt,
-            expiresAt: Number.isFinite(entry.expiresAt) ? entry.expiresAt : entry.updatedAt, features: entry.value.features }));
+        getPersistenceStorage().set(key, JSON.stringify({
+            serverUrl,
+            updatedAt: entry.updatedAt,
+            expiresAt: Number.isFinite(entry.expiresAt) ? entry.expiresAt : entry.updatedAt,
+            features: entry.value.features,
+            ...(persistedEtag ? { etag: persistedEtag } : {}),
+        }));
     } catch {
         // Optional derived persistence cannot turn successful discovery into a failure.
     }
@@ -541,6 +580,25 @@ async function getServerFeaturesSnapshotWithRetry(
             try {
                 let response: Response;
                 let descriptorObservation: 'exact' | 'public' = 'public';
+                const observedServerUrl = isExplicitServerRequest ? explicitServerUrl! : activeSnapshot.serverUrl;
+                const primaryEndpointPath: '/v1/features' | '/v1/features/authenticated' =
+                    projection === 'authenticated' ? '/v1/features/authenticated' : '/v1/features';
+                const cachedEtagEntry = etagByCacheKey.get(cacheKey);
+                const primaryConditionalEtag =
+                    cachedEtagEntry
+                    && cachedEtagEntry.endpointPath === primaryEndpointPath
+                    && cachedEtagEntry.serverUrl === observedServerUrl
+                        ? cachedEtagEntry
+                        : null;
+                let activeConditionalEtag: CachedServerFeaturesEtagEntry | null = primaryConditionalEtag;
+                let resolvedEndpointPath: '/v1/features' | '/v1/features/authenticated' = primaryEndpointPath;
+                const resolveFallbackConditionalEtag = (): CachedServerFeaturesEtagEntry | null => (
+                    cachedEtagEntry
+                    && cachedEtagEntry.endpointPath === '/v1/features'
+                    && cachedEtagEntry.serverUrl === observedServerUrl
+                        ? cachedEtagEntry
+                        : null
+                );
                 try {
                     if (isExplicitServerRequest) {
                         const transport = params?.scopedTransport ?? (explicitServerProfile
@@ -569,24 +627,28 @@ async function getServerFeaturesSnapshotWithRetry(
                                         : {}),
                             });
                             response = await request(
-                                projection === 'authenticated' ? '/v1/features/authenticated' : '/v1/features',
+                                primaryEndpointPath,
                                 {
                                     method: 'GET',
                                     signal,
+                                    ...(primaryConditionalEtag ? { headers: { 'If-None-Match': primaryConditionalEtag.etag } } : {}),
                                 },
                                 { includeAuth: projection === 'authenticated', retry: 'none' },
                             );
                             if (projection === 'authenticated') {
                                 if (isEndpointMissing(response.status)) {
+                                    resolvedEndpointPath = '/v1/features';
+                                    activeConditionalEtag = resolveFallbackConditionalEtag();
                                     response = await request(
                                         '/v1/features',
                                         {
                                             method: 'GET',
                                             signal,
+                                            ...(activeConditionalEtag ? { headers: { 'If-None-Match': activeConditionalEtag.etag } } : {}),
                                         },
                                         { includeAuth: false, retry: 'none' },
                                     );
-                                } else if (response.ok) {
+                                } else if (response.ok || response.status === 304) {
                                     descriptorObservation = 'exact';
                                 }
                             }
@@ -601,18 +663,29 @@ async function getServerFeaturesSnapshotWithRetry(
                                 ...(projection === 'public' ? { stopOnOffline: true } : {}),
                                 url: joinBaseAndPath(
                                     explicitRuntimeOrigin!,
-                                    projection === 'authenticated' ? '/v1/features/authenticated' : '/v1/features',
+                                    primaryEndpointPath,
                                 ),
                                 init: {
                                     method: 'GET',
                                     signal,
-                                    ...(projection === 'authenticated' && credentials?.token
-                                        ? { headers: { Authorization: `Bearer ${credentials.token}` } }
+                                    ...((projection === 'authenticated' && credentials?.token) || primaryConditionalEtag
+                                        ? {
+                                            headers: {
+                                                ...(projection === 'authenticated' && credentials?.token
+                                                    ? { Authorization: `Bearer ${credentials.token}` }
+                                                    : {}),
+                                                ...(primaryConditionalEtag
+                                                    ? { 'If-None-Match': primaryConditionalEtag.etag }
+                                                    : {}),
+                                            },
+                                        }
                                         : {}),
                                 },
                             });
                             if (projection === 'authenticated') {
                                 if (isEndpointMissing(response.status)) {
+                                    resolvedEndpointPath = '/v1/features';
+                                    activeConditionalEtag = resolveFallbackConditionalEtag();
                                     response = await runtimeFetchWithServerReachability({
                                         serverUrl: explicitServerUrl!,
                                         runtimeOrigin: explicitRuntimeOrigin!,
@@ -624,9 +697,10 @@ async function getServerFeaturesSnapshotWithRetry(
                                         init: {
                                             method: 'GET',
                                             signal,
+                                            ...(activeConditionalEtag ? { headers: { 'If-None-Match': activeConditionalEtag.etag } } : {}),
                                         },
                                     });
-                                } else if (response.ok) {
+                                } else if (response.ok || response.status === 304) {
                                     descriptorObservation = 'exact';
                                 }
                             }
@@ -652,6 +726,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                 {
                                     method: 'GET',
                                     signal,
+                                    ...(primaryConditionalEtag ? { headers: { 'If-None-Match': primaryConditionalEtag.etag } } : {}),
                                 },
                                 { includeAuth: true, retry: 'none' },
                             )
@@ -660,6 +735,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                 {
                                     method: 'GET',
                                     signal,
+                                    ...(primaryConditionalEtag ? { headers: { 'If-None-Match': primaryConditionalEtag.etag } } : {}),
                                 },
                                 // Public discovery must remain usable before a Home credential exists.
                                 { includeAuth: false, retry: 'none' },
@@ -667,6 +743,8 @@ async function getServerFeaturesSnapshotWithRetry(
                     }
                     if (!isExplicitServerRequest && projection === 'authenticated') {
                         if (isEndpointMissing(response.status)) {
+                            resolvedEndpointPath = '/v1/features';
+                            activeConditionalEtag = resolveFallbackConditionalEtag();
                             response = await serverHttp.createServerFetchAtEndpoint({
                                 endpointUrl: params?.scopedTransport?.canonicalServerUrl
                                     ?? activeSnapshot.serverUrl,
@@ -682,10 +760,11 @@ async function getServerFeaturesSnapshotWithRetry(
                                 {
                                     method: 'GET',
                                     signal,
+                                    ...(activeConditionalEtag ? { headers: { 'If-None-Match': activeConditionalEtag.etag } } : {}),
                                 },
                                 { includeAuth: false, retry: 'none' },
                             );
-                        } else if (response.ok) {
+                        } else if (response.ok || response.status === 304) {
                             descriptorObservation = 'exact';
                         }
                     }
@@ -732,7 +811,25 @@ async function getServerFeaturesSnapshotWithRetry(
                 }
 
                 throwIfAborted(signal);
+                if (response.status === 304 && activeConditionalEtag) {
+                    const refreshedEtag = readFeaturesResponseEtag(response) ?? activeConditionalEtag.etag;
+                    const retainedEntry: CachedServerFeaturesEtagEntry = {
+                        ...activeConditionalEtag,
+                        etag: refreshedEtag,
+                    };
+                    etagByCacheKey.set(cacheKey, retainedEntry);
+                    const published = publishSnapshot(retainedEntry.snapshot);
+                    const canonicalCacheKey = getCacheKey(params?.serverId);
+                    if (canonicalCacheKey !== cacheKey) {
+                        etagByCacheKey.set(canonicalCacheKey, retainedEntry);
+                        return publishSnapshot(retainedEntry.snapshot, canonicalCacheKey);
+                    }
+                    return published;
+                }
                 if (!response.ok) {
+                    if (isEndpointMissing(response.status) || response.status === 401 || response.status === 403) {
+                        etagByCacheKey.delete(cacheKey);
+                    }
                     const value: ServerFeaturesSnapshot = isEndpointMissing(response.status)
                         ? { status: 'unsupported', reason: 'endpoint_missing' }
                         : { status: 'error', reason: 'response_status', httpStatus: response.status };
@@ -782,11 +879,25 @@ async function getServerFeaturesSnapshotWithRetry(
                     }
                 }
 
-                const value: ServerFeaturesSnapshot = {
+                const value: Extract<ServerFeaturesSnapshot, { status: 'ready' }> = {
                     status: 'ready',
                     features: parsed,
                     serverIdentityId,
                 };
+                const responseEtag = readFeaturesResponseEtag(response);
+                const nextEtagEntry: CachedServerFeaturesEtagEntry | null = responseEtag
+                    ? {
+                        etag: responseEtag,
+                        endpointPath: resolvedEndpointPath,
+                        serverUrl: observedServerUrl,
+                        snapshot: value,
+                    }
+                    : null;
+                if (nextEtagEntry) {
+                    etagByCacheKey.set(cacheKey, nextEtagEntry);
+                } else {
+                    etagByCacheKey.delete(cacheKey);
+                }
                 const published = publishSnapshot(value);
                 // Learning a stable server identity can synchronously change
                 // the active/profile scope key. Publish the same observed
@@ -797,6 +908,11 @@ async function getServerFeaturesSnapshotWithRetry(
                 // here would also remove this still-running dedupe entry.
                 const canonicalCacheKey = getCacheKey(params?.serverId);
                 if (canonicalCacheKey !== cacheKey) {
+                    if (nextEtagEntry) {
+                        etagByCacheKey.set(canonicalCacheKey, nextEtagEntry);
+                    } else {
+                        etagByCacheKey.delete(canonicalCacheKey);
+                    }
                     return publishSnapshot(value, canonicalCacheKey);
                 }
                 return published;
@@ -1040,6 +1156,7 @@ export function deleteServerFeaturesSnapshot(params?: { serverId?: string }): vo
 function deleteCachedServerFeaturesSnapshot(cacheKey: string): void {
     clearSnapshotRetry(cacheKey);
     cache.delete(cacheKey);
+    etagByCacheKey.delete(cacheKey);
     pendingReadKeys.delete(cacheKey);
     authenticatedSnapshotKeys.delete(cacheKey);
     persistPublicSnapshot(cacheKey);
@@ -1212,6 +1329,7 @@ export async function probeServerFeaturesAtUrl(
 export function resetServerFeaturesClientForTests(): void {
     for (const key of retryTimers.keys()) clearSnapshotRetry(key);
     cache.clear();
+    etagByCacheKey.clear();
     authenticatedSnapshotKeys.clear();
     endpointCache.clear();
     transientRetryAtByHome.clear();

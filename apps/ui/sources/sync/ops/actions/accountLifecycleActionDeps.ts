@@ -172,7 +172,10 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                     ? { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked } : null;
             },
             revokeOauthConnectedAccounts: async () => {
-                const response = await account.request('/v1/account/profile', { signal: context.signal });
+                const response = await account.request('/v1/account/profile', {
+                    headers: { Accept: 'application/json;happier-account-profile-projection=connected-accounts-v1' },
+                    signal: context.signal,
+                });
                 const profile = response.ok && AccountProfileSchema.safeParse(await response.json());
                 if (!profile || !profile.success || profile.data.id !== account.accountId) return false;
                 const oauthAccounts = profile.data.connectedAccountsV4.filter(row => row.kind !== 'token');

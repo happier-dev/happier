@@ -65,7 +65,7 @@ export type UserKvMutationApplication = Readonly<{
     errors: NonNullable<KVMutateResult["errors"]>;
 }>;
 
-type UserKvStoreRow = Awaited<ReturnType<Tx["userKVStore"]["findUnique"]>>;
+type UserKvStoreRow = Readonly<{ key: string; version: number; value: Uint8Array | null }> | null;
 
 export type UserKvMutationExpectedVersion = Readonly<{
     key: string;
@@ -174,35 +174,88 @@ export async function applyUserKvMutationsInTx(
         assertUserKvKeyStorageAdmission(mutation.key, provider);
     }
     const errors: NonNullable<KVMutateResult["errors"]> = [];
-    const existingByKey = new Map<string, UserKvStoreRow>();
-
-    // Admit the requested rows together; CAS below still arbitrates every write.
-    // Internal migration/lifecycle callers can exceed the HTTP batch size.
-    for (const keys of portableQueryChunks({
-        values: [...new Set(mutations.map(mutation => mutation.key))],
-        bindingsPerValue: 1,
-        fixedBindings: 2, // Account id and Prisma's offset bind.
-    })) {
-        const rows = await tx.userKVStore.findMany({
-            where: { accountId: ctx.uid, key: { in: [...keys] } },
-        });
-        for (const row of rows) existingByKey.set(row.key, row);
-    }
-
-    for (const mutation of mutations) {
-        const existing = existingByKey.get(mutation.key) ?? null;
-        await validate?.(mutation, existing);
-
-        const currentVersion = existing?.version ?? -1;
-        if (currentVersion !== mutation.version) {
-            errors.push({
-                key: mutation.key,
-                error: "version-mismatch",
-                version: currentVersion,
-                value: existing?.value
-                    ? privacyKit.encodeBase64(existing.value)
-                    : null,
+    const uniqueMutationKeys = [...new Set(mutations.map(mutation => mutation.key))];
+    if (validate) {
+        const existingByKey = new Map<string, NonNullable<UserKvStoreRow>>();
+        // Admit the requested rows together; CAS below still arbitrates every write.
+        // Internal migration/lifecycle callers can exceed the HTTP batch size.
+        for (const keys of portableQueryChunks({
+            values: uniqueMutationKeys,
+            bindingsPerValue: 1,
+            fixedBindings: 2, // Account id and Prisma's offset bind.
+        })) {
+            const rows = await tx.userKVStore.findMany({
+                where: { accountId: ctx.uid, key: { in: [...keys] } },
+                select: { key: true, version: true, value: true },
             });
+            for (const row of rows) existingByKey.set(row.key, row);
+        }
+
+        for (const mutation of mutations) {
+            const existing = existingByKey.get(mutation.key) ?? null;
+            await validate(mutation, existing);
+
+            const currentVersion = existing?.version ?? -1;
+            if (currentVersion !== mutation.version) {
+                errors.push({
+                    key: mutation.key,
+                    error: "version-mismatch",
+                    version: currentVersion,
+                    value: existing?.value
+                        ? privacyKit.encodeBase64(existing.value)
+                        : null,
+                });
+            }
+        }
+    } else {
+        // Without value validation, happy-path CAS reads only (key, version),
+        // keeping binary value blobs off the DB wire unless a conflict occurs.
+        const versionByKey = new Map<string, number>();
+        for (const keys of portableQueryChunks({
+            values: uniqueMutationKeys,
+            bindingsPerValue: 1,
+            fixedBindings: 2, // Account id and Prisma's offset bind.
+        })) {
+            const rows = await tx.userKVStore.findMany({
+                where: { accountId: ctx.uid, key: { in: [...keys] } },
+                select: { key: true, version: true },
+            });
+            for (const row of rows) versionByKey.set(row.key, row.version);
+        }
+
+        const mismatchedMutations = mutations.filter(
+            (mutation) => (versionByKey.get(mutation.key) ?? -1) !== mutation.version,
+        );
+        if (mismatchedMutations.length > 0) {
+            const valueByKey = new Map<string, Uint8Array | null>();
+            const mismatchedExistingKeys = [...new Set(
+                mismatchedMutations
+                    .filter((mutation) => versionByKey.has(mutation.key))
+                    .map((mutation) => mutation.key),
+            )];
+            for (const keys of portableQueryChunks({
+                values: mismatchedExistingKeys,
+                bindingsPerValue: 1,
+                fixedBindings: 2,
+            })) {
+                const rows = await tx.userKVStore.findMany({
+                    where: { accountId: ctx.uid, key: { in: [...keys] } },
+                    select: { key: true, value: true },
+                });
+                for (const row of rows) valueByKey.set(row.key, row.value);
+            }
+            for (const mutation of mismatchedMutations) {
+                const currentVersion = versionByKey.get(mutation.key) ?? -1;
+                const currentValue = valueByKey.get(mutation.key) ?? null;
+                errors.push({
+                    key: mutation.key,
+                    error: "version-mismatch",
+                    version: currentVersion,
+                    value: currentValue
+                        ? privacyKit.encodeBase64(currentValue)
+                        : null,
+                });
+            }
         }
     }
 
@@ -538,11 +591,13 @@ async function kvMutateWithStoredContentPolicyInTx(
             ? fence.account.currentness.encryptionMode
             : null;
 
+        const needsValueValidation = storedContentPolicy.kind === "account-json-kv-mode-transition"
+            || mutations.some((mutation) => isAccountJsonKvKey(mutation.key));
         const application = await applyUserKvMutationsInTx(
             tx,
             ctx,
             mutations,
-            async (mutation, existing) => {
+            needsValueValidation ? async (mutation, existing) => {
             if (
                 storedContentPolicy.kind === "account-json-kv-mode-transition"
             ) {
@@ -588,7 +643,7 @@ async function kvMutateWithStoredContentPolicyInTx(
                     replacingLegacyAccountCipherWithV2,
                 }, classified?.classification ?? null);
             }
-            },
+            } : undefined,
         );
 
         if (!application.success) {

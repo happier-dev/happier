@@ -6,7 +6,7 @@ import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
     readAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
-import { serializeMachineRow } from "@/app/machines/machineSerialization";
+import { MACHINE_SERIALIZATION_ROW_SELECT, serializeMachineRow } from "@/app/machines/machineSerialization";
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { hasExactMachineReadiness } from "@/app/machines/machineSocketReadiness";
 import { validateMachineReplacement } from "@/app/machines/validateMachineReplacement";
@@ -96,7 +96,7 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
 
             const updatedOldMachine = await tx.machine.findFirst({
                 where: { accountId: userId, id: oldMachineId },
-                include: { managedResource: true },
+                select: MACHINE_SERIALIZATION_ROW_SELECT,
             }).then(decodeMachineStoredContent);
 
             return { kind: "ok" as const, machine: updatedOldMachine
@@ -167,7 +167,7 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
 
             const updatedMachine = await tx.machine.findFirst({
                 where: { accountId: userId, id: oldMachineId },
-                include: { managedResource: true },
+                select: MACHINE_SERIALIZATION_ROW_SELECT,
             }).then(decodeMachineStoredContent);
 
             return { kind: "ok" as const, machine: updatedMachine
