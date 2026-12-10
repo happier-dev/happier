@@ -149,6 +149,39 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
+  it.each([{ command: ['recovery-key', 'login'] }, { command: ['login'] }])('refuses Restricted recovery-key login through $command', async ({ command }) => {
+    const tokenClaims = {
+      sub: 'account-1', tokenEpoch: 0,
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      extras: { sid: 'installed-restricted-sign-in',
+        restrictedMachine: { v: 1, homeId: 'srv_home', machineId: 'restricted-machine', installationId: 'restricted-installation' } },
+    };
+    const restrictedBearer = `header.${Buffer.from(JSON.stringify(tokenClaims)).toString('base64url')}.signature`;
+    await writeCredentialsTokenOnly({ token: restrictedBearer });
+    const app = fastify();
+    let challenges = 0;
+    app.post('/v1/auth/challenge', async () => {
+      challenges++;
+      return { challengeId: 'challenge-existing-account', nonce: 'nonce-existing-account',
+        issuedAt: '2026-09-10T10:00:00.000Z', expiresAt: '2026-09-10T18:00:00.000Z',
+        audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' } };
+    });
+    app.post('/v1/auth', async () => ({ success: true, token: terminalBearer }));
+    const restore = installNativeAuthTransport(app, 'e2ee');
+    const output = captureConsoleJsonOutput<unknown>();
+    try {
+      await handleAuthCommand([...command, '--key', formatRecoveryKey(new Uint8Array(32).fill(7)), '--json']);
+      expect.soft(output.json()).toMatchObject({ ok: false, kind: 'auth_recovery_key_login',
+        error: { code: 'restricted_machine_recovery_key_login_unavailable' } });
+      expect.soft(challenges).toBe(0);
+      expect.soft(await readStoredCredentials()).toMatchObject({ token: restrictedBearer, encryption: null });
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
   it('recovers the original content key during tagged Home sign-in', async () => {
     const app = fastify();
     const homeId = 'srv_home';

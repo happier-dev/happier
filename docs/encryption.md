@@ -6006,6 +6006,9 @@ without retained secret material cannot perform this repair. The CLI's explicit
 restore remain available when the device has no usable retained secret; the
 UI's existing recovery result links to restore even when Account encryption
 opt-out is disabled.
+An installed Restricted Machine credential makes CLI recovery-key sign-in
+return `restricted_machine_recovery_key_login_unavailable` before requesting a
+Home challenge. The installed credential stays in place.
 
 ### Native file sharing and recovery-key backups (v0.3 development)
 
