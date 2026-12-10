@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import {
   HappierDataMetric,
   IntervalTimeline,
@@ -39,9 +40,12 @@ const MINUTE_MS = 60_000;
 /** Axis marks every three hours of the day; the timeline drops any that would crowd a neighbour. */
 const TICK_STEP_MINUTES = 180;
 
-function hourTicks(endMinutes: number): number[] {
+function hourTicks(clockStartMinutes: number, durationMinutes: number): number[] {
   const ticks: number[] = [];
-  for (let minute = TICK_STEP_MINUTES; minute < endMinutes; minute += TICK_STEP_MINUTES) ticks.push(minute);
+  const firstTick = (Math.floor(clockStartMinutes / TICK_STEP_MINUTES) + 1) * TICK_STEP_MINUTES;
+  for (let minute = firstTick; minute < clockStartMinutes + durationMinutes; minute += TICK_STEP_MINUTES) {
+    ticks.push(minute - clockStartMinutes);
+  }
   return ticks;
 }
 /** Below this body width a timeline row cannot place its clock axis; the exact rows remain. */
@@ -130,10 +134,10 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
       />
     );
   }
-  const domain = {
-    start: 0,
-    end: Math.max(1, Math.round((today.endMs - today.startMs) / MINUTE_MS)),
-  };
+  const timeZoneOffsetMinutes = props.slice.shownQuery?.timeZoneOffsetMinutes ?? props.query.timeZoneOffsetMinutes;
+  const dayStartMs = resolveUsageCalendarInstant(today.startMs, timeZoneOffsetMinutes).bucketStartMs;
+  const clockStartMinutes = (today.startMs - dayStartMs) / MINUTE_MS;
+  const domain = { start: 0, end: (today.endMs - today.startMs) / MINUTE_MS };
   const unknownEnds = howYouWork?.intervals?.unknownEndCount ?? 0;
   return (
     <View style={styles.body} testID={`${props.testID}.parallel`}>
@@ -188,11 +192,11 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
             laneLabel={t('usage.board.howYouWork.machineLabel')}
             intervals={intervals}
             domain={domain}
-            ticks={hourTicks(domain.end)}
+            ticks={hourTicks(clockStartMinutes, domain.end)}
             startLabel={t('usage.board.howYouWork.started')}
             endLabel={t('usage.board.howYouWork.ended')}
             unknownLabel={t('usage.board.howYouWork.notRecorded')}
-            formatValue={formatUsageClockMinutes}
+            formatValue={(minutes) => formatUsageClockMinutes(clockStartMinutes + minutes)}
             size={
               width !== undefined && width < PLOT_MIN_WIDTH_PX ? 'tile' : 'full'
             }

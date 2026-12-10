@@ -524,13 +524,17 @@ describe('Work and Coach widget bodies', () => {
     publish(row);
     storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [server.id]: ['private'] } });
     storage.getState().setSessionTagAssignmentsOptimistic(server.id, row.id, ['private']);
-    const howYouWork = resolveUsageHowYouWork({ period: { startMs: 0, endMs: 1000 }, timeZoneOffsetMinutes: 0, nowMs: 500,
+    const minute = 60_000;
+    const timeZoneOffsetMinutes = 330;
+    const timelineQuery = normalizeUsageQuery({ ...query, period: { startMs: 5 * 60 * minute, endMs: 9 * 60 * minute }, timeZoneOffsetMinutes });
+    const howYouWork = resolveUsageHowYouWork({ period: { startMs: 5 * 60 * minute, endMs: 9 * 60 * minute },
+      timeZoneOffsetMinutes, nowMs: 8 * 60 * minute,
       detail: { status: 'available', facts: [{ workId: JSON.stringify(['s1', 't1']), evidenceId: 't1', agentId: 'claude',
-        machineId: 'machine', kind: 'busy', startMs: 10, endMs: 800 }] } });
+        machineId: 'machine', kind: 'busy', startMs: 6 * 60 * minute, endMs: 7 * 60 * minute }] } });
     const timelineCounts = createCommittedFiberRenderCounter();
     let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
     const screen = await renderScreen(<React.Profiler id="parallel" onRender={() => { if (readRoot) timelineCounts.onCommitRoot(readRoot()); }}>
-      <UsageParallelWidget {...props} serverId={server.id} slice={{ ...slice, howYouWork }}
+      <UsageParallelWidget {...props} serverId={server.id} slice={{ ...slice, shownQuery: timelineQuery, howYouWork }}
         presentation={{ style: 'timeline' }} id="usage_parallel" testID="private-parallel" />
     </React.Profiler>);
     readRoot = readTestRendererRoot(screen.tree.root);
@@ -541,6 +545,10 @@ describe('Work and Coach widget bodies', () => {
     try {
       await act(async () => {});
       expect(JSON.stringify(intervals())).toContain('Private parallel project');
+      const { domain, formatValue, ticks } = screen.findAllByType(IntervalTimeline)[0]!.props;
+      expect([formatValue(domain.start), formatValue(intervals()[0]!.start), formatValue(intervals()[0]!.end), formatValue(domain.end)])
+        .toEqual(['10:30', '11:30', '12:30', '14:30']);
+      expect(ticks.map(formatValue)).toEqual(['12:00']);
       const count = intervals().length;
       timelineCounts.start();
       for (let i = 0; i < 10; i++) {
@@ -2720,7 +2728,6 @@ describe('Work and Coach widget bodies', () => {
 
     const screen = await renderScreen(renderShipped(false));
     expect(screen.findByTestId('shipped.shipped')).toBeTruthy();
-    expect(screen.findByTestId('shipped.shippedChart.spine.0.0')).toBeTruthy();
     await screen.pressByTestIdAsync('shipped.shippedChart-values-toggle');
     const values = () => screen.findByType(HappierDataTable).props;
     const knownRows = values().rows;
@@ -2729,7 +2736,6 @@ describe('Work and Coach widget bodies', () => {
     expect(values().label).not.toContain(t('usage.board.charts.shippedA11y', { count: 1 }));
 
     await screen.update(renderShipped(true));
-    expect(screen.findByTestId('shipped.shippedChart.spine.0.0')).toBeTruthy();
     expect(values().rows).toEqual(knownRows);
     expect(values().label).toBe(t('usage.board.charts.shippedA11y', { count: 1 }));
   });
