@@ -6,7 +6,9 @@ import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
-import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createExternalActionAccountHttpBoundary, createServedMachineActionRelay } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
@@ -38,6 +40,7 @@ import {
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
 import { SessionDraftDocumentV1Schema } from '@happier-dev/protocol/drafts/sessionDrafts';
 import type { MessageAckResponse } from '@happier-dev/protocol/updates';
+import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -886,6 +889,24 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     ? { errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable', effectAttempted: false }
                     : null,
             }) : null;
+        // A Send carrying structured input first reads the native host's advertised Send schema (`action.spec.get`)
+        // and then delivers through the Home's Machine custody. The Home relay is the canonical boundary; the
+        // receiving daemon answers the schema read with the real Send spec and acknowledges the Send through
+        // `messageAckSpy`, this suite's one control point for the receiving owner's admission.
+        const sendSchemaRelay = await createServedMachineActionRelay({
+            homes: [{ serverId: 'srv_session_view', serverUrl: 'https://server-1', serverIdentityId: 'srv_session_view',
+                accountId: TEST_SERVER_ACCOUNT_SCOPE.accountId }],
+            machineIds: ['m1'], actionIds: ['action.spec.get', 'session.message.send'],
+            execute: async (actionId, input) => {
+                if (actionId === 'action.spec.get') {
+                    return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
+                        { surface: 'ui', includeOutputSchema: false }) };
+                }
+                const { localId } = z.object({ localId: z.string() }).parse(input);
+                const ack = await messageAckSpy({ sid: 's1', localId });
+                return ack.ok ? { status: 'accepted' as const, localId } : rejectUnavailableSessionInputV1('session.message.send.daemon');
+            },
+        });
         const purposes = createConnectedPurposeCatalogHttpBoundary();
         let wireSession: ReturnType<typeof SessionCurrentProjectionRecordV1Schema.parse> | undefined;
         let wireSessionSource: Session | undefined;
@@ -916,7 +937,10 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             }
             const path = url.pathname;
             if (path.startsWith('/v1/actions/')) {
-                const response = await permissionGuidanceHttp?.handle(url, init) ?? await transitionHttp.handle(url, init);
+                const response = await permissionGuidanceHttp?.handle(url, init)
+                    ?? await sendSchemaRelay.handle({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers),
+                        body: init?.body ? JSON.parse(String(init.body)) : null })
+                    ?? await transitionHttp.handle(url, init);
                 if (response) return response;
             }
             const purposeResponse = await purposes.handle(input, init);
