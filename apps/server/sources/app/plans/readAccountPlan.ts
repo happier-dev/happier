@@ -88,7 +88,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             ...(table.ok && { entitlement: resolveHostedAccountLimits(table, entitlement,
                 table.config?.alwaysOn ? alwaysOnCapacity : null) }),
             ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.managedServers.addOnUnits }) }) : null,
-        params.bits.plans ? readSubscriberOffersInTx(tx, config, now) : null,
+        params.bits.plans ? readSubscriberOffersInTx(tx, config, now, params.accountId) : null,
     ]);
     const plans = params.bits.plans ? config?.plans ?? [] : [];
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;

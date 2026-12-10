@@ -8,8 +8,20 @@ type SubjectKind = 'account' | 'team';
 export type SubscriberTerm = Readonly<{ planId: string; endsAt: Date | null }>;
 type Offer = Readonly<{ kind: SubjectKind; planId: string; cap: number | null | undefined }>;
 
+const liveTermsAt = (now: Date) => ({ OR: [{ endsAt: null }, { endsAt: { gt: now } }] });
+
 export function isOccupyingPolarSubscription(status: string): boolean {
     return status === 'active' || status === 'trialing';
+}
+
+export function isNewAccountSubscriberIntake(
+    plans: PlansConfigV1['plans'],
+    targetPlanId: string,
+    currentPlanId: string | undefined,
+): boolean {
+    const currentRank = plans.findIndex(plan => plan.id === currentPlanId);
+    const targetRank = plans.findIndex(plan => plan.id === targetPlanId);
+    return currentRank === -1 || currentRank < targetRank;
 }
 
 /** The provider snapshot writer replaces only the verified billing subject's terms. */
@@ -37,7 +49,7 @@ export async function readSubscriberIntakeInTx(tx: Tx, offers: readonly Offer[],
         by: ['subjectKind', 'planId'],
         where: { AND: [
             { OR: positiveCaps.map(({ kind, planId }) => ({ subjectKind: kind, planId })) },
-            { OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
+            liveTermsAt(now),
         ] },
         _count: { _all: true },
     }) : [];
@@ -55,11 +67,27 @@ export async function readSubscriberIntakeInTx(tx: Tx, offers: readonly Offer[],
     };
 }
 
-export function readSubscriberOffersInTx(tx: Tx, config: PlansConfigV1 | null, now: Date) {
-    return readSubscriberIntakeInTx(tx, [
-        ...(config?.plans ?? []).map(({ id, maxActiveSubscribers }) => ({
+export async function readSubscriberOffersInTx(tx: Tx, config: PlansConfigV1 | null, now: Date, accountId?: string) {
+    const plans = config?.plans ?? [];
+    const availability = await readSubscriberIntakeInTx(tx, [
+        ...plans.map(({ id, maxActiveSubscribers }) => ({
             kind: 'account' as const, planId: id, cap: maxActiveSubscribers,
         })),
         { kind: 'team', planId: TEAM_SUBSCRIBER_OFFER_ID, cap: config?.teams?.maxActiveSubscribers },
     ], now);
+    if (!accountId || !plans.some(plan => availability.account(plan.id) === true)) return availability;
+
+    const terms = await tx.planSubscriberOccupancy.findMany({
+        where: { subjectKind: 'account', subjectId: accountId, ...liveTermsAt(now) },
+        select: { planId: true },
+    });
+    const currentPlan = plans.findLast(plan => terms.some(term => term.planId === plan.id));
+    if (!currentPlan) return availability;
+    return {
+        ...availability,
+        account(planId: string) {
+            const full = availability.account(planId);
+            return full === true && !isNewAccountSubscriberIntake(plans, planId, currentPlan.id) ? false : full;
+        },
+    };
 }

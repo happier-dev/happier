@@ -34,7 +34,7 @@ import { readAccountReferral } from './accountReferralAttribution';
 import { preparePolarCustomerReferralCredit } from './customerReferralRewards';
 import { preparePolarCustomerFirstMonthDiscount } from './customerReferralEligibility';
 
-import { readSubscriberIntakeInTx } from "./subscriberIntake";
+import { isNewAccountSubscriberIntake, readSubscriberIntakeInTx } from "./subscriberIntake";
 
 const checkoutRequest = z.strictObject({
     product: z.string().check(z.minLength(1)),
@@ -264,10 +264,9 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 const orderedPlans = plansConfig.plans;
                 const admitIntake = selected && typeof selected.maxActiveSubscribers === "number"
                     ? async (currentProductId: string | undefined) => {
-                        const currentRank = orderedPlans.findIndex(item =>
+                        const currentPlan = orderedPlans.find(item =>
                             currentProductId !== undefined && item.prices.some(price => price.polarProductId === currentProductId));
-                        const targetRank = orderedPlans.indexOf(selected);
-                        if (currentRank >= targetRank) return true;
+                        if (!isNewAccountSubscriberIntake(orderedPlans, selected.id, currentPlan?.id)) return true;
                         return inReadSnapshot(async tx => {
                             const effective = readPlansConfig(await readHomeEffectiveEnv({ env, tx }));
                             if (!effective.ok || !effective.config) {

@@ -249,6 +249,7 @@ describe("Cloud deployment product mappings at checkout", () => {
         const lite = polar.planPrices.find(price => price.planId === "lite")!;
         const periodEnd = new Date(Date.now() + 86400000).toISOString();
         let status: string | null = null;
+        let currentProductId = lite.productId;
         let created = 0;
         const provider = createPolarClient({
             accessToken: "fixture-token", baseUrl: "https://api.polar.sh", webhookSecret: null,
@@ -256,7 +257,7 @@ describe("Cloud deployment product mappings at checkout", () => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/") {
                 const items = status && url.searchParams.get("metadata[reference_id]") === subscriber.id
-                    ? [{ id: "lite-sub", status, product_id: lite.productId, recurring_interval: "month",
+                    ? [{ id: "lite-sub", status, product_id: currentProductId, recurring_interval: "month",
                         current_period_end: periodEnd, cancel_at_period_end: true }] : [];
                 return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
             }
@@ -297,6 +298,14 @@ describe("Cloud deployment product mappings at checkout", () => {
                 });
                 expect(signedIn.json().offers.plans.find((offer: { id: string }) => offer.id === "lite"))
                     .not.toHaveProperty("maxActiveSubscribers");
+                const currentSubscriber = await app.inject({
+                    method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": subscriber.id },
+                });
+                expect(currentSubscriber.statusCode).toBe(200);
+                expect(currentSubscriber.json().offers.plans).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: "lite", full: false }),
+                    expect.objectContaining({ id: "plus", full: true }),
+                ]));
                 const refused = await checkout(applicant.id, "lite");
                 expect(refused.statusCode).toBe(409);
                 expect(refused.json()).toEqual({ error: "plan_capacity_reached" });
@@ -310,6 +319,17 @@ describe("Cloud deployment product mappings at checkout", () => {
                 await reconcileBillingForRef(subscriber.id, { env, polar: provider });
                 expect((await checkout(applicant.id, "lite")).statusCode).toBe(200);
                 expect(created).toBe(3);
+
+                status = "active";
+                currentProductId = polar.planPrices.find(price => price.planId === "pro")!.productId;
+                await reconcileBillingForRef(subscriber.id, { env, polar: provider });
+                const downgrading = await app.inject({
+                    method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": subscriber.id },
+                });
+                expect(downgrading.statusCode).toBe(200);
+                expect(downgrading.json().offers.plans).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: "plus", full: false }),
+                ]));
             });
         } finally {
             harness.resetEnv();
