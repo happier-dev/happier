@@ -48,12 +48,15 @@ const { PersonalHomeBootstrapContent, PersonalHomeBootstrapGate, usePersonalHome
 
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let releaseRead: (() => void) | undefined;
+let releaseInventoryDemand: (() => void) | undefined;
 // RN-web retains its shared observer across cases; keep its recording with that lifetime.
 const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 afterEach(async () => {
     releaseRead?.();
+    releaseInventoryDemand?.();
+    releaseInventoryDemand = undefined;
     if (root) await act(async () => root!.unmount());
     container?.remove();
     root = undefined;
@@ -153,7 +156,11 @@ describe('Home Loading at the RN-web layout boundary', () => {
                 return createEmptyAccountBootstrapHttpResponse(path, init) ?? artifact.request(url, init);
             },
         });
+        const { sync } = await import('@/sync/sync');
         const { storage } = await import('@/sync/domains/state/storageStore');
+        // The layout fixture supplies the inventories consumed by its guidance observer.
+        // Bootstrap waits for those readers, and cold cases still control when HTTP replies.
+        releaseInventoryDemand = sync.acquireAccountInventories(['sessions', 'machines']);
         const sessionsReady = () => {
             const index = storage.getState().sessionListIndexByServerId[connection!.serverId];
             expect(emptySessions ? index?.length === 0 : index?.some(row =>
