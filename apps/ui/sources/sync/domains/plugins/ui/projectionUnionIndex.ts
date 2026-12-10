@@ -47,6 +47,10 @@ export function publishProjectionPluginIndex(model: PluginUiProjectionModel, ind
 }
 
 const EMPTY_DECLARATION_ENTRIES: readonly unknown[] = Object.freeze([]);
+const COLD_SLICE_MODEL_BASE = Object.freeze({
+    ...EMPTY_PLUGIN_UI_PROJECTION,
+    connectedAccountDescriptorsById: EMPTY_PLUGIN_UI_PROJECTION.connectedAccountDescriptorsById ?? EMPTY_UNION_FAMILY,
+});
 
 /** Attach exact packages to a projection whose other families already have a declaration index. */
 export function publishProjectionWithInstalledPackages(model: PluginUiProjectionModel, declarationIndex: PublishedProjectionPluginIndex,
@@ -67,10 +71,16 @@ export function publishProjectionWithInstalledPackages(model: PluginUiProjection
     return publishProjectionPluginIndex(model, Object.freeze({ slices: Object.freeze(slices) }), installedDeclaration);
 }
 
+function isNonBlankString(value: unknown): value is string {
+    if (typeof value !== 'string' || value.length === 0) return false;
+    if (value.charCodeAt(0) > 32 && value.charCodeAt(value.length - 1) > 32) return true;
+    return value.trim().length > 0;
+}
+
 function entryPluginId(key: UnionMapKey, entryId: string, entry: unknown): string | null {
     if (key === 'installedPackagesById') return entryId;
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !('pluginId' in entry)) return null;
-    return typeof entry.pluginId === 'string' && entry.pluginId.trim().length > 0 ? entry.pluginId : null;
+    return isNonBlankString(entry.pluginId) ? entry.pluginId : null;
 }
 
 function isCanonicalEmptyFamily(key: UnionMapKey, map: Readonly<Record<string, unknown>> | undefined): boolean {
@@ -102,14 +112,24 @@ function areFamilyMapsEqual(
 ): boolean {
     if (nextMap === previousMap) return true;
     if (!previousMap) return false;
-    const oldKeys = Object.keys(previousMap);
-    if (nextKeys.length !== oldKeys.length) return false;
-    for (let i = 0; i < nextKeys.length; i += 1) {
-        const entryId = nextKeys[i]!;
-        if (!Object.hasOwn(previousMap, entryId) || previousMap[entryId] !== nextMap[entryId]) return false;
-        if (key === 'atmospherePicturesById' && oldKeys[i] !== entryId) return false;
+    if (key === 'atmospherePicturesById') {
+        const oldKeys = Object.keys(previousMap);
+        if (nextKeys.length !== oldKeys.length) return false;
+        for (let i = 0; i < nextKeys.length; i += 1) {
+            const entryId = nextKeys[i]!;
+            if (oldKeys[i] !== entryId || previousMap[entryId] !== nextMap[entryId]) return false;
+        }
+        return true;
     }
-    return true;
+    let oldCount = 0;
+    for (const entryId in previousMap) {
+        if (!Object.hasOwn(previousMap, entryId)) continue;
+        oldCount += 1;
+        if (oldCount > nextKeys.length || !Object.hasOwn(nextMap, entryId) || previousMap[entryId] !== nextMap[entryId]) {
+            return false;
+        }
+    }
+    return oldCount === nextKeys.length;
 }
 
 /**
@@ -236,6 +256,10 @@ function readGroupedFamilyEntries(
         if (entryId === '__proto__') Object.defineProperty(pluginMap, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
         else pluginMap[entryId] = entry;
     }
+    if (grouped.size === 0) {
+        if (allEntriesImmutable) cache.set(map, EMPTY_PLUGIN_FAMILY_GROUP);
+        return { grouped: EMPTY_PLUGIN_FAMILY_GROUP, immutable: allEntriesImmutable };
+    }
     for (const pluginMap of grouped.values()) {
         Object.freeze(pluginMap);
     }
@@ -328,7 +352,7 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
                 const id = cachedIds[i]!;
                 const nextSlice = cached.slices[id]!;
                 const oldSlice = previous.slices[id];
-                if (oldSlice && areSlicesStructurallyEqual(oldSlice, nextSlice)) {
+                if (oldSlice === nextSlice || (oldSlice && areSlicesStructurallyEqual(oldSlice, nextSlice))) {
                     slices[id] = oldSlice;
                 } else {
                     slices[id] = nextSlice;
@@ -413,16 +437,32 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
     Object.setPrototypeOf(slices, null);
     for (const [id, group] of groups) {
         const old = previous?.slices[id];
+        if (!old) {
+            // Cold first-slice build: every supplied family in `group` is already grouped and frozen;
+            // skip per-family Object.keys, areFamilyMapsEqual, duplicate maps copy, and .filter() arrays.
+            const sliceModel = Object.freeze({ ...COLD_SLICE_MODEL_BASE, ...group }) as PluginUiProjectionModel;
+            let entries: unknown[] | null = null;
+            for (let i = 0; i < DECLARATION_MAP_KEYS.length; i += 1) {
+                const map = group[DECLARATION_MAP_KEYS[i]!];
+                if (!map) continue;
+                for (const entryId in map) {
+                    if (!Object.hasOwn(map, entryId)) continue;
+                    (entries ??= []).push(map[entryId]);
+                }
+            }
+            slices[id] = Object.freeze({
+                model: sliceModel,
+                entries: entries === null ? EMPTY_DECLARATION_ENTRIES : Object.freeze(entries),
+            });
+            continue;
+        }
         const maps: Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>> = {};
-        let changed = !old;
-        // A first slice inherits every absent family from the canonical empty
-        // model. Only supplied families need comparison or a fresh dictionary.
-        const families = old ? changedFamilies : Object.keys(group) as UnionMapKey[];
-        for (let i = 0; i < families.length; i += 1) {
-            const key = families[i]!;
+        let changed = false;
+        for (let i = 0; i < changedFamilies.length; i += 1) {
+            const key = changedFamilies[i]!;
             const supplied = group[key];
             const map = supplied ?? (EMPTY_PLUGIN_UI_PROJECTION[key] ?? EMPTY_UNION_FAMILY);
-            const previousMap = old?.model[key] as Readonly<Record<string, unknown>> | undefined;
+            const previousMap = old.model[key] as Readonly<Record<string, unknown>> | undefined;
             if (map === previousMap) continue;
             const keys = supplied ? Object.keys(map) : [];
             if (!areFamilyMapsEqual(key, previousMap, map as Readonly<Record<string, unknown>>, keys)) {
@@ -430,29 +470,26 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
                 changed = true;
             }
         }
-        if (old && !changed) {
+        if (!changed) {
             slices[id] = old;
             continue;
         }
-        if (old && !UNION_MAP_KEYS.some(key => (maps[key] ?? old.model[key]) !== (EMPTY_PLUGIN_UI_PROJECTION[key] ?? EMPTY_UNION_FAMILY))) {
+        if (!UNION_MAP_KEYS.some(key => (maps[key] ?? old.model[key]) !== (EMPTY_PLUGIN_UI_PROJECTION[key] ?? EMPTY_UNION_FAMILY))) {
             delete slices[id];
             continue;
         }
         // Slices contain only plugin dictionaries. Global readiness/diagnostics
         // always come from the actual next root at the publication owner.
-        const sliceModel = Object.freeze({ ...(old?.model ?? EMPTY_PLUGIN_UI_PROJECTION),
-            connectedAccountDescriptorsById: old?.model.connectedAccountDescriptorsById
+        const sliceModel = Object.freeze({ ...old.model,
+            connectedAccountDescriptorsById: old.model.connectedAccountDescriptorsById
                 ?? EMPTY_PLUGIN_UI_PROJECTION.connectedAccountDescriptorsById ?? EMPTY_UNION_FAMILY, ...maps }) as PluginUiProjectionModel;
         // A replica changes its installation facts while sharing the declaration vector.
-        const previousEntries = old?.entries;
+        const previousEntries = old.entries;
         if (previousEntries && !DECLARATION_MAP_KEYS.some(key => maps[key] !== undefined)) {
             slices[id] = Object.freeze({ model: sliceModel, entries: previousEntries });
             continue;
         }
-        const entries = collectDeclarationEntries(
-            sliceModel,
-            old ? DECLARATION_MAP_KEYS : DECLARATION_MAP_KEYS.filter(key => group[key] !== undefined),
-        );
+        const entries = collectDeclarationEntries(sliceModel, DECLARATION_MAP_KEYS);
         const retained = previousEntries && previousEntries.length === entries.length && entries.every((entry, index) => entry === previousEntries[index])
             ? previousEntries : (entries.length === 0 ? EMPTY_DECLARATION_ENTRIES : Object.freeze(entries));
         slices[id] = Object.freeze({ model: sliceModel, entries: retained });

@@ -7,19 +7,35 @@ const optionsKeyCache = new WeakMap<object, string>();
 
 let cachedDateTimeFormatCtor: typeof Intl.DateTimeFormat | undefined;
 let cachedNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+let lastDateTimeKey: string | undefined;
+let lastDateTimeFormatter: Intl.DateTimeFormat | undefined;
+let lastNumberKey: string | undefined;
+let lastNumberFormatter: Intl.NumberFormat | undefined;
+
+function clearDateTimeCache(): void {
+    dateTimeFormatterCache.clear();
+    lastDateTimeKey = undefined;
+    lastDateTimeFormatter = undefined;
+}
+
+function clearNumberCache(): void {
+    numberFormatterCache.clear();
+    lastNumberKey = undefined;
+    lastNumberFormatter = undefined;
+}
 
 function readDateTimeFormatCtor(): typeof Intl.DateTimeFormat | null {
     const ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
     if (typeof ctor !== 'function') {
         if (cachedDateTimeFormatCtor !== undefined) {
             cachedDateTimeFormatCtor = undefined;
-            dateTimeFormatterCache.clear();
+            clearDateTimeCache();
         }
         return null;
     }
     if (cachedDateTimeFormatCtor !== ctor) {
         cachedDateTimeFormatCtor = ctor;
-        dateTimeFormatterCache.clear();
+        clearDateTimeCache();
     }
     return ctor;
 }
@@ -29,13 +45,13 @@ function readNumberFormatCtor(): typeof Intl.NumberFormat | null {
     if (typeof ctor !== 'function') {
         if (cachedNumberFormatCtor !== undefined) {
             cachedNumberFormatCtor = undefined;
-            numberFormatterCache.clear();
+            clearNumberCache();
         }
         return null;
     }
     if (cachedNumberFormatCtor !== ctor) {
         cachedNumberFormatCtor = ctor;
-        numberFormatterCache.clear();
+        clearNumberCache();
     }
     return ctor;
 }
@@ -47,16 +63,81 @@ function normalizeLocales(locales: Intl.LocalesArgument): string {
     return String(locales);
 }
 
+function serializeOptionPair(key: string, value: unknown): string {
+    return `${key}=${typeof value}:${String(value)}`;
+}
+
 function serializeOptionsKey(
     options: Intl.DateTimeFormatOptions | Intl.NumberFormatOptions | undefined,
 ): string {
     if (options === undefined) return '';
     const cached = optionsKeyCache.get(options);
     if (cached !== undefined) return cached;
-    const entries = Object.entries(options)
-        .filter(([, value]) => value !== undefined)
-        .sort(([left], [right]) => left.localeCompare(right));
-    const serialized = entries.length === 0 ? '' : JSON.stringify(entries);
+
+    const record = options as Record<string, unknown>;
+    let k0: string | undefined;
+    let v0: unknown;
+    let k1: string | undefined;
+    let v1: unknown;
+    let k2: string | undefined;
+    let v2: unknown;
+    let keys: string[] | null = null;
+    let count = 0;
+
+    for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        const value = record[key];
+        if (value === undefined) continue;
+        if (count === 0) {
+            k0 = key;
+            v0 = value;
+        } else if (count === 1) {
+            k1 = key;
+            v1 = value;
+        } else if (count === 2) {
+            k2 = key;
+            v2 = value;
+        } else {
+            if (keys === null) keys = [k0!, k1!, k2!];
+            keys.push(key);
+        }
+        count += 1;
+    }
+
+    let serialized: string;
+    if (count === 0) {
+        serialized = '';
+    } else if (count === 1) {
+        serialized = serializeOptionPair(k0!, v0);
+    } else if (count === 2) {
+        if (k0! > k1!) {
+            const tk = k0; k0 = k1; k1 = tk;
+            const tv = v0; v0 = v1; v1 = tv;
+        }
+        serialized = `${serializeOptionPair(k0!, v0)}\u0002${serializeOptionPair(k1!, v1)}`;
+    } else if (count === 3) {
+        if (k0! > k1!) {
+            const tk = k0; k0 = k1; k1 = tk;
+            const tv = v0; v0 = v1; v1 = tv;
+        }
+        if (k1! > k2!) {
+            const tk = k1; k1 = k2; k2 = tk;
+            const tv = v1; v1 = v2; v2 = tv;
+            if (k0! > k1!) {
+                const tk2 = k0; k0 = k1; k1 = tk2;
+                const tv2 = v0; v0 = v1; v1 = tv2;
+            }
+        }
+        serialized = `${serializeOptionPair(k0!, v0)}\u0002${serializeOptionPair(k1!, v1)}\u0002${serializeOptionPair(k2!, v2)}`;
+    } else {
+        keys!.sort();
+        serialized = serializeOptionPair(keys![0]!, record[keys![0]!]);
+        for (let i = 1; i < keys!.length; i += 1) {
+            const k = keys![i]!;
+            serialized += `\u0002${serializeOptionPair(k, record[k])}`;
+        }
+    }
+
     if (Object.isFrozen(options)) {
         optionsKeyCache.set(options, serialized);
     }
@@ -72,6 +153,44 @@ function buildFormatterCacheKey(
     return optionsKey ? `${localeKey}\u0000${optionsKey}` : localeKey;
 }
 
+function resolveDateTimeFormatter(
+    DateTimeFormatCtor: typeof Intl.DateTimeFormat,
+    locales: Intl.LocalesArgument | undefined,
+    options: Intl.DateTimeFormatOptions | undefined,
+): Intl.DateTimeFormat {
+    const key = buildFormatterCacheKey(locales, options);
+    if (lastDateTimeFormatter !== undefined && lastDateTimeKey === key) {
+        return lastDateTimeFormatter;
+    }
+    let formatter = dateTimeFormatterCache.get(key);
+    if (!formatter) {
+        formatter = new DateTimeFormatCtor(locales, options);
+        dateTimeFormatterCache.set(key, formatter);
+    }
+    lastDateTimeKey = key;
+    lastDateTimeFormatter = formatter;
+    return formatter;
+}
+
+function resolveNumberFormatter(
+    NumberFormatCtor: typeof Intl.NumberFormat,
+    locales: Intl.LocalesArgument | undefined,
+    options: Intl.NumberFormatOptions | undefined,
+): Intl.NumberFormat {
+    const key = buildFormatterCacheKey(locales, options);
+    if (lastNumberFormatter !== undefined && lastNumberKey === key) {
+        return lastNumberFormatter;
+    }
+    let formatter = numberFormatterCache.get(key);
+    if (!formatter) {
+        formatter = new NumberFormatCtor(locales, options);
+        numberFormatterCache.set(key, formatter);
+    }
+    lastNumberKey = key;
+    lastNumberFormatter = formatter;
+    return formatter;
+}
+
 export function getCachedDateTimeFormatter(
     locales?: Intl.LocalesArgument,
     options?: Intl.DateTimeFormatOptions,
@@ -80,12 +199,7 @@ export function getCachedDateTimeFormatter(
     if (!DateTimeFormatCtor) {
         throw new TypeError('Intl.DateTimeFormat is unavailable');
     }
-    const key = buildFormatterCacheKey(locales, options);
-    const cached = dateTimeFormatterCache.get(key);
-    if (cached) return cached;
-    const formatter = new DateTimeFormatCtor(locales, options);
-    dateTimeFormatterCache.set(key, formatter);
-    return formatter;
+    return resolveDateTimeFormatter(DateTimeFormatCtor, locales, options);
 }
 
 export function formatWithCachedDateTimeFormatter(
@@ -100,13 +214,7 @@ export function formatWithCachedDateTimeFormatter(
             ? value.toLocaleString(locales as string | string[] | undefined, options)
             : value.toISOString();
     }
-    const key = buildFormatterCacheKey(locales, options);
-    let formatter = dateTimeFormatterCache.get(key);
-    if (!formatter) {
-        formatter = new DateTimeFormatCtor(locales, options);
-        dateTimeFormatterCache.set(key, formatter);
-    }
-    return formatter.format(date);
+    return resolveDateTimeFormatter(DateTimeFormatCtor, locales, options).format(date);
 }
 
 export function getCachedNumberFormatter(
@@ -117,12 +225,7 @@ export function getCachedNumberFormatter(
     if (!NumberFormatCtor) {
         throw new TypeError('Intl.NumberFormat is unavailable');
     }
-    const key = buildFormatterCacheKey(locales, options);
-    const cached = numberFormatterCache.get(key);
-    if (cached) return cached;
-    const formatter = new NumberFormatCtor(locales, options);
-    numberFormatterCache.set(key, formatter);
-    return formatter;
+    return resolveNumberFormatter(NumberFormatCtor, locales, options);
 }
 
 export function formatWithCachedNumberFormatter(
@@ -136,13 +239,7 @@ export function formatWithCachedNumberFormatter(
             ? value.toLocaleString(locales as string | string[] | undefined, options)
             : String(value);
     }
-    const key = buildFormatterCacheKey(locales, options);
-    let formatter = numberFormatterCache.get(key);
-    if (!formatter) {
-        formatter = new NumberFormatCtor(locales, options);
-        numberFormatterCache.set(key, formatter);
-    }
-    return formatter.format(value);
+    return resolveNumberFormatter(NumberFormatCtor, locales, options).format(value);
 }
 
 const SAME_YEAR_CALENDAR_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({

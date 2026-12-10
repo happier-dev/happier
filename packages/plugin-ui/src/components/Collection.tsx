@@ -2617,17 +2617,33 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // cards later. The stage reads its own layout box once before that paint (offset sizes, as the callback reports them:
   // untouched by an opening dialog's scale); the callback then only confirms or corrects it.
   const stageRef = useRef<View | null>(null);
+  // Simple page-scrolled lists with no detail split, directory columns, or end-column fields never change
+  // composition from initial width; skip the synchronous forced offsetWidth reflow and mount rows immediately.
+  const hasListColumnFields = anatomy.fields?.some((field) => field.listColumn === true) === true;
+  const needsPrePaintMeasure = Platform.OS === 'web' && (
+    presentation !== 'list'
+    || props.renderDetail !== undefined
+    || rowRole === 'catalogRow'
+    || hasListColumnFields
+    || !pageScroll
+  );
   // Rows mount once, in the composition that measurement decides: on web the first pass draws the stage without its
   // rows, the box read below settles the composition, and the rows arrive before the browser paints. Where no box
   // can be read before paint (a hidden host), the rows land at once in the unmeasured composition, as on native.
-  const [rowsReleased, setRowsReleased] = useState(Platform.OS !== 'web');
+  const [rowsReleased, setRowsReleased] = useState(!needsPrePaintMeasure);
+  const hasCommittedReleasedRowsRef = useRef(rowsReleased);
   const boxUnreadBeforePaint = useRef(false);
   useLayoutEffect(() => {
-    if (Platform.OS !== 'web' || size !== null) return;
+    if (!needsPrePaintMeasure || size !== null) return;
     const node = stageRef.current as unknown as { offsetWidth?: number; offsetHeight?: number } | null;
     const width = node?.offsetWidth ?? 0;
-    if (width > 0) setSize({ width, height: node?.offsetHeight ?? 0 });
-    else boxUnreadBeforePaint.current = true;
+    if (width > 0) {
+      setSize({ width, height: node?.offsetHeight ?? 0 });
+      setRowsReleased(true);
+    } else {
+      boxUnreadBeforePaint.current = true;
+      setRowsReleased(true);
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the first measurement only
   }, []);
   // The page stage grows with its rows. Loading placeholders fill the bounded viewport,
@@ -2717,6 +2733,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const progress = driver.useValue(besideDetail ? 1 : 0);
   // Where focus returns once a detail closes: the row or card that opened it (a new object per request).
   const [view, setView] = useState<CollectionView>(() => ({ composition: target, transition: null, scrollRequest: null }));
+  // Before rows have ever committed to the DOM, settle the post-measurement initial composition
+  // synchronously in the same render pass so rows mount once in `target` without an intermediate commit.
+  if (!hasCommittedReleasedRowsRef.current && rowsReleased && view.composition !== target && view.transition === null) {
+    setView({ composition: target, transition: null, scrollRequest: null });
+  }
   const viewRef = useRef(view);
   viewRef.current = view;
   const { viewport, scrollRequest: viewportScrollRequest } = useHappierCollectionViewport(model, presentation);
@@ -2804,9 +2825,13 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
   useLayoutEffect(() => {
-    if (rowsReleased || view.composition !== target || view.transition !== null) return;
+    if (rowsReleased) {
+      hasCommittedReleasedRowsRef.current = true;
+      return;
+    }
+    if (view.composition !== target || view.transition !== null) return;
     if (size !== null || boxUnreadBeforePaint.current) setRowsReleased(true);
-  });
+  }, [rowsReleased, size, target, view.composition, view.transition]);
 
   const composition = view.composition;
   const transition = view.transition;

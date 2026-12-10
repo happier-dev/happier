@@ -12,6 +12,38 @@ function isElementExplicitlyHidden(element: HTMLElement): boolean {
     return typeof checkVisibility === 'function' && !checkVisibility.call(element);
 }
 
+let scopedWebTranscriptScrollMetrics: WebTranscriptScrollMetrics | null = null;
+
+/**
+ * Invalidates the active synchronous scroll-metrics scope when a programmatic scroll write
+ * mutates the scroller inside a scroll callback, ensuring subsequent reads observe live geometry.
+ */
+export function invalidateScopedWebTranscriptScrollMetrics(element?: unknown): void {
+    if (scopedWebTranscriptScrollMetrics === null) return;
+    if (element === undefined || scopedWebTranscriptScrollMetrics.element === element) {
+        scopedWebTranscriptScrollMetrics = null;
+    }
+}
+
+/**
+ * Reuses one already-read `WebTranscriptScrollMetrics` snapshot across synchronous consumers
+ * inside the same scroll-event dispatch (eliminating duplicate forced layout reflows), always
+ * clearing on exit and invalidating immediately on any programmatic DOM scroll write.
+ */
+export function withScopedWebTranscriptScrollMetrics<T>(
+    metrics: WebTranscriptScrollMetrics | null,
+    fn: () => T,
+): T {
+    if (!metrics) return fn();
+    const previous = scopedWebTranscriptScrollMetrics;
+    scopedWebTranscriptScrollMetrics = metrics;
+    try {
+        return fn();
+    } finally {
+        scopedWebTranscriptScrollMetrics = previous;
+    }
+}
+
 function readWebTranscriptScrollMetrics(element: HTMLElement): WebTranscriptScrollMetrics {
     return {
         element,
@@ -19,6 +51,79 @@ function readWebTranscriptScrollMetrics(element: HTMLElement): WebTranscriptScro
         scrollHeight: element.scrollHeight,
         clientHeight: element.clientHeight,
     };
+}
+
+function matchScopedMetrics(
+    params: Readonly<{
+        root: HTMLElement | null | undefined;
+        scrollElement?: unknown;
+        cachedElement?: HTMLElement | null | undefined;
+    }>,
+): WebTranscriptScrollMetrics | null {
+    const scoped = scopedWebTranscriptScrollMetrics;
+    if (!scoped || !scoped.element.isConnected) return null;
+    const scrollElement = params.scrollElement;
+    if (scrollElement !== undefined && scrollElement !== null) {
+        return scrollElement === scoped.element ? scoped : null;
+    }
+    if (params.cachedElement === scoped.element) return scoped;
+    const root = params.root ?? null;
+    if (root && (root === scoped.element || (typeof (root as any).contains === 'function' && (root as any).contains(scoped.element)))) {
+        return scoped;
+    }
+    return null;
+}
+
+/**
+ * Resolves the connected transcript scroll element without reading `scrollTop`/`scrollHeight`/`clientHeight`
+ * when the caller only needs the DOM node (e.g. resetting parked-scroll minHeight while bottom-following).
+ */
+export function resolveWebTranscriptScrollElement(params: Readonly<{
+    root: HTMLElement | null | undefined;
+    scrollElement?: unknown;
+    cachedElement?: HTMLElement | null | undefined;
+    win: Window;
+    minOverflowPx?: number;
+    maxDescendants?: number;
+    maxAncestors?: number;
+    pick?: 'first' | 'best';
+    score?: (el: HTMLElement) => number;
+    allowRootFallback?: boolean;
+}>): HTMLElement | null {
+    const scrollElement = params.scrollElement;
+    if (typeof HTMLElement !== 'undefined' && scrollElement instanceof HTMLElement && scrollElement.isConnected) {
+        return scrollElement;
+    }
+    const root = params.root ?? null;
+    if (!root) return null;
+    const cachedElement = params.cachedElement ?? null;
+    if (
+        cachedElement
+        && (cachedElement as any).isConnected !== false
+        && typeof (root as any).contains === 'function'
+        && (root as any).contains(cachedElement)
+    ) {
+        return cachedElement;
+    }
+    if (isElementExplicitlyHidden(root)) {
+        return params.allowRootFallback === true ? root : null;
+    }
+    const minOverflowPx =
+        typeof params.minOverflowPx === 'number' && Number.isFinite(params.minOverflowPx)
+            ? Math.max(0, Math.trunc(params.minOverflowPx))
+            : 50;
+    const element = resolveWebScrollableElement(root, {
+        win: params.win,
+        minOverflowPx,
+        maxDescendants: params.maxDescendants,
+        maxAncestors: params.maxAncestors,
+        pick: params.pick ?? 'best',
+        score: params.score,
+    });
+    if (!element) {
+        return params.allowRootFallback === true ? root : null;
+    }
+    return element;
 }
 
 export function resolveWebTranscriptScrollMetrics(params: Readonly<{
@@ -38,6 +143,9 @@ export function resolveWebTranscriptScrollMetrics(params: Readonly<{
     score?: (el: HTMLElement) => number;
     allowRootFallback?: boolean;
 }>): WebTranscriptScrollMetrics | null {
+    const scoped = matchScopedMetrics(params);
+    if (scoped) return scoped;
+
     const scrollElement = params.scrollElement;
     if (typeof HTMLElement !== 'undefined' && scrollElement instanceof HTMLElement && scrollElement.isConnected) {
         return readWebTranscriptScrollMetrics(scrollElement);

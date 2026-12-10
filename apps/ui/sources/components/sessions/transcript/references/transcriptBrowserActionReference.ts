@@ -1,14 +1,14 @@
 import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
-import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_IDS, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { formatBrowserDisplayUrl } from '@/sync/domains/browser/shell';
 
 import {
-    createHappierActionToolNameIndex,
     isRecord,
     readHappierActionCallInput,
     readHappierActionExecuteActionId,
@@ -77,35 +77,43 @@ export type TranscriptBrowserActionReference = Readonly<{
     watch: Readonly<{ browserSessionId: string; viewId: string; target?: BrowserViewTargetV1 }> | null;
 }>;
 
-type BrowserActionIndex = Readonly<{
-    idSet: ReadonlySet<string>;
-    idByToolName: ReadonlyMap<string, string>;
-}>;
+let cachedBrowserActionIdSet: ReadonlySet<string> | null = null;
+let cachedBrowserActionToolNameIndex: ReadonlyMap<string, string> | null = null;
 
-let cachedBrowserActionIndex: BrowserActionIndex | null = null;
-
-function readBrowserActionIndex(): BrowserActionIndex {
-    if (cachedBrowserActionIndex === null) {
-        const ids = listActionSpecs()
-            .map((spec) => spec.id as string)
-            .filter((id) => id.startsWith('browser.'));
-        cachedBrowserActionIndex = {
-            idSet: new Set(ids),
-            idByToolName: createHappierActionToolNameIndex<string>(ids),
-        };
+function readBrowserActionIdSet(): ReadonlySet<string> {
+    if (cachedBrowserActionIdSet === null) {
+        const set = new Set<string>();
+        for (let i = 0; i < ACTION_IDS.length; i += 1) {
+            const id = ACTION_IDS[i]!;
+            if (id.startsWith('browser.')) set.add(id);
+        }
+        cachedBrowserActionIdSet = set;
     }
-    return cachedBrowserActionIndex;
+    return cachedBrowserActionIdSet;
+}
+
+function readBrowserActionToolNameIndex(): ReadonlyMap<string, string> {
+    if (cachedBrowserActionToolNameIndex === null) {
+        const map = new Map<string, string>();
+        for (const [name, id] of listActionSpecMcpToolBindings()) {
+            if (id.startsWith('browser.')) map.set(name, id);
+        }
+        cachedBrowserActionToolNameIndex = map;
+    }
+    return cachedBrowserActionToolNameIndex;
 }
 
 export function isBrowserActionId(actionId: string): actionId is string {
     if (!actionId.startsWith('browser.')) return false;
-    return readBrowserActionIndex().idSet.has(actionId);
+    if (!readBrowserActionIdSet().has(actionId)) return false;
+    // Resolve only this single matched ActionSpec (never listActionSpecs() over the full catalog).
+    return getActionSpec(actionId as ActionId).id === actionId;
 }
 
 /** Identity only: discovery does not need labels, locators, screenshots or result traversal. */
 export function readTranscriptBrowserActionIdentity(input: Readonly<{ toolName: string; input: unknown }>):
     Readonly<{ actionId: string; generic: boolean }> | null {
-    const directActionId = readHappierActionId(input.toolName, readBrowserActionIndex().idByToolName);
+    const directActionId = readHappierActionId(input.toolName, readBrowserActionToolNameIndex());
     if (directActionId) return { actionId: directActionId, generic: false };
     const actionId = readHappierActionExecuteActionId(input.toolName, input.input, isBrowserActionId);
     return actionId ? { actionId, generic: true } : null;

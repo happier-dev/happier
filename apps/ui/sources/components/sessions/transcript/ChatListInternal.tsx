@@ -2005,8 +2005,63 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     // Initial fill has already advanced the sole older cursor and reported that more rows
     // exist, but a short viewport cannot produce the threshold observation that normally arms
     // pagination. Keep the reader action in the existing pager rather than adding another
-    // cursor, retry path, or fill loop here.
-    const canContinueOlderPagination = !targetWindowActive && olderPagination.hasMore && !isScrollable();
+    // cursor, retry path, or fill loop here. On web, read DOM scrollability in a layout effect
+    // rather than forcing a synchronous Blink layout reflow inside every React render.
+    const needsContinueOlderPaginationCheck = !targetWindowActive && olderPagination.hasMore;
+    const [webOlderPaginationScrollable, setWebOlderPaginationScrollable] = React.useState<boolean | null>(null);
+    const webOlderPaginationLastCheckedRef = React.useRef<Readonly<{
+        sessionId: string;
+        contentHeight: number;
+        layoutHeight: number;
+        itemCount: number;
+        scrollable: boolean;
+    }> | null>(null);
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web' || !needsContinueOlderPaginationCheck) {
+            webOlderPaginationLastCheckedRef.current = null;
+            setWebOlderPaginationScrollable((prev) => (prev === null ? prev : null));
+            return;
+        }
+        const prev = webOlderPaginationLastCheckedRef.current;
+        if (
+            prev !== null
+            && prev.sessionId === props.sessionId
+            && prev.scrollable === true
+            && listContentHeight >= prev.contentHeight
+            && listLayoutHeight <= prev.layoutHeight
+            && listData.length >= prev.itemCount
+        ) {
+            return;
+        }
+        let nextScrollable: boolean;
+        try {
+            const metrics = resolveWebScrollMetrics();
+            nextScrollable = metrics
+                ? isWebTranscriptScrollable(metrics, 1)
+                : resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable';
+        } catch {
+            nextScrollable = resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable';
+        }
+        webOlderPaginationLastCheckedRef.current = {
+            sessionId: props.sessionId,
+            contentHeight: listContentHeight,
+            layoutHeight: listLayoutHeight,
+            itemCount: listData.length,
+            scrollable: nextScrollable,
+        };
+        setWebOlderPaginationScrollable((current) => (current === nextScrollable ? current : nextScrollable));
+    }, [
+        listContentHeight,
+        listData.length,
+        listLayoutHeight,
+        needsContinueOlderPaginationCheck,
+        props.sessionId,
+        resolveWebScrollMetrics,
+    ]);
+    const isScrollableForOlderPagination = Platform.OS === 'web'
+        ? (webOlderPaginationScrollable ?? (resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable'))
+        : resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable';
+    const canContinueOlderPagination = needsContinueOlderPaginationCheck && !isScrollableForOlderPagination;
     const edgeReachedThresholdRatio = React.useMemo(() => {
         if (!Number.isFinite(listLayoutHeight) || listLayoutHeight <= 0) {
             return TRANSCRIPT_EDGE_PREFETCH_FALLBACK_VIEWPORT_RATIO;

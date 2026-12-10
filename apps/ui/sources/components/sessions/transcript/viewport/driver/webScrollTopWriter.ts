@@ -1,5 +1,6 @@
 import type { MutableRefObject } from 'react';
 
+import { invalidateScopedWebTranscriptScrollMetrics } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import { recordTranscriptViewportWrite } from './transcriptViewportWriteDiagnostics';
 
 /** Minimal structural view of the web scroller element (satisfied by `HTMLElement`; plain objects in tests). */
@@ -35,6 +36,7 @@ export function writeWebScrollTopAndObserve(params: Readonly<{
     ) {
         return { ok: false };
     }
+    invalidateScopedWebTranscriptScrollMetrics(params.element);
     const landedScrollTop = params.element.scrollTop;
     const landedScrollHeight = params.element.scrollHeight;
     params.observedScrollTopRef.current = landedScrollTop;

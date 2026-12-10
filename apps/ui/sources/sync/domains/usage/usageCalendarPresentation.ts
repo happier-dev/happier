@@ -75,8 +75,35 @@ export function usageMissingBucketValue(startMs: number, range: UsageCalendarRan
         && coverage.range.startMs <= countedStart && coverage.range.endMs >= countedEnd ? 0 : null;
 }
 
+const DEFAULT_USAGE_CALENDAR_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+});
+const USAGE_WEEKLY_BUCKET_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    month: 'short',
+    day: 'numeric',
+});
+const USAGE_OBSERVED_TODAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    hour: 'numeric',
+    minute: '2-digit',
+});
+const USAGE_OBSERVED_THIS_YEAR_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    hour: 'numeric',
+    minute: '2-digit',
+    month: 'short',
+    day: 'numeric',
+});
+const USAGE_OBSERVED_OTHER_YEAR_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    hour: 'numeric',
+    minute: '2-digit',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+});
+
 export function formatUsageCalendarDate(timestampMs: number, timeZoneOffsetMinutes: number,
-    options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' },
+    options: Intl.DateTimeFormatOptions = DEFAULT_USAGE_CALENDAR_DATE_OPTIONS,
     locales?: Intl.LocalesArgument): string {
     return formatSharedUsageCalendarDate(timestampMs, timeZoneOffsetMinutes, options, locales ?? getPreferredLanguage(), formatWithCachedDateTimeFormatter);
 }
@@ -85,7 +112,7 @@ export function formatUsageWeeklyBucketLabel(startMs: number, range: UsageCalend
     const { bucketEndMs } = resolveUsageBucketBounds('week', startMs, range.timeZoneOffsetMinutes);
     const from = Math.max(startMs, range.startMs ?? startMs);
     const end = Math.min(bucketEndMs, range.endMs);
-    const label = (ms: number) => formatUsageCalendarDate(ms, range.timeZoneOffsetMinutes, { month: 'short', day: 'numeric' });
+    const label = (ms: number) => formatUsageCalendarDate(ms, range.timeZoneOffsetMinutes, USAGE_WEEKLY_BUCKET_DATE_OPTIONS);
     return from < end && (from > startMs || end < bucketEndMs)
         ? t('usage.board.charts.partialWeek', { from: label(from), to: label(end - 1) }) : label(startMs);
 }
@@ -103,8 +130,12 @@ export function formatUsageObservedAt(timestampMs: number, nowMs = Date.now(), l
     const today = isUsageObservationOnCurrentDay(timestampMs, nowMs);
     // The date joins an earlier day's time; the year only another year's (acceptance 11-22 #27).
     const thisYear = new Date(timestampMs).getFullYear() === new Date(nowMs).getFullYear();
-    return formatWithCachedDateTimeFormatter(timestampMs, locales ?? getPreferredLanguage(), { hour: 'numeric', minute: '2-digit',
-        ...(!today ? { month: 'short', day: 'numeric', ...(thisYear ? {} : { year: 'numeric' }) } as const : {}) });
+    const options = today
+        ? USAGE_OBSERVED_TODAY_OPTIONS
+        : thisYear
+            ? USAGE_OBSERVED_THIS_YEAR_OPTIONS
+            : USAGE_OBSERVED_OTHER_YEAR_OPTIONS;
+    return formatWithCachedDateTimeFormatter(timestampMs, locales ?? getPreferredLanguage(), options);
 }
 
 /** Exact selected dates; a named rolling preset cannot be recovered from a range's duration. */

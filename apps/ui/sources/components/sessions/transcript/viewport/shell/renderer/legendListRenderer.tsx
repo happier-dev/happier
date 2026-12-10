@@ -23,7 +23,9 @@ import {
     TranscriptRendererRowContentDemandProvider,
 } from '../../visibility/TranscriptRowContentDemand';
 import {
+    resolveWebTranscriptScrollElement,
     resolveWebTranscriptScrollMetrics,
+    withScopedWebTranscriptScrollMetrics,
     type WebTranscriptScrollMetrics,
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import { useCommittedTranscriptRef } from '@/components/sessions/transcript/viewport/lifecycle/host/useCommittedTranscriptRef';
@@ -84,14 +86,17 @@ const LEGEND_LIST_STYLE = { flex: 1, minHeight: 0, width: '100%' } as const;
 // Compile-time constant: only its identity churned, and it is read on every Legend render.
 const LEGEND_MAINTAIN_VISIBLE_CONTENT_POSITION = { data: true, size: true } as const;
 
-function preserveWebParkedScrollRange(metrics: WebTranscriptScrollMetrics, heldAtEnd: boolean) {
-    const content = metrics.element.firstElementChild;
+function preserveWebParkedScrollRangeForElement(element: HTMLElement, scrollTop: number, heldAtEnd: boolean) {
+    const content = element.firstElementChild;
     if (!(content instanceof HTMLElement)) return;
     // A composer/notice resize can enlarge the viewport past the parked tail gap.
     // The browser then clamps scrollTop before Legend can maintain its visible row.
     // Keep that offset in range through layout itself; no competing anchor writer.
-    const minHeight = heldAtEnd ? '100%' : `calc(100% + ${metrics.scrollTop}px)`;
+    const minHeight = heldAtEnd ? '100%' : `calc(100% + ${scrollTop}px)`;
     if (content.style.minHeight !== minHeight) content.style.minHeight = minHeight;
+}
+function preserveWebParkedScrollRange(metrics: WebTranscriptScrollMetrics, heldAtEnd: boolean) {
+    preserveWebParkedScrollRangeForElement(metrics.element, metrics.scrollTop, heldAtEnd);
 }
 // The measurement runtime models ordinary transcript rows around 168-240px and
 // handles giant markdown rows with per-row measured floors, so this is only a
@@ -890,9 +895,11 @@ function LegendListTranscriptRendererInner<TItem>(
 
     React.useEffect(() => {
         if (!isWebFrame) return;
-        // Arming follows `readWebScrollMetrics` (see there); this effect only opens the probe
-        // on mount and tears it down on unmount.
-        readWebScrollMetrics();
+        // Arming follows `readWebScrollMetrics` (see there); skip the forced layout read
+        // completely when opt-in viewport diagnostics are inactive.
+        if (isTranscriptViewportDiagnosticsEnabled()) {
+            readWebScrollMetrics();
+        }
         return () => disposeTranscriptViewportElementObservers();
     }, [isWebFrame, readWebScrollMetrics]);
 
@@ -1138,30 +1145,34 @@ function LegendListTranscriptRendererInner<TItem>(
             // start and never latches. Mirrors the jump-to-bottom replacement (scrollToEnd).
             latchHeldEndIntent();
         }
-        if (webMetrics) preserveWebParkedScrollRange(webMetrics, heldScrollIntentRef.current?.kind === 'end');
-        emitRendererAtEndState({
-            offsetMoved,
-            pendingCause: cause,
-            webMetrics: isWebFrame && !didRequestSettle ? webMetrics : undefined,
-            webMovementFact,
-        });
-        tryAcknowledgeInitialPresentationSettlement();
-        // Web capture checks the physical row against the viewport; coalesce detached scroll
-        // ticks to scroll-idle settlement (and capture synchronously on unmount/drag-end) so
-        // active scrolling never forces synchronous getBoundingClientRect layout reflows.
-        if (isWebFrame && props.viewportRetention) {
-            if (heldScrollIntentRef.current?.kind === 'end') {
-                cancelWebRetainedViewportCapture();
-                captureRetainedViewportRef.current();
-            } else {
-                scheduleWebRetainedViewportCapture();
+        withScopedWebTranscriptScrollMetrics(isWebFrame && !didRequestSettle ? webMetrics : null, () => {
+            emitRendererAtEndState({
+                offsetMoved,
+                pendingCause: cause,
+                webMetrics: isWebFrame && !didRequestSettle ? webMetrics : undefined,
+                webMovementFact,
+            });
+            tryAcknowledgeInitialPresentationSettlement();
+            // Web capture checks the physical row against the viewport; coalesce detached scroll
+            // ticks to scroll-idle settlement (and capture synchronously on unmount/drag-end) so
+            // active scrolling never forces synchronous getBoundingClientRect layout reflows.
+            if (isWebFrame && props.viewportRetention) {
+                if (heldScrollIntentRef.current?.kind === 'end') {
+                    cancelWebRetainedViewportCapture();
+                    captureRetainedViewportRef.current();
+                } else {
+                    scheduleWebRetainedViewportCapture();
+                }
             }
-        }
-        if (webMovementFact) {
-            props.onScroll?.(event, webMovementFact);
-        } else {
-            props.onScroll?.(event);
-        }
+            if (webMovementFact) {
+                props.onScroll?.(event, webMovementFact);
+            } else {
+                props.onScroll?.(event);
+            }
+        });
+        // Apply the DOM style write AFTER all synchronous scroll observers read geometry so
+        // downstream handlers never hit a Read -> Write -> Read forced layout thrash.
+        if (webMetrics) preserveWebParkedScrollRange(webMetrics, heldScrollIntentRef.current?.kind === 'end');
         if (pendingViewportCauseRef.current === cause) pendingViewportCauseRef.current = 'layout';
     }, [cancelWebRetainedViewportCapture, cancelWebSettledOffsetReport, emitRendererAtEndState, hasLiveKeyedHeldIntent, hasPendingHeldIntentCorrection, heldIntentSettleUntilRef, heldScrollIntentRef, invalidateNativePhysicalViewportCapture, isWebFrame, latchHeldEndIntent, paneHeaderScrollSink, props.frame.rendererOptions.continuousFollow.endThresholdRatio, props.onScroll, props.onStartReachedThreshold, props.viewportRetention, props.webDomObservation, readRendererAtEndObservation, readWebScrollMetrics, releaseHeldScrollIntent, requestHeldIntentSettle, scheduleWebRetainedViewportCapture, scrollActivity, tryAcknowledgeInitialPresentationSettlement, userScrollIntent]);
 
@@ -1797,15 +1808,39 @@ function LegendListTranscriptRendererInner<TItem>(
     }, [emitSynthesizedContentSize, requestHeldIntentSettle]);
     const heldEndOwnership = hasHeldEndPositioningOwnership();
     React.useLayoutEffect(() => {
-        if (!isWebFrame) return;
-        const metrics = readWebScrollMetrics();
-        if (!metrics) return;
-        preserveWebParkedScrollRange(metrics, heldEndOwnership);
+        if (!isWebFrame || typeof document === 'undefined' || typeof window === 'undefined') return;
+        let element: HTMLElement | null;
+        if (heldEndOwnership) {
+            // While bottom-following, minHeight resets to '100%' without reading scrollTop/scrollHeight/clientHeight.
+            const nativeID = props.frame.rendererOptions.identity.nativeID;
+            const legendScrollNode = legendListRef.current?.getScrollableNode?.();
+            const root = nativeID
+                ? document.getElementById(nativeID)
+                : typeof HTMLElement !== 'undefined' && legendScrollNode instanceof HTMLElement
+                    ? legendScrollNode
+                    : null;
+            element = resolveWebTranscriptScrollElement({
+                root,
+                scrollElement: legendScrollNode,
+                cachedElement: webScrollableElementRef.current,
+                win: window,
+                minOverflowPx: 0,
+                allowRootFallback: true,
+            });
+            if (!element) return;
+            webScrollableElementRef.current = element;
+            preserveWebParkedScrollRangeForElement(element, 0, true);
+        } else {
+            const metrics = readWebScrollMetrics();
+            if (!metrics) return;
+            element = metrics.element;
+            preserveWebParkedScrollRange(metrics, false);
+        }
         return () => {
-            const content = metrics.element.firstElementChild;
+            const content = element?.firstElementChild;
             if (content instanceof HTMLElement) content.style.minHeight = '100%';
         };
-    }, [heldEndOwnership, isWebFrame, props.dataKey, readWebScrollMetrics]);
+    }, [heldEndOwnership, isWebFrame, props.dataKey, props.frame.rendererOptions.identity.nativeID, readWebScrollMetrics]);
     const legendMaintainScrollAtEnd = React.useMemo<LegendListProps<TItem>['maintainScrollAtEnd']>(() => (
         heldEndOwnership
             ? {
