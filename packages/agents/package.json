@@ -131,11 +131,6 @@
       "types": "./dist/runtime/terminal/inputReadiness.d.ts",
       "default": "./dist/runtime/terminal/inputReadiness.js"
     },
-    "./runtime/terminal/inputInjection": {
-      "happier-source": "./src/runtime/terminal/inputInjection.ts",
-      "types": "./dist/runtime/terminal/inputInjection.d.ts",
-      "default": "./dist/runtime/terminal/inputInjection.js"
-    },
     "./runtime/terminal/promptWriteTimeout": {
       "happier-source": "./src/runtime/terminal/promptWriteTimeout.ts",
       "types": "./dist/runtime/terminal/promptWriteTimeout.d.ts",
