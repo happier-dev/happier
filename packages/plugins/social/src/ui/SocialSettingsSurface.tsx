@@ -18,7 +18,7 @@ async function readProviders(host: PluginUiHostApi, signal: AbortSignal): Promis
     ? result.providers as unknown as readonly SocialProviderFacts[] : NATIVE_PROVIDERS;
 }
 
-export const renderSurface = defineUiSurface(function SocialSettingsSurface({ hostApi }) {
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialSettingsSurface({ hostApi }) {
   const t = usePluginTranslation();
   const { accounts, queue, accountsRead, historyRead, retryFailedReads, reloadAccounts } = useSocialData(hostApi);
   const [providersRead] = useSocialRead(hostApi, readProviders);

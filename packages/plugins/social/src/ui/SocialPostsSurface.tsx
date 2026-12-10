@@ -90,7 +90,7 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
     }} />;
 }
 
-export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput }) {
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput }) {
   const t = usePluginTranslation();
   const { locale, accountScope } = useSurfaceContext();
   const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } = useSocialData(hostApi, true);

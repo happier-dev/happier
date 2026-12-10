@@ -4,7 +4,7 @@ import { useHostDeploymentInsights, type DeploymentInsightsPresentation } from '
 
 import { TELEMETRY_INSIGHTS_PAGE_ID } from './insights.js';
 
-export function InsightsSurface({ placement, subPath }: Pick<DeploymentInsightsPresentation, 'placement' | 'subPath'>) {
+export function InsightsSurface({ placement, subPath }: Pick<DeploymentInsightsPresentation, 'placement' | 'subPath'>): React.ReactNode {
   const context = useSurfaceContext();
   const hostApi = usePluginHostApi();
   const text = usePluginTranslation();

@@ -822,4 +822,4 @@ export function InspectorSurface({ hostApi, surface, subPath }: InspectorRenderS
   );
 }
 
-export const renderSurface = defineUiSurface(InspectorSurface);
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(InspectorSurface);

@@ -49,4 +49,4 @@ function GithubForgeSurface(context: RenderContext): React.ReactElement | null {
 }
 
 /** The manifest's `github-forge` renderer names this exact export. */
-export const renderSurface = defineUiSurface(GithubForgeSurface);
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(GithubForgeSurface);

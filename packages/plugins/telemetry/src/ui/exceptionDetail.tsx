@@ -1075,4 +1075,4 @@ function ExceptionDetailSurface(context: RenderContext): React.ReactElement {
 }
 
 /** The manifest names this exact universal CommonJS export. */
-export const renderSurface = defineUiSurface(ExceptionDetailSurface);
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(ExceptionDetailSurface);

@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { HappierSocialNetwork } from '@happier-dev/plugin-ui/components';
 import {
@@ -49,7 +49,7 @@ export function previewNetwork(network: SocialNetwork): HappierSocialNetwork | u
   return PREVIEW_NETWORKS[network];
 }
 
-export function renderNetworkMark(network: SocialNetwork) {
+export function renderNetworkMark(network: SocialNetwork): ReactElement {
   return createElement(Text, { value: networkName(network), variant: 'meta', tone: 'secondary', testID: `social.network.${network}` });
 }
 

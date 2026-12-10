@@ -3,7 +3,7 @@ import { ForgeCiStateNotice, readForgeOperationStateV1, useForgeCiRunAnatomyV1, 
 import {
   useHappierCollection,
   ListSelectionActionBar, useListMultiSelectionController, usePluginHostApi, Text,
-  type HappierCollectionKey,
+  type CollectionAnatomy, type HappierCollectionKey, type HappierCollectionModel, type ListMultiSelectionStore,
 } from '@happier-dev/plugin-ui';
 import type { ForgeCiRunV1, ForgeCiMutationResultV1 } from '@happier-dev/triage-protocol/ci/v1';
 import {
@@ -18,6 +18,13 @@ type RunsPage = Readonly<{
   rows: readonly ForgeCiRunV1[];
   continuation: string | null;
   incomplete: string | null;
+}>;
+
+export type GithubRunsCollectionV1 = Readonly<{
+  anatomy: CollectionAnatomy<ForgeCiRunV1>;
+  model: HappierCollectionModel<ForgeCiRunV1>;
+  selection: ListMultiSelectionStore;
+  selectionBar: React.ReactElement;
 }>;
 
 const NO_RUNS: readonly ForgeCiRunV1[] = [];
@@ -44,7 +51,7 @@ export function useGithubRunsCollectionV1(
     /** The runs lease's next page and whether a read is running; omitted, older runs stay on GitHub. */
     more?: Readonly<{ loadMore: () => unknown; busy: boolean }> | null;
   }>,
-) {
+): GithubRunsCollectionV1 {
   const { page, translate } = input;
   const baseAnatomy = useForgeCiRunAnatomyV1(
     input.workflowNames === undefined

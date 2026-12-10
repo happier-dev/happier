@@ -4810,4 +4810,4 @@ function GithubDetailSurface(context: RenderContext): React.ReactElement | null 
 /**
  * The manifest names this exact universal CommonJS export.
  */
-export const renderSurface = defineUiSurface(GithubDetailSurface);
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(GithubDetailSurface);
