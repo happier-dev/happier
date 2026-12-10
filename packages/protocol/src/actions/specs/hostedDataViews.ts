@@ -12,7 +12,7 @@ import {
 import { homeDomainActionRow, homeDomainApprovalField } from './homeDomainRow.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 
-const publishReview = redactObservationInputPaths('sourceJson');
+const publishReview = redactObservationInputPaths('sourceJson', 'consent.deliveryBinding');
 const pluginOnlySurfaces = { ui: false, voice: false, agent: false, mcp: false,
   cli: false, rpc: false } as const;
 

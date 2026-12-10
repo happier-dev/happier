@@ -12118,6 +12118,16 @@ that supply it require the matching strict runtime event reader. The Session
 host consumes the correlation before publishing the boundary. Existing
 provider-turn events and persisted checkpoints keep their shapes.
 
+In unreleased 0.3, the hosted Data View publication Action accepts an optional
+`deliveryIntent`. The `alert` intent requires the person's `consent.deliveryBinding`
+for the selected connection and destination on the exact View revision. The
+binding carries connection and Saved Secret revisions and the destination digest.
+Home keeps those pins private and exposes the ordinary source reference through
+the metadata route. An alert with only source consent and any `digest` intent
+return `needs_machine_or_cloud_delivery_consent`. Source-only requests omit both
+delivery fields. Use matching Protocol and Home builds for the new binding because
+older strict request readers reject it.
+
 The unreleased scheduled Channels arm adds a `scheduledChannelsDelivery`
 subject inside the existing Home escrow grant on the Automation definition.
 Issuance requires an exact matching hosted View consent. The subject pins the

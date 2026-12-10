@@ -31,7 +31,7 @@ export type PublishHostedDataViewInput = Readonly<{
     visibleTeamId?: string | null;
     source: HostedDataViewSource;
     deliveryIntent?: HostedDataViewPublishInputV1['deliveryIntent'];
-    consent: Readonly<{ cloudMayReadSource: boolean; cloudMayReadDatabaseLogin?: boolean }>;
+    consent: HostedDataViewPublishInputV1['consent'];
     termsAcceptance?: HostedTermsAcceptance;
 }>;
 
@@ -52,7 +52,7 @@ export async function readHostedDataViewDeliveryBindingInTx(tx: Tx, input: Reado
         select: { sourceRef: true, consentedAt: true },
     });
     if (!view?.consentedAt || !view.sourceRef || typeof view.sourceRef !== 'object'
-        || Array.isArray(view.sourceRef)) return null;
+        || Array.isArray(view.sourceRef) || !('deliveryBinding' in view.sourceRef)) return null;
     const binding = HostedDataViewDeliveryBindingV1Schema.safeParse(view.sourceRef.deliveryBinding);
     return binding.success ? binding.data : null;
 }
@@ -60,8 +60,11 @@ export async function readHostedDataViewDeliveryBindingInTx(tx: Tx, input: Reado
 /** Publishes a client-admitted definition to the Cloud after its explicit consent. */
 export async function publishHostedDataView(input: PublishHostedDataViewInput, env = process.env): Promise<PublicationResult> {
     if (!input.id) return { ok: false, code: 'data_view_invalid_request' };
-    // Source read consent grants no outgoing delivery for a rule or destination.
-    if (input.deliveryIntent !== undefined) return { ok: false, code: 'needs_machine_or_cloud_delivery_consent' };
+    const deliveryBinding = input.consent.deliveryBinding;
+    if (input.deliveryIntent === 'digest'
+        || (input.deliveryIntent === 'alert') !== (deliveryBinding !== undefined)) {
+        return { ok: false, code: 'needs_machine_or_cloud_delivery_consent' };
+    }
     if (!input.consent.cloudMayReadSource || (input.source.kind === 'database_query' && !input.consent.cloudMayReadDatabaseLogin)) {
         return { ok: false, code: 'data_view_consent_required' };
     }
@@ -75,6 +78,12 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
     if (input.source.kind === 'database_query' && sourceContentDigest !== input.source.contentDigest) {
         return { ok: false, code: 'data_view_revision_conflict' };
     }
+    const sourceRef = {
+        ...(input.source.kind === 'database_query'
+            ? { kind: 'saved_database_query', ...input.source.savedQuery }
+            : { kind: 'analytics_view' }),
+        ...(deliveryBinding === undefined ? {} : { deliveryBinding }),
+    };
     return inTx(async tx => {
         const confirmPublication = async (): Promise<PublicationResult> => {
             if (input.source.kind === 'database_query') {
@@ -115,9 +124,6 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
                 || existing.credentialRevision !== (input.source.kind === 'database_query' ? input.source.credentialRevision : null)) {
                 return { ok: false, code: 'data_view_revision_conflict' };
             }
-            const sourceRef = input.source.kind === 'database_query'
-                ? { kind: 'saved_database_query', ...input.source.savedQuery }
-                : { kind: 'analytics_view' };
             if (!isDeepStrictEqual(existing.sourceRef, sourceRef)) {
                 return { ok: false, code: 'data_view_revision_conflict' };
             }
@@ -138,9 +144,7 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
             viewArtifactId: input.viewArtifactId,
             visibleTeamId,
             sourceKind: input.source.kind,
-            sourceRef: input.source.kind === 'database_query'
-                ? { kind: 'saved_database_query', ...input.source.savedQuery }
-                : { kind: 'analytics_view' },
+            sourceRef,
             sourceContentDigest,
             revision: input.viewRevision,
             hostedSourceCiphertext: encryptString(['storage', 'dataViews', input.actorAccountId, id], JSON.stringify(input.source.definition)),
@@ -164,6 +168,12 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
     });
 }
 
+function publicHostedDataViewSourceRef(sourceRef: Awaited<ReturnType<typeof db.dataView.findUniqueOrThrow>>['sourceRef']) {
+    if (!sourceRef || typeof sourceRef !== 'object' || Array.isArray(sourceRef) || !('deliveryBinding' in sourceRef)) return sourceRef;
+    const { deliveryBinding: _deliveryBinding, ...publicSourceRef } = sourceRef;
+    return publicSourceRef;
+}
+
 export async function readHostedDataView(input: Readonly<{ actorAccountId: string; id: string }>) {
     const view = await db.dataView.findUnique({ where: { id: input.id }, select: {
         id: true,
@@ -184,9 +194,10 @@ export async function readHostedDataView(input: Readonly<{ actorAccountId: strin
     if (!access || access.ownerAccountId !== view.accountId) {
         return { ok: false as const, code: 'data_view_access_denied' as const };
     }
-    const { invalidatedAt, consentedAt, ...metadata } = view;
+    const { invalidatedAt, consentedAt, sourceRef, ...metadata } = view;
     return { ok: true as const, view: {
         ...metadata,
+        sourceRef: publicHostedDataViewSourceRef(sourceRef),
         status: invalidatedAt ? 'invalidated' as const : 'active' as const,
         consentedAt: consentedAt.toISOString(),
     } };

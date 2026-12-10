@@ -47,7 +47,11 @@ export const HostedDataViewPublishInputV1Schema = z.strictObject({
   sourceJson: id,
   deliveryIntent: z.optional(z.enum(['alert', 'digest'])),
   termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
-  consent: z.strictObject({ cloudMayReadSource: z.boolean(), cloudMayReadDatabaseLogin: z.optional(z.boolean()) }),
+  consent: z.strictObject({
+    cloudMayReadSource: z.boolean(),
+    cloudMayReadDatabaseLogin: z.optional(z.boolean()),
+    deliveryBinding: z.optional(HostedDataViewDeliveryBindingV1Schema),
+  }),
 });
 export type HostedDataViewPublishInputV1 = z.infer<typeof HostedDataViewPublishInputV1Schema>;
 

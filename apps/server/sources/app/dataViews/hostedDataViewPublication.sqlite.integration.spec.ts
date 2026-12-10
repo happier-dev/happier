@@ -17,7 +17,8 @@ import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser'
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { publishHostedDataView, readHostedDataView } from './hostedDataViewPublication';
+import { invalidateHostedDataView } from './hostedDataViewInvalidationService';
+import { publishHostedDataView, readHostedDataView, readHostedDataViewDeliveryBindingInTx } from './hostedDataViewPublication';
 
 describe('hosted Data View publication', () => {
     let harness: LightSqliteHarness;
@@ -243,6 +244,47 @@ describe('hosted Data View publication', () => {
                 expect(admitted.response.statusCode, admitted.response.body).toBe(200);
                 expect(admitted.row?.accountId).toBe(owner.id);
             }
+        } finally { await app.close(); }
+    });
+
+    it('records only the exact Telegram destination consent for the present-person View revision', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const artifact = await viewArtifact(owner.id);
+        const id = randomUUID();
+        const deliveryBinding = {
+            connectionId: 'telegram-connection', connectionRevision: 3,
+            destinationDigest: 'a'.repeat(64), credentialResourceId: 'telegram-bot', credentialRevision: 2,
+        };
+        const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (request: FastifyRequest) => {
+            request.userId = owner.id;
+            request.authTokenKind = 'account';
+        });
+        registerHostedDataViewRoutes(app);
+        const publish = (binding: typeof deliveryBinding) => app.inject({
+            method: 'POST', url: '/v3/data-views/hosted',
+            payload: { id, viewArtifactId: artifact.id, viewRevision: 1, deliveryIntent: 'alert',
+                consent: { cloudMayReadSource: true, deliveryBinding: binding },
+                sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'checkout' } } }) },
+        });
+        try {
+            const accepted = await publish(deliveryBinding);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect((await publish(deliveryBinding)).statusCode).toBe(200);
+            const changed = await publish({ ...deliveryBinding, destinationDigest: 'b'.repeat(64) });
+            expect(changed.statusCode, changed.body).toBe(409);
+            const readDeliveryBinding = () => inTx(tx => readHostedDataViewDeliveryBindingInTx(tx, {
+                accountId: owner.id, dataViewId: id, dataViewRevision: 1,
+            }));
+            expect(await readDeliveryBinding()).toEqual(deliveryBinding);
+            const metadata = await readHostedDataView({ actorAccountId: owner.id, id });
+            expect(metadata.ok && metadata.view.sourceRef).toEqual({ kind: 'analytics_view' });
+
+            expect(await invalidateHostedDataView({ hostedDataViewId: id, viewRevision: 2, requesterAccountId: owner.id }))
+                .toEqual({ ok: true, status: 'invalidated' });
+            expect(await readDeliveryBinding()).toBeNull();
         } finally { await app.close(); }
     });
 

@@ -50,7 +50,10 @@ describe('hosted Data View Home Actions', () => {
         definition: { connectionRef: { ownerAccountId: 'owner-1', connectionId: 'connection-1' },
           statement: { sql: 'SELECT private_value FROM secrets', parameters: [{ type: 'text', value: 'private-value' }] },
           parameters: [{ name: 'private-parameter', defaultValue: { type: 'text', value: 'private-default' } }] } }),
-      consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true } };
+      deliveryIntent: 'alert',
+      consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true,
+        deliveryBinding: { connectionId: 'private-channel', connectionRevision: 1,
+          destinationDigest: 'a'.repeat(64), credentialResourceId: 'private-bot', credentialRevision: 2 } } };
     const observed = JSON.stringify(spec?.projectObservationInput?.(input));
     const approval = JSON.stringify(spec?.approvalPresentation?.projectInput?.(input));
     for (const projection of [observed, approval]) {
@@ -61,6 +64,9 @@ describe('hosted Data View Home Actions', () => {
       expect(projection).not.toContain('private-parameter');
       expect(projection).not.toContain('secret-resource-1');
       expect(projection).not.toContain('connection-1');
+      expect(projection).not.toContain('private-channel');
+      expect(projection).not.toContain('private-bot');
+      expect(projection).not.toContain('a'.repeat(64));
     }
   });
 
