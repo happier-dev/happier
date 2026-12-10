@@ -49,10 +49,8 @@ it('TH.J4 admits Check now by the current custodian of another creator’s Machi
     const controllerMachine = await fixture.enrollDaemon(custodian, { env: {
       HAPPIER_CLAUDE_PATH: agent.executablePath, HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: payloadRoot,
     } });
-    const control = await fixture.assertKnownGoodSessionControl(custodian, controllerMachine);
     const prompt = 'Confirm the managed Check now fixture reaches its Agent.';
-    expect(await custodian.execute('session.message.send', { sessionId: control.sessionId, message: prompt }))
-      .toMatchObject({ ok: true });
+    await fixture.assertKnownGoodSessionControl(custodian, controllerMachine, { prompt });
     await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt), { invocationId: 'custodian-inspect' });
     console.info('TH.J4 known-good CLI/Home/PostgreSQL/daemon/Agent control passed');
     const installation = MachineInstallationIdentityV1Schema.parse(JSON.parse(
@@ -71,13 +69,13 @@ it('TH.J4 admits Check now by the current custodian of another creator’s Machi
     await setUsername(fixture.server.baseUrl, creator.credentials.token, 'inspect_creator');
     await addFriend(fixture.server.baseUrl, custodian.credentials.token, creatorId);
     await addFriend(fixture.server.baseUrl, creator.credentials.token, custodianId);
-    expect(await act(custodian, 'machines.access.grant.set', { ...controllerMachine.target,
+    expect(await custodian.executeAsPerson('machines.access.grant.set', { ...controllerMachine.target,
       principal: { kind: 'account', accountId: creatorId }, level: 'admin' }))
-      .toMatchObject({ kind: 'saved' });
+      .toMatchObject({ ok: true, result: { kind: 'saved' } });
     // Grant writes permission first; key preparation is its existing explicit
     // continuation and readiness remains the Machine access owner's result.
-    expect(await act(custodian, 'machines.access.prepareKeys', controllerMachine.target))
-      .toMatchObject({ kind: 'prepared' });
+    expect(await custodian.executeAsPerson('machines.access.prepareKeys', controllerMachine.target))
+      .toMatchObject({ ok: true, result: { kind: 'prepared' } });
     expect(await act(creator, 'machines.access.grants.list', controllerMachine.target))
       .toMatchObject({ access: { accessState: 'ready' } });
     const creation = await creator.executeAsPerson('machines.managed.acquire', {
@@ -154,9 +152,9 @@ it('TH.J4 admits Check now by the current custodian of another creator’s Machi
     };
     const originalContainers = await nativeContainerIds();
     expect(originalContainers).toHaveLength(1);
-    const retry = await creator.executeAsPerson('machines.managed.bootstrap.retry', {
+    const retry = await creator.withPersonActionClient(execute => execute('machines.managed.bootstrap.retry', {
       ...input, expectedIntentRevision: bound.intentRevision,
-    }, { presentUserConfirmation: { actionId: 'machines.managed.bootstrap.retry' } });
+    }), { confirmation: 'presented' });
     if (!retry.ok) throw new Error(`Bootstrap Retry refused (${retry.errorCode}); cause=${JSON.stringify(retry.failureCause)}`);
     const acceptedRetry = ManagedMachineActionOutputSchemasV1['machines.managed.bootstrap.retry'].parse(retry.result);
     expect(acceptedRetry.managedId).toBe(managedId);
