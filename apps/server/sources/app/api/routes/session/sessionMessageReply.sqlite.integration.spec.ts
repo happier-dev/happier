@@ -61,6 +61,31 @@ describe('original Session input reply custody', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it('keeps the typed runtime configuration cause with the retryable Pending input', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const request = { actorUserId: account.id, sessionId: session.id, localId: 'native-config-refusal', authentication };
+        expect(await enqueuePendingMessage({ ...request, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Read README.md' } } },
+            requestedAction: { v: 1, kind: 'send_now' }, reply: { mode: 'wait' } })).toMatchObject({ ok: true });
+        const runtimeIssue = {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'kilo_launch_permission_intent_unverified', occurredAt: 2,
+        } as const;
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const url = `/v2/sessions/${session.id}/pending`;
+            const headers = { 'x-test-user-id': account.id };
+            const blocked = await app.inject({ method: 'POST', url: `${url}/${request.localId}/delivery/block`, headers,
+                payload: { reason: 'runtime_config_blocked', runtimeIssueV1: { ...runtimeIssue, sanitizedPreview: 'Private native diagnostic' } } });
+            expect(blocked.statusCode).toBe(200);
+            const pending = await app.inject({ method: 'GET', url, headers });
+            expect(pending.statusCode).toBe(200);
+            expect(pending.json().pending[0].deliveryStatus).toEqual({ status: 'blocked', reason: 'runtime_config_blocked', runtimeIssueV1: runtimeIssue });
+        });
+        const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: request.localId } } });
+        expect(row.replyProgress).toMatchObject({ mode: 'wait', disposition: 'observing' });
+        expect(row.replyProgress).not.toHaveProperty('outcome');
+    });
+
     it('reads the existing exact recovery refusal without accepting input or exposing a foreign Session', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });

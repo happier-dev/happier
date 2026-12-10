@@ -591,7 +591,12 @@ function turnActivityFromProjectedCurrentTurnStatus(
 type CurrentPromptDeliveryOutcome =
   | Readonly<{ kind: 'missing' }>
   | Readonly<{ kind: 'materialized'; message: TranscriptMessageLookupResult }>
-  | Readonly<{ kind: 'blocked'; reason: PendingQueueDeliveryBlockedReason; inputDeliveryIssue?: SessionRuntimeIssueV1 }>
+  | Readonly<{
+      kind: 'blocked';
+      reason: PendingQueueDeliveryBlockedReason;
+      inputDeliveryIssue?: SessionRuntimeIssueV1;
+      runtimeIssueV1?: SessionRuntimeIssueV1;
+    }>
   | Readonly<{ kind: 'rejected'; code: PreDispatchInputRejectionCodeV1 }>
   | Readonly<{ kind: 'cancelled' }>;
 
@@ -626,13 +631,13 @@ function projectBlockedPromptDeliveryAdmissionResult(reason: PendingQueueDeliver
 }
 
 function projectBlockedPromptDelivery(
-  delivery: Pick<Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }>, 'reason' | 'inputDeliveryIssue'>,
+  delivery: Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }>,
   localId: string,
 ) {
   const { reason, inputDeliveryIssue } = delivery;
   const admissionResult = projectBlockedPromptDeliveryAdmissionResult(reason, localId);
   const message = formatBlockedPromptDeliveryFailure(reason);
-  const result = projectBlockedInputResult(reason, inputDeliveryIssue);
+  const result = projectBlockedInputResult(reason, inputDeliveryIssue ?? delivery.runtimeIssueV1);
   const sendResult: Extract<SendSessionMessageResult, { ok: false }> = {
     ok: false,
     code: 'wait_failed',
@@ -746,7 +751,10 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
           ? { kind: 'materialized', message: materialized } : terminalReply.observation;
       }
       if (deliveryStatus?.status === 'discarded' && deliveryStatus.reason === 'session_input_cancelled') return { kind: 'cancelled' };
-      if (deliveryStatus?.status === 'blocked') return { kind: 'blocked', reason: deliveryStatus.reason };
+      if (deliveryStatus?.status === 'blocked') {
+        const { reason, runtimeIssueV1 } = deliveryStatus;
+        return { kind: 'blocked', reason, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
+      }
       // Host transcript custody precedes provider acceptance. Keep observing
       // the same Pending original until its owner settles it; a committed user
       // row alone must not bypass a later final delivery refusal.

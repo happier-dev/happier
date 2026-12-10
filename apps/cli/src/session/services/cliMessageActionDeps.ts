@@ -14,6 +14,7 @@ import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protoco
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionPendingMessageComposerAdmissionPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -644,14 +645,14 @@ export function createCliMessageActionDeps(
           try { await observe('release', observationSignal); }
           catch { /* Accepted input and original progress survive an unavailable observer. */ }
         };
-        const failObservation = async (code: string) => {
+        const failObservation = async (code: string, runtimeIssueV1?: SessionRuntimeIssueV1) => {
           const errorCode = code === 'cancelled' && deadline?.expired() && !signal?.aborted
             ? 'session_reply_timeout' : code;
           if (errorCode !== 'session_not_found') await release();
           const error = errorCode === 'permission_mode_not_granted'
             ? 'Choose an allowed permission mode or ask the session owner for permission to approve prompts.'
             : errorCode;
-          return { ok: false as const, errorCode, error, details: { admission } };
+          return { ok: false as const, errorCode, error, details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };
         };
         const accountPending = context?.accountPendingSessionId === sent.sessionId;
         try {
@@ -674,7 +675,10 @@ export function createCliMessageActionDeps(
             await release();
             return blocked;
           }
-          if (observed.blockedReason) return await failObservation(observed.blockedReason);
+          if (observed.blockedReason) {
+            return await failObservation(observed.blockedReason,
+              observed.result.kind === 'failed' ? observed.result.runtimeIssueV1 : undefined);
+          }
           if (observed.pendingSendToolOutcome) {
             await release();
             return { status: 'replied', localId: admission.localId, outcome: observed.pendingSendToolOutcome,

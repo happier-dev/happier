@@ -498,6 +498,15 @@ carry both facts in the same result for matching 0.3 development clients.
 Older exact-message readers ignore the field, and updated clients accept
 earlier responses without it. The Pending record format is unchanged.
 
+## Retryable Session configuration refusal (unreleased 0.3)
+
+A Pending input blocked by runtime configuration can carry a content-free
+`deliveryStatus.runtimeIssueV1`. Home stores the diagnostic in the existing
+Pending failure column. Waiting `session.message.send` callers receive it in
+`details.runtimeIssueV1` alongside the admission receipt. The original Local
+ID remains available for retry. Earlier readers use the same block reason
+and updated readers accept records without the diagnostic.
+
 ## Session readiness reasons (unreleased 0.3)
 
 `session.status.get` can return a closed `readiness.reason` when the shared

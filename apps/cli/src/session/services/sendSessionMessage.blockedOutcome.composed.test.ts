@@ -38,6 +38,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true, materializedBeforeRefusal: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true },
+    { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true, runtimeConfigCause: true },
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
     { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false },
   ] as const)('$target: projects $reason (committed refusal: $committedRefusal, during read: $refusalDuringRead)', async row => {
@@ -53,6 +54,10 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     const providerIssue: SessionRuntimeIssueV1 | undefined = 'providerRefusal' in row ? {
       v: 1, scope: 'primary_session', status: 'failed', code: 'model_not_found',
       source: 'agent_session_error', occurredAt: 2,
+    } : undefined;
+    const configIssue: SessionRuntimeIssueV1 | undefined = 'runtimeConfigCause' in row ? {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+      code: 'kilo_launch_permission_intent_unverified', occurredAt: 2,
     } : undefined;
     const app = fastify();
     const origin = 'http://send-blocked.test';
@@ -102,6 +107,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       return { ...(recipient ? { recipient } : {}), pending: [{
         localId, status: 'queued', requestedAction: { v: 1, kind: 'send_now' },
         deliveryState: 'blocked', deliveryBlockedReason: reason,
+        ...(configIssue ? { deliveryStatus: { status: 'blocked', reason, runtimeIssueV1: configIssue } } : {}),
       }] };
     });
     await app.ready();
@@ -154,7 +160,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         const action = await execute('wait', localId);
         if ('runtimeConfigBlock' in row) {
           expect(action, JSON.stringify(action)).toMatchObject({ ok: false, errorCode: reason,
-            details: { admission: { status: 'accepted', localId } } });
+            details: { admission: { status: 'accepted', localId }, ...(configIssue ? { runtimeIssueV1: configIssue } : {}) } });
         } else {
           expect(action, JSON.stringify(action)).toMatchObject({ ok: true,
             result: providerIssue ? { status: 'replied', localId, outcome: { kind: 'failed', runtimeIssueV1: providerIssue } }

@@ -15,6 +15,7 @@ import { markPendingStateChangedRecipients } from "@/app/session/pending/markPen
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
 import { isRetainedPendingContextForPublisherInTx } from './retainedPendingContext';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isUnavailablePendingProviderPredecessor } from './selectPendingProviderInvocation';
 import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
@@ -4688,7 +4689,14 @@ export async function blockPendingDelivery(params: {
                 const persisted = pendingDeliveryStatusToPersistence(target);
                 await tx.sessionPendingMessage.update({
                     where: { sessionId_localId: { sessionId, localId } },
-                    data: persisted,
+                    data: {
+                        ...persisted,
+                        ...(reason === 'runtime_config_blocked' ? {
+                            deliveryFailure: params.runtimeIssueV1
+                                ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)
+                                : getActivePrismaRuntime().DbNull,
+                        } : {}),
+                    },
                 });
                 await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
 
