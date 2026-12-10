@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import { describe, expect, it } from 'vitest';
+import { DatabaseStatsObservationV1Schema } from '@happier-dev/plugin-sdk/database';
+import { describe, expect, it, vi } from 'vitest';
 import { compilePostgresqlStatsV1 } from './postgresql/stats.js';
 import { compileMysqlStatsV1 } from './mysql/stats.js';
 import { compileSqliteStatsV1 } from './sqlite/stats.js';
@@ -134,5 +135,18 @@ describe('shared stats dialects', () => {
         expect(plan.statements[0]!.sql).not.toContain('QUERY_SAMPLE_TEXT');
         const result = plan.decode([[{ key: 'main:digest', database: 'main', calls: '123', total_time_ps: '1500000000', rows: '14', rows_examined: '21' }]], context);
         expect(result).toMatchObject({ status: 'available', data: [{ totalTimeMs: 1.5, nativeTimeUnit: 'picoseconds' }] });
+    });
+    it('decodes statsSqlPlan observations without redundant inner DatabaseStatsObservationV1Schema.parse', async () => {
+        const { DatabaseStatsObservationV1Schema: nativeObservationSchema } = await import('../../plugin-sdk/src/database/schemas/databaseStats.js');
+        const plan = compiled(compileSqliteStatsV1({ kind: 'stats.read', group: 'size', selection: {} }));
+        const parseSpy = vi.spyOn(nativeObservationSchema._zod, 'run');
+        let observation: unknown;
+        try {
+            observation = executeSqlite(plan, 'CREATE TABLE sample(id INTEGER PRIMARY KEY)');
+            expect(parseSpy).toHaveBeenCalledTimes(0);
+        } finally {
+            parseSpy.mockRestore();
+        }
+        expect(DatabaseStatsObservationV1Schema.safeParse(observation).success).toBe(true);
     });
 });

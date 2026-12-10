@@ -1,11 +1,10 @@
-import {
-    DatabaseStatsObservationV1Schema,
-    type DatabaseStatsIntervalBasisV1,
-    type DatabaseStatsObservationV1,
-    type DatabaseStatsReadV1,
-    type DatabaseStatsReasonV1,
-    type DatabaseStatsSizeV1,
-    type DatabaseOperationResultV1,
+import type {
+    DatabaseStatsIntervalBasisV1,
+    DatabaseStatsObservationV1,
+    DatabaseStatsReadV1,
+    DatabaseStatsReasonV1,
+    DatabaseStatsSizeV1,
+    DatabaseOperationResultV1,
 } from '@happier-dev/plugin-sdk/database';
 
 export type DatabaseStatsSqlStatementV1 = Readonly<{ sql: string; parameters: readonly (string | number)[] }>;
@@ -111,14 +110,15 @@ export function statsSqlPlan(engineId: string, operation: DatabaseStatsReadV1, s
             const key = statsText(row, 'key'); const marker = statsText(row, 'stats_started_at');
             return key && marker ? [[key, marker]] : [];
         }));
-        return DatabaseStatsObservationV1Schema.parse({ v: 1, status: 'available', engineId, group: operation.group,
+        // Typed dialect decoders and the Action output boundary already enforce the observation schema.
+        return { v: 1, status: 'available', engineId, group: operation.group,
             observedAtMs: context.observedAtMs, scope: statsScope(operation, context.database),
             intervalBasis: { ...intervalBasis, ...(Object.keys(rowResetMarkers).length ? { rowResetMarkers } : {}) },
             coverage: coverageReasons.length ? { status: 'partial', reasons: [...new Set(coverageReasons)] } : { status: 'complete' },
             completeness: hasNext && demanded ? { complete: false, reason: 'page', continuation: {
                 kind: 'stats', offset: (demanded.offset ?? 0) + demanded.rows,
             } } : { complete: true },
-            data: decode(retained) });
+            data: decode(retained) } as DatabaseStatsObservationV1;
     } };
 }
 
