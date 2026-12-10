@@ -353,14 +353,16 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const pooledHeadline = qualifiedPooledHeadline?.kind === 'available' && spentRetry === null ? qualifiedPooledHeadline : null;
   // Quota can arrive before switching order. Plans keeps Next in place while the selector for this headline answers.
   const nextReading = isPlans && pooledHeadline !== null && deciding;
-  const memberCount = qualifiedPooledHeadline?.kind === 'member_count' ? qualifiedPooledHeadline.accountCount : null;
+  const nextWindow = next?.headline ?? null;
+  // When allowances cannot be combined, compact Limits can still show the selector's next account and its reset.
+  const memberCount = qualifiedPooledHeadline?.kind === 'member_count'
+    && !(pooled && !isPlans && nextWindow?.remainingFraction != null) ? qualifiedPooledHeadline.accountCount : null;
   const compact = pooled && pooledHeadline === null && memberCount === null && (next !== null || deciding
     || width !== null && width / Math.max(1, drawn.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX);
   // The caption says what the headline is: the pool's shared window, the next session's account, or the tightest of
   // every plan standing in.
   useWidgetFrameBodyCaption(pooledHeadline !== null ? pooledHeadline.windowLabel : deciding ? null
     : t(next !== null || spentRetry !== null ? 'usage.board.plans.limitsCaption' : 'usage.board.plans.capacityCaption'));
-  const nextWindow = next?.headline ?? null;
   const tightest = deciding ? null : next === null ? projection.tightest
     : nextWindow !== null && nextWindow.remainingFraction !== null
       ? { account: next, window: nextWindow, provisional: projection.tightest?.provisional === true } : null;

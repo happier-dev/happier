@@ -1106,25 +1106,25 @@ it('names the window of a cell figure whenever its caption names another window 
 });
 
 function pooledLimitsSlice(
-  meters: Readonly<Record<string, Readonly<{ used: number; limit: number | null }>>>,
+  meters: Readonly<Record<string, Readonly<{ used: number; limit: number | null; label?: string; resetAfterMs?: number }>>>,
   selectionResult?: ReturnType<typeof selectConnectedServiceAuthGroupCandidate>,
   timing?: Readonly<{ staleAfterMs: number; resetAfterMs: number }>,
 ) {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
   const now = Date.now();
-  const quota = Object.entries(meters).map(([accountId, { used, limit }]) => {
+  const quota = Object.entries(meters).map(([accountId, { used, limit, label, resetAfterMs }]) => {
     const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
     const usedPct = limit === null ? used : used / limit * 100;
+    const resetAtMs = now + (resetAfterMs ?? timing?.resetAfterMs ?? 86_400_000);
     return ConnectedServiceQuotaGetResultV1Schema.parse({
       source: { ref: { service, accountId }, bindingKind: 'account' },
       current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
         providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
         observedAtMs: now, fetchedAtMs: now, staleAfterMs: timing?.staleAfterMs ?? 600_000,
-        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null, accountLabel: label,
         meters: [{ meterId: 'weekly', label: 'Weekly', usedPct, utilizationPct: usedPct, used: limit === null ? null : used, limit,
-          unit: 'count', status: 'ok', resetsAt: now + (timing?.resetAfterMs ?? 86_400_000),
-          resetAtMs: now + (timing?.resetAfterMs ?? 86_400_000), windowDurationMs: 7 * 86_400_000,
+          unit: 'count', status: 'ok', resetsAt: resetAtMs, resetAtMs, windowDurationMs: 7 * 86_400_000,
           details: { limitCategory: 'usage_limit' } }] },
       pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
     });
@@ -1207,6 +1207,48 @@ it.each([1440, 390])('keeps one Next line through an admitted selector change at
   expect(nextLine()).toMatch(new RegExp(`^${nextLabel}: .*25%`));
   expect(screen.getTextContent()).not.toContain(loading);
   expect(screen.getTextContent().split(`${nextLabel}: `)).toHaveLength(2);
+});
+
+it('updates compact Limits to the daemon pick and its own reset for unaligned pool windows (R146)', async () => {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { formatPlanResetPhrase } = await import('./plans/UsagePlanParts');
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const day = 86_400_000;
+  const view = (alphaUsed: number) => {
+    const meters = {
+      max: { label: 'Synthetic Alpha', used: alphaUsed, limit: 100, resetAfterMs: day },
+      pro: { label: 'Synthetic Beta', used: 150, limit: 200, resetAfterMs: 2 * day },
+    };
+    const decision = selectConnectedServiceAuthGroupCandidate({
+      nowMs: now, activeProfileId: null, allowCurrentProfileRetry: true,
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'least_limited' },
+      members: Object.keys(meters).map((profileId, priority) => ({ profileId, priority, createdAtMs: 1, enabled: true })),
+      memberStatesByProfileId: new Map(Object.entries(meters).map(([id, meter]) => [id, {
+        quotaSnapshot: {
+          capturedAtMs: now, staleAfterMs: 600_000, effectiveRemainingPercent: 100 - meter.used / meter.limit * 100,
+          meters: [{ meterId: 'weekly', limitCategory: 'usage_limit', remainingPct: 100 - meter.used / meter.limit * 100,
+            resetAtMs: now + meter.resetAfterMs, providerLimitId: 'weekly' }],
+        },
+      }])),
+    });
+    const { model, slice, query } = pooledLimitsSlice(meters, decision);
+    return <InjectedAuthProvider credentials={null}>
+      <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' },
+        geometry: { width: 520, height: 240 } }}>
+        <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+      </WidgetPresentationProvider>
+    </InjectedAuthProvider>;
+  };
+  const screen = await renderScreen(view(26));
+  const headline = () => screen.findAllByType(ChartDatum).find(chart => chart.props.testID === 'capacity.tightest-datum')?.props.datum;
+  expect(headline()).toMatchObject({
+    label: 'Synthetic Alpha · Weekly', value: '74%', subtitle: formatPlanResetPhrase(now + day, now),
+  });
+  await screen.update(view(85));
+  expect(headline()).toMatchObject({
+    label: 'Synthetic Beta · Weekly', value: '25%', subtitle: formatPlanResetPhrase(now + 2 * day, now),
+  });
 });
 
 it('leads Limits with the pool\'s remaining over its summed caps, across its counted members, one segment each (owner 12-05, lab d2top-A)', async () => {
