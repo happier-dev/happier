@@ -59,7 +59,6 @@ import { createSessionTaskSnapshotPublisher, type WorkStatePublisher } from '@ha
 import { getAgentSessionModeDescriptor, normalizeBundledAgentRoutingId, resolveRecoverableTurnFailureRetryDecision, resolveSessionAgentModeId, type AgentId } from '@happier-dev/agents';
 import { GENERIC_CONTINUATION_RESUME_PROMPT } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
 import { createAcpBackend, type CreateAcpBackendOptions } from '@/agent/acp/createAcpBackend';
-import { withAcpNewSessionRequestTransformer } from '@/agent/acp/connection/AcpAgentPeer';
 import { readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import type { AcpBackend, AcpBackendOptions } from '@/agent/acp/AcpBackend';
@@ -258,17 +257,6 @@ export type PublicAcpAwaitableAdapter = Readonly<{
     >>[0],
   ) => Promise<JsonValue>;
   readForkProviderSessionId?: (response: JsonValue) => Promise<string | null>;
-  prepareInitialNewSessionRequest?: (input: Readonly<{
-    agentCapabilities: JsonValue | null;
-    initializeMetadata: JsonValue | null;
-    agentVersion: string | null;
-    initialConfiguration: AgentSessionConfigurationSnapshot;
-  }>) => Promise<Readonly<{
-    requestMeta?: Readonly<Record<string, JsonValue>>;
-    extraParams?: Readonly<Record<string, JsonValue>>;
-    appliedModelId?: string;
-    appliedOptionIds?: readonly string[];
-  }> | null | undefined>;
 }>;
 
 type AgentAcpGeneratedMediaDescriptor = NonNullable<
@@ -2357,10 +2345,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     applyOptions?: Readonly<{
       initial?: boolean;
       signal?: AbortSignal;
-      initialNewSessionApplied?: Readonly<{
-        modelId: string | null;
-        optionIds: ReadonlySet<string>;
-      }> | null;
     }>,
   ): Promise<AgentSessionConfigurationResult> => {
     const changed: string[] = [];
@@ -2461,35 +2445,21 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         .find(model => model.id === priorModelState.currentModelId)?.modelOptions?.map(option => option.id));
       const standaloneOptionIds = new Set(backend.getSessionConfigOptionsState()
         ?.filter(option => !scopedOptionIds.has(option.id)).map(option => option.id));
-      const isOptionAlreadyConfirmedByNewSession = (id: string, expectedValue: string | number | boolean): boolean => {
-        if (!applyOptions?.initial || !applyOptions.initialNewSessionApplied?.optionIds.has(id)) return false;
-        const current = backend.getSessionConfigOptionsState()?.find((option) => option.id === id);
-        return current !== undefined && current.currentValue === expectedValue;
-      };
       // Standalone settings can scope the model catalog. Consume their accepted
       // snapshots before selecting the model and applying its advertised controls.
       // Remaining options always stay strictly sequential (agent-owned order/reset semantics).
       for (const [id, value] of applicableOptions) {
         if (!standaloneOptionIds.has(id)) continue;
         applyOptions?.signal?.throwIfAborted();
-        if (value.value !== null && isOptionAlreadyConfirmedByNewSession(id, value.value)) continue;
         await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
       }
-      let modelAppliedViaRpc = false;
       if (modelChanged && update.model.value !== null) {
         try {
-          const modelConfirmedByNewSession = applyOptions?.initial === true
-            && applyOptions.initialNewSessionApplied?.modelId === update.model.value
-            && backend.getSessionModelState()?.currentModelId === update.model.value;
-          // Initial configuration retains its established model-before-options
-          // ordering; skip set_model only when the provider adapter passed it in
-          // session/new AND the agent's session/new response confirmed it.
-          if (!modelConfirmedByNewSession && (applyOptions?.initial || backend.getSessionModelState()?.currentModelId !== update.model.value)) {
+          if (applyOptions?.initial || backend.getSessionModelState()?.currentModelId !== update.model.value) {
             await applyAcpRuntimeSessionModel(controlContext, update.model.value, undefined, {
               allowUnlisted: update.model.selectionSource === 'explicit'
                 && options.definition?.allowExplicitUnlistedModels === true,
             });
-            modelAppliedViaRpc = true;
           }
           changed.push('model');
         } catch (error) {
@@ -2558,11 +2528,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       for (const [id, value] of applicableOptions) {
         applyOptions?.signal?.throwIfAborted();
         if (!standaloneOptionIds.has(id) && !projectedOptionUpdates.some((entry) => entry.id === id)) {
-          // If set_model ran above it may have reset model-scoped options, so only skip when
-          // set_model was not needed and session/new already confirmed the requested value.
-          if (modelAppliedViaRpc || value.value === null || !isOptionAlreadyConfirmedByNewSession(id, value.value)) {
-            await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
-          }
+          await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
         }
         changed.push(`options.${id}`);
       }
@@ -3240,55 +3206,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         childSessionMethod: forkCommand?.childSessionMethod,
       });
     };
-    const rawDefinitionHook = options.definition
-      ? (options.definition as unknown as Readonly<Record<string, unknown>>).prepareInitialNewSessionRequest
-      : undefined;
-    const definitionNewSessionHook = typeof rawDefinitionHook === 'function'
-      ? rawDefinitionHook as NonNullable<PublicAcpAwaitableAdapter['prepareInitialNewSessionRequest']>
-      : undefined;
-    const prepareInitialNewSessionRequest = awaitableAdapter.prepareInitialNewSessionRequest ?? definitionNewSessionHook;
-    let initialNewSessionApplied: Readonly<{ modelId: string | null; optionIds: ReadonlySet<string> }> | null = null;
-    const startCreateSession = async () => {
-      if (!prepareInitialNewSessionRequest || !initialConfiguration) {
-        return await backend.startSession();
-      }
-      const configForNewSession = initialConfiguration;
-      return await withAcpNewSessionRequestTransformer(async ({ initializeResponse }) => {
-        const initRecord = initializeResponse && typeof initializeResponse === 'object'
-          ? initializeResponse as Readonly<Record<string, unknown>>
-          : null;
-        const rawCaps = initRecord && typeof initRecord.agentCapabilities === 'object' && initRecord.agentCapabilities !== null
-          ? initRecord.agentCapabilities
-          : null;
-        const rawMeta = initRecord && typeof initRecord._meta === 'object' && initRecord._meta !== null
-          ? initRecord._meta
-          : null;
-        const rawInfo = initRecord && typeof initRecord.agentInfo === 'object' && initRecord.agentInfo !== null
-          ? initRecord.agentInfo as Readonly<Record<string, unknown>>
-          : null;
-        const agentVersion = typeof rawInfo?.version === 'string' ? rawInfo.version : null;
-        const prepared = await prepareInitialNewSessionRequest({
-          agentCapabilities: rawCaps ? AgentRuntimeJsonValueV1Schema.parse(rawCaps) : null,
-          initializeMetadata: rawMeta ? AgentRuntimeJsonValueV1Schema.parse(rawMeta) : null,
-          agentVersion,
-          initialConfiguration: configForNewSession,
-        });
-        if (!prepared) {
-          initialNewSessionApplied = null;
-          return null;
-        }
-        initialNewSessionApplied = {
-          modelId: typeof prepared.appliedModelId === 'string' ? prepared.appliedModelId : null,
-          optionIds: new Set(prepared.appliedOptionIds ?? []),
-        };
-        return {
-          ...(prepared.requestMeta ? { requestMeta: prepared.requestMeta } : {}),
-          ...(prepared.extraParams ? { extraParams: prepared.extraParams } : {}),
-        };
-      }, () => backend.startSession());
-    };
     const opened = request.kind === 'create'
-      ? await startCreateSession()
+      ? await backend.startSession()
       : request.kind === 'resume'
         ? dependencies.resumeHistorySession
           ? await backend.loadSessionWithReplayCapture(
@@ -3335,7 +3254,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const result = await applyConfigurationControls(
         initialConfiguration,
         null,
-        { initial: true, signal: dependencies.signal, initialNewSessionApplied },
+        { initial: true, signal: dependencies.signal },
       );
       if (result.status !== 'applied') {
         const failure = 'diagnostic' in result

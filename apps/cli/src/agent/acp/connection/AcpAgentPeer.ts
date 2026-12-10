@@ -28,7 +28,6 @@ import {
   type SetSessionModeRequest,
   type SetSessionModeResponse,
 } from '@agentclientprotocol/sdk/unstable';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happier-dev/protocol/bugs/reports/redaction';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 
@@ -37,26 +36,6 @@ import { projectAcpPromptFailureCause } from './projectAcpPromptFailureCause';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 
 const ACP_ERROR_DIAGNOSTIC_MAX_BYTES = 16_384;
-
-export type AcpNewSessionRequestPatch = Readonly<{
-  requestMeta?: Readonly<Record<string, unknown>>;
-  extraParams?: Readonly<Record<string, unknown>>;
-}>;
-
-export type AcpNewSessionRequestTransformer = (input: Readonly<{
-  request: NewSessionRequest;
-  initializeResponse: InitializeResponse | null;
-}>) => AcpNewSessionRequestPatch | null | undefined | Promise<AcpNewSessionRequestPatch | null | undefined>;
-
-const acpNewSessionRequestTransformerStorage = new AsyncLocalStorage<AcpNewSessionRequestTransformer>();
-
-/** Scope a provider adapter hook to transform `session/new` on this opening handshake only. */
-export function withAcpNewSessionRequestTransformer<T>(
-  transformer: AcpNewSessionRequestTransformer,
-  run: () => Promise<T>,
-): Promise<T> {
-  return acpNewSessionRequestTransformerStorage.run(transformer, run);
-}
 
 function cloneErrorWithSanitizedData(
   error: Error,
@@ -77,8 +56,6 @@ function cloneErrorWithSanitizedData(
 }
 
 export class AcpAgentPeer {
-  private lastInitializeResponse: InitializeResponse | null = null;
-
   constructor(
     private readonly context: ClientContext,
     private readonly connectionSignal: AbortSignal,
@@ -199,11 +176,9 @@ export class AcpAgentPeer {
     }
   }
 
-  async initialize(params: InitializeRequest): Promise<InitializeResponse> {
+  initialize(params: InitializeRequest): Promise<InitializeResponse> {
     this.assertActive();
-    const response = await this.requestWithDiagnostics(() => this.context.request(methods.agent.initialize, params));
-    this.lastInitializeResponse = response;
-    return response;
+    return this.requestWithDiagnostics(() => this.context.request(methods.agent.initialize, params));
   }
 
   authenticate(params: AuthenticateRequest): Promise<AuthenticateResponse> {
@@ -211,31 +186,9 @@ export class AcpAgentPeer {
     return this.requestWithDiagnostics(() => this.context.request(methods.agent.authenticate, params));
   }
 
-  async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
+  newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
     this.assertActive();
-    const transformer = acpNewSessionRequestTransformerStorage.getStore();
-    let effectiveParams: NewSessionRequest = params;
-    if (transformer) {
-      const patch = await transformer({
-        request: params,
-        initializeResponse: this.lastInitializeResponse,
-      });
-      if (patch) {
-        const mergedMeta = patch.requestMeta
-          ? { ...(params._meta ?? {}), ...patch.requestMeta }
-          : params._meta;
-        const safeExtra = patch.extraParams ? { ...patch.extraParams } : {};
-        delete safeExtra.cwd;
-        delete safeExtra.mcpServers;
-        delete safeExtra._meta;
-        effectiveParams = {
-          ...safeExtra,
-          ...params,
-          ...(mergedMeta !== undefined ? { _meta: mergedMeta } : {}),
-        } as NewSessionRequest;
-      }
-    }
-    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.new, effectiveParams));
+    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.new, params));
   }
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
