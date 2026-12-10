@@ -13,7 +13,13 @@ import {
     type ExpectedRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/machines/machineStoredContent';
 
-import { getOrCreateScopedCacheTokenKey, resetScopedCacheTokenKeysForTests } from './scopedCacheTokenKey';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import {
+    deleteScopedCacheTokenKey,
+    getOrCreateScopedCacheTokenKey,
+    resetScopedCacheTokenKeysForTests,
+} from './scopedCacheTokenKey';
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
 import { readExplicitMachineTransportRow, readMachineRows, resetMachineRowReadsForTests, type PreparedMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from './serverScopedRpcTypes';
@@ -42,11 +48,6 @@ function normalizeId(raw: unknown): string {
     return String(raw ?? '').trim();
 }
 
-function toMachineTransportCacheKey(serverId: string, machineId: string, token: string): string {
-    const tokenKey = getOrCreateScopedCacheTokenKey(token);
-    return `${serverId}::${machineId}::${tokenKey}`;
-}
-
 type MachineTransportSelection = Readonly<{
     machine: Parameters<typeof resolvePublishedMachineDataEncryptionKeyV1>[0]['machine'] & MachineInstallationTransportIdentity;
     identity: MachineEncryptionContextInput;
@@ -60,6 +61,83 @@ type MachineTransportEvidence = MachineTransportSelection & Readonly<{
 }>;
 
 const machineTransportCache = new Map<string, MachineTransportSelection>();
+const cacheKeysByServerAndToken = new Map<string, Map<string, Set<string>>>();
+
+function toMachineTransportCacheKey(serverId: string, machineId: string, token: string): string {
+    const tokenKey = getOrCreateScopedCacheTokenKey(token);
+    const cacheKey = `${serverId}::${machineId}::${tokenKey}`;
+    let byToken = cacheKeysByServerAndToken.get(serverId);
+    if (!byToken) {
+        byToken = new Map();
+        cacheKeysByServerAndToken.set(serverId, byToken);
+    }
+    let keys = byToken.get(token);
+    if (!keys) {
+        keys = new Set();
+        byToken.set(token, keys);
+    }
+    keys.add(cacheKey);
+    return cacheKey;
+}
+
+function isTokenRetainedByAnotherServer(token: string): boolean {
+    for (const byToken of cacheKeysByServerAndToken.values()) {
+        if (byToken.has(token)) return true;
+    }
+    return false;
+}
+
+function evictServerTokenEntries(byToken: Map<string, Set<string>>, token: string): void {
+    const keys = byToken.get(token);
+    if (!keys) return;
+    for (const key of keys) {
+        machineTransportCache.delete(key);
+    }
+    byToken.delete(token);
+    if (!isTokenRetainedByAnotherServer(token)) {
+        deleteScopedCacheTokenKey(token);
+    }
+}
+
+subscribeHomeCredentialChange((event, { accountLeft }) => {
+    const eventServerId = normalizeId(event.serverId);
+    const currentToken = event.credentials?.token ?? null;
+    const previousToken = event.previousCredentials?.token ?? null;
+
+    if (accountLeft) {
+        for (const [serverId, byToken] of [...cacheKeysByServerAndToken.entries()]) {
+            if (eventServerId && serverId !== eventServerId && !areServerProfileIdentifiersEquivalent(serverId, eventServerId)) {
+                continue;
+            }
+            for (const token of [...byToken.keys()]) {
+                if (currentToken && token === currentToken) continue;
+                evictServerTokenEntries(byToken, token);
+            }
+            if (byToken.size === 0) {
+                cacheKeysByServerAndToken.delete(serverId);
+            }
+        }
+        if (previousToken && previousToken !== currentToken && !isTokenRetainedByAnotherServer(previousToken)) {
+            deleteScopedCacheTokenKey(previousToken);
+        }
+        return;
+    }
+
+    if (previousToken && previousToken !== currentToken) {
+        for (const [serverId, byToken] of [...cacheKeysByServerAndToken.entries()]) {
+            if (eventServerId && serverId !== eventServerId && !areServerProfileIdentifiersEquivalent(serverId, eventServerId)) {
+                continue;
+            }
+            evictServerTokenEntries(byToken, previousToken);
+            if (byToken.size === 0) {
+                cacheKeysByServerAndToken.delete(serverId);
+            }
+        }
+        if (!isTokenRetainedByAnotherServer(previousToken)) {
+            deleteScopedCacheTokenKey(previousToken);
+        }
+    }
+});
 
 /** Home conceals inaccessible and absent Machines alike. */
 export function requireMachineTransportRow<T>(machine: T | null | undefined, onConcealed?: () => void): T {
@@ -271,6 +349,7 @@ export async function resolveScopedMachineTransport(params: Readonly<{
 
 export function resetScopedMachineTransportCacheForTests(): void {
     machineTransportCache.clear();
+    cacheKeysByServerAndToken.clear();
     resetMachineRowReadsForTests();
     resetScopedCacheTokenKeysForTests();
 }

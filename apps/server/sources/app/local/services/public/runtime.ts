@@ -291,7 +291,9 @@ export function createLocalServicePublicRuntime(
         } catch {
             return { ok: false, reasonCode: "audit_sink_unavailable" };
         }
-        const auditEventIds = [...exposure.auditEventIds, auditEvent.eventId].slice(-maxExposureAuditEventIds);
+        const start = Math.max(0, exposure.auditEventIds.length + 1 - maxExposureAuditEventIds);
+        const auditEventIds = exposure.auditEventIds.slice(start);
+        auditEventIds.push(auditEvent.eventId);
         return {
             ok: true,
             exposure: {
@@ -311,6 +313,8 @@ export function createLocalServicePublicRuntime(
             clearConnectionExpiryTimer(exposure.exposureId);
             for (const connection of entry.connections) connection.close();
             entry.connections.clear();
+            entry.admissionTokenHashes.clear();
+            entry.viewerTokenHashes.clear();
         }
         return updated;
     }
@@ -371,9 +375,12 @@ export function createLocalServicePublicRuntime(
         }
 
         const decisionNowMs = nowMs();
-        const activeExposureCount = Array.from(entries.values()).filter((entry) => (
-            isLocalServicePublicExposureAccessible({ exposure: entry.exposure, nowMs: decisionNowMs })
-        )).length;
+        let activeExposureCount = 0;
+        for (const entry of entries.values()) {
+            if (isLocalServicePublicExposureAccessible({ exposure: entry.exposure, nowMs: decisionNowMs })) {
+                activeExposureCount += 1;
+            }
+        }
         const decision = resolveLocalServicePublicExposureDecision({
             policy: input.policy,
             requestedMode: createInput.requestedMode,

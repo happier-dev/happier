@@ -24,6 +24,10 @@ export function getOrCreateScopedCacheTokenKey(token: string): string {
     return key;
 }
 
+export function deleteScopedCacheTokenKey(token: string): boolean {
+    return tokenCacheKeyByToken.delete(token);
+}
+
 export function resetScopedCacheTokenKeysForTests(): void {
     tokenCacheKeyByToken.clear();
 }

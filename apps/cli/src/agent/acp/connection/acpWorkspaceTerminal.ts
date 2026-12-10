@@ -26,23 +26,94 @@ function terminalFailure(error: unknown): RequestError {
 }
 
 function trackTerminal(sessionId: string, child: WorkspaceChildProcess, outputLimit: number) {
-  let output = '';
+  let chunks: Buffer[] = [];
+  let headIndex = 0;
+  let bufferedBytes = 0;
+  let cachedOutput: string | null = '';
   let truncated = false;
   let outcome: TerminalOutcome | undefined;
-  const append = (chunk: string) => {
-    const bytes = Buffer.from(output + chunk);
-    let start = Math.max(0, bytes.length - outputLimit);
-    if (start > 0) truncated = true;
+  let activeChild: WorkspaceChildProcess | undefined = child;
+
+  const decodeBufferedOutput = (): string => {
+    if (cachedOutput !== null) return cachedOutput;
+    if (bufferedBytes === 0) {
+      cachedOutput = '';
+      return cachedOutput;
+    }
+    const activeCount = chunks.length - headIndex;
+    const bytes = activeCount === 1
+      ? chunks[headIndex]!
+      : Buffer.concat(headIndex === 0 ? chunks : chunks.slice(headIndex), bufferedBytes);
+    let start = 0;
     // Drop any partial UTF-8 character at the start of the retained bytes.
-    while ((bytes[start] & 0xc0) === 0x80) start += 1;
-    output = bytes.toString('utf8', start);
+    while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start += 1;
+    cachedOutput = bytes.toString('utf8', start);
+    if (outcome) {
+      chunks = [];
+      headIndex = 0;
+      bufferedBytes = 0;
+    }
+    return cachedOutput;
   };
-  child.stdout.setEncoding('utf8').on('data', append);
-  child.stderr.setEncoding('utf8').on('data', append);
+
+  const append = (chunk: string | Buffer) => {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+    if (buf.length === 0) return;
+    if (outputLimit === 0) {
+      truncated = true;
+      cachedOutput = '';
+      return;
+    }
+    cachedOutput = null;
+    if (buf.length >= outputLimit) {
+      if (bufferedBytes > 0 || buf.length > outputLimit) truncated = true;
+      // Copy only the retained tail when buf exceeds outputLimit so the oversized chunk can be collected.
+      const tail = buf.length > outputLimit
+        ? Buffer.from(buf.subarray(buf.length - outputLimit))
+        : buf;
+      chunks = [tail];
+      headIndex = 0;
+      bufferedBytes = tail.length;
+      return;
+    }
+    chunks.push(buf);
+    bufferedBytes += buf.length;
+    while (bufferedBytes > outputLimit) {
+      truncated = true;
+      const excess = bufferedBytes - outputLimit;
+      const head = chunks[headIndex]!;
+      if (head.length <= excess) {
+        bufferedBytes -= head.length;
+        headIndex += 1;
+      } else {
+        chunks[headIndex] = head.subarray(excess);
+        bufferedBytes -= excess;
+      }
+    }
+    if (headIndex > 0 && (headIndex * 2 >= chunks.length || headIndex >= 64)) {
+      chunks = chunks.slice(headIndex);
+      headIndex = 0;
+    }
+  };
+
+  const stdout = child.stdout.setEncoding('utf8');
+  const stderr = child.stderr.setEncoding('utf8');
+  stdout.on('data', append);
+  stderr.on('data', append);
   const completion = new Promise<TerminalOutcome>((resolve) => {
     const settle = (result: TerminalOutcome) => {
       if (outcome) return;
       outcome = result;
+      stdout.off('data', append);
+      stderr.off('data', append);
+      activeChild = undefined;
+      if (result.kind === 'exited') {
+        decodeBufferedOutput();
+      } else {
+        chunks = [];
+        headIndex = 0;
+        bufferedBytes = 0;
+      }
       resolve(result);
     };
     const fail = (error: Error) => settle({ kind: 'failed', error: terminalFailure(error) });
@@ -56,7 +127,7 @@ function trackTerminal(sessionId: string, child: WorkspaceChildProcess, outputLi
     sessionId,
     output() {
       if (outcome?.kind === 'failed') throw outcome.error;
-      return { output, truncated, ...(outcome ? { exitStatus: outcome.status } : {}) };
+      return { output: decodeBufferedOutput(), truncated, ...(outcome ? { exitStatus: outcome.status } : {}) };
     },
     async waitForExit() {
       const result = await completion;
@@ -64,7 +135,7 @@ function trackTerminal(sessionId: string, child: WorkspaceChildProcess, outputLi
       return result.status;
     },
     async kill() {
-      if (!outcome) await child.terminateTree();
+      if (!outcome && activeChild) await activeChild.terminateTree();
     },
   };
 }

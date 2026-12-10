@@ -75,8 +75,16 @@ function isSelfContainedPushedKvKey(key: string): boolean {
 const MAX_SELF_CONTAINED_KV_SCOPES = 16;
 const MAX_SELF_CONTAINED_KV_CURSORS_PER_SCOPE = 32;
 const pushedSelfContainedKvCursorsByScope = new Map<string, Set<number>>();
-subscribeHomeCredentialChange((_event, { accountLeft }) => {
-    if (accountLeft) pushedSelfContainedKvCursorsByScope.clear();
+subscribeHomeCredentialChange((event, { accountLeft }) => {
+    if (accountLeft) {
+        pushedSelfContainedKvCursorsByScope.clear();
+        pushedCursorByTokenAndKey.clear();
+        return;
+    }
+    const previousToken = event.previousCredentials?.token;
+    if (previousToken && previousToken !== event.credentials?.token) {
+        pushedCursorByTokenAndKey.delete(previousToken);
+    }
 });
 
 function readSelfContainedKvScopeKey(credentials: AuthCredentials | null | undefined): string | null {

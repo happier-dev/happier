@@ -38,6 +38,12 @@ class TransferRelayLifecycle {
   private readonly entriesByKey = new Map<string, TransferRelayLifecycleEntry>();
   private readonly activeTransferKeysByScope = new Map<string, Set<string>>();
   private readonly transferKeysBySocket = new Map<string, Set<string>>();
+
+  hasActiveTransfer(identity: TransferRelayLogicalIdentity): boolean {
+    const entry = this.entriesByKey.get(buildLogicalTransferKey(identity));
+    return entry !== undefined && !entry.blocked;
+  }
+
   trackTransferFrame(params: Readonly<{
     identity: TransferRelayLogicalIdentity;
     scopeKey: string;

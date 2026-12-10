@@ -27,6 +27,8 @@ import {
   type ServerAccountScope,
   type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY, type PluginSkillSourceIdentity } from './pluginSkillSourceIdentity';
@@ -73,6 +75,31 @@ type Snapshot = Readonly<{
 }>;
 /** Last-known `skills.list` result per Account, so reopening the page never flashes empty. */
 const lastKnown = new Map<string, Snapshot>();
+const registeredSkillsRetirements = new WeakSet<ServerAccountScopeLifetime>();
+
+function setLastKnownSnapshot(scopeKey: string, snapshot: Snapshot): void {
+  lastKnown.set(scopeKey, snapshot);
+  const lifetime = snapshot.observation?.lifetime;
+  if (!lifetime || registeredSkillsRetirements.has(lifetime)) return;
+  registeredSkillsRetirements.add(lifetime);
+  lifetime.onRetire(() => {
+    if (lastKnown.get(scopeKey)?.observation?.lifetime === lifetime) {
+      lastKnown.delete(scopeKey);
+    }
+  });
+}
+
+subscribeHomeCredentialChange((event, { accountLeft }) => {
+  if (!accountLeft) return;
+  const eventServerId = String(event.serverId ?? '').trim();
+  for (const key of [...lastKnown.keys()]) {
+    const sep = key.indexOf(':');
+    const entryServerId = sep === -1 ? key : key.slice(0, sep);
+    if (!eventServerId || entryServerId === eventServerId || areServerProfileIdentifiersEquivalent(entryServerId, eventServerId)) {
+      lastKnown.delete(key);
+    }
+  }
+});
 // Cold observers join one active read and validate its revisions against later
 // inventory publication. No response or extra cache survives settlement here.
 const readsInFlight = new Map<string, Readonly<{ pending: Promise<ActionExecuteResult>; sourceKey: string | null;
@@ -451,7 +478,7 @@ export function useSkillsLibrary(
             usageObservedSince: parsed.usageObservedSince ?? null,
             observation: { lifetime: accountLifetime, sourceKey, unreadableSourceCount },
           };
-          if (selectedIds === undefined) lastKnown.set(scopeKey, snapshot);
+          if (selectedIds === undefined) setLastKnownSnapshot(scopeKey, snapshot);
           return { scopeKey, snapshot, status: 'ready', errorCode: null };
         });
       } catch (error) {
@@ -503,7 +530,7 @@ export function useSkillsLibrary(
       // Keep the admitted placement in the existing library projection, not
       // private folder names. Withdrawal must not resurrect its content-read id.
       const next = { ...snapshot, items: placedItems };
-      if (selectedIds === undefined) lastKnown.set(scopeKey, next);
+      if (selectedIds === undefined) setLastKnownSnapshot(scopeKey, next);
       return { ...previous, snapshot: next };
     });
   }, [scopeKey, snapshot, placedItems]);

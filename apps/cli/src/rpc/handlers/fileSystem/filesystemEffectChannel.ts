@@ -98,9 +98,11 @@ export function createFilesystemEffectChannel(input: Readonly<{
   };
 }
 
+const initializeResponseSchema = z.strictObject({ ready: z.literal(true) });
+
 export async function initializeFilesystemEffectChannel(channel: FilesystemEffectChannel,
   configuration: FilesystemEffectConfiguration): Promise<void> {
-  z.strictObject({ ready: z.literal(true) }).parse(await channel.request({ kind: 'initialize', ...configuration }));
+  initializeResponseSchema.parse(await channel.request({ kind: 'initialize', ...configuration }));
 }
 
 const successSchema = z.strictObject({ success: z.literal(true) });
@@ -109,6 +111,22 @@ const uploadOpenSchema = z.union([rejectedSchema, z.strictObject({ success: z.li
   uploadId: z.string(), destDisplayPath: z.string(), expectedSizeBytes: z.number(), chunkSizeBytes: z.number(),
   recipientPublicKeyBase64: z.string(), expiresAt: z.number(),
 }) })]);
+const uploadChunkResponseSchema = z.strictObject({
+  response: z.union([successSchema, rejectedSchema]),
+  expiresAt: z.nullable(z.number()),
+});
+const uploadAbortResponseSchema = z.strictObject({ aborted: z.boolean() });
+const stageIdResponseSchema = z.strictObject({ stageId: z.string() });
+const worktreeOpenResponseSchema = z.boolean();
+const worktreeReadFilesResponseSchema = z.array(z.nullable(z.string()));
+const worktreeListDirectoryResponseSchema = z.nullable(
+  z.array(z.strictObject({ name: z.string(), kind: z.enum(['file', 'directory']) })),
+);
+const worktreeReplaceFileResponseSchema = z.discriminatedUnion('success', [
+  z.strictObject({ success: z.literal(true), hash: z.string() }),
+  z.strictObject({ success: z.literal(false), errorCode: z.string(), error: z.string() }),
+]);
+const chunkContentBase64Schema = z.strictObject({ contentBase64: z.string() });
 const uploadFinalizeSchema = z.union([z.object({ success: z.literal(false), error: z.string(), errorCode: z.optional(z.string()),
   keepSession: z.optional(z.boolean()), expiresAt: z.optional(z.number()) }),
 z.strictObject({ success: z.literal(true), sha256: z.string(), finalized: z.strictObject({
@@ -130,8 +148,7 @@ export function createFilesystemEffectImportAdapter(channel: FilesystemEffectCha
         ...(stageId ? { stageId } : {}), ...(finite !== undefined ? { finite } : {}) }));
     },
     async writeImportTransferChunk(input) {
-      const result = z.strictObject({ response: z.union([successSchema, rejectedSchema]), expiresAt: z.nullable(z.number()) })
-        .parse(await channel.request({ kind: 'upload.chunk', ...input }));
+      const result = uploadChunkResponseSchema.parse(await channel.request({ kind: 'upload.chunk', ...input }));
       return { ...result.response, ...(result.expiresAt === null ? {} : { expiresAt: result.expiresAt }) };
     },
     async finalizeImportTransferSession(input) {
@@ -139,7 +156,7 @@ export function createFilesystemEffectImportAdapter(channel: FilesystemEffectCha
     },
     async abortImportTransferSession(input) {
       const response = await channel.request({ kind: 'upload.abort', ...input });
-      if (response !== undefined) return z.strictObject({ aborted: z.boolean() }).parse(response);
+      if (response !== undefined) return uploadAbortResponseSchema.parse(response);
       return undefined;
     },
   };
@@ -158,7 +175,7 @@ export async function persistFilesystemEffectSessionMedia(channel: FilesystemEff
 }
 
 async function stageFilesystemEffectBytes(channel: FilesystemEffectChannel, bytes: Uint8Array, fallbackCode: string) {
-  const { stageId } = z.strictObject({ stageId: z.string() }).parse(await channel.request({ kind: 'upload.prepareStage' }));
+  const { stageId } = stageIdResponseSchema.parse(await channel.request({ kind: 'upload.prepareStage' }));
   const uploads = createFilesystemEffectImportAdapter(channel, stageId);
   const rejected = (result: Readonly<{ error: string; errorCode?: string }>) =>
     Object.assign(new Error(result.error), { code: result.errorCode ?? fallbackCode });
@@ -178,25 +195,22 @@ async function stageFilesystemEffectBytes(channel: FilesystemEffectChannel, byte
 }
 
 export async function openFilesystemEffectWorktreeCheckout(channel: FilesystemEffectChannel, rootPath: string): Promise<Required<WorktreeCheckout> | undefined> {
-  const opened = z.boolean().parse(await channel.request({ kind: 'worktree.open', rootPath }));
+  const opened = worktreeOpenResponseSchema.parse(await channel.request({ kind: 'worktree.open', rootPath }));
   if (!opened) return undefined;
   return {
     async readFiles(paths) {
-      const entries = z.array(z.nullable(z.string())).parse(await channel.request({ kind: 'worktree.readFiles', paths }));
+      const entries = worktreeReadFilesResponseSchema.parse(await channel.request({ kind: 'worktree.readFiles', paths }));
       return entries.map(value => value === null ? undefined : Buffer.from(value, 'base64'));
     },
     async listDirectory(path) {
-      const entries = z.nullable(z.array(z.strictObject({ name: z.string(), kind: z.enum(['file', 'directory']) })))
-        .parse(await channel.request({ kind: 'worktree.listDirectory', path }));
+      const entries = worktreeListDirectoryResponseSchema.parse(await channel.request({ kind: 'worktree.listDirectory', path }));
       return entries ?? undefined;
     },
     async replaceFile({ bytes, ...input }) {
       const source = bytes.byteLength > readInlineFilesystemWriteLimit()
         ? { kind: 'staged' as const, ...await stageFilesystemEffectBytes(channel, bytes, 'file_replace_failed') }
         : { kind: 'bytes' as const, contentBase64: Buffer.from(bytes).toString('base64') };
-      return z.discriminatedUnion('success', [z.strictObject({ success: z.literal(true), hash: z.string() }),
-        z.strictObject({ success: z.literal(false), errorCode: z.string(), error: z.string() })])
-        .parse(await channel.request({ kind: 'worktree.replaceFile', ...input, source }));
+      return worktreeReplaceFileResponseSchema.parse(await channel.request({ kind: 'worktree.replaceFile', ...input, source }));
     },
   };
 }
@@ -205,14 +219,33 @@ export type NativeFilesystemPayloadSource = Extract<TransferPayloadSource, { kin
 
 const sourceDescriptorSchema = z.strictObject({ sourceId: z.string(), name: z.string(),
   sizeBytes: z.number().check(z.int(), z.nonnegative()), manifestHash: z.string() });
+const downloadOpenResponseSchema = z.union([rejectedSchema, z.strictObject({ success: z.literal(true), sourceId: z.string(), name: z.string(),
+  sizeBytes: z.number().check(z.int(), z.nonnegative()), manifestHash: z.string() })]);
+const entryExportResponseSchema = z.extend(sourceDescriptorSchema, { entryTree: FilesystemEntryTreeDescriptorSchema });
+const entryApplyResponseSchema = z.union([
+  z.strictObject({ status: z.enum(['installed', 'restored']) }),
+  z.strictObject({ status: z.literal('recovery_needed'), recoveryPath: z.string() }),
+]);
+const rpcInvokeResponseSchema = z.strictObject({
+  response: z.unknown(),
+  expiresAt: z.optional(z.number()),
+  completedUpload: z.optional(DeploymentRestoreCompletedUploadSchema),
+});
+const rpcDescribeDownloadResponseSchema = z.strictObject({
+  nextIndex: z.number().check(z.int(), z.nonnegative()),
+  sizeBytes: z.number().check(z.int(), z.nonnegative()),
+  recipientPublicKeyBase64: z.optional(z.string()),
+  manifestHash: z.optional(z.string()),
+});
 function nativePayloadSource(channel: FilesystemEffectChannel, response: z.infer<typeof sourceDescriptorSchema>): NativeFilesystemPayloadSource {
   let closed = false;
   return {
     kind: 'native', sizeBytes: response.sizeBytes, name: response.name, manifestHash: response.manifestHash,
     async readChunk({ offset, length }) {
       if (closed) throw failure();
-      const chunk = z.strictObject({ contentBase64: z.string() })
-        .parse(await channel.request({ kind: 'download.read', sourceId: response.sourceId, offset, length }));
+      const chunk = chunkContentBase64Schema.parse(
+        await channel.request({ kind: 'download.read', sourceId: response.sourceId, offset, length }),
+      );
       return Buffer.from(chunk.contentBase64, 'base64');
     },
     async dispose() {
@@ -225,17 +258,14 @@ function nativePayloadSource(channel: FilesystemEffectChannel, response: z.infer
 
 export async function openFilesystemEffectDownload(channel: FilesystemEffectChannel,
   request: Readonly<{ path: string; asZip: boolean }>): Promise<NativeFilesystemPayloadSource> {
-  const response = z.union([rejectedSchema, z.strictObject({ success: z.literal(true), sourceId: z.string(), name: z.string(),
-    sizeBytes: z.number().check(z.int(), z.nonnegative()), manifestHash: z.string() })])
-    .parse(await channel.request({ kind: 'download.open', ...request }));
+  const response = downloadOpenResponseSchema.parse(await channel.request({ kind: 'download.open', ...request }));
   if (!response.success) throw Object.assign(new Error(response.error), { code: response.errorCode ?? 'filesystem_transfer_failed' });
   return nativePayloadSource(channel, response);
 }
 
 export async function openFilesystemEffectEntryExport(channel: FilesystemEffectChannel,
   input: Readonly<{ rootPath: string; path: string; operationId: string }>): ReturnType<typeof createWorkspaceEntryExportSource> {
-  const response = z.extend(sourceDescriptorSchema, { entryTree: FilesystemEntryTreeDescriptorSchema })
-    .parse(await channel.request({ kind: 'entry.export', input }));
+  const response = entryExportResponseSchema.parse(await channel.request({ kind: 'entry.export', input }));
   const allowed = new Set(response.entryTree.blobs.map(blob => blob.transferId));
   return { payloadSource: nativePayloadSource(channel, response), name: response.name,
     sizeBytes: response.sizeBytes, manifestHash: response.manifestHash, entryTree: response.entryTree,
@@ -256,12 +286,10 @@ export type NativeFilesystemEntryDestination = Readonly<{
 }>;
 export async function prepareFilesystemEffectEntryDestination(channel: FilesystemEffectChannel,
   input: Parameters<ReturnType<typeof createFilesystemEffectEntryOwner>['prepare']>[0]): Promise<NativeFilesystemEntryDestination> {
-  const { stageId } = z.strictObject({ stageId: z.string() }).parse(await channel.request({ kind: 'entry.prepare', input }));
+  const { stageId } = stageIdResponseSchema.parse(await channel.request({ kind: 'entry.prepare', input }));
   return { stageId, importSession: createFilesystemEffectImportAdapter(channel, stageId),
     async apply(payloads) {
-      return z.union([z.strictObject({ status: z.enum(['installed', 'restored']) }),
-        z.strictObject({ status: z.literal('recovery_needed'), recoveryPath: z.string() })])
-        .parse(await channel.request({ kind: 'entry.apply', stageId, payloads }));
+      return entryApplyResponseSchema.parse(await channel.request({ kind: 'entry.apply', stageId, payloads }));
     },
     async dispose(retain) { successSchema.parse(await channel.request({ kind: 'entry.close', stageId, retain })); },
   };
@@ -282,24 +310,23 @@ export function createFilesystemEffectRpcOwner(channel: FilesystemEffectChannel,
   promote: NativeTransferSessionOwner['promote']): NativeTransferSessionOwner {
   let expiresAt: number | undefined;
   let completedUpload: ReturnType<NonNullable<NativeTransferSessionOwner['readCompletedUpload']>> = null;
-  const responseSchema = z.strictObject({ response: z.unknown(), expiresAt: z.optional(z.number()),
-    completedUpload: z.optional(DeploymentRestoreCompletedUploadSchema) });
   return { async invoke(method, input) {
-      const result = responseSchema.parse(await channel.request({ kind: 'rpc', method, input }));
+      const result = rpcInvokeResponseSchema.parse(await channel.request({ kind: 'rpc', method, input }));
       expiresAt = result.expiresAt;
       completedUpload = result.completedUpload ?? null;
       return result.response;
     },
     verifyInvocation, promote, readExpiry: () => expiresAt, readCompletedUpload: () => completedUpload, dispose: () => channel.dispose(),
     async readCompletedUploadChunk(uploadId, { offset, length }) {
-      const chunk = z.strictObject({ contentBase64: z.string() })
-        .parse(await channel.request({ kind: 'rpc.upload.readCompleted', uploadId, offset, length }));
+      const chunk = chunkContentBase64Schema.parse(
+        await channel.request({ kind: 'rpc.upload.readCompleted', uploadId, offset, length }),
+      );
       return Buffer.from(chunk.contentBase64, 'base64');
     },
     async describeDownload(downloadId, includeManifest) {
-      return z.strictObject({ nextIndex: z.number().check(z.int(), z.nonnegative()), sizeBytes: z.number().check(z.int(), z.nonnegative()),
-        recipientPublicKeyBase64: z.optional(z.string()), manifestHash: z.optional(z.string()) })
-        .parse(await channel.request({ kind: 'rpc.download.describe', downloadId, includeManifest }));
+      return rpcDescribeDownloadResponseSchema.parse(
+        await channel.request({ kind: 'rpc.download.describe', downloadId, includeManifest }),
+      );
     },
   };
 }

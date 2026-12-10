@@ -5,7 +5,9 @@ import {
     type MachineCapabilitiesDetectResult,
 } from '@/sync/ops/capabilities';
 import type { CapabilitiesDetectRequest, CapabilitiesDetectResponse, CapabilityDetectResult, CapabilityId } from '@/sync/api/capabilities/capabilitiesProtocol';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -134,7 +136,70 @@ function notify(cacheKey: string) {
  * page's freshness salt (its reconnect generation is page state).
  */
 const latestKeyByCapability = new Map<string, string>();
+const latestKeysByCacheKey = new Map<string, Set<string>>();
+const supersededCacheKeys = new Set<string>();
 const latestListeners = new Map<string, Set<() => void>>();
+const registeredAccountRetirements = new WeakSet<ServerAccountScopeLifetime>();
+
+function evictCacheKeyIfSupersededAndUnused(cacheKey: string): void {
+    if (!supersededCacheKeys.has(cacheKey)) return;
+    if ((latestKeysByCacheKey.get(cacheKey)?.size ?? 0) > 0) return;
+    if ((listeners.get(cacheKey)?.size ?? 0) > 0) return;
+    if (scheduledFetchByCacheKey.has(cacheKey)) return;
+    if (observedErrorRetryByCacheKey.has(cacheKey)) return;
+    cache.delete(cacheKey);
+    supersededCacheKeys.delete(cacheKey);
+    latestKeysByCacheKey.delete(cacheKey);
+}
+
+function retireAccountScopeCacheEntries(serverId: string | null, accountId: string | null): void {
+    const serverMatches = (entryServerId: string | null): boolean => {
+        if (serverId === null) return entryServerId === null;
+        if (entryServerId === null) return false;
+        return entryServerId === serverId || areServerProfileIdentifiersEquivalent(entryServerId, serverId);
+    };
+    const deletedCacheKeys = new Set<string>();
+    for (const cacheKey of [...cache.keys()]) {
+        const parsed = JSON.parse(cacheKey) as [string, string | null, string, unknown, string | null];
+        if (!serverMatches(parsed[1])) continue;
+        if (accountId !== null && parsed[4] !== accountId) continue;
+        deletedCacheKeys.add(cacheKey);
+        cache.delete(cacheKey);
+        supersededCacheKeys.delete(cacheKey);
+        latestKeysByCacheKey.delete(cacheKey);
+        observedErrorRetryByCacheKey.get(cacheKey)?.dispose();
+    }
+    for (const [latestKey, targetCacheKey] of [...latestKeyByCapability.entries()]) {
+        if (deletedCacheKeys.has(targetCacheKey)) {
+            latestKeyByCapability.delete(latestKey);
+            continue;
+        }
+        const parsed = JSON.parse(latestKey) as [string | null, string, string, string | null];
+        if (!serverMatches(parsed[0])) continue;
+        if (accountId !== null && parsed[3] !== accountId) continue;
+        latestKeyByCapability.delete(latestKey);
+        const set = latestKeysByCacheKey.get(targetCacheKey);
+        set?.delete(latestKey);
+        if (set?.size === 0) latestKeysByCacheKey.delete(targetCacheKey);
+    }
+}
+
+function observeAccountLifetimeRetirement(accountLifetime: ServerAccountScopeLifetime | undefined): void {
+    if (!accountLifetime || registeredAccountRetirements.has(accountLifetime)) return;
+    registeredAccountRetirements.add(accountLifetime);
+    const serverId = normalizeServerId(accountLifetime.scope.serverId) || null;
+    const accountId = accountLifetime.scope.accountId;
+    accountLifetime.onRetire(() => {
+        retireAccountScopeCacheEntries(serverId, accountId);
+    });
+}
+
+subscribeHomeCredentialChange((event, { accountLeft }) => {
+    if (!accountLeft) return;
+    const serverId = normalizeServerId(event.serverId);
+    if (!serverId) return;
+    retireAccountScopeCacheEntries(serverId, null);
+});
 
 function toLatestKey(machineId: string, serverId: string | null | undefined, capabilityId: string, accountId?: string | null): string {
     return JSON.stringify([resolveServerId(serverId) || null, String(machineId ?? '').trim(), capabilityId, accountId ?? null]);
@@ -145,15 +210,33 @@ function recordLatestAnswers(cacheKey: string, state: MachineCapabilitiesCacheSt
     if (!snapshot) return;
     const parsed = JSON.parse(cacheKey) as [string, string | null, string, unknown, string | null];
     const notifications = new Set<() => void>();
+    const affectedPreviousKeys = new Set<string>();
     for (const capabilityId of Object.keys(snapshot.response.results ?? {})) {
         const latestKey = toLatestKey(parsed[2], parsed[1], capabilityId, parsed[4]);
         const previousKey = latestKeyByCapability.get(latestKey);
         if (previousKey !== cacheKey) {
+            if (previousKey) {
+                const prevLatestKeys = latestKeysByCacheKey.get(previousKey);
+                prevLatestKeys?.delete(latestKey);
+                if (prevLatestKeys?.size === 0) latestKeysByCacheKey.delete(previousKey);
+                supersededCacheKeys.add(previousKey);
+                affectedPreviousKeys.add(previousKey);
+            }
+            let nextLatestKeys = latestKeysByCacheKey.get(cacheKey);
+            if (!nextLatestKeys) {
+                nextLatestKeys = new Set();
+                latestKeysByCacheKey.set(cacheKey, nextLatestKeys);
+            }
+            nextLatestKeys.add(latestKey);
+            supersededCacheKeys.delete(cacheKey);
             latestKeyByCapability.set(latestKey, cacheKey);
         }
         if (stateChanged || previousKey !== cacheKey) {
             for (const listener of latestListeners.get(latestKey) ?? []) notifications.add(listener);
         }
+    }
+    for (const previousKey of affectedPreviousKeys) {
+        evictCacheKeyIfSupersededAndUnused(previousKey);
     }
     for (const notify of notifications) notify();
 }
@@ -227,6 +310,7 @@ function subscribe(cacheKey: string, cb: (state: MachineCapabilitiesCacheState) 
         current.delete(cb);
         if (current.size === 0) {
             listeners.delete(cacheKey);
+            evictCacheKeyIfSupersededAndUnused(cacheKey);
         }
     };
 }
@@ -512,7 +596,10 @@ function retainObservedErrorRetryDemand(
         suspend();
         for (const reader of retained.values()) reader.dispose();
         retained.clear();
-        if (observedErrorRetryByCacheKey.get(cacheKey) === retryDemand) observedErrorRetryByCacheKey.delete(cacheKey);
+        if (observedErrorRetryByCacheKey.get(cacheKey) === retryDemand) {
+            observedErrorRetryByCacheKey.delete(cacheKey);
+            evictCacheKeyIfSupersededAndUnused(cacheKey);
+        }
     };
     const retainReader = (params: MachineCapabilitiesFetchParams) => {
         const demand = params.retryWhileObserved;
@@ -558,6 +645,7 @@ function retainObservedErrorRetryDemand(
 
 async function fetchAndMerge(params: MachineCapabilitiesFetchParams): Promise<void> {
     if (params.signal?.aborted || (params.accountLifetime && !params.accountLifetime.isCurrent())) return;
+    observeAccountLifetimeRetirement(params.accountLifetime);
     const cacheKey = toCacheKey(params.machineId, params.serverId, params.cacheKeySalt, params.accountLifetime?.scope.accountId);
     retainObservedErrorRetryDemand(cacheKey, [params]);
     const requestKey = detectRequestKey(params.request);
@@ -703,6 +791,7 @@ async function fetchAndMerge(params: MachineCapabilitiesFetchParams): Promise<vo
         const current = scheduledFetchByCacheKey.get(cacheKey);
         if (current?.promise === finalPromise) {
             scheduledFetchByCacheKey.delete(cacheKey);
+            evictCacheKeyIfSupersededAndUnused(cacheKey);
         }
     });
 
@@ -723,6 +812,7 @@ export function prefetchMachineCapabilities(params: MachineCapabilitiesFetchPara
 
 export function prefetchMachineCapabilitiesIfStale(params: MachineCapabilitiesFetchParams & { staleMs: number }): Promise<void> {
     if (params.signal?.aborted || (params.accountLifetime && !params.accountLifetime.isCurrent())) return Promise.resolve();
+    observeAccountLifetimeRetirement(params.accountLifetime);
     const cacheKey = toCacheKey(params.machineId, params.serverId, params.cacheKeySalt, params.accountLifetime?.scope.accountId);
     retainObservedErrorRetryDemand(cacheKey, [params]);
     const scheduled = scheduledFetchByCacheKey.get(cacheKey);

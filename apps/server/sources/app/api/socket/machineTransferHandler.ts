@@ -12,17 +12,6 @@ const MACHINE_TRANSFER_MAX_BYTES_ERROR = 'Server-routed machine transfer exceeds
 const MACHINE_TRANSFER_MAX_ACTIVE_TRANSFERS_ERROR =
   'Server-routed machine transfer exceeds the configured active-transfer limit';
 
-// Transfers admitted once at open/first-frame skip per-chunk DB availability queries;
-// revocation/replacement disconnects the machine-scoped socket and clears active keys.
-const admittedMachineTransfers = new Set<string>();
-
-function buildAdmittedTransferKey(identity: TransferRelayLogicalIdentity): string {
-  const [a, b] = identity.participants;
-  const p0 = a <= b ? a : b;
-  const p1 = a <= b ? b : a;
-  return `${identity.userId.length}:${identity.userId}|${p0.length}:${p0}|${p1.length}:${p1}|${identity.transferId}`;
-}
-
 type MachineTransferScopeKey = string;
 
 function buildMachineTransferScopeKey(params: Readonly<{
@@ -114,7 +103,6 @@ export function machineTransferHandler(
   )
     ? Math.floor(ctx.serverRoutedTransferMaxActiveTransfersPerSocket)
     : 128;
-  const socketAdmittedTransferKeys = new Set<string>();
 
   socket.on(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, async (raw: unknown) => {
     const sourceMachineId = typeof (socket.data as any)?.machineId === 'string' ? (socket.data as any).machineId : '';
@@ -144,9 +132,9 @@ export function machineTransferHandler(
       targetMachineId,
       transferId,
     });
-    const admittedKey = buildAdmittedTransferKey(logicalIdentity);
-
-    if (!admittedMachineTransfers.has(admittedKey)) {
+    // Transfers already active in the canonical relay lifecycle skip per-chunk DB availability queries;
+    // termination, max-bytes block, or participant disconnect clears the active lifecycle entry.
+    if (!transferRelayLifecycle.hasActiveTransfer(logicalIdentity)) {
       const states = await readMachineAvailabilityStates({
         accountId: userId,
         machineIds: [sourceMachineId, targetMachineId],
@@ -173,8 +161,7 @@ export function machineTransferHandler(
     }
 
     if (ctx.serverRoutedTransferEnabled === false) {
-      admittedMachineTransfers.delete(admittedKey);
-      socketAdmittedTransferKeys.delete(admittedKey);
+      transferRelayLifecycle.terminateTransfer(logicalIdentity);
       emitMachineTransferAbort({
         io: ctx.io,
         userId,
@@ -197,8 +184,6 @@ export function machineTransferHandler(
     const scopeKey = buildMachineTransferScopeKey({ userId, sourceMachineId });
     const sourceParticipantKey = `machine:${sourceMachineId}`;
     const onParticipantDisconnect = () => {
-      admittedMachineTransfers.delete(admittedKey);
-      socketAdmittedTransferKeys.delete(admittedKey);
       emitMachineTransferAbort({
         io: ctx.io,
         userId,
@@ -211,8 +196,6 @@ export function machineTransferHandler(
     };
 
     if (parsed.data.envelope.kind === 'finish' || parsed.data.envelope.kind === 'abort') {
-      admittedMachineTransfers.delete(admittedKey);
-      socketAdmittedTransferKeys.delete(admittedKey);
       transferRelayLifecycle.terminateTransfer(logicalIdentity);
     } else if (parsed.data.envelope.kind === 'open' || parsed.data.envelope.kind === 'chunk') {
       if (parsed.data.envelope.kind === 'chunk' && payloadSizeBytes === null) {
@@ -263,8 +246,6 @@ export function machineTransferHandler(
       }
 
       if (lifecycleResult.kind === 'max-bytes-exceeded') {
-        admittedMachineTransfers.delete(admittedKey);
-        socketAdmittedTransferKeys.delete(admittedKey);
         emitMachineTransferAbort({
           io: ctx.io,
           userId,
@@ -280,8 +261,6 @@ export function machineTransferHandler(
         });
         return;
       }
-      admittedMachineTransfers.add(admittedKey);
-      socketAdmittedTransferKeys.add(admittedKey);
     } else {
       transferRelayLifecycle.observeTransferFrame({
         identity: logicalIdentity,
@@ -301,10 +280,6 @@ export function machineTransferHandler(
   });
 
   socket.on('disconnect', () => {
-    for (const key of socketAdmittedTransferKeys) {
-      admittedMachineTransfers.delete(key);
-    }
-    socketAdmittedTransferKeys.clear();
     transferRelayLifecycle.disconnectSocket(socket.id);
   });
 }

@@ -49,59 +49,96 @@ const recentDisconnectsByReconnectKey = new Map<string, number>();
 // for k expired entries instead of scanning all N unexpired entries on every connect,
 // even when clock skew or test overrides supply out-of-order timestamps.
 const recentDisconnectExpiryHeap: Array<readonly [number, string]> = [];
+const recentDisconnectHeapIndexByKey = new Map<string, number>();
 
-function pushRecentDisconnectHeap(entry: readonly [number, string]): void {
-    let index = recentDisconnectExpiryHeap.length;
-    recentDisconnectExpiryHeap.push(entry);
-    while (index > 0) {
-        const parent = (index - 1) >> 1;
-        if (recentDisconnectExpiryHeap[parent]![0] <= entry[0]) break;
-        recentDisconnectExpiryHeap[index] = recentDisconnectExpiryHeap[parent]!;
-        index = parent;
-    }
+function setRecentDisconnectHeapEntry(index: number, entry: readonly [number, string]): void {
     recentDisconnectExpiryHeap[index] = entry;
+    recentDisconnectHeapIndexByKey.set(entry[1], index);
 }
 
-function popRecentDisconnectHeap(): readonly [number, string] | undefined {
-    const top = recentDisconnectExpiryHeap[0];
-    const last = recentDisconnectExpiryHeap.pop();
-    if (recentDisconnectExpiryHeap.length === 0 || !last) return top;
-    let index = 0;
+function siftUpRecentDisconnectHeap(startIndex: number): void {
+    let index = startIndex;
+    const entry = recentDisconnectExpiryHeap[index]!;
+    while (index > 0) {
+        const parent = (index - 1) >> 1;
+        const parentEntry = recentDisconnectExpiryHeap[parent]!;
+        if (parentEntry[0] <= entry[0]) break;
+        setRecentDisconnectHeapEntry(index, parentEntry);
+        index = parent;
+    }
+    setRecentDisconnectHeapEntry(index, entry);
+}
+
+function siftDownRecentDisconnectHeap(startIndex: number): void {
+    let index = startIndex;
     const length = recentDisconnectExpiryHeap.length;
+    const entry = recentDisconnectExpiryHeap[index]!;
     while (true) {
         const left = (index << 1) + 1;
         const right = left + 1;
         let smallest = index;
-        if (left < length && recentDisconnectExpiryHeap[left]![0] < recentDisconnectExpiryHeap[smallest]![0]) {
+        let smallestTs = entry[0];
+        if (left < length && recentDisconnectExpiryHeap[left]![0] < smallestTs) {
             smallest = left;
+            smallestTs = recentDisconnectExpiryHeap[left]![0];
         }
-        if (right < length && recentDisconnectExpiryHeap[right]![0] < recentDisconnectExpiryHeap[smallest]![0]) {
+        if (right < length && recentDisconnectExpiryHeap[right]![0] < smallestTs) {
             smallest = right;
         }
         if (smallest === index) break;
-        recentDisconnectExpiryHeap[index] = recentDisconnectExpiryHeap[smallest]!;
+        setRecentDisconnectHeapEntry(index, recentDisconnectExpiryHeap[smallest]!);
         index = smallest;
     }
-    recentDisconnectExpiryHeap[index] = last;
+    setRecentDisconnectHeapEntry(index, entry);
+}
+
+function upsertRecentDisconnectHeap(reconnectKey: string, nowMs: number): void {
+    const existingIndex = recentDisconnectHeapIndexByKey.get(reconnectKey);
+    const nextEntry: readonly [number, string] = [nowMs, reconnectKey];
+    if (existingIndex === undefined) {
+        const index = recentDisconnectExpiryHeap.length;
+        recentDisconnectExpiryHeap.push(nextEntry);
+        siftUpRecentDisconnectHeap(index);
+        return;
+    }
+    const prevTs = recentDisconnectExpiryHeap[existingIndex]![0];
+    setRecentDisconnectHeapEntry(existingIndex, nextEntry);
+    if (nowMs < prevTs) {
+        siftUpRecentDisconnectHeap(existingIndex);
+    } else if (nowMs > prevTs) {
+        siftDownRecentDisconnectHeap(existingIndex);
+    }
+}
+
+function removeRecentDisconnectHeapKey(reconnectKey: string): void {
+    const index = recentDisconnectHeapIndexByKey.get(reconnectKey);
+    if (index === undefined) return;
+    recentDisconnectHeapIndexByKey.delete(reconnectKey);
+    const last = recentDisconnectExpiryHeap.pop();
+    if (index < recentDisconnectExpiryHeap.length && last) {
+        setRecentDisconnectHeapEntry(index, last);
+        siftUpRecentDisconnectHeap(index);
+        siftDownRecentDisconnectHeap(recentDisconnectHeapIndexByKey.get(last[1])!);
+    }
+}
+
+function popRecentDisconnectHeap(): readonly [number, string] | undefined {
+    const top = recentDisconnectExpiryHeap[0];
+    if (!top) return undefined;
+    removeRecentDisconnectHeapKey(top[1]);
     return top;
 }
 
 function recordRecentDisconnect(reconnectKey: string, nowMs: number, reconnectWindowMs: number): void {
     pruneExpiredRecentDisconnects(nowMs, reconnectWindowMs);
     recentDisconnectsByReconnectKey.set(reconnectKey, nowMs);
-    pushRecentDisconnectHeap([nowMs, reconnectKey]);
+    upsertRecentDisconnectHeap(reconnectKey, nowMs);
 }
 
 function pruneExpiredRecentDisconnects(nowMs: number, reconnectWindowMs: number): void {
     while (recentDisconnectExpiryHeap.length > 0) {
         const head = recentDisconnectExpiryHeap[0]!;
         const [timestamp, key] = head;
-        const current = recentDisconnectsByReconnectKey.get(key);
-        if (current !== timestamp) {
-            // Lazy-deleted entry (already reconnected or superseded by a newer disconnect).
-            popRecentDisconnectHeap();
-            continue;
-        }
         if (nowMs - timestamp <= reconnectWindowMs) break;
         popRecentDisconnectHeap();
         recentDisconnectsByReconnectKey.delete(key);
@@ -407,6 +444,7 @@ export function trackWebSocketConnection(params: Readonly<{
     if (typeof disconnectedAtMs === "number" && nowMs - disconnectedAtMs <= reconnectWindowMs) {
         roleGaugeBundles[resolveSocketMetricsRole()].reconnectionsByType[params.clientType].inc();
         recentDisconnectsByReconnectKey.delete(reconnectKey);
+        removeRecentDisconnectHeapKey(reconnectKey);
     }
 
     activeConnectionsBySocketId.set(params.socketId, {

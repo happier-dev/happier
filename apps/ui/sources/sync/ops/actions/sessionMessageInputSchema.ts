@@ -2,7 +2,10 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { createActionExecuteFailureError, isActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { log } from '@/log';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import {
+    serverAccountScopeKeySuffix,
+    type ServerAccountScopeLifetime,
+} from '@/sync/domains/scope/serverAccountScope';
 import { readHomeAccountDepartures } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { getMachineContributionRegistryProjectionAuthorityRevision } from '@/sync/ops/machineContributionRegistryProjectionRevision';
@@ -12,9 +15,10 @@ import { createUiAccountAction } from './accountActionDeps';
 type OccurrenceSchema = {
     occurrence: string;
     inputSchema?: object;
-    pending: ReturnType<typeof createScopedResolutionSingleFlight<object>>;
+    pending?: ReturnType<typeof createScopedResolutionSingleFlight<object>>;
 };
 const schemasByAccount = new Map<string, { departures: number; sessions: Map<string, OccurrenceSchema> }>();
+const registeredRetirements = new WeakSet<ServerAccountScopeLifetime>();
 
 /** Native host schemas belong to the selected Session occurrence, not to an individual send. */
 export async function readSessionMessageInputSchema(params: Readonly<{
@@ -34,16 +38,26 @@ export async function readSessionMessageInputSchema(params: Readonly<{
         held = { departures, sessions: new Map() };
         schemasByAccount.set(accountKey, held);
     }
+    if (!registeredRetirements.has(account.accountLifetime)) {
+        registeredRetirements.add(account.accountLifetime);
+        account.accountLifetime.onRetire(() => {
+            const current = schemasByAccount.get(accountKey);
+            if (current && current.departures === departures) {
+                schemasByAccount.delete(accountKey);
+            }
+        });
+    }
     const occurrence = JSON.stringify([machineId, ...hostOccurrence,
         getMachineContributionRegistryProjectionAuthorityRevision({ serverId: account.serverId, machineId })]);
     let entry = held.sessions.get(sessionId);
     if (!entry || entry.occurrence !== occurrence) {
-        entry = { occurrence, pending: createScopedResolutionSingleFlight<object>() };
+        entry = { occurrence };
         held.sessions.set(sessionId, entry);
     }
     if (entry.inputSchema) return entry.inputSchema;
     const selected = entry;
-    return selected.pending.run('session.message.send', async physicalSignal => {
+    const pending = (selected.pending ??= createScopedResolutionSingleFlight<object>());
+    return pending.run('session.message.send', async physicalSignal => {
         const execute = createUiAccountAction({ account });
         const advertised = await readCompleteActionSpecV1({ actionId: 'session.message.send', includeOutputSchema: false, signal: physicalSignal,
             read: async input => {
@@ -59,6 +73,7 @@ export async function readSessionMessageInputSchema(params: Readonly<{
         });
         account.assertCurrent();
         selected.inputSchema = advertised.inputSchema;
+        selected.pending = undefined;
         return advertised.inputSchema;
     }, { signal });
 }
