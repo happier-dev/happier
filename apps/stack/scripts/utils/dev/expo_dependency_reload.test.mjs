@@ -61,15 +61,21 @@ socket.once('connect', () => {
     await Promise.all(children.map(child => child.completion));
   });
   serving = await ensureDevExpoServer(options);
-  if (process.platform === 'linux') {
-    // The test owns this process group. Model an OS that accepts the final
-    // signal but takes longer than its termination grace to release the port.
-    const incumbent = serving.proc;
-    assert.equal((await waitForExpoMetroRunning({ port, env })).ok, true);
+  const delayIncumbentExit = (incumbent, { reportGroupExited }) => {
+    // The group signal probe can report exit before the supervisor receives
+    // the child's own exit event and while socket ownership is inconclusive.
     const kill = process.kill;
     let pendingKill;
+    let reportedGroupExited = false;
     const mock = t.mock.method(process, 'kill', (pid, signal) => {
-      if (pid === -incumbent.pid && signal !== 0) {
+      if (pid === -incumbent.pid) {
+        if (signal === 0) {
+          if (reportGroupExited && pendingKill) {
+            reportedGroupExited = true;
+            throw Object.assign(new Error('No such process group'), { code: 'ESRCH' });
+          }
+          return kill(pid, signal);
+        }
         if (signal === 'SIGKILL' && !pendingKill) {
           pendingKill = setTimeout(() => kill(pid, signal), 1500);
         }
@@ -79,7 +85,11 @@ socket.once('connect', () => {
     });
     t.after(() => clearTimeout(pendingKill));
     incumbent.once('exit', () => mock.mock.restore());
-  }
+    return () => {
+      assert.ok(pendingKill, 'the fixture must reach the final stop signal');
+      assert.equal(reportedGroupExited, reportGroupExited);
+    };
+  };
   const expectedGenerationRoot = join(resolveDependencyGenerationContainer(fixture.root), readCurrentDependencyGeneration(fixture.root));
   assert.equal(resolveExpoMetroGenerationRoot({ installDir: fixture.root }), expectedGenerationRoot,
     'Expo selects the generation root for its Metro lifetime');
@@ -106,6 +116,12 @@ socket.once('connect', () => {
     watchPath: resolveDependencyRefreshMarkerPath(fixture.root), filename: '.happier-stack-dependencies-ready' });
   for (let index = 0; index < 3; index++) {
     const before = serving.pid;
+    let assertStopBoundary;
+    if (process.platform === 'linux' && index < 2) {
+      assert.equal((await waitForExpoMetroRunning({ port, env })).ok, true);
+      // Exercise apparent stop success first, then the existing timeout case.
+      assertStopBoundary = delayIncumbentExit(serving.proc, { reportGroupExited: index === 0 });
+    }
     const publicationObserved = new Promise(resolve => { published = resolve; });
     await withDependencyRefresh({ installDir: fixture.root, env: publicationEnv, force: true, generationInstall: true },
       async ({ installCwd }) => {
@@ -119,6 +135,7 @@ socket.once('connect', () => {
       });
     // Join the real native publication event and the complete owner replacement.
     await publicationObserved;
+    assertStopBoundary?.();
     assert.deepEqual(reloadErrors, [], 'each publication must replace Expo on its first attempt');
     assert.notEqual(serving.pid, before, 'a newly published physical generation must replace the old Metro');
     const replacementGeneration = readCurrentDependencyGeneration(fixture.root);

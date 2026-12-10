@@ -587,9 +587,11 @@ async function startDevExpoServer({
       throw error;
     }
 
-    let terminatingExpoChild;
-    if (shouldReplaceRunningExpo && running.state?.pid) {
-      const prevPid = Number(running.state.pid);
+    const prevPid = Number(running.state?.pid);
+    const previousExpoChild = stablePortMode ? children.findLast(
+      child => child.pid === prevPid && child.exitCode === null && child.signalCode === null,
+    ) : undefined;
+    if ((shouldReplaceRunningExpo || previousExpoChild) && running.state?.pid) {
       const prevPort = Number(running.state?.port);
       const prevPidAlive = Number.isFinite(prevPid) && prevPid > 1 && isPidAlive(prevPid);
       if (prevPidAlive) {
@@ -603,11 +605,6 @@ async function startDevExpoServer({
           recordedStartedAt: running.state?.startedAt,
         });
         if (!res.killed) {
-          if (stablePortMode && res.reason === 'kill_timeout' && res.signal === 'SIGKILL') {
-            terminatingExpoChild = children.findLast(
-              child => child.pid === prevPid && child.exitCode === null && child.signalCode === null,
-            );
-          }
           // eslint-disable-next-line no-console
           console.warn(
             `[local] expo: previous Expo pid=${prevPid} stop did not complete (reason=${res.reason ?? 'unknown'}, signal=${res.signal ?? 'none'}).\n` +
@@ -627,11 +624,13 @@ async function startDevExpoServer({
     const forcedPortNum = Number(forcedPortRaw);
     const hasForcedPort = forcedPortRaw && Number.isFinite(forcedPortNum) && forcedPortNum > 0;
 
-    // The dependency reload and its incumbent share this supervisor. Use the
-    // child's exit to release admission even if group termination timed out.
-    const previousChildExit = terminatingExpoChild ? new AbortController() : null;
+    // OS liveness and stop results can settle ahead of the tracked child's exit.
+    // Stable-port admission takes the remaining wait from its existing budget.
+    const previousChildExit = previousExpoChild?.exitCode === null && previousExpoChild.signalCode === null
+      ? new AbortController()
+      : null;
     const onPreviousChildExit = () => previousChildExit.abort();
-    terminatingExpoChild?.once('exit', onPreviousChildExit);
+    if (previousChildExit) previousExpoChild.once('exit', onPreviousChildExit);
     const metroSelection = await selectExpoDevMetroPort({
       env: baseEnv,
       stackMode,
@@ -658,7 +657,7 @@ async function startDevExpoServer({
           });
         }
       },
-    }).finally(() => terminatingExpoChild?.off('exit', onPreviousChildExit));
+    }).finally(() => previousExpoChild?.off('exit', onPreviousChildExit));
     const metroPort = metroSelection.port;
 
     if (stackMode && envPath && hasForcedPort && forcedPortNum !== metroPort) {
