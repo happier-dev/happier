@@ -285,6 +285,94 @@ describe('requester credential disclosure at the human Action front door', () =>
         } finally { controller.abort(); await pending; }
     });
 
+    // P03 14:32Z Option 1: one requester review with the disclosure; only the confirmed start relays.
+    it('relays a Workflow start on another person\'s Machine only after one requester review', async () => {
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-confirmed.test',
+            serverIdentityId: 'srv_workflow_confirmed', accountId: 'bob', currentAccount: true });
+        await harness.requireUiApproval(serverId, 'workflow.run.start');
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
+        answerMachineAccessClass(serverId, machine);
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian, access: machine.access,
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        const mintPath = '/v1/actions/workflow.run.start/execution-authorization';
+        harness.answer(serverId, mintPath, { select: body => {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirmed-root', binding: {
+                accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_workflow_confirmed',
+                machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
+                accountEncryptionMode: 'plain', actionId: 'workflow.run.start', requestId: mint.envelope.requestId,
+                target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
+            } }) };
+        } });
+        // The receiving daemon holds the bound requester confirmation and settles without carrying a second requester review.
+        harness.answer(serverId, '/v1/actions/workflow.run.start', { select: body => {
+            const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, actionId: 'workflow.run.start', requestId: carried.envelope.requestId,
+                execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } } };
+        } });
+        const prompts: Array<Readonly<{ preview: unknown; mintsBefore: number }>> = [];
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => {
+            prompts.push({ preview, mintsBefore: harness.requestsFor(mintPath).length });
+            return true;
+        } });
+        const definition = { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+            input: { message: { kind: 'literal', value: 'Hello' } } }] };
+        await createFrontDoorActionExecute(executor)('workflow.run.start', {
+            runId: '44444444-4444-4444-8444-444444444444', source: { kind: 'inline', definition },
+        }, { surface: 'ui', serverId, actionRequestId: 'confirmed-workflow-start',
+            externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
+        // The receiving daemon's acceptance of the bound confirmation belongs to MACHINE-CRED-GUARDS; this side
+        // owns one requester prompt, carrying the disclosure, before the first mint.
+        expect(prompts, JSON.stringify(prompts)).toHaveLength(1);
+        expect(prompts[0]).toMatchObject({ mintsBefore: 0, preview: { requesterCredentialDisclosure: {
+            disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
+        } } });
+        expect(harness.requestsFor(mintPath).length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Neighbour of the shared-Machine case: no requester sign-in leaves for the person's own Machine,
+    // so its Workflow start stays Machine-owned and the receiving daemon's own review is the Ask.
+    it('keeps a Workflow start on the person\'s own Machine at the receiving daemon, with no requester disclosure', async () => {
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow own Home', serverUrl: 'https://workflow-own.test',
+            serverIdentityId: 'srv_workflow_own', accountId: 'bob', currentAccount: true });
+        await harness.requireUiApproval(serverId, 'workflow.run.start');
+        const custodian = { accountId: 'bob', displayName: 'Bob' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'bob-machine', accountId: 'bob' }),
+            installationId: 'bob-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey),
+            access: { custodian, role: 'owner', resourceMode: 'plain', accessState: 'ready' } as const };
+        answerMachineAccessClass(serverId, machine);
+        harness.answer(serverId, '/v1/machines/bob-machine/access', { body: {
+            machineId: 'bob-machine', custodian, access: machine.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        } });
+        const definition = { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+            input: { message: { kind: 'literal', value: 'Hello' } } }] };
+        const controller = new AbortController();
+        const pending = createFrontDoorActionExecute(createDefaultActionExecutor())('workflow.run.start', {
+            runId: '33333333-3333-4333-8333-333333333333', source: { kind: 'inline', definition },
+        }, {
+            surface: 'ui', serverId, actionRequestId: 'own-workflow-start', signal: controller.signal,
+            externalActionTarget: { kind: 'machine', machineId: 'bob-machine' },
+        });
+        try {
+            const result = await pending;
+            const { Modal } = await import('@/modal');
+            const previews = vi.mocked(Modal.show).mock.calls
+                .filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')
+                .map(([config]) => (config.props as { preview?: unknown } | undefined)?.preview);
+            // No requester review is raised in this UI: the start is handed to the receiving daemon unconfirmed.
+            expect(previews, JSON.stringify(result)).toEqual([]);
+        } finally { controller.abort(); await pending; }
+    });
+
     it.each([
         { surface: 'ui', response: 'accepted' },
         { surface: 'voice', response: 'accepted' },

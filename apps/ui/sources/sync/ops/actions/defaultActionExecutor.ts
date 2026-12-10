@@ -5990,11 +5990,30 @@ function deferActionPort<T>(create: () => T): () => T {
     return serverId ? { ...request, serverId } : input;
   };
 
+  // The effective-class owner decides whose Machine this is; an unconfirmed start never reaches it first.
+  const isRequesterWorkflowStartTarget = async (context: ActionExecutorContext): Promise<boolean> => {
+    const target = context.externalActionTarget;
+    const machineAccessAction = readMachineAccessAction();
+    if (target?.kind !== 'machine' || !accountContext || !machineAccessAction
+      || context.presentUserConfirmation || context.presentUserApproval) return false;
+    const machine = resolveServerScopedMachine(storage.getState(), accountContext.serverId, target.machineId);
+    const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId: target.machineId,
+      publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
+        input: { serverId: accountContext.serverId, machineId: target.machineId, includeAccessClass: true }, context,
+        ...(context.signal ? { signal: context.signal } : {}) }) });
+    accountContext.assertCurrent();
+    return disposition.kind === 'requester';
+  };
+
   const resolveMachineAdmissionContext = async (actionId: ActionId, input: unknown, context: ActionExecutorContext):
     Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
     if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId)
       && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return null;
-    if (isMachineOwnedAdmissionAction(actionId, input)) return context;
+    if (isMachineOwnedAdmissionAction(actionId, input)) {
+      // A start on another person's Machine is confirmed here first (P03 12-10 Option 1): the core review
+      // carries the requester disclosure, and only the confirmed relay mints and seals requester material.
+      return actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && await isRequesterWorkflowStartTarget(context) ? null : context;
+    }
     if (actionId !== MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 || !accountContext) return null;
     const target = await resolveUiMachinePresetArchiveExecutionTarget(input, accountContext, context.signal);
     return target && 'ok' in target ? target : target ? { ...context, externalActionTarget: target } : null;
