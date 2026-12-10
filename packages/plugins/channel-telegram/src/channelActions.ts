@@ -1106,9 +1106,18 @@ export async function deliverTelegramMessage(input: unknown, context: PluginInvo
   return deliverTelegramHostMessage(input, context);
 }
 
-/** Shared provider transport; the caller admits either a Channels operation or a host notification. */
-export async function deliverTelegramHostMessage(input: unknown, context: PluginInvocationContext,
-  attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[]): Promise<ConversationDeliveryResultV1> {
+/** Deliver a leased alert using the host's check at the first provider effect. */
+export function deliverLeasedTelegramMessage(input: unknown, context: TelegramBotInvocationContext & Readonly<{
+  assertHostedCredentialCurrent: () => Promise<void>;
+}>): Promise<ConversationDeliveryResultV1> {
+  return deliverTelegramHostMessage(input, context, undefined, () => context.assertHostedCredentialCurrent());
+}
+
+/** Shared transport for deliveries already admitted by their caller. */
+async function deliverTelegramHostMessage(input: unknown, context: TelegramBotInvocationContext,
+  attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[],
+  assertHostedCredentialCurrent?: () => Promise<void>,
+): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
   if (attachments?.some(attachment => !attachment.mime.startsWith('image/'))) return { kind: 'notReady', reason: 'unsupported' };
   if (request.newThread !== undefined && (request.endpoint.kind !== 'shared' || request.endpoint.audience !== 'shared')) {
@@ -1140,11 +1149,11 @@ export async function deliverTelegramHostMessage(input: unknown, context: Plugin
   ) {
     return { kind: 'notDelivered', retry: 'never' };
   }
-  if (context.assertHostedCredentialCurrent) {
+  if (assertHostedCredentialCurrent) {
     // Home substitutes a scoped Saved Secret for the original Connected Account token.
     const identity = await readConnectionIdentity(api, request, context.signal);
     if ('kind' in identity) return preSendFailureResult(identity);
-    await context.assertHostedCredentialCurrent();
+    await assertHostedCredentialCurrent();
   }
   if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
   if (request.newThread !== undefined) {

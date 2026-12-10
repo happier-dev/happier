@@ -7,13 +7,13 @@ import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-s
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN_MANIFEST, activate } from './plugin.js';
+import { deliverLeasedTelegramMessage } from './hosted.js';
 
 /** The exact published request input, so recorded calls keep their real shape. */
 type TelegramHttpRequestInput =
   Parameters<PluginInvocationContext['services']['http']['request']>[0];
 
 import {
-  deliverTelegramHostMessage,
   deliverTelegramMessage,
   fetchTelegramAttachments,
   pollTelegramObservations,
@@ -355,8 +355,8 @@ describe('Telegram Channel provider actions', () => {
       if (input.url.endsWith('/sendMessage')) return response({ ok: true, result: { message_id: 88 } });
       throw new Error('Unexpected hosted Telegram request');
     }) };
-    const revoked = new Error('Fixture credential scope expired during getMe');
-    const pending = deliverTelegramHostMessage({
+    const revoked = new PluginError({ code: 'offline_delivery_requires_home_custody', retryable: false });
+    const pending = deliverLeasedTelegramMessage({
       ...connection, endpoint: { kind: 'direct', audience: 'direct', id: '456' },
       content: { text: 'Scheduled alert' }, deliveryKey: 'scheduled-alert', linkPreviewPolicy: 'suppress',
     }, {

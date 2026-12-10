@@ -201,7 +201,7 @@ export async function runHostedDataViewAlertDelivery(input: Readonly<{
                 }
                 try {
                     const credential = await readCredential();
-                    return await telegram.deliverTelegramHostMessage({
+                    return await telegram.deliverLeasedTelegramMessage({
                         ...connection, endpoint: obligation.endpoint, content: obligation.content,
                         deliveryKey: obligation.deliveryKey, linkPreviewPolicy: obligation.linkPreviewPolicy,
                     }, {

@@ -531,6 +531,24 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(await ownerKeyFor(stored.id)).toEqual(oldKey);
                 current = { claim: nextClaim, delivery: renewed, record: renewedRow.record };
             }
+            const expiringClaim = await startOccurrence(scheduledFor + 2_000);
+            const expiringInput = { ...input, claim: expiringClaim, resultId: expiringClaim.runId };
+            const expiringMethods: string[] = [];
+            await expect(runHostedDataViewAlertDelivery({
+                ...expiringInput, claim: { ...expiringClaim, requesterAccountId: randomUUID() },
+            }, fetchTelegram)).resolves.toEqual(custodyRequired);
+            expect(await runHostedDataViewAlertDelivery(expiringInput, async (url, init) => {
+                const method = new URL(String(url)).pathname.split('/').at(-1) ?? '';
+                expiringMethods.push(method);
+                if (method === 'getMe') {
+                    await db.automationRun.update({
+                        where: { id: expiringClaim.runId }, data: { leaseExpiresAt: new Date(0) },
+                    });
+                }
+                return fetchTelegram(url, init);
+            })).toEqual(custodyRequired);
+            expect(expiringMethods).toEqual(['getMe']);
+
             expect(await invalidateHostedDataView({ requesterAccountId: accountId, hostedDataViewId: view.id, viewRevision: 2 }))
                 .toEqual({ ok: true, status: 'invalidated' });
             expect(await acquireHostedChannelsDelivery({ claim: current.claim, workerId }, request)).toEqual(custodyRequired);

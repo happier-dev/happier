@@ -13,7 +13,7 @@ export const HostedTelegramDeliveryMaterialV1Schema = defineProtocolObject({
     }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
 
-export { deliverTelegramHostMessage } from './channelActions.js';
+export { deliverLeasedTelegramMessage } from './channelActions.js';
 export {
     TELEGRAM_BOT_CREDENTIAL_PURPOSE, TELEGRAM_BOT_TOKEN_ENVIRONMENT_KEY,
     TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDATES_WEBHOOK_VERIFIER,
