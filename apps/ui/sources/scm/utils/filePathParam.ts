@@ -1,13 +1,18 @@
 import { decodeBase64 } from '@/encryption/base64';
 
+const sharedLenientUtf8Decoder = new TextDecoder('utf-8', { fatal: false });
+
 function isLikelyDecodedPath(value: string): boolean {
     if (!value || value.includes('\0')) return false;
     if (!value.includes('/') && !value.includes('\\')) return false;
 
-    const nonPrintableCount = value.split('').filter((char) => {
-        const code = char.charCodeAt(0);
-        return code < 32 && code !== 9 && code !== 10 && code !== 13;
-    }).length;
+    let nonPrintableCount = 0;
+    for (let index = 0; index < value.length; index += 1) {
+        const code = value.charCodeAt(index);
+        if (code < 32 && code !== 9 && code !== 10 && code !== 13) {
+            nonPrintableCount += 1;
+        }
+    }
 
     return nonPrintableCount / value.length <= 0.05;
 }
@@ -15,7 +20,7 @@ function isLikelyDecodedPath(value: string): boolean {
 function tryDecodeLegacyBase64Path(value: string): string | null {
     try {
         const bytes = decodeBase64(value);
-        const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        const decoded = sharedLenientUtf8Decoder.decode(bytes);
         if (decoded.length > 0 && isLikelyDecodedPath(decoded)) {
             return decoded;
         }

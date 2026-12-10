@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { useRegistryUpdateCheck } from '@/registries/useRegistryUpdateCheck';
 import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';

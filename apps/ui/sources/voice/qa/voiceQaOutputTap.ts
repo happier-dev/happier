@@ -1,3 +1,4 @@
+import { encodeBase64 } from '@/encryption/base64';
 import { isVoiceQaDebugRuntime } from '@/voice/qa/voiceQaDebugRuntime';
 
 export type VoiceQaOutputLifecycle =
@@ -64,13 +65,7 @@ function updateArtifact(id: number, update: (current: VoiceQaOutputArtifact) => 
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-  const chunkSize = 16_384;
-  let binary = '';
-  for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
-    const chunk = bytes.subarray(offset, Math.min(bytes.byteLength, offset + chunkSize));
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
+  return encodeBase64(bytes, 'base64');
 }
 
 export function setVoiceQaOutputTapEnabled(enabled: boolean): void {

@@ -285,7 +285,20 @@ function LayeredCompare(
     ? props.size.height / Math.max(1, props.size.width)
     : 1;
   const box = width > 0 ? { width, height: Math.round(width * aspect) } : null;
-  const x = React.useRef(new Animated.Value(0)).current;
+  const [x] = React.useState(() => new Animated.Value(0));
+  const negX = React.useMemo(() => Animated.multiply(x, -1), [x]);
+  const clipAnimatedStyle = React.useMemo(
+    () => (box ? [styles.clip, { width: box.width, transform: [{ translateX: x }] }] : null),
+    [box?.width, x],
+  );
+  const innerAnimatedStyle = React.useMemo(
+    () => (box ? { width: box.width, height: box.height, transform: [{ translateX: negX }] } : null),
+    [box?.height, box?.width, negX],
+  );
+  const dividerAnimatedStyle = React.useMemo(
+    () => [styles.divider, { transform: [{ translateX: x }] }],
+    [x],
+  );
   const position = React.useRef(0.5);
   const start = React.useRef(0);
   React.useEffect(() => {
@@ -351,19 +364,8 @@ function LayeredCompare(
             ) : (
               <>
                 {/* After is revealed by a translated clip, never by resizing: compositor-only, 1:1 with the finger. */}
-                <Animated.View
-                  style={[
-                    styles.clip,
-                    { width: box.width, transform: [{ translateX: x }] },
-                  ]}
-                >
-                  <Animated.View
-                    style={{
-                      width: box.width,
-                      height: box.height,
-                      transform: [{ translateX: Animated.multiply(x, -1) }],
-                    }}
-                  >
+                <Animated.View style={clipAnimatedStyle}>
+                  <Animated.View style={innerAnimatedStyle}>
                     {picture(props.afterUri, props.onAfterSize)}
                   </Animated.View>
                 </Animated.View>
@@ -383,7 +385,7 @@ function LayeredCompare(
                         : -0.05,
                     )
                   }
-                  style={[styles.divider, { transform: [{ translateX: x }] }]}
+                  style={dividerAnimatedStyle}
                 >
                   <View
                     style={[

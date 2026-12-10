@@ -69,9 +69,9 @@ export function useAttachmentDraftManager(params: Readonly<{
     pictureEditAddressRef.current = params.pictureEditAddress;
     const eagerUploadRef = React.useRef(params.eagerUpload);
     eagerUploadRef.current = params.eagerUpload;
-    const eagerUploadsRef = React.useRef(new Map<string, AbortController>());
+    const [eagerUploadsRef] = React.useState(() => ({ current: new Map<string, AbortController>() }));
 
-    const webPreviewUrlsRef = React.useRef(new Map<string, Readonly<{ file: File; url: string }>>());
+    const [webPreviewUrlsRef] = React.useState(() => ({ current: new Map<string, Readonly<{ file: File; url: string }>>() }));
     const [webPreviewUrlsVersion, setWebPreviewUrlsVersion] = React.useState(0);
 
     const getDraftsSnapshot = React.useCallback(() => activeMemoryKey.current !== memoryKey || !mounted.current

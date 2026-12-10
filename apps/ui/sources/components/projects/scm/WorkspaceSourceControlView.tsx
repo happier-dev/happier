@@ -62,6 +62,8 @@ function matchesQuery(filePath: string, query: string): boolean {
     return filePath.toLowerCase().includes(normalizedQuery);
 }
 
+const workspaceScmFileKeyExtractor = (file: Readonly<{ fullPath: string }>) => `workspace-scm-${file.fullPath}`;
+
 export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceControlViewProps) => {
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
@@ -84,6 +86,10 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
     const activeReviewFileKey = activeReviewFileKeyForWorkspace(scope);
     const activeReviewPath = useActiveReviewFilePath(activeReviewFileKey);
     const listRef = React.useRef<VirtualizedListRef | null>(null);
+    const listContentContainerStyle = React.useMemo(
+        () => ({ paddingBottom: theme.space.s12 }),
+        [theme.space.s12],
+    );
     const { scmStatusFiles, allRepositoryChangedFiles } = React.useMemo(
         () => buildWorkspaceChangedFilesData({ scmSnapshot: snapshot }),
         [snapshot],
@@ -213,7 +219,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
             <VirtualizedList
                 ref={listRef}
                 data={filteredChangedFiles}
-                keyExtractor={(file) => `workspace-scm-${file.fullPath}`}
+                keyExtractor={workspaceScmFileKeyExtractor}
                 ListHeaderComponent={(
                     <View
                         style={{
@@ -418,7 +424,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                         />
                     );
                 }}
-                contentContainerStyle={{ paddingBottom: theme.space.s12 }}
+                contentContainerStyle={listContentContainerStyle}
                 ListFooterComponent={props.listFooter ?? null}
                 initialNumToRender={Math.min(WORKSPACE_CHANGED_FILES_INITIAL_RENDER_COUNT, filteredChangedFiles.length)}
                 maxToRenderPerBatch={WORKSPACE_CHANGED_FILES_BATCH_RENDER_COUNT}

@@ -55,7 +55,7 @@ export function SelectionListScrollOffsetFrame(props: Readonly<{
     // What each option last reported, kept so a later move of this frame can forward it again:
     // layout callbacks carry no parent-before-child order, and a row that reported first would
     // otherwise stay registered at the frame's old offset and never be revealed.
-    const reportedRef = React.useRef(new Map<string, ReportedItemLayout>());
+    const [reportedRef] = React.useState(() => ({ current: new Map<string, ReportedItemLayout>() }));
     const registerItemLayout = React.useCallback<NonNullable<typeof parentRegisterItemLayout>>((optionId) => {
         const parentHandler = parentRegisterItemLayout?.(optionId);
         return (event) => {

@@ -1,5 +1,7 @@
 import type { BotTemplateDraftV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@/encryption/base64';
+
+const sharedUtf8Encoder = new TextEncoder();
 import type { McpServerCatalogEntryTransportV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
@@ -72,7 +74,7 @@ export function createBotTemplateEditorBuffer(opening: Pick<BotTemplateEditorSna
         editSkillFile: (key: string, path: string, text: string) => edit(draft => ({ ...draft, candidates: { ...draft.candidates,
             skills: draft.candidates.skills.map(item => item.key === key && item.selection === 'general_copy' && item.generalCopy
                 ? { ...item, generalCopy: { ...item.generalCopy, entries: item.generalCopy.entries.map(file => file.path === path && file.contentKind === 'utf8'
-                    ? { ...file, contentBase64: encodeBase64(new TextEncoder().encode(text)) } : file) } } : item) } })),
+                    ? { ...file, contentBase64: encodeBase64(sharedUtf8Encoder.encode(text)) } : file) } } : item) } })),
         /** A person explicitly rebases after inspecting the other revision; local text stays intact. */
         useRevision: (revision: BotTemplateRevision) => publish({ ...snapshot, revision, status: 'unsaved', errorCode: undefined }),
         commit: function commit(save: BotTemplateSave): Promise<void> {

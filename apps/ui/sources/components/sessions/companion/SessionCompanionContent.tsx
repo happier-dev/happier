@@ -293,11 +293,11 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
     // Viewer-local card geometry for the shared pointer-drop resolver. It never
     // reaches persistence: a drop resolves to a semantic target index and the
     // Companion preference stores order, not pixels.
-    const cardRectsRef = React.useRef(new Map<string, SessionBoardItemRect>());
+    const [cardRectsRef] = React.useState(() => ({ current: new Map<string, SessionBoardItemRect>() }));
     // Items whose frame laid out at zero height: a glance with nothing to show draws nothing.
     // Move up/down read it at press time to step past what the person cannot see.
-    const undrawnKeysRef = React.useRef(new Set<string>());
-    const measuredCardsRef = React.useRef(new Map<string, Readonly<{ widthPx: number; heightPx: number }>>());
+    const [undrawnKeysRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [measuredCardsRef] = React.useState(() => ({ current: new Map<string, Readonly<{ widthPx: number; heightPx: number }>>() }));
     const reportLargestMeasuredCard = React.useCallback(() => {
         if (!props.onMeasuredCardBounds || measuredCardsRef.current.size === 0) return;
         let widthPx = 0;

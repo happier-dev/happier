@@ -110,10 +110,12 @@ function reconcileCounts(binding: PluginSurfaceDestinationCounts, values: Readon
     return previous?.length === next.length && next.every((item, index) => item === previous[index]) ? previous : Object.freeze(next);
 }
 
+const sharedFatalUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 export function readPluginRightSidebarCount(snapshot: PluginUiResourceSnapshot | null): number | null {
     if (!snapshot?.value || snapshot.error || snapshot.value.contentType !== 'application/json') return null;
     try {
-        const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(snapshot.value.bytes));
+        const value: unknown = JSON.parse(sharedFatalUtf8Decoder.decode(snapshot.value.bytes));
         const parsed = PluginRightSidebarCountV1Schema.safeParse(value);
         return parsed.success ? parsed.data.count : null;
     } catch { return null; }
@@ -156,7 +158,7 @@ export function PluginRightSidebarCountState<T = number | null>(props: Readonly<
             let values: Readonly<Record<string, number | null>> | null = null;
             if (value?.contentType === 'application/json' && valueSchema) {
                 try {
-                    const parsed = valueSchema.safeParse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(value.bytes)));
+                    const parsed = valueSchema.safeParse(JSON.parse(sharedFatalUtf8Decoder.decode(value.bytes)));
                     if (parsed.success) values = parsed.data;
                 } catch { /* Invalid bytes make the whole atomic record unknown. */ }
             }

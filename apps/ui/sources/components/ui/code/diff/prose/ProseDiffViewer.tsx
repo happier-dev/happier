@@ -22,6 +22,10 @@ const SET_ASIDE_OPACITY = 0.55;
 /** First-paint guess for a virtualized prose row; the list measures the real rows. */
 const ESTIMATED_ROW_HEIGHT = 28;
 
+function proseRowKeyExtractor<T extends Readonly<{ id: string }>>(line: T): string {
+  return line.id;
+}
+
 /**
  * R5, the prose face of the shared diff viewer (P6 U6.6, lab su U): instructions people read, not code.
  * Two labelled sides in the reading face, each with its own lines and numbers, side by side when
@@ -176,11 +180,16 @@ function ProseRows<T extends Readonly<{ id: string }>>(
     renderRow: (line: T) => React.ReactElement;
   }>,
 ) {
+  const { renderRow } = props;
+  const renderItem = React.useCallback(
+    ({ item }: Readonly<{ item: T }>) => renderRow(item),
+    [renderRow],
+  );
   if (props.viewport === null) {
     return (
       <View style={styles.body}>
         {props.lines.map((line) => (
-          <React.Fragment key={line.id}>{props.renderRow(line)}</React.Fragment>
+          <React.Fragment key={line.id}>{renderRow(line)}</React.Fragment>
         ))}
       </View>
     );
@@ -190,8 +199,8 @@ function ProseRows<T extends Readonly<{ id: string }>>(
       style={props.viewport}
       contentContainerStyle={styles.body}
       data={props.lines}
-      keyExtractor={(line) => line.id}
-      renderItem={({ item }) => props.renderRow(item)}
+      keyExtractor={proseRowKeyExtractor}
+      renderItem={renderItem}
       estimatedItemSize={ESTIMATED_ROW_HEIGHT}
       recycleItems={false}
     />

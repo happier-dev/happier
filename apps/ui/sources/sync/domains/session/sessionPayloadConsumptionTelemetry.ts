@@ -1,6 +1,7 @@
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 
 type SessionPayloadFamily = 'presentation' | 'work-state';
+const sharedUtf8Encoder = new TextEncoder();
 
 export function recordSessionPayloadConsumptionTelemetry(params: Readonly<{
     family: SessionPayloadFamily;
@@ -14,7 +15,7 @@ export function recordSessionPayloadConsumptionTelemetry(params: Readonly<{
             const serialized = JSON.stringify(params.payload);
             if (serialized === undefined) return undefined;
             return {
-                payloadBytes: new TextEncoder().encode(serialized).byteLength,
+                payloadBytes: sharedUtf8Encoder.encode(serialized).byteLength,
                 itemCount: params.itemCount,
                 ...(params.lineCount === undefined ? {} : { lineCount: params.lineCount }),
             };

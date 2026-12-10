@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 import type { RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -10,6 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 const previewSize = { width: 160, height: 160 };
+const sharedUtf8Decoder = new TextDecoder();
 
 export function StoreAssetPackGallery({ pack }: Readonly<{ pack: RegistryAssetPackPayloadV1 }>) {
     const [selected, setSelected] = React.useState(0);
@@ -17,7 +18,7 @@ export function StoreAssetPackGallery({ pack }: Readonly<{ pack: RegistryAssetPa
     const asset = pack.items[index];
     const svg = asset?.mediaType === 'image/svg+xml';
     const svgText = React.useMemo(() => asset && svg && Platform.OS !== 'web'
-        ? new TextDecoder().decode(decodeBase64(asset.contentBase64)) : null, [asset, svg]);
+        ? sharedUtf8Decoder.decode(decodeBase64(asset.contentBase64)) : null, [asset, svg]);
     if (!asset) return null;
 
     return <View style={styles.gallery} testID="store.asset.gallery">

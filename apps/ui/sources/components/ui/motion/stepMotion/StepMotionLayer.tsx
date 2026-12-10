@@ -169,12 +169,20 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
     const onTouchStart = React.useCallback((event: GestureResponderEvent) => {
         if (root.current) stage?.nativeTouch(event, root.current);
     }, [stage]);
+    const onEntranceLayout = React.useCallback(() => {
+        stage?.laidOut?.(layer);
+    }, [layer, stage]);
+    const surfaceStyle = React.useMemo(() => [props.style, { opacity: surfaceOpacity }], [props.style, surfaceOpacity]);
+    const nativeEntranceStyle = React.useMemo(
+        () => ({ flexGrow: 1, opacity: entrance.opacity, transform: [{ translateY: entrance.translateY }] }),
+        [entrance.opacity, entrance.translateY],
+    );
     const contentKey = props.retainContent ? undefined : props.stepKey;
     return (
         <Animated.View
             ref={root}
             collapsable={false}
-            style={[props.style, { opacity: surfaceOpacity }]}
+            style={surfaceStyle}
             testID={props.testID}
             onLayout={props.onLayout}
             onTouchStart={Platform.OS !== 'web' ? onTouchStart : undefined}
@@ -184,8 +192,8 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
                     <StepEntranceBodyContext.Provider value={entranceBody}>
                         {Platform.OS === 'web'
                             ? <React.Fragment key={contentKey}>{props.children}</React.Fragment>
-                            : <Animated.View key={contentKey} style={{ flexGrow: 1, opacity: entrance.opacity, transform: [{ translateY: entrance.translateY }] }}
-                                onLayout={() => stage?.laidOut?.(layer)}>{props.children}</Animated.View>}
+                            : <Animated.View key={contentKey} style={nativeEntranceStyle}
+                                onLayout={onEntranceLayout}>{props.children}</Animated.View>}
                     </StepEntranceBodyContext.Provider>
                 </StepFocalContext.Provider>
             </MotionLayerContext.Provider>

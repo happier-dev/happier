@@ -45,6 +45,8 @@ import {
 } from './unicodeEmojiCatalog';
 import { useExpressionGifSource } from './useExpressionMediaSources';
 
+const expressionRowKeyExtractor = (row: Readonly<{ key: string }>) => row.key;
+
 export type ExpressionPickerTab = 'emoji' | 'stickers' | 'gifs';
 
 type PickerCommon = Readonly<{
@@ -659,7 +661,7 @@ export function ExpressionPickerView(
         testID="expression-picker-list"
         data={rows}
         renderItem={renderItem}
-        keyExtractor={(row) => row.key}
+        keyExtractor={expressionRowKeyExtractor}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.listContent}
       />

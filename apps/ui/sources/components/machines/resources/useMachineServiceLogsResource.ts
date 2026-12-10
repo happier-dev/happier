@@ -14,10 +14,13 @@ type LogsProjection = Readonly<{
     /** Only this admitted Resource view remembers identities; they assert no provider history. */
     rowIds?: Set<string>;
 }>;
+const sharedUtf8Decoder = new TextDecoder();
+const sharedUtf8Encoder = new TextEncoder();
+
 const LOG_PROJECTION = Object.freeze({
     decode(content: Readonly<{ bytes: Uint8Array }>, previous: LogsProjection | undefined,
         source: 'read' | 'pages'): LogsProjection {
-        const result = ManagedServiceNativeLogResultV1Schema.parse(JSON.parse(new TextDecoder().decode(content.bytes)));
+        const result = ManagedServiceNativeLogResultV1Schema.parse(JSON.parse(sharedUtf8Decoder.decode(content.bytes)));
         if (result.kind === 'source-changed') return { result };
         if (result.kind === 'unavailable') return { ...previous, result };
         const prior = source === 'pages' ? previous?.lastGoodPage : undefined;
@@ -53,7 +56,7 @@ function useLogsResource(input: LogsInput) {
     const initialSnapshot = React.useMemo(() => {
         if (!buildTail || !input.initialBuildPage) return undefined;
         // The daemon hashes the canonical JSON of this same Action result.
-        const bytes = new TextEncoder().encode(JSON.stringify(ManagedServiceNativeLogResultV1Schema.parse(input.initialBuildPage)));
+        const bytes = sharedUtf8Encoder.encode(JSON.stringify(ManagedServiceNativeLogResultV1Schema.parse(input.initialBuildPage)));
         return { bytes, contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(bytes)}` as const };
     }, [buildTail, input.initialBuildPage]);
     const snapshot = useMachineServiceResource({ ...input, initialSnapshot, projection: LOG_PROJECTION });

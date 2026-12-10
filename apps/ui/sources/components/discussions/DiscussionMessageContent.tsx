@@ -10,7 +10,7 @@ import {
     type RegistryAssetMessageReferenceV1,
 } from '@happier-dev/protocol/registries';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@/encryption/base64';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';

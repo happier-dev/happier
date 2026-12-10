@@ -5,7 +5,7 @@ import {
   readBotTemplateArtifactV1,
   type BotTemplateArtifactV1,
 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@/encryption/base64';
 import { decodeRegistryAssetPackBodyV1, freezeRegistryWorkflowV1, freezeStoreWorkflowAutomationV1,
   isWave2CommunityArtifactKindV1, StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
 import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
@@ -21,6 +21,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { listWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerActions';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { StorePublication } from './storePublication';
+
+const sharedUtf8Encoder = new TextEncoder();
 
 function readOwnedWorkflow(artifact: DecryptedArtifact | null | undefined) {
   if (artifact?.access !== 'owner' || typeof artifact.body !== 'string') return null;
@@ -131,7 +133,7 @@ export async function freezeArtifactForStore(
       const bytes = body && typeof body === 'object'
         ? await account.readArtifactBinary(artifactId, body, signal, artifact) : undefined;
       if (registryKind === 'asset') {
-        payload = decodeRegistryAssetPackBodyV1(bytes ?? new TextEncoder().encode(typeof body === 'string' ? body : ''));
+        payload = decodeRegistryAssetPackBodyV1(bytes ?? sharedUtf8Encoder.encode(typeof body === 'string' ? body : ''));
       } else {
         const { freezePublishedDesignArtifactV1 } = await import('@happier-dev/plugins-design/published-content');
         const contentBase64 = encodeBase64(freezePublishedDesignArtifactV1(registryKind, { header, body }, bytes));

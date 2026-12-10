@@ -3,6 +3,8 @@ export function requireSvgPreviewText(text: string): string {
     return text;
 }
 
+const sharedFatalUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 export function decodeSvgPreviewBytes(bytes: Uint8Array): string {
-    return requireSvgPreviewText(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return requireSvgPreviewText(sharedFatalUtf8Decoder.decode(bytes));
 }

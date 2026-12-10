@@ -18,6 +18,8 @@ export function resolveFilePreviewRead(input: Readonly<{
 }
 
 /** Decode the text bytes selected by the workspace preview budget. */
+const sharedLenientUtf8Decoder = new TextDecoder('utf-8', { fatal: false });
+
 export function decodeFilePreviewSlice(bytes: Uint8Array, range: Readonly<{ offset: number; totalBytes: number }>): string {
     let start = 0;
     let end = bytes.length;
@@ -34,5 +36,5 @@ export function decodeFilePreviewSlice(bytes: Uint8Array, range: Readonly<{ offs
                 : byte >= 0xf0 && byte <= 0xf4 ? 4 : 1;
         if (end - lead < length) end = lead;
     }
-    return new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(start, end));
+    return sharedLenientUtf8Decoder.decode(bytes.subarray(start, end));
 }

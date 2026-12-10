@@ -235,8 +235,8 @@ export function CodeLinesViewCore(
     const semantic = useCodeLinesSemanticTokens(props.intelligence?.semantic, props.lines);
     useCodeTextSelectionPaint(resolveCodeSelectionColor(theme.colors.accent.blue));
     const agentPresence = useCodeLinesAgentPresence(props.agentPresence, resolveAgentWashColor(theme));
-    const lineRefs = React.useRef(new Map<string, View>());
-    const lineRefCallbacks = React.useRef(new Map<string, (node: View | null) => void>());
+    const [lineRefs] = React.useState(() => ({ current: new Map<string, View>() }));
+    const [lineRefCallbacks] = React.useState(() => ({ current: new Map<string, (node: View | null) => void>() }));
     const getLineRefCallback = React.useCallback((id: string) => {
         let cb = lineRefCallbacks.current.get(id);
         if (!cb) {
@@ -252,7 +252,7 @@ export function CodeLinesViewCore(
         }
         return cb;
     }, []);
-    const externalRowLayouts = React.useRef(new Map<string, { y: number; height: number }>());
+    const [externalRowLayouts] = React.useState(() => ({ current: new Map<string, { y: number; height: number }>() }));
     const refreshExternalSemanticViewport = useEventCallback(() => {
         if (!props.intelligence?.semantic?.enabled) return;
         const viewport = props.externalScrollView?.getViewport?.();

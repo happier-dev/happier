@@ -20,6 +20,8 @@ import { BrowserEventBatchV1Schema } from '@happier-dev/protocol/browser/events/
 import type { BrowserInputEventV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from '@/encryption/base64';
 
+const sharedUtf8Decoder = new TextDecoder();
+
 import { useSimulatorRelayIngestion, type SimulatorRelayTransport } from '@/components/devices/simulator/relay/useSimulatorRelayIngestion';
 import { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
@@ -222,7 +224,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         },
         onMetadataFrame: frame => {
             try {
-                const batch = BrowserEventBatchV1Schema.safeParse(JSON.parse(new TextDecoder().decode(decodeBase64(frame.payloadBase64, 'base64'))));
+                const batch = BrowserEventBatchV1Schema.safeParse(JSON.parse(sharedUtf8Decoder.decode(decodeBase64(frame.payloadBase64, 'base64'))));
                 if (!batch.success) return;
                 if (batch.data.inputResult) inputRelayRef.current?.accept(batch.data.inputResult);
                 for (const event of batch.data.events) {

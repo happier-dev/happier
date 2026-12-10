@@ -212,8 +212,8 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
                     renderItem={renderCollectionRailRow}
                     getEstimatedItemSize={estimateCollectionRailRowHeight}
                     extraData={selectedKey}
-                    style={{ flex: 1, minHeight: 0 }}
-                    contentContainerStyle={{ paddingBottom: 16 }}
+                    style={RAIL_LIST_STYLE}
+                    contentContainerStyle={RAIL_CONTENT_CONTAINER_STYLE}
                     maintainVisibleContentPosition
                 />
             )}
@@ -225,6 +225,9 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
  * Homes that could not answer, named with their reason so a partial list never reads as the whole
  * one. Only trouble gets a dot; the retry asks every such Home again.
  */
+const RAIL_LIST_STYLE = { flex: 1, minHeight: 0 } as const;
+const RAIL_CONTENT_CONTAINER_STYLE = { paddingBottom: 16 } as const;
+
 const UnavailableHomesRail = React.memo(function UnavailableHomesRail(props: Readonly<{
     homes: readonly TeamsDirectoryUnavailableHome[];
     onRetry: () => void;

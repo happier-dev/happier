@@ -44,6 +44,19 @@ export const ExternalSessionImportProgressBar = React.memo(function ExternalSess
         }
         : undefined;
 
+    const determinateFillStyle = React.useMemo(
+        () => [
+            styles.determinateFill,
+            {
+                width: animatedRatio.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: ['0%', '100%'],
+                }),
+            },
+        ],
+        [animatedRatio],
+    );
+
     if (props.ratio === null) {
         return (
             <View
@@ -58,19 +71,6 @@ export const ExternalSessionImportProgressBar = React.memo(function ExternalSess
             </View>
         );
     }
-
-    const determinateFillStyle = React.useMemo(
-        () => [
-            styles.determinateFill,
-            {
-                width: animatedRatio.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: ['0%', '100%'],
-                }),
-            },
-        ],
-        [animatedRatio],
-    );
 
     return (
         <View

@@ -1,8 +1,10 @@
 import { decodeBase64 } from '@/encryption/base64';
 
+const sharedLenientUtf8Decoder = new TextDecoder('utf-8', { fatal: false });
+
 export function decodeUtf8Base64(base64: string): string {
     const bytes = decodeBase64(base64);
-    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return sharedLenientUtf8Decoder.decode(bytes);
 }
 
 export function buildAddedFileUnifiedDiff(input: Readonly<{ filePath: string; newText: string }>): string {

@@ -121,7 +121,7 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
     /** Rest on a whole row (`resolveScrollOffsetForVisibleRect`'s `rowStarts`, taken from the registered items). */
     snapToRowStarts?: boolean;
 }>): ScrollRectIntoViewRegistry {
-    const itemLayoutsRef = React.useRef(new Map<string, ScrollRect>());
+    const [itemLayoutsRef] = React.useState(() => ({ current: new Map<string, ScrollRect>() }));
     const activeKeyRef = React.useRef<string | null>(params.activeKey);
     const metricsRef = React.useRef<ScrollMetrics>({
         offsetY: 0,
@@ -146,7 +146,7 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
         };
     }, []);
     const settledActiveKeyRef = React.useRef<string | null>(null);
-    const viewportListenersRef = React.useRef(new Set<() => void>());
+    const [viewportListenersRef] = React.useState(() => ({ current: new Set<() => void>() }));
     const viewport = React.useMemo((): ScrollViewportSource => ({
         get: () => metricsRef.current,
         subscribe: (listener) => {

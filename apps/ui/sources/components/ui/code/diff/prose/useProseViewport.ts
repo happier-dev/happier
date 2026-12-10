@@ -25,7 +25,10 @@ export function useProseViewport(rows: readonly Readonly<{ text: string }>[]): V
       }),
     [byteThreshold, lineThreshold, rows],
   );
-  return virtualized
-    ? resolveInlineDiffVirtualizedViewportStyle(resolveInlineDiffVirtualizedMaxHeight(windowHeight))
-    : null;
+  return React.useMemo(
+    () => (virtualized
+      ? resolveInlineDiffVirtualizedViewportStyle(resolveInlineDiffVirtualizedMaxHeight(windowHeight))
+      : null),
+    [virtualized, windowHeight],
+  );
 }

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { v5 as uuidv5 } from 'uuid';
 import type { BotTemplateReleaseSourceV1, BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateExportFileResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';

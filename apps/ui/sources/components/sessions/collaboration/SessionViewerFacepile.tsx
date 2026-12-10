@@ -32,14 +32,15 @@ const styles = StyleSheet.create((theme) => ({
 
 function ViewerAvatar({ viewer }: Readonly<{ viewer: SessionHumanPresenceViewer }>) {
     const reducedMotion = useReducedMotionPreference();
-    const opacity = React.useRef(new Animated.Value(reducedMotion ? 1 : 0)).current;
+    const [opacity] = React.useState(() => new Animated.Value(reducedMotion ? 1 : 0));
+    const opacityStyle = React.useMemo(() => ({ opacity }), [opacity]);
     React.useEffect(() => {
         if (reducedMotion) { opacity.setValue(1); return; }
-        const animation = Animated.timing(opacity, { toValue: 1, duration: motionTokens.durationMs.fast, useNativeDriver: true });
+        const animation = Animated.timing(opacity, { toValue: 1, duration: motionTokens.durationMs.fast, useNativeDriver: Platform.OS !== 'web' });
         animation.start();
         return () => animation.stop();
     }, [opacity, reducedMotion]);
-    return <Animated.View testID="session-viewer-avatar" accessible={false} style={{ opacity }}>
+    return <Animated.View testID="session-viewer-avatar" accessible={false} style={opacityStyle}>
         <Avatar id={viewer.account.accountId} size={AVATAR_SIZE} imageUrl={viewer.account.avatarUrl} />
     </Animated.View>;
 }

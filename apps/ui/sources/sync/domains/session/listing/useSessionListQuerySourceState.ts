@@ -479,10 +479,10 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         () => new Set(managedOrdinaryHomeKey ? managedOrdinaryHomeKey.split('\u0000') : []),
         [managedOrdinaryHomeKey],
     );
-    const controllersRef = React.useRef(new Map<string, SessionListQueryHomeController>());
-    const controllerAccountScopesRef = React.useRef(new Map<string, ServerCredentialAccountScopeBinding>());
-    const controllerRetirementsRef = React.useRef(new Map<string, Readonly<{ dispose(): void }>>());
-    const controllerInputsRef = React.useRef(new Map<string, Readonly<{ home: NormalizedQueryHome; input: ControllerUpdateInput }>>());
+    const [controllersRef] = React.useState(() => ({ current: new Map<string, SessionListQueryHomeController>() }));
+    const [controllerAccountScopesRef] = React.useState(() => ({ current: new Map<string, ServerCredentialAccountScopeBinding>() }));
+    const [controllerRetirementsRef] = React.useState(() => ({ current: new Map<string, Readonly<{ dispose(): void }>>() }));
+    const [controllerInputsRef] = React.useState(() => ({ current: new Map<string, Readonly<{ home: NormalizedQueryHome; input: ControllerUpdateInput }>>() }));
     const [controllerRevision, forceRender] = React.useReducer((value) => value + 1, 0);
     const disposeController = React.useCallback((
         serverId: string,

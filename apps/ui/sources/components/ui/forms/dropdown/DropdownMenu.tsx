@@ -642,7 +642,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
     const statedFieldMenu = fieldAnchored && (props.footerNote !== undefined || menuItems.some((item) => item.rightElement !== undefined));
     const selection = React.useMemo<DropdownMenuSelection>(() => ({ anchor: props.popoverAnchor ?? { kind: 'view', ref: resolvedAnchorRef } }),
         [props.popoverAnchor, resolvedAnchorRef]);
-    const submenuAnchorsRef = React.useRef(new Map<string, React.RefObject<unknown>>());
+    const [submenuAnchorsRef] = React.useState(() => ({ current: new Map<string, React.RefObject<unknown>>() }));
     const [activeSubmenu, setActiveSubmenu] = React.useState<{
         itemId: string;
         anchorRef: React.RefObject<unknown>;

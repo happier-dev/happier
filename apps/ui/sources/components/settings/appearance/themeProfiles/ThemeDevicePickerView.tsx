@@ -45,6 +45,26 @@ export const ThemeDevicePickerView = React.memo(function ThemeDevicePickerView(
   const settled =
     others.some((row) => row.outcome === 'applied') &&
     others.every((row) => !row.checked || row.outcome === 'applied');
+  const { dispatching, onToggle, testID } = props;
+  const renderDeviceItem = React.useCallback(
+    ({ item: row }: Readonly<{ item: ThemeDevicePickerRow }>) => (
+      <DeviceRow
+        row={row}
+        disabled={dispatching}
+        onToggle={onToggle}
+        testID={testID}
+      />
+    ),
+    [dispatching, onToggle, testID],
+  );
+  const emptyFooter = React.useMemo(
+    () => (others.length === 0 ? (
+      <Text variant="body" style={styles.line}>
+        {t('themeDevices.noOthers')}
+      </Text>
+    ) : null),
+    [others.length],
+  );
   return (
     <View style={[styles.root, phone ? styles.rootPhone : null]} testID={props.testID}>
       <View style={styles.head}>
@@ -89,19 +109,8 @@ export const ThemeDevicePickerView = React.memo(function ThemeDevicePickerView(
             data={props.rows}
             keyExtractor={deviceRowKey}
             style={styles.rows}
-            renderItem={({ item: row }) => (
-              <DeviceRow
-                row={row}
-                disabled={props.dispatching}
-                onToggle={props.onToggle}
-                testID={props.testID}
-              />
-          )}
-          ListFooterComponent={others.length === 0 ? (
-            <Text variant="body" style={styles.line}>
-              {t('themeDevices.noOthers')}
-            </Text>
-          ) : null}
+            renderItem={renderDeviceItem}
+            ListFooterComponent={emptyFooter}
         />
         </View>
       )}

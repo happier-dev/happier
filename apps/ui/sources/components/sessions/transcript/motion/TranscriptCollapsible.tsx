@@ -63,6 +63,7 @@ export const TranscriptCollapsible = React.memo(function TranscriptCollapsible(p
     // The height cap exists only for the expand/collapse animation; settled open content is never clipped.
     const [heightCapped, setHeightCapped] = React.useState<boolean>(!props.expanded);
     const [isAnimating, setIsAnimating] = React.useState<boolean>(false);
+    const activeAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
     const didMountRef = React.useRef(false);
     const shouldAnimateLastToggleRef = React.useRef(false);
     const latestRuntimeRef = React.useRef(runtime);
@@ -81,6 +82,11 @@ export const TranscriptCollapsible = React.memo(function TranscriptCollapsible(p
     latestCreatedAtRef.current = props.createdAt;
     latestIdRef.current = props.id;
 
+    React.useEffect(() => () => {
+        activeAnimationRef.current?.stop?.();
+        activeAnimationRef.current = null;
+    }, []);
+
     React.useLayoutEffect(() => {
         if (!didMountRef.current) {
             didMountRef.current = true;
@@ -98,6 +104,9 @@ export const TranscriptCollapsible = React.memo(function TranscriptCollapsible(p
             }
             return animationNodesRef.current;
         };
+
+        activeAnimationRef.current?.stop?.();
+        activeAnimationRef.current = null;
 
         if (!currentRuntime || !currentAnimateEnabled) {
             shouldAnimateLastToggleRef.current = false;
@@ -141,12 +150,17 @@ export const TranscriptCollapsible = React.memo(function TranscriptCollapsible(p
             const nodes = ensureAnimationNodes(0);
             setHeightCapped(true);
             setIsAnimating(true);
-            Animated.timing(nodes.progress, {
+            const animation = Animated.timing(nodes.progress, {
                 toValue: 1,
                 duration,
                 easing: motionTokens.easing.standard,
                 useNativeDriver: false,
-            }).start(({ finished }) => {
+            });
+            activeAnimationRef.current = animation;
+            animation.start(({ finished }) => {
+                if (activeAnimationRef.current === animation) {
+                    activeAnimationRef.current = null;
+                }
                 if (finished) {
                     setHeightCapped(false);
                     setIsAnimating(false);
@@ -169,12 +183,17 @@ export const TranscriptCollapsible = React.memo(function TranscriptCollapsible(p
         const nodes = ensureAnimationNodes(1);
         setIsAnimating(true);
         notifyCurrentRowLayoutMutation({ reason: 'collapse', sourceId: currentId });
-        Animated.timing(nodes.progress, {
+        const animation = Animated.timing(nodes.progress, {
             toValue: 0,
             duration,
             easing: motionTokens.easing.standard,
             useNativeDriver: false,
-        }).start(({ finished }) => {
+        });
+        activeAnimationRef.current = animation;
+        animation.start(({ finished }) => {
+            if (activeAnimationRef.current === animation) {
+                activeAnimationRef.current = null;
+            }
             if (finished) {
                 setShouldRenderChildren(false);
                 setIsAnimating(false);

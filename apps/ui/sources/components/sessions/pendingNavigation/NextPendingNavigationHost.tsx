@@ -53,8 +53,8 @@ export function NextPendingNavigationHost() {
     const frameRef = React.useRef({ readSource, bindings, router });
     frameRef.current = { readSource, bindings, router };
     const mountedRef = React.useRef(false);
-    const inFlightRef = React.useRef(new Set<Readonly<{ controller: AbortController; homeId: string | null }>>());
-    const inboxReaders = React.useRef(new Set<(model: InboxModel | null) => void>());
+    const [inFlightRef] = React.useState(() => ({ current: new Set<Readonly<{ controller: AbortController; homeId: string | null }>>() }));
+    const [inboxReaders] = React.useState(() => ({ current: new Set<(model: InboxModel | null) => void>() }));
     const [inboxDemand, setInboxDemand] = React.useState(false);
     const publishInbox = React.useCallback((model: InboxModel) => {
         for (const read of [...inboxReaders.current]) read(model);

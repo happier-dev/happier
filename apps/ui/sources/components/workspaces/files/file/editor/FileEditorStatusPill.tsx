@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated } from 'react-native';
+import { Animated, Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -53,7 +53,8 @@ export const FileEditorStatusPill = React.memo(function FileEditorStatusPill(
   const reducedMotion = useReducedMotionPreference();
   const savedMoment = useSavedMoment(props.editor.savedAtMs);
   const word = resolveFileEditorPillWord(props.editor, savedMoment);
-  const opacity = React.useRef(new Animated.Value(1)).current;
+  const [opacity] = React.useState(() => new Animated.Value(1));
+  const opacityStyle = React.useMemo(() => ({ opacity }), [opacity]);
   const previousWord = React.useRef(word);
   React.useEffect(() => {
     if (previousWord.current === word) return;
@@ -66,7 +67,7 @@ export const FileEditorStatusPill = React.memo(function FileEditorStatusPill(
     const animation = Animated.timing(opacity, {
       toValue: 1,
       duration: motionTokens.guardMoment.wordCrossFadeMs,
-      useNativeDriver: true,
+      useNativeDriver: Platform.OS !== 'web',
     });
     animation.start();
     return () => animation.stop();
@@ -91,7 +92,7 @@ export const FileEditorStatusPill = React.memo(function FileEditorStatusPill(
     ) : undefined;
   return (
     <Animated.View
-      style={{ opacity }}
+      style={opacityStyle}
       accessibilityLiveRegion="polite"
       aria-live="polite"
     >

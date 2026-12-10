@@ -810,7 +810,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
         });
     };
     const [tabRects, setTabRects] = React.useState<Readonly<Record<string, TabRect>>>({});
-    const tabRefs = React.useRef(new Map<T, React.ElementRef<typeof Pressable> | null>());
+    const [tabRefs] = React.useState(() => ({ current: new Map<T, React.ElementRef<typeof Pressable> | null>() }));
 
     const handleTabLayout = React.useCallback((tabId: string, event: LayoutChangeEvent) => {
         const { x, width } = event.nativeEvent.layout;

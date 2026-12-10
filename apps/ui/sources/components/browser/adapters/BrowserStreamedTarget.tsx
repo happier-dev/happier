@@ -165,19 +165,21 @@ const STALE_PICTURE_OPACITY = 0.72;
  */
 function usePictureOpacity(stalled: boolean): Animated.Value {
     const reducedMotion = useReducedMotionPreference();
-    const opacity = React.useRef(new Animated.Value(reducedMotion ? 1 : 0)).current;
+    const [opacity] = React.useState(() => new Animated.Value(reducedMotion ? 1 : 0));
     const target = stalled ? STALE_PICTURE_OPACITY : 1;
     React.useEffect(() => {
         if (reducedMotion) {
             opacity.setValue(target);
             return;
         }
-        Animated.timing(opacity, {
+        const animation = Animated.timing(opacity, {
             toValue: target,
             duration: motionTokens.durationMs.base,
             easing: motionTokens.easing.standard,
             useNativeDriver: Platform.OS !== 'web',
-        }).start();
+        });
+        animation.start();
+        return () => animation.stop?.();
     }, [opacity, reducedMotion, target]);
     return opacity;
 }
@@ -223,7 +225,8 @@ function StreamedPicture(props: Readonly<{
     children: React.ReactNode;
 }>): React.ReactElement {
     const opacity = usePictureOpacity(props.stalled);
-    return <Animated.View style={[props.frame ? [stylesheet.pictureFrame, props.frame] : stylesheet.picture, { opacity }]}>{props.children}</Animated.View>;
+    const opacityStyle = React.useMemo(() => ({ opacity }), [opacity]);
+    return <Animated.View style={[props.frame ? [stylesheet.pictureFrame, props.frame] : stylesheet.picture, opacityStyle]}>{props.children}</Animated.View>;
 }
 
 /**

@@ -126,7 +126,7 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
         const pendingWriteBytesRef = React.useRef(0);
         const liveWriteBatchRef = React.useRef<string[]>([]);
         const liveWriteRafRef = React.useRef<number | null>(null);
-        const pendingByteWritesRef = React.useRef(new Map<string, XtermWriteCompleteEvent>());
+        const [pendingByteWritesRef] = React.useState(() => ({ current: new Map<string, XtermWriteCompleteEvent>() }));
         const bootRetryCountRef = React.useRef(0);
         const bootFailureReportedRef = React.useRef(false);
         const [reloadNonce, setReloadNonce] = React.useState(0);

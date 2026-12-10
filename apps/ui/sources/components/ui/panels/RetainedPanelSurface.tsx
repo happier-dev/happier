@@ -22,7 +22,7 @@ const RETAINED_SCROLL_ROOT = 'data-retained-panel-surface';
 function useRetainedWebScroll(active: boolean, isWeb: boolean) {
     const presented = useLayoutPresentationActive() && active;
     const rootRef = React.useRef<HTMLElement | null>(null);
-    const positions = React.useRef(new Map<HTMLElement, { top: number; left: number }>());
+    const [positions] = React.useState(() => ({ current: new Map<HTMLElement, { top: number; left: number }>() }));
     const attach = React.useCallback((node: React.ComponentRef<typeof View> | null) => {
         if (!isWeb || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) {
             rootRef.current = null;

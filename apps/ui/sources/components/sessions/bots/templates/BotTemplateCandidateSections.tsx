@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 import { botTemplateEditorStyles as styles } from './botTemplateEditorStyles';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -14,6 +14,8 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { t } from '@/text';
 import { useBotTemplateEditorValue } from './useBotTemplateEditor';
 import type { BotTemplateEditorBuffer, BotTemplateSave } from './botTemplateEditorBuffer';
+
+const sharedUtf8Decoder = new TextDecoder();
 
 type Props = Readonly<{ buffer: BotTemplateEditorBuffer; save: BotTemplateSave }>;
 
@@ -86,18 +88,30 @@ function SkillCandidate({ buffer, save, skillKey }: Props & Readonly<{ skillKey:
                             ? { ...item, generalCopy: { ...item.generalCopy, title } } : item) } })),
                     onCommit: () => { void buffer.commit(save); },
                 }} />} /> : null}
-                {selected.entries.map(file => <SectionContentRow key={file.path}>
-                    <Text variant="meta" style={inkStyles.ink}>{file.path}</Text>
-                    {file.contentKind === 'utf8' ? selection === 'general_copy'
-                        ? <InlineTextField style={styles.field} multiline editor={{ value: new TextDecoder().decode(decodeBase64(file.contentBase64)),
-                            accessibilityLabel: file.path, placeholder: file.path, testID: `bot-template-skill-file:${skillKey}:${file.path}`,
-                            onChangeText: text => buffer.editSkillFile(skillKey, file.path, text), onCommit: () => { void buffer.commit(save); } }} />
-                        : <CodeBlockView code={new TextDecoder().decode(decodeBase64(file.contentBase64))} wrap showHeaderRow={false} />
-                        : <Text variant="meta" style={inkStyles.quiet}>{t('botTemplates.binaryKept')}</Text>}
-                </SectionContentRow>)}
+                {selected.entries.map(file => <SkillCandidateFileRow key={file.path} buffer={buffer} save={save} skillKey={skillKey} file={file} editable={selection === 'general_copy'} />)}
             </> : null}
         </ExpandableItem> : null}
     </>;
+}
+
+function SkillCandidateFileRow({ buffer, save, skillKey, file, editable }: Props & Readonly<{
+    skillKey: string;
+    file: Readonly<{ path: string; contentKind: string; contentBase64: string }>;
+    editable: boolean;
+}>) {
+    const decodedText = React.useMemo(
+        () => (file.contentKind === 'utf8' ? sharedUtf8Decoder.decode(decodeBase64(file.contentBase64)) : null),
+        [file.contentBase64, file.contentKind],
+    );
+    return <SectionContentRow>
+        <Text variant="meta" style={inkStyles.ink}>{file.path}</Text>
+        {decodedText !== null ? editable
+            ? <InlineTextField style={styles.field} multiline editor={{ value: decodedText,
+                accessibilityLabel: file.path, placeholder: file.path, testID: `bot-template-skill-file:${skillKey}:${file.path}`,
+                onChangeText: text => buffer.editSkillFile(skillKey, file.path, text), onCommit: () => { void buffer.commit(save); } }} />
+            : <CodeBlockView code={decodedText} wrap showHeaderRow={false} />
+            : <Text variant="meta" style={inkStyles.quiet}>{t('botTemplates.binaryKept')}</Text>}
+    </SectionContentRow>;
 }
 
 const inkStyles = StyleSheet.create(theme => ({

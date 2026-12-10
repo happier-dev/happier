@@ -1,4 +1,4 @@
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@/encryption/base64';
 import { validatePromptBundleBodyV1AgainstSchemaId } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import type { SkillFileInputV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { readSkillUploadRootsV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
@@ -18,6 +18,7 @@ export type SkillUploadError =
 export type SkillUploadResult = Readonly<{ ok: true; files: readonly SkillFileInputV1[] }> | Readonly<{ ok: false; error: SkillUploadError }>;
 
 const SKILL_MD = 'SKILL.md';
+const sharedFatalUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
 const SHEBANG = [0x23, 0x21];
 
 /** The skill folder's own root: when everything sits under one directory (a zipped or picked folder), drop it. */
@@ -31,7 +32,7 @@ function stripSharedRoot(paths: readonly string[]): (path: string) => string {
 function isUtf8Text(bytes: Uint8Array): boolean {
   if (bytes.includes(0)) return false;
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    sharedFatalUtf8Decoder.decode(bytes);
     return true;
   } catch {
     return false;

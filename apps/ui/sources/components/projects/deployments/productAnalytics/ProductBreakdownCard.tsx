@@ -589,49 +589,62 @@ function ProductBreakdownDrawer(
           ),
     [needle, props.list.rows],
   );
-  const max = Math.max(1, ...props.list.rows.map((row) => row.value ?? 0));
-  const { dimension, onFilter, onClose } = props;
+  const max = React.useMemo(
+    () => Math.max(1, ...props.list.rows.map((row) => row.value ?? 0)),
+    [props.list.rows],
+  );
+  const { dimension, onFilter, onClose, mono, locale, showConversion, testID } = props;
+  const listEmptyComponent = React.useMemo(
+    () => (
+      <Text variant="meta" style={styles.quiet}>
+        {t('deploymentTelemetry.product.cards.noMatch')}
+      </Text>
+    ),
+    [],
+  );
+  const renderBreakdownItem = React.useCallback(
+    ({ item }: Readonly<{ item: typeof rows[number] }>) => (
+      <BreakdownRow
+        row={item}
+        max={max}
+        mono={mono}
+        locale={locale}
+        showConversion={showConversion}
+        state="none"
+        testID={`${testID}.row.${item.key}`}
+        onPress={
+          dimension
+            ? () => {
+                onFilter({ dimension, operator: 'is', value: item.key });
+                onClose();
+              }
+            : null
+        }
+      />
+    ),
+    [dimension, locale, max, mono, onClose, onFilter, showConversion, testID],
+  );
   return (
-    <View style={styles.drawer} testID={props.testID}>
+    <View style={styles.drawer} testID={testID}>
       <CompactSearchField
         value={query}
         onChangeText={setQuery}
         placeholder={t('deploymentTelemetry.product.cards.search')}
-        testID={`${props.testID}.search`}
+        testID={`${testID}.search`}
         autoFocus
       />
       <VirtualizedList
         data={rows}
-        keyExtractor={(row) => row.key}
-        testID={`${props.testID}.list`}
-        ListEmptyComponent={
-          <Text variant="meta" style={styles.quiet}>
-            {t('deploymentTelemetry.product.cards.noMatch')}
-          </Text>
-        }
-        renderItem={({ item }) => (
-          <BreakdownRow
-            row={item}
-            max={max}
-            mono={props.mono}
-            locale={props.locale}
-            showConversion={props.showConversion}
-            state="none"
-            testID={`${props.testID}.row.${item.key}`}
-            onPress={
-              dimension
-                ? () => {
-                    onFilter({ dimension, operator: 'is', value: item.key });
-                    onClose();
-                  }
-                : null
-            }
-          />
-        )}
+        keyExtractor={breakdownRowKeyExtractor}
+        testID={`${testID}.list`}
+        ListEmptyComponent={listEmptyComponent}
+        renderItem={renderBreakdownItem}
       />
     </View>
   );
 }
+
+const breakdownRowKeyExtractor = (row: Readonly<{ key: string }>) => row.key;
 
 const styles = StyleSheet.create((theme) => ({
   // An untitled card opens a step below its edge, as the Metrics tab's charts do.

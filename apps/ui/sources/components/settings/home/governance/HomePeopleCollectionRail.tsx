@@ -204,14 +204,17 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
                     renderItem={renderCollectionRailRow}
                     getEstimatedItemSize={estimateCollectionRailRowHeight}
                     extraData={props.selectedAccountId}
-                    style={{ flex: 1, minHeight: 0 }}
-                    contentContainerStyle={{ paddingBottom: 16 }}
+                    style={RAIL_LIST_STYLE}
+                    contentContainerStyle={RAIL_CONTENT_CONTAINER_STYLE}
                     maintainVisibleContentPosition
                 />
             )}
         />
     );
 });
+
+const RAIL_LIST_STYLE = { flex: 1, minHeight: 0 } as const;
+const RAIL_CONTENT_CONTAINER_STYLE = { paddingBottom: 16 } as const;
 
 const PersonMark = React.memo(function PersonMark(props: Readonly<{ accountId: string; avatarUrl: string | null; monogram: string | null; rowRole: 'catalogRow' | 'item' }>) {
     return (

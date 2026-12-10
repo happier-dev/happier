@@ -204,18 +204,16 @@ export function readPluginUiPersistentArtifactAccessStamp(value: unknown): numbe
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
+const sharedUtf8Encoder = new TextEncoder();
+
 function encodeIdentityPart(value: string): string {
-    return `${new TextEncoder().encode(value).byteLength}:${value}`;
+    return `${sharedUtf8Encoder.encode(value).byteLength}:${value}`;
 }
 
 export function derivePluginUiPersistentArtifactKey(
     identity: PluginUiPersistentArtifactIdentity,
 ): string {
-    return [
-        identity.accountScope.serverId,
-        identity.accountScope.accountId,
-        identity.artifactDigest,
-    ].map(encodeIdentityPart).join('');
+    return `${encodeIdentityPart(identity.accountScope.serverId)}${encodeIdentityPart(identity.accountScope.accountId)}${encodeIdentityPart(identity.artifactDigest)}`;
 }
 
 export function derivePluginUiPersistentArtifactAccountKey(scope: ServerAccountScope): string {

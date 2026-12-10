@@ -805,7 +805,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
   const [flightSize, setFlightSize] = React.useState<MediaPictureSize | null>(
     null,
   );
-  const sizes = React.useRef(new Map<number, MediaPictureSize | null>());
+  const [sizes] = React.useState(() => ({ current: new Map<number, MediaPictureSize | null>() }));
   const viewerRef = React.useRef<ViewerHandle>(null);
   const flip = useRectFlip({ initialProgress: 0 });
   const dragProgress = useSharedValue(0);

@@ -588,8 +588,8 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
     const separatorSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'menu', part: 'separator' } : undefined);
     // A choice row (radio) shows which one is current; the mark yields to a row's own trailing content.
     const checkMark = <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.primary} />;
-    const rowAnchorRefs = React.useRef(new Map<string, React.RefObject<View | null>>());
-    const submenuAnchorRefs = React.useRef(new Map<string, React.RefObject<View | null>>());
+    const [rowAnchorRefs] = React.useState(() => ({ current: new Map<string, React.RefObject<View | null>>() }));
+    const [submenuAnchorRefs] = React.useState(() => ({ current: new Map<string, React.RefObject<View | null>>() }));
 
     const allItems = React.useMemo(() => props.categories.flatMap((c) => c.items), [props.categories]);
     // A row the keyboard moves focus to may not be mounted yet (End in a long menu): focus it once it is.
@@ -615,8 +615,8 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
 
     // Measured heights: rows by id (kept across filtering), group chrome by key. A new measurement re-places the rows
     // that are not mounted through the structure's Fenwick sums, in O(log n).
-    const rowHeightsRef = React.useRef(new Map<string, number>());
-    const chromeHeightsRef = React.useRef(new Map<string, number>());
+    const [rowHeightsRef] = React.useState(() => ({ current: new Map<string, number>() }));
+    const [chromeHeightsRef] = React.useState(() => ({ current: new Map<string, number>() }));
     const [, setMeasureRevision] = React.useState(0);
     const showCategoryTitles = props.showCategoryTitles !== false;
     const rowStructure = React.useMemo((): MenuRowStructure => {

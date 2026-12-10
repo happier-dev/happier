@@ -86,7 +86,7 @@ function observeIndex(input: Readonly<{
                 page.value = snapshot.value;
                 try {
                     if (snapshot.value.contentType !== 'application/json') throw new Error('invalid_content_type');
-                    const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(snapshot.value.bytes));
+                    const value: unknown = JSON.parse(sharedFatalUtf8Decoder.decode(snapshot.value.bytes));
                     const parsed = PluginSessionInboxRowPageV1Schema.parse(value);
                     if (parsed.kind !== 'ready') throw new Error(parsed.reason);
                     page.rows = parsed.rows.map(candidate => {
@@ -123,6 +123,8 @@ function observeIndex(input: Readonly<{
     return () => { disposed = true; disposePage(root); retained.clear(); };
 }
 
+const sharedFatalUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 /** Mounted Inbox demand only. Unrelated Account/store arrivals do not enter this Resource path. */
 export function useInboxPluginSessionRows(waitForInitialCoverage: boolean): Source & Readonly<{ invokeControl: InboxPluginSessionControlInvoker }> {
     const runtime = useAppShellPluginUiProjection(value => ({
@@ -135,8 +137,8 @@ export function useInboxPluginSessionRows(waitForInitialCoverage: boolean): Sour
     }));
     const presentedSignal = useLayoutPresentationSignal();
     const [source, setSource] = React.useState<Source>(EMPTY);
-    const handles = React.useRef(new Map<string, { index: PluginUiResourceProjection; detail: PluginUiResourceProjection;
-        lifetime: typeof runtime.accountLifetime; binding: PluginContextualResourceBinding; source: Source; dispose(): void }>());
+    const [handles] = React.useState(() => ({ current: new Map<string, { index: PluginUiResourceProjection; detail: PluginUiResourceProjection;
+        lifetime: typeof runtime.accountLifetime; binding: PluginContextualResourceBinding; source: Source; dispose(): void }>() }));
     const lifetime = runtime.accountLifetime;
     const sourceLifetime = React.useRef(lifetime);
     const projection = runtime.pluginUiProjection;

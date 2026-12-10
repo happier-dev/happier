@@ -23,10 +23,10 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
     visibleEntityCount: number;
 }> {
     const { renderedListItems, olderRows, expandedOlderGroups, isSidebar, showSessionSections } = input;
-    const virtualizedNodeCacheRef = React.useRef(new Map<string, Readonly<{
+    const [virtualizedNodeCacheRef] = React.useState(() => ({ current: new Map<string, Readonly<{
         item: SessionListIndexItem;
         node: SessionListVirtualizedNode;
-    }>>());
+    }>>() }));
     const previousVirtualizedNodesRef = React.useRef<ReadonlyArray<SessionListVirtualizedNode>>([]);
     return React.useMemo(() => {
         const previous = virtualizedNodeCacheRef.current;

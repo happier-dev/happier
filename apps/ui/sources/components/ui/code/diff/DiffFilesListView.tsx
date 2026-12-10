@@ -595,7 +595,7 @@ function DiffFilesListViewInner<TFile extends DiffFileEntry>(
     const virtualizedListContentContainerStyle = React.useMemo(() => ({ paddingBottom: 12 }), []);
     const keyExtractor = React.useCallback((item: DiffFilesListRow<TFile>) => item.key, []);
 
-    const listItemCacheRef = React.useRef(new Map<string, DiffFilesListViewItem<TFile>>());
+    const [listItemCacheRef] = React.useState(() => ({ current: new Map<string, DiffFilesListViewItem<TFile>>() }));
     const listData = React.useMemo(() => {
         const previous = listItemCacheRef.current;
         const next = new Map<string, DiffFilesListViewItem<TFile>>();
