@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process';
+import { resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import { ExecutionRunStartRequestSchema, ExecutionRunStartResponseSchema, type ExecutionRunPublicState, type SessionMessageV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -7,6 +10,27 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+
+it('keeps side-question replay hydration out of Execution Run bridge startup', async () => {
+  const repo = resolve(import.meta.dirname, '../../../../../../..');
+  const script = `
+    import { registerHooks } from 'node:module';
+    const loaded = [];
+    registerHooks({ load(url, context, next) {
+      if (url.endsWith('/session/replay/resolveReplaySeedDraft.ts')) loaded.push(url);
+      return next(url, context);
+    } });
+    const { ExecutionRunHostBridge } = await import(
+      './apps/cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge.ts'
+    );
+    console.log(JSON.stringify({ bridge: typeof ExecutionRunHostBridge, loaded }));
+  `;
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
+    '--input-type=module', '-e', script,
+  ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
+  expect(JSON.parse(stdout.trim())).toEqual({ bridge: 'function', loaded: [] });
+}, 120_000);
 
 it('answers a side question on the bounded path and resumes the same provider conversation with explicit input', async () => {
   const observations: unknown[] = [];

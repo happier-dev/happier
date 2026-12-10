@@ -87,7 +87,6 @@ import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { borrowExecutionRunRuntimeTurn } from './hostRuntime/borrowedTurn';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveReplaySeedDraft } from '@/session/replay/resolveReplaySeedDraft';
 import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
 import { readBackgroundRunTaskChoice, readLlmTaskRunnerCandidatesOnThisMachine, resolveLlmTaskRunnerOnThisMachine } from '@/agent/executionRuns/tasks/llmTaskRunner';
 import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
@@ -3057,6 +3056,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                 directory: cwd,
               })
             : null;
+          const { resolveReplaySeedDraft } = await import('@/session/replay/resolveReplaySeedDraft');
           const seeded = await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => resolveReplaySeedDraft({
             credentials: requester.credentials,
             resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${requester.credentials.token}` }),
