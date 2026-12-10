@@ -37,7 +37,8 @@ function fixture(publicClient = false) {
     services: { http: { async request(request: HttpRequest) {
       requests.push(request);
       const response = endpointReplies.get(new URL(request.url).pathname) ?? { status, body };
-      return { status: response.status, finalUrl: finalUrl ?? request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(response.body)) };
+      const bytes = response.body instanceof Uint8Array ? response.body : new TextEncoder().encode(JSON.stringify(response.body));
+      return { status: response.status, finalUrl: finalUrl ?? request.url, headers: {}, body: bytes };
     } } },
   };
   return {
@@ -109,6 +110,23 @@ describe('Railway public OAuth lifecycle', () => {
       code_verifier: 'synthetic-verifier',
     });
     expect(probe.requests.some(request => new URL(request.url).pathname === '/oauth/me')).toBe(path === '/oauth/me');
+    expect(await probe.attempt.attemptCredentials.get('token')).toBeNull();
+  });
+
+  it.each([
+    { status: 200, body: new TextEncoder().encode('<html>synthetic-sensitive-description</html>'), code: 'railway_invalid_response' },
+    { status: 503, body: new TextEncoder().encode('synthetic-sensitive-description'), code: 'railway_http_503' },
+    { status: 200, body: { errors: [{ message: 'Not Authorized' }] }, code: 'railway_graphql_access_denied' },
+  ])('returns $code when Railway cannot list the granted projects after exchange', async ({ status, body, code }) => {
+    const probe = fixture(true);
+    const mode = connectedAccountRuntime.authentication.modes.oauth;
+    if (mode?.kind !== 'oauthAuthorizationCode') throw new Error('OAuth mode missing');
+    probe.replyAt('/oauth/me', 200, { sub: 'synthetic-user' });
+    probe.replyAt('/graphql/v2', status, body);
+    await mode.begin({ callbackUrl, state: 'synthetic-state', pkce: { method: 'S256', challenge: 'challenge' } }, probe.attempt);
+    const result = await mode.complete({ callbackUrl, state: 'synthetic-state', code: 'synthetic-code', pkceVerifier: 'synthetic-verifier' }, probe.attempt);
+    expect(result).toMatchObject({ status: 'unavailable', diagnostic: { code } });
+    expect(JSON.stringify(result)).not.toContain('synthetic-sensitive-description');
     expect(await probe.attempt.attemptCredentials.get('token')).toBeNull();
   });
 

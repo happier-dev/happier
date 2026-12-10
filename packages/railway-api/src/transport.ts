@@ -53,7 +53,13 @@ export function createRailwayGraphqlClient(request: typeof fetch, signal?: Abort
         const code = readMachineProvisionerCredentialRefusal(response.status) ?? 'railway_http_' + response.status;
         throw new NativeError(code, response.status);
       }
-      const body: unknown = await response.json();
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        throw new NativeError('railway_invalid_response', response.status);
+      }
       if (!body || typeof body !== 'object') throw new NativeError('railway_invalid_response');
       // HTTP 200 does not establish GraphQL success. Never forward vendor error prose.
       if ('errors' in body && (!Array.isArray(body.errors) || body.errors.length > 0)) {

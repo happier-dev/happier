@@ -14,7 +14,7 @@ import type {
   ConnectedAccountRuntime,
   PluginConnectedAccountConfigurationFieldV2,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { createRailwayProjectOperations, RAILWAY_ORIGIN } from '@happier-dev/railway-api';
+import { createRailwayProjectOperations, RAILWAY_ORIGIN, RailwayNativeError } from '@happier-dev/railway-api';
 import { nativeFetch } from './requestAuth.js';
 
 const tokenUrl = RAILWAY_ORIGIN + '/oauth/token';
@@ -43,7 +43,12 @@ function signalOf(context: Pick<Context, 'signal'>, options?: { signal?: AbortSi
 
 function failure(error: unknown, signal: AbortSignal): Failure {
   signal.throwIfAborted();
-  return error instanceof GrantFailure ? error.result : unavailable;
+  if (error instanceof GrantFailure) return error.result;
+  if (error instanceof RailwayNativeError) {
+    return { status: 'unavailable', diagnostic: { code: error.code, severity: 'error',
+      message: 'Railway could not verify access to the selected workspace, project, or environment. Try signing in again.' } };
+  }
+  return unavailable;
 }
 
 function text(value: unknown): value is string {
