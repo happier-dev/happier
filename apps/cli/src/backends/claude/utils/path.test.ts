@@ -63,6 +63,12 @@ describe('getProjectPath', () => {
     expect(result).toBe(join('/test/home/.claude', 'projects', '-Users-steve-projects-app-test-js'));
   });
 
+  it('keeps a Windows absolute workspace verbatim instead of grafting it onto the POSIX cwd', () => {
+    process.env.CLAUDE_CONFIG_DIR = '/test/home/.claude';
+    const result = getProjectPath('C:\\Users\\me');
+    expect(result).toBe(join('/test/home/.claude', 'projects', 'C--Users-me'));
+  });
+
   it('should handle paths with both slashes and dots', () => {
     process.env.CLAUDE_CONFIG_DIR = '/test/home/.claude';
     const workingDir = '/var/www/my.site.com/public';
