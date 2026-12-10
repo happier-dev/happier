@@ -2,6 +2,7 @@ import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/
 import {
     ArmedWorkflowRunMaterialV1Schema,
     prepareAutomationArmingGrantV1,
+    readAutomationDeviceArmingKindV1,
     type ArmedWorkflowRunMaterialScopeV1,
     type PrepareAutomationArmingGrantV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -40,9 +41,14 @@ type DeviceArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'personal-
 type DeviceController = Pick<DeviceArm['installation'], 'machineId' | 'installationId'>;
 
 export type ScopedAutomationArmingGrantInput =
-    | (Omit<DeviceArm, AccountCustodyFacts | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
-        & Readonly<{ controller: DeviceController }>)
+    | (Omit<DeviceArm, AccountCustodyFacts | 'kind' | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
+        & Readonly<{ kind: 'device'; controller: DeviceController }>)
     | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>, AccountCustodyFacts>;
+
+type PreparedScopedAutomationArmingGrant = Readonly<{
+    kind: DeviceArm['kind'] | 'hosted-workflow';
+    grant: AutomationArmingGrantV1;
+}>;
 
 type AccountArmingAuthority = Readonly<{
     homeId: string | undefined;
@@ -121,7 +127,7 @@ export async function prepareScopedAutomationArmingGrant(
         readOwnRecipient: () => ReturnType<typeof readAccountResourceSealRecipient>;
         transport: Omit<Parameters<typeof withAccountInstallationCapability>[0], 'credentials' | 'homeId' | 'machineId'>;
     }>,
-): Promise<AutomationArmingGrantV1 | null> {
+): Promise<PreparedScopedAutomationArmingGrant | null> {
     const admitted = readArmingAuthority(authority);
     const material = ArmedWorkflowRunMaterialV1Schema.safeParse(input.material);
     if (!admitted || !material.success || material.data.scope.homeId !== admitted.homeId
@@ -147,11 +153,11 @@ export async function prepareScopedAutomationArmingGrant(
             installation: placement.kind === 'hosted-workflow' ? undefined : placement.installation };
         const prepared = await prepareAutomationArmingGrantV1({ ...common, ...placement,
             signDelegation: (scope, proof) => signScopedAutomationArmingDelegation(authority, expected, scope, proof) });
-        return authority.isCurrent() ? prepared : null;
+        return prepared && authority.isCurrent() ? { kind: placement.kind, grant: prepared } : null;
     };
     if (input.kind === 'hosted-workflow') return await prepare({ kind: input.kind });
 
-    const { kind, controller } = input;
+    const { controller } = input;
     const { credentials, homeId, accountId } = admitted;
     const { withAccountInstallationCapability } = await import('@/sync/api/machines/managedInstallationTransport');
     return await withAccountInstallationCapability({ ...custody.transport, credentials, homeId, machineId: controller.machineId }, async invoke => {
@@ -174,6 +180,7 @@ export async function prepareScopedAutomationArmingGrant(
         if (!await verifyMachineInstallationBindingV1({ binding: facts.data.installation,
             expected: installation, accountMlDsa65Pk: controllerAccountMlDsa65Pk })) return null;
 
+        const kind = readAutomationDeviceArmingKindV1(accountId, controllerAccountId);
         return await prepare({ kind, installation, controllerAccountMlDsa65Pk, requestAttestation: async scope => {
             const attestation = await invoke({ id: 'tool.systemTasks', method: TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, params: scope });
             return attestation?.ok ? attestation.result : null;

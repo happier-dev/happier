@@ -4571,6 +4571,10 @@ the device arm as ciphertext. The paired computer runs the armed Workflow with
 its installation keys. The signed Workflow arm stays current until disarm or
 a change to the Automation revision, requester binding, or a scoped
 credential revision. The Home checks those bindings when admitting a Run.
+The captured Account client classifies device arms after it verifies the
+controller installation. The same Account on both sides yields personal
+device custody, including for a Team-owned Workflow. The arming UI receives
+that classification alongside the signed grant.
 
 The planned **Held by Happier** option sends scoped arm material to the Home,
 protected by TLS in transit. The server can read this material and seals it with

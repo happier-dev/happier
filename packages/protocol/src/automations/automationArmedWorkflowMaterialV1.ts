@@ -176,11 +176,14 @@ export type AutomationArmingPlacementV1 =
   | Readonly<{ kind: 'scheduled-data-view' }>
   | Readonly<{ kind: 'controller-pool' | 'direct-machine' }>;
 
+export function readAutomationDeviceArmingKindV1(accountId: string, controllerAccountId: string): DeviceArmKind {
+  return controllerAccountId === accountId ? 'personal-device' : 'team-device';
+}
+
 export function readAutomationArmingKindV1(placement: AutomationArmingPlacementV1): DeviceArmKind | HostedArmKind | null {
   switch (placement.kind) {
     case 'preset':
-      if (placement.controllerAccountId) return placement.controllerAccountId === placement.accountId
-        ? 'personal-device' : 'team-device';
+      if (placement.controllerAccountId) return readAutomationDeviceArmingKindV1(placement.accountId, placement.controllerAccountId);
       return placement.presetOwnerAccountId === placement.accountId ? 'hosted-workflow' : null;
     case 'scheduled-data-view':
       return 'hosted-channels';

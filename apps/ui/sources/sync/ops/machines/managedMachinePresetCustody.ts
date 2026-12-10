@@ -351,11 +351,11 @@ export async function prepareHostedWorkflowAutomationArmV1(
             hostedWakeCredential: wake.hostedWakeCredential,
         });
         if (!projected) return null;
-        const grant = await account.prepareAutomationArmingGrant({
+        const prepared = await account.prepareAutomationArmingGrant({
             ...authoring, resources: wake.resources, kind: 'hosted-workflow', material: projected,
         }, signal);
         assertCurrent();
-        return grant;
+        return prepared?.grant ?? null;
     } finally {
         copyDataKey.fill(0);
     }

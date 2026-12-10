@@ -149,7 +149,9 @@ describe('scoped Account Automation arm preparation', () => {
                 content: { v: 1 as const, name: 'Hosted job preset', setup: { scripts: [] } } } },
         };
         try {
-            const grant = await account.prepareAutomationArmingGrant(input);
+            const prepared = await account.prepareAutomationArmingGrant(input);
+            expect(prepared?.kind).toBe('hosted-workflow');
+            const grant = prepared?.grant;
             expect(grant?.armingDelegation?.delegate).toMatchObject({ kind: 'home' });
             await expect(verifyRestrictedArmingDelegationV1({ delegation: grant?.armingDelegation,
                 accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
@@ -158,7 +160,8 @@ describe('scoped Account Automation arm preparation', () => {
         } finally { account.dispose(); }
     });
 
-    it.each(['personal-device', 'team-device'] as const)('arms an exact %s through its installed daemon', async kind => {
+    it.each(['personal-device', 'team-device'] as const)(
+        'derives %s for a Team Workflow from its verified installed daemon', async kind => {
         const { account, authoring, credentials, requesterBinding, serverUrl } = await capturedArm(kind);
         const ownerAccountId = kind === 'personal-device' ? accountId : 'controller';
         const ownerSecret = kind === 'personal-device' ? recoverySecret : new Uint8Array(32).fill(54);
@@ -197,9 +200,12 @@ describe('scoped Account Automation arm preparation', () => {
             });
         }, { serverUrl, token: credentials.token });
         try {
-            const input = { ...authoring, kind, controller };
-            const grant = await account.prepareAutomationArmingGrant(input);
-            expect(grant?.armingDelegation?.delegate).toMatchObject({ kind: 'teamController', accountId: ownerAccountId, ...controller });
+            const input = { ...authoring, kind: 'device' as const, controller };
+            const prepared = await account.prepareAutomationArmingGrant(input);
+            expect(prepared).toMatchObject({ kind,
+                grant: { armingDelegation: { delegate: { kind: 'teamController', accountId: ownerAccountId, ...controller } } },
+            });
+            const grant = prepared?.grant;
             expect(attestedScopes).toEqual([expect.objectContaining({ ...authoring.material.scope,
                 sealedContentDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })]);
             await expect(verifyRestrictedArmingDelegationV1({ delegation: grant?.armingDelegation,
