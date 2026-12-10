@@ -22,11 +22,18 @@ export type ServiceColumnDemand = Readonly<{ key: string; environmentId: string;
   field: AdmittedPluginListFilterFieldV1; resource: Resource; includeTrend: boolean }>;
 type Owner = ReturnType<typeof createPluginMountedResourceDemand<ServiceColumnDemand, ServiceColumnValue>>;
 const DemandContext = React.createContext<Owner | null>(null);
+const CollectionRowPresentedContext = React.createContext(true);
 
-/** Cells register only while the Collection actually mounts their selected field. */
+/** The page List's window reports row presentation to the Resource demand in that row. */
+export function renderServiceColumnRowPresentation(presented: boolean, children: React.ReactNode): React.ReactNode {
+  return <CollectionRowPresentedContext.Provider value={presented}>{children}</CollectionRowPresentedContext.Provider>;
+}
+
+/** A selected cell registers while the Collection presents its row. */
 export function useServiceColumnValue(input: Readonly<{ environmentId: string; collectorMachineId: string | null;
   pluginId: string; field: AdmittedPluginListFilterFieldV1; includeTrend?: boolean }>): ServiceColumnValue | null {
-  const owner = React.useContext(DemandContext);
+  const demandOwner = React.useContext(DemandContext);
+  const owner = React.useContext(CollectionRowPresentedContext) ? demandOwner : null;
   const source = input.field.declaration.source;
   const resource = 'resource' in source ? readPluginSurfaceResourceReference(input.pluginId, source.resource) : null;
   // Only the Resource's top-level value has a series. A keyed fact always consumes a scalar.

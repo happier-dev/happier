@@ -134,7 +134,7 @@ it.each([
                 && /1[,\s]?234[.,]567/u.test(node.props.accessibilityLabel)).length).toBeGreaterThan(0);
         }
         await act(async () => {
-            screen.findHostByTestId('phone-services.table')!.props.onLayout({ nativeEvent: { layout: { width: 390, height: 640 } } });
+            screen.findHostByTestId('phone-services.table:stage')!.props.onLayout({ nativeEvent: { layout: { width: 390, height: 640 } } });
         });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Latency'));
         expect(screen.getTextContent()).toContain('Ship the storefront');

@@ -594,6 +594,8 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    * phone), where there is nothing for a Columns menu to arrange.
    */
   onColumnsFit?: (fieldKeys: readonly string[] | null) => void;
+  /** Keep a page List's fitted field columns and omit their header row. */
+  hideListColumnHeader?: boolean;
   /** The one detail component, in every container. */
   renderDetail?: (key: HappierCollectionKey, context: CollectionDetailRenderContext) => ReactNode;
   /**
@@ -3087,7 +3089,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // are on the left, the order they are in on the right (lab `rp` Hp "Started by Happier · Memory ↓").
   const sort = props.sort;
   const sortedField = sort === undefined ? undefined : anatomy.fields?.find((field) => field.key === sort.key);
-  const listColumnsHeader = useMemo(() => listColumns.length === 0 ? null : (
+  const listColumnsHeader = useMemo(() => props.hideListColumnHeader === true || listColumns.length === 0 ? null : (
     // The list's columns named once, on the first sheet: what the rows are, then each column over its figures.
     <View
       testID={props.testID === undefined ? undefined : `${props.testID}:sheet-header`}
@@ -3106,7 +3108,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         </View>
       ))}
     </View>
-  ), [accessibility.textScale, anatomy.columnTitles.title, enclosingPageSheet, listColumns, palette?.rowDivider, props.testID, rowAccessoryWidth, sheetTable, theme.colors.divider]);
+  ), [accessibility.textScale, anatomy.columnTitles.title, enclosingPageSheet, listColumns, palette?.rowDivider, props.hideListColumnHeader, props.testID, rowAccessoryWidth, sheetTable, theme.colors.divider]);
   const pageSheetHeader = useMemo(() => listColumnsHeader ?? (!pageSections || (grouped && !pageTable) || sort === undefined || sortedField === undefined ? null : (
     <View
       testID={props.testID === undefined ? undefined : `${props.testID}:sheet-header`}

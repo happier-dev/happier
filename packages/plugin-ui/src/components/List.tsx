@@ -2109,15 +2109,16 @@ function VirtualizedList<Item>(
     ],
   );
 
+  const renderRowPresentation = useOptionalPluginUiPresentationHost()?.renderCollectionRowPresentation;
   const renderVirtualizedItem = useCallback(
-    (item: Item, index: number, sectionIndex: number | null) => {
-      if (sectionIndex === null) return renderFlatRow({ item, index });
-      const section = virtualizedSections[sectionIndex];
-      return section === undefined
-        ? null
-        : renderSectionRow({ item, index, section });
+    (item: Item, index: number, sectionIndex: number | null, presented = true) => {
+      const section = sectionIndex === null ? undefined : virtualizedSections[sectionIndex];
+      const row = sectionIndex === null
+        ? renderFlatRow({ item, index })
+        : section === undefined ? null : renderSectionRow({ item, index, section });
+      return renderRowPresentation === undefined ? row : renderRowPresentation(presented, row);
     },
-    [renderFlatRow, renderSectionRow, virtualizedSections],
+    [renderFlatRow, renderRowPresentation, renderSectionRow, virtualizedSections],
   );
   const renderVirtualizedSectionHeader = useCallback(
     (sectionIndex: number) => {

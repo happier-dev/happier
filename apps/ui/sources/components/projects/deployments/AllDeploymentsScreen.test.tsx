@@ -729,7 +729,7 @@ describe('Projects → All deployments', () => {
     expect(screen.findByTestId('all-deployments.table:sheet-header')).toBeNull();
     const rowText = screen.findByTestId('all-deployments.row.env-shop-prod')!.findAll(() => true)
       .map((node) => node.props.children).filter((child): child is string => typeof child === 'string').join(' ');
-    expect(rowText).toContain('storefront · Production');
+    expect(screen.getTextContent()).toContain('storefront · Production');
     expect(rowText).toContain('Build · 0:52 · started by you');
     // All 5 step dots rendered in lastDeploy column with valid resolved background colors (including pending dots).
     const { StyleSheet } = await import('react-native');
@@ -745,9 +745,11 @@ describe('Projects → All deployments', () => {
     // Flat sheet uses valid theme surface and border tokens (never undefined/object that falls back to black border).
     const sheet = screen.findByTestId('all-deployments.table');
     expect(sheet).not.toBeNull();
-    const sheetStyle = StyleSheet.flatten(sheet!.props.style) as { backgroundColor?: unknown; borderColor?: unknown };
-    expect(typeof sheetStyle.backgroundColor).toBe('string');
-    expect(typeof sheetStyle.borderColor).toBe('string');
+    const paintedSheet = sheet!.findAll((node) => {
+      const style = StyleSheet.flatten(node.props.style) as { backgroundColor?: unknown; borderColor?: unknown } | undefined;
+      return typeof style?.backgroundColor === 'string' && typeof style.borderColor === 'string';
+    });
+    expect(paintedSheet.some(node => node.findAll(child => child.props.testID === 'all-deployments.row.env-shop-prod').length > 0)).toBe(true);
     // State cell has flexShrink: 0 so "Deployed" never clips.
     const stateCell = screen.findByTestId('all-deployments.row.env-docs:column:state');
     expect(stateCell).not.toBeNull();
@@ -763,13 +765,34 @@ describe('Projects → All deployments', () => {
     const screen = await render(controller, 'all-deployments.row.env-shop-production');
     try {
       const layout = { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 640 } } };
-      await act(async () => { screen.findHostByTestId('all-deployments.table')!.props.onLayout(layout); });
+      await act(async () => { screen.findHostByTestId('all-deployments.table:stage')!.props.onLayout(layout); });
       expect(screen.findByTestId('all-deployments.row.env-shop-production:column:lastDeploy')).toBeNull();
       await screen.pressByTestIdAsync('all-deployments.columns');
       expect(screen.getTextContent()).toContain(t('collectionColumns.tooNarrow'));
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  it('keeps the fitted State column and its row actions in a 500 px desktop pane without a column heading', async () => {
+    const { controller } = controllerFor(() => page([
+      environment('env-shop-production', 'source-shop', 'Production', { projectSourceName: 'storefront' }),
+    ]));
+    const screen = await render(controller, 'all-deployments.row.env-shop-production');
+    try {
+      const stage = screen.findHostByTestId('all-deployments.table:stage')!;
+      await act(async () => { stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 500, height: 640 } } }); });
+      expect(screen.findByTestId('all-deployments.table:sheet-header')).toBeNull();
+      await screen.pressByTestIdAsync('all-deployments.columns');
+      const state = screen.findByTestId('all-deployments.columns.column:state')!;
+      const lastDeploy = screen.findByTestId('all-deployments.columns.column:lastDeploy')!;
+      const explainsWidth = (node: typeof state) => node.findAll(child => child.props.children === t('collectionColumns.tooNarrow')).length > 0;
+      expect(explainsWidth(state)).toBe(false);
+      expect(explainsWidth(lastDeploy)).toBe(true);
+      const { ContextMenu } = await import('@happier-dev/plugin-ui');
+      const row = screen.findAll((node) => node.props.testID === 'all-deployments.row.env-shop-production'
+        && Array.isArray(node.props.secondaryActions))[0]!;
+      expect(row.findByType(ContextMenu)).toBeDefined();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
 });
 
 describe('Services (pfc-redesign svcApps · svcDb)', () => {
@@ -946,10 +969,11 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       const highlightedStyle = [highlightedRow.props.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
       expect(highlightedStyle.some((part) => part.borderWidth === 1)).toBe(true);
       expect(screen.findByTestId('all-deployments.deployApp:header')).not.toBeNull();
+      const { ContextMenu } = await import('@happier-dev/plugin-ui');
       const rowPressable = screen.findByTestId('all-deployments.row.env-shop-production')!;
-      // Sibling ContextMenu stays outside the Pressable row button on wide rows (lab Reach "Apps row ⋯ → Variables"; zero nested buttons).
-      expect(rowPressable.findAll((node) => node.props?.testID === 'all-deployments.row.env-shop-production.menu')).toHaveLength(0);
-      expect(screen.findByTestId('all-deployments.row.env-shop-production.menu')).not.toBeNull();
+      // The highlighted row's overflow is distinct from its primary press target.
+      expect(rowPressable.findAllByType(ContextMenu)).toHaveLength(0);
+      expect(highlightedRow.findByType(ContextMenu)).toBeDefined();
       // List state mark uses 8px StatusDot and 13px primary ink label.
       const stateMark = screen.findByTestId('all-deployments.row.env-shop-production.stateWord')!;
       expect(stateMark.findAll((node) => node.props?.size === 8).length).toBeGreaterThan(0);
@@ -969,13 +993,15 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
     ]));
     const screen = await render(controller, 'all-deployments.row.env-shop-production');
     try {
-      const { PageContentColumn } = await import('@/components/ui/lists/PageContentColumn');
+      const stage = screen.findHostByTestId('all-deployments.table:stage')!;
+      await act(async () => { stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 640 } } }); });
+      const flatStyle = [stage.props.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
+      expect(flatStyle.some((part) => part.marginHorizontal === 16)).toBe(true);
       expect(screen.findByTestId('services-page-space-title')).toBeNull();
-      const listColumn = screen.findByType(PageContentColumn);
-      const flatStyle = [listColumn.props.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
-      expect(flatStyle.some((part) => part.paddingHorizontal === 16)).toBe(true);
-      expect(screen.findByTestId('all-deployments.row.env-shop-production:column:state')).not.toBeNull();
-      expect(screen.findByTestId('all-deployments.row.env-shop-production.menu')).toBeNull();
+      const state = screen.findByTestId('all-deployments.row.env-shop-production:column:state');
+      expect(state?.findAll(node => node.props.testID === 'all-deployments.row.env-shop-production.stateWord').length).toBeGreaterThan(0);
+      expect(screen.findAll(node => node.props.testID === 'all-deployments.row.env-shop-production'
+        && Array.isArray(node.props.secondaryActions))).toHaveLength(0);
     } finally {
       await screen.unmount();
       controller.retire();

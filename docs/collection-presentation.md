@@ -200,6 +200,10 @@ A full-width frame footprint requests the table. Collection fits and hides
 columns using its shared rules. Other footprints use the rail row. The widget
 frame supplies the surrounding surface and scrolls the rows with its body.
 
+Services Apps uses the shared page List with its fitted column heading hidden.
+The List keeps the row actions and fitted widths. At narrow widths, each row
+shows State in its trailing slot.
+
 Row secondary actions carry optional menu-selection context through Overlay,
 ItemOverflow, List and Collection, including destination decorations. Its
 `anchorRef` is the existing trigger reference; host consumers resolve it through

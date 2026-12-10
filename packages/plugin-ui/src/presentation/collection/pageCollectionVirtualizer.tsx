@@ -8,6 +8,7 @@ import {
   type HappierRetainedScrollAnchorReaderInternal,
   type PluginUiScrollActivityTracker,
 } from '../../presentationHost/scrollActivity.js';
+import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
 import { useOptionalHappierTabPanelActivityInternal } from '../navigation/Tabs.js';
 import type { HappierLayoutChangeEvent } from '../portableTypes.js';
 import { useOrderedCollectionTab } from './orderedCollectionTab.js';
@@ -235,6 +236,7 @@ export function PageCollectionVirtualizer<Item>(props: PageCollectionVirtualizer
 
 function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, retainedKeys, onWindowItemsChange, presented }:
   PageCollectionVirtualizerProps<Item> & Readonly<{ presented: boolean }>) {
+  const reportsRowPresentation = useOptionalPluginUiPresentationHost()?.renderCollectionRowPresentation !== undefined;
   const scroller = useContext(HappierRetainedScrollContextInternal);
   const scroll = scroller?.tracker === tracker ? scroller : null;
   useLayoutEffect(() => presented ? scroll?.claimPageScrollAnchor?.() : undefined, [presented, scroll]);
@@ -530,7 +532,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
         {cell.header && request.kind === 'sections'
           ? cell.part ? request.renderPartHeading?.(cell.sectionIndex!) ?? null : request.renderSectionHeader(cell.sectionIndex!)
           : geometry.directory === undefined ? (cell.items[0] === undefined ? null : request.renderItem(cell.items[0], cell.index, cell.sectionIndex,
-              authoredRowTabs ? rowPresented(at) : undefined))
+              authoredRowTabs || reportsRowPresentation ? rowPresented(at) : undefined))
           : <CatalogDirectory columns={cell.columns}
               columnGapPx={geometry.directory.columnGapPx} spanLoneRow={false}
               {...(geometry.directory.lineTestID === undefined ? {} : { lineTestID: geometry.directory.lineTestID })}
@@ -633,7 +635,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     }
     return content;
   }, [cellIndex, cells, first, last, firstTrailing, lastTrailing, flatDirectory, authoredRowTabs, geometry.directory, halfColumnGap,
-    orderedColumns, orderedOffsetAt, pinnedCells, placement, recordHeight, request, rowPresented, rowTabs, sideBySide, split, totalHeight]);
+    orderedColumns, orderedOffsetAt, pinnedCells, placement, recordHeight, reportsRowPresentation, request, rowPresented, rowTabs, sideBySide, split, totalHeight]);
   // A flat list's own sheet (`renderRows`) holds its rows' collection element, beside the sheet's totals.
   const semantics = request.kind === 'flat' && request.renderRows !== undefined ? null : request;
   return (

@@ -313,6 +313,8 @@ export type PluginUiPresentationHost = Readonly<{
   find?: FindSurfaceRegistrationHost;
   /** The incumbent host viewport policy, carried by a same-realm physical scroller. */
   createScrollActivityTracker?(scrollRef: RefObject<unknown>, horizontal: boolean): PluginUiScrollActivityTracker;
+  /** Same-realm page List rows forward the window owner’s presentation fact to their contents. */
+  renderCollectionRowPresentation?(presented: boolean, content: ReactNode): ReactNode;
   /**
    * The containing pane header's scroll-linked shade. A surface's primary vertical scroller reports its
    * distance from the top through the hook's reporter; nested and horizontal scrollers never do. The hook

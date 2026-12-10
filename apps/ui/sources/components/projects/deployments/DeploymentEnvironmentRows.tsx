@@ -1,33 +1,28 @@
 import * as React from 'react';
-import { Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { View } from 'react-native';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   Collection,
-  ContextMenu,
-  List,
+  useHappierCollection,
   type CollectionAnatomy,
   type CollectionGroupAction,
   type CollectionRowActions,
   type HappierCollectionModel,
 } from '@happier-dev/plugin-ui';
-import { resolveCollectionShownFields } from '@happier-dev/plugin-ui/hostApi';
 import {
   HAPPIER_PAGE_METRICS,
   HappierColumnEdgeContext,
-  resolveHappierCollectionTableColumns,
 } from '@happier-dev/plugin-ui/presentation';
 import type { DeploymentEnvironmentCollectionV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentSavedCheckSummaryV1 } from '@happier-dev/protocol/deployments/environmentHealthV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/lists/ItemGroup';
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
-import { useCollectionShownFieldKeys } from '@/components/ui/lists/collection/useCollectionColumnPreferences';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { useCompactRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
@@ -47,7 +42,7 @@ import { DeploymentEnvironmentMark, DeploymentEnvironmentStateMark } from './row
 
 import { deploymentEnvironmentFields, type DeploymentEnvironmentColumn } from './deploymentEnvironmentColumns';
 import { useAppShellPluginUiDeclarationSources, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { ServiceColumnResources } from './ServiceColumnResources';
+import { renderServiceColumnRowPresentation, ServiceColumnResources } from './ServiceColumnResources';
 import { ServiceBylineFact, ServiceColumnCell } from './ServiceColumnCell';
 export { deploymentEnvironmentColumns } from './deploymentEnvironmentColumns';
 
@@ -118,23 +113,9 @@ function DeploymentEnvironmentRowsWithColumns(props: DeploymentEnvironmentRowsPr
   const hereMachine = props.hereMachine === true;
   const contributed = React.useMemo(() => deploymentEnvironmentFields(hereMachine, projection, localize),
     [hereMachine, projection, localize]);
-  const preferenceFields = React.useMemo(
-    () => contributed.columns.map((column) => ({ key: column.key, defaultHidden: 'defaultHidden' in column && column.defaultHidden === true })),
-    [contributed.columns],
-  );
-  const { shownKeys } = useCollectionShownFieldKeys({
-    collectionId: props.columns!.collectionId,
-    fields: preferenceFields,
-  });
   const lifetime = areServerAccountScopesEqual(props.lifetime?.scope, accountLifetime?.scope) ? accountLifetime : null;
-  return (
-    <DeploymentEnvironmentRowsBody
-      {...props}
-      contributed={contributed}
-      shownColumnKeys={shownKeys}
-      resourceScope={{ projection, lifetime }}
-    />
-  );
+  const body = <DeploymentEnvironmentRowsBody {...props} contributed={contributed} />;
+  return lifetime ? <ServiceColumnResources projection={projection} lifetime={lifetime}>{body}</ServiceColumnResources> : body;
 }
 
 /** Formats a running step's elapsed time as `m:ss` (lab f-a1 "Build · 0:52"). */
@@ -163,7 +144,7 @@ const DeploymentRowStepDots = React.memo(function DeploymentRowStepDots(
       testID={props.testID}
       accessibilityRole="list"
       accessibilityLabel={t('projects.deployments.steps')}
-      style={flatStyles.stepDots}
+      style={rowStyles.stepDots}
     >
       {props.steps.map((step) => {
         const isRunning = step.state === 'running';
@@ -180,8 +161,8 @@ const DeploymentRowStepDots = React.memo(function DeploymentRowStepDots(
           <View
             key={step.id}
             style={[
-              flatStyles.stepDot,
-              isRunning ? flatStyles.stepDotNow : null,
+              rowStyles.stepDot,
+              isRunning ? rowStyles.stepDotNow : null,
               { backgroundColor },
             ]}
           />
@@ -193,419 +174,168 @@ const DeploymentRowStepDots = React.memo(function DeploymentRowStepDots(
 
 const ROW_SECONDARY_ACTIONS = Object.freeze([
   { id: 'variables', labelKey: 'projects.deployments.tabVariables' as const },
-  { id: 'settings', labelKey: 'projects.deployments.menuEdit' as const },
-]);
+  { id: 'settings', labelKey: 'projects.deployments.menuEdit' },
+] as const);
 
-type FlatRowProps = Readonly<{
-  row: Row;
-  index: number;
-  testID: string;
-  accessibilityLabel: string;
-  secondaryActions: readonly Readonly<{ id: string; label: string }>[];
-  hereMachine: boolean;
-  showColumns: boolean;
-  visibleColumns: readonly DeploymentEnvironmentColumn[];
-  shownColumnKeySet: ReadonlySet<string>;
-  contributedByline: ReturnType<typeof deploymentEnvironmentFields>['byline'];
-  highlighted?: boolean;
-  onPress: (environmentId: string) => void;
-  onOpenCheck: (check: DeploymentSavedCheckSummaryV1) => void;
-  onSecondaryAction: (row: Row, tab: EnvironmentRowMenuTab) => void;
-}>;
+type EnvironmentRowMenuTab = typeof ROW_SECONDARY_ACTIONS[number]['id'];
+const EnvironmentRowActionsContext = React.createContext<Readonly<{
+  testID(row: Row): string;
+  openCheck(check: DeploymentSavedCheckSummaryV1): void;
+  openTab(row: Row, tab: EnvironmentRowMenuTab): void;
+  secondaryActions: NonNullable<CollectionRowActions['secondaryActions']>;
+}> | null>(null);
 
-const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFlatRow(props: FlatRowProps) {
-  const { theme } = useUnistyles();
-  const { row, showColumns, hereMachine, visibleColumns, shownColumnKeySet, contributedByline, testID, onPress, onOpenCheck, onSecondaryAction } = props;
-  const [menuOpen, setMenuOpen] = React.useState(false);
+function useEnvironmentRowActions(row: Row): CollectionRowActions {
+  const actions = React.useContext(EnvironmentRowActionsContext)!;
+  const check = row.primarySavedCheck;
+  const accessory = check ? <IconButton
+    testID={`${actions.testID(row)}.monitoring`}
+    iconName="pulse"
+    variant="plain"
+    tone={check.status === 'down' ? 'danger' : 'default'}
+    accessibilityLabel={`${t('projects.deployments.overviewStatus.openCheck')}: ${check.name}`}
+    tooltip={check.name}
+    onPress={() => actions.openCheck(check)}
+  /> : null;
+  if (actions.secondaryActions.length === 0) return { accessory };
+  return {
+    accessory,
+    secondaryActions: actions.secondaryActions,
+    onSecondaryAction: id => {
+      const action = ROW_SECONDARY_ACTIONS.find(action => action.id === id);
+      if (action) actions.openTab(row, action.id);
+    },
+  };
+}
 
-  const handlePress = React.useCallback(() => onPress(row.environmentId), [onPress, row.environmentId]);
-  const handleOpenCheck = React.useCallback(() => {
-    if (row.primarySavedCheck) onOpenCheck(row.primarySavedCheck);
-  }, [onOpenCheck, row.primarySavedCheck]);
-  const handleSelectAction = React.useCallback((id: string) => {
-    setMenuOpen(false);
-    onSecondaryAction(row, id === 'variables' ? 'variables' : 'settings');
-  }, [onSecondaryAction, row]);
-
-  const qualified = row.titleQualifier ? `${row.title} · ${row.titleQualifier}` : row.title;
-  const displayTitle = row.projectName ? `${row.projectName} · ${qualified}` : qualified;
-
-  const isRunningDeploy = row.steps !== null && row.steps.some((step) => step.state === 'running');
-  const deployingStepCaption = isRunningDeploy ? formatDeployingRowStepCaption(row.steps, row.stepCaption) : row.stepCaption;
-  const deployingAuthor = isRunningDeploy && row.author === t('projects.deployments.byYou')
-    ? `started ${row.author}`
-    : row.author;
-  const lineRow = React.useMemo(
-    () => (deployingStepCaption === row.stepCaption ? row : { ...row, stepCaption: deployingStepCaption }),
-    [deployingStepCaption, row],
-  );
-  const line = deploymentEnvironmentRowLine(lineRow, deployingAuthor, { columns: showColumns, hereMachine });
-  // On narrow/phone rows, status renders in its own trailing column (R3 fix 10), never inline in the subtitle.
-  const phoneStateNode = !showColumns
-    ? (row.stateWord ? (
-        <DeploymentEnvironmentStateMark state={row.stateWord} variant="list" testID={`${testID}.stateWord`} />
-      ) : row.removedAtMs !== undefined ? (
-        <DeploymentRemovedState atMs={row.removedAtMs} testID={`${testID}.stateWord`} />
-      ) : row.state ? (
-        <EnvironmentStateWord row={row} />
-      ) : null)
-    : null;
-
-  const metaStyle = React.useMemo(() => ({
-    ...Typography.variant('meta'),
-    color: theme.colors.text.secondary,
-    flexShrink: 1,
-  }), [theme.colors.text.secondary]);
-
-  const ageNode = !showColumns && !row.steps && row.lastDeployAtMs !== null
-    ? <DeploymentRowAge atMs={row.lastDeployAtMs} prefix={[line, row.lastDeployVersion].filter(Boolean).join(' · ')} style={metaStyle} />
-    : null;
-  const facts = showColumns
-    ? contributedByline.filter((fact) => !shownColumnKeySet.has(fact.field.id))
-    : contributedByline.slice(0, 2);
-  const hasByline = Boolean(ageNode || line || facts.length > 0);
-
-  return (
-    <View>
-      {props.index > 0 ? (
-        <View style={[flatStyles.divider, { backgroundColor: theme.colors.border.divider }]} />
-      ) : null}
-      <View
-        testID={props.highlighted ? `${testID}.highlighted` : undefined}
-        style={[
-          flatStyles.row,
-          hasByline ? flatStyles.rowTwoLine : flatStyles.rowOneLine,
-          props.highlighted ? [
-            flatStyles.rowHighlighted,
-            { backgroundColor: theme.colors.surface.elevated, borderColor: theme.colors.border.strong },
-          ] : null,
-        ]}
-      >
-        <Pressable
-          testID={testID}
-          accessibilityRole="button"
-          accessibilityLabel={props.accessibilityLabel}
-          accessibilityState={props.highlighted ? { selected: true } : undefined}
-          onPress={handlePress}
-          style={({ pressed }) => [
-            flatStyles.rowMain,
-            pressed ? { backgroundColor: theme.colors.surface.pressed } : null,
-          ]}
-        >
-          <View style={flatStyles.markSlot}>
-            <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />
-          </View>
-          <View style={flatStyles.textColumn}>
-            <Text variant="label" numberOfLines={showColumns ? 1 : 2} style={[flatStyles.title, { color: theme.colors.text.primary }]}>
-              {displayTitle}
-            </Text>
-            {hasByline ? (
-              <View style={flatStyles.bylineRow}>
-                {ageNode ? (
-                  <View style={flatStyles.bylineTextWrap}>{ageNode}</View>
-                ) : line ? (
-                  <Text variant="meta" numberOfLines={1} style={metaStyle}>
-                    {line}
-                  </Text>
-                ) : null}
-                {facts.map((fact) => (
-                  <ServiceBylineFact
-                    key={fact.field.id}
-                    fact={fact}
-                    environmentId={row.environmentId}
-                    collectorMachineId={row.collectorMachineId}
-                    testID={`${testID}:byline:${fact.field.id}`}
-                  />
-                ))}
-              </View>
-            ) : null}
-          </View>
-          {phoneStateNode ? (
-            <View testID={`${testID}:column:state`} style={flatStyles.phoneStateCell}>
-              {phoneStateNode}
-            </View>
-          ) : null}
-          {showColumns ? visibleColumns.map((column) => {
-            const isEnd = column.align === 'end';
-            const isState = !('field' in column) && column.key === 'state';
-            let cell: React.ReactNode = null;
-            if ('field' in column) {
-              cell = <ServiceColumnCell column={column} environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} />;
-            } else if (column.key === 'lastDeploy') {
-              cell = row.steps ? (
-                <DeploymentRowStepDots
-                  steps={row.steps}
-                  testID={`${testID}.steps`}
-                />
-              ) : row.lastDeployAtMs === null ? null : (
-                <DeploymentRowAge atMs={row.lastDeployAtMs} prefix={row.lastDeployVersion} style={metaStyle} />
-              );
-            } else if (column.key === 'runsOn') {
-              cell = row.runsOn ? <MiddleEllipsisText value={row.runsOn} style={metaStyle} /> : null;
-            } else if (column.key === 'state') {
-              cell = row.stateWord ? (
-                <DeploymentEnvironmentStateMark state={row.stateWord} variant="list" testID={`${testID}.stateWord`} />
-              ) : row.removedAtMs === undefined ? null : (
-                <DeploymentRemovedState atMs={row.removedAtMs} testID={`${testID}.stateWord`} />
-              );
-            }
-            return (
-              <View
-                key={column.key}
-                testID={`${testID}:column:${column.key}`}
-                style={[
-                  flatStyles.columnCell,
-                  { width: column.minWidth },
-                  isState
-                    ? flatStyles.stateCell
-                    : isEnd
-                      ? flatStyles.columnCellEnd
-                      : flatStyles.columnCellStart,
-                ]}
-              >
-                {cell}
-              </View>
-            );
-          }) : null}
-        </Pressable>
-        {row.primarySavedCheck ? (
-          <View style={flatStyles.menuSlot}>
-            <IconButton
-              testID={`${testID}.monitoring`}
-              iconName="pulse"
-              variant="plain"
-              tone={row.primarySavedCheck.status === 'down' ? 'danger' : 'default'}
-              accessibilityLabel={`${t('projects.deployments.overviewStatus.openCheck')}: ${row.primarySavedCheck.name}`}
-              tooltip={row.primarySavedCheck.name}
-              onPress={handleOpenCheck}
-            />
-          </View>
-        ) : null}
-        {showColumns ? (
-          <View style={flatStyles.menuSlot}>
-            <ContextMenu
-              open={menuOpen}
-              onOpenChange={setMenuOpen}
-              trigger=""
-              triggerIcon="more"
-              triggerTextTone="secondary"
-              triggerSize="small"
-              triggerAccessibilityLabel={t('common.more')}
-              testID={`${testID}.menu`}
-              items={props.secondaryActions}
-              onSelect={handleSelectAction}
-            />
-          </View>
-        ) : null}
-      </View>
-    </View>
-  );
-});
+const environmentRowKey = (row: Row) => row.environmentId;
 
 function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & Readonly<{
   contributed?: ReturnType<typeof deploymentEnvironmentFields>;
-  shownColumnKeys?: readonly string[];
-  resourceScope?: Omit<React.ComponentProps<typeof ServiceColumnResources>, 'children'>;
 }>) {
-  const { theme } = useUnistyles();
   const hereMachine = props.hereMachine === true;
   const phone = useDeviceType() === 'phone';
-  const [measuredWidth, setMeasuredWidth] = React.useState<number | null>(null);
+  const [truncateTitle, setTruncateTitle] = React.useState(!phone);
+  const reportFit = props.columns?.onColumnsFit;
+  const onColumnsFit = React.useCallback((keys: readonly string[] | null) => {
+    setTruncateTitle((keys?.length ?? 0) > 0);
+    reportFit?.(keys);
+  }, [reportFit]);
+  const { theme } = useUnistyles();
   const contributed = React.useMemo(() => props.contributed ?? deploymentEnvironmentFields(hereMachine),
     [hereMachine, props.contributed]);
   const router = useRouter();
-  const parts = useDeploymentEnvironmentRowParts(
-    props.items,
-    `${props.testID}.row`,
-    props.lifetime,
-    'row',
-  );
-  // Who did each latest deploy: its captured actor through the one actor display owner ("by you", a name, an agent
-  // and whose session, a workflow). The requester is an audit fact and never names the row.
+  const parts = useDeploymentEnvironmentRowParts(props.items, `${props.testID}.row`, props.lifetime, 'row');
+  // The captured deploy actor supplies the byline. The requester is only an audit fact.
   const accountId = props.lifetime?.scope.accountId ?? null;
-  const actors = React.useMemo(() => parts.map((row) => row.actor), [parts]);
+  const actors = React.useMemo(() => parts.map(row => row.actor), [parts]);
   const presentations = useDeploymentActorPresentations({ actors, scope: props.lifetime?.scope ?? NO_SCOPE,
     accountLifetime: props.lifetime, active: props.lifetime !== null });
   const rows = useAuthoredRows(props.items, parts, presentations, accountId);
-  const { serverId } = props;
-  const openBackups = props.openBackups === true;
-  const byId = React.useMemo(
-    () => new Map(rows.map((row) => [row.environmentId, row])),
-    [rows],
-  );
-  const open = React.useCallback(
-    (key: string | number | null) => {
-      const row = key === null ? undefined : byId.get(String(key));
-      if (!row) return;
-      router.push(
-        deploymentEnvironmentRoute({
-          serverId,
-          projectSourceId: row.projectSourceId,
-          environmentId: row.environmentId,
-          ...(openBackups
-            ? {
-                tab: 'settings' as const,
-                section: 'backups' as const,
-                setup: 'backups' as const,
-              }
-            : {}),
-        }),
-      );
+  const { serverId, openBackups } = props;
+  const byId = React.useMemo(() => new Map(rows.map(row => [row.environmentId, row])), [rows]);
+  const addressOf = React.useCallback((row: Row) => ({
+    serverId,
+    projectSourceId: row.projectSourceId,
+    environmentId: row.environmentId,
+    ...(openBackups ? { tab: 'settings' as const, section: 'backups' as const, setup: 'backups' as const } : {}),
+  }), [openBackups, serverId]);
+  const openEnvironment = React.useCallback((row: Row) => router.push(deploymentEnvironmentRoute(addressOf(row))), [addressOf, router]);
+  const open = React.useCallback((key: string | number | null) => {
+    const row = key === null ? undefined : byId.get(String(key));
+    if (row) openEnvironment(row);
+  }, [byId, openEnvironment]);
+  const testID = React.useCallback((row: Row) => `${props.testID}.row.${row.environmentId}`, [props.testID]);
+  const actions = React.useMemo(() => ({
+    testID,
+    openCheck: (check: DeploymentSavedCheckSummaryV1) => router.push(buildServiceCheckHref({
+      automationId: check.automationId, triggerId: check.triggerId, checkId: check.checkId,
+    }) as never),
+    openTab: (row: Row, tab: EnvironmentRowMenuTab) => router.push(deploymentEnvironmentRoute({
+      serverId, projectSourceId: row.projectSourceId, environmentId: row.environmentId, tab,
+    })),
+    secondaryActions: phone ? [] : ROW_SECONDARY_ACTIONS.map(action => ({ id: action.id, label: t(action.labelKey) })),
+  }), [phone, router, serverId, testID]);
+  const model = useHappierCollection({ items: rows, keyOf: environmentRowKey, openKey: null, onOpenChange: open });
+  const highlighted = React.useContext(DeploymentEnvironmentHighlightedIdContext);
+  const anatomy = React.useMemo<CollectionAnatomy<Row>>(() => ({
+    columnTitles: { title: t('projects.deployments.services.columnEnvironment') },
+    titleMinWidth: DEPLOYMENT_ENVIRONMENT_TITLE_MIN_WIDTH,
+    titleTruncates: truncateTitle,
+    testID,
+    title: row => [row.projectName, row.title, row.titleQualifier].filter(Boolean).join(' · '),
+    accessibilityLabel: row => [row.projectName, row.title, row.titleQualifier, row.state?.text, row.state?.causeTitle, row.runsOn]
+      .filter(Boolean).join(', '),
+    glyph: row => <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />,
+    titleMetaAlign: 'row',
+    titleMeta: row => {
+      const state = renderDeploymentEnvironmentState(row, testID(row));
+      return state ? <View testID={`${testID(row)}:column:state`}>{state}</View> : null;
     },
-    [byId, openBackups, router, serverId],
-  );
-  const openRow = useEventCallback((environmentId: string) => open(environmentId));
-  const openCheck = React.useCallback((check: DeploymentSavedCheckSummaryV1) => {
-    router.push(
-      buildServiceCheckHref({
-        automationId: check.automationId,
-        triggerId: check.triggerId,
-        checkId: check.checkId,
-      }) as never,
-    );
-  }, [router]);
-  const openTab = React.useCallback((row: Row, tab: EnvironmentRowMenuTab) => {
-    router.push(deploymentEnvironmentRoute({ serverId, projectSourceId: row.projectSourceId, environmentId: row.environmentId, tab }));
-  }, [router, serverId]);
-
-  const showColumns = !phone && (measuredWidth === null || measuredWidth >= 520);
-  const candidateColumns = React.useMemo(
-    () => resolveCollectionShownFields(contributed.columns, props.shownColumnKeys ?? null),
-    [contributed.columns, props.shownColumnKeys],
-  );
-  const visibleColumns = React.useMemo(() => {
-    if (!showColumns) return EMPTY_COLUMNS;
-    if (measuredWidth === null) return candidateColumns;
-    const availableWidth = Math.max(0, measuredWidth - HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx * 2 - HAPPIER_PAGE_METRICS.rowLeadingColumnPx - 40);
-    const resolved = resolveHappierCollectionTableColumns({
-      columns: [
-        { key: 'title', minWidth: DEPLOYMENT_ENVIRONMENT_TITLE_MIN_WIDTH, priority: 0, flex: true },
-        ...candidateColumns,
-      ],
-      availableWidth,
-      gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
-    });
-    const resolvedKeys = new Set(resolved.map((col) => col.key));
-    return candidateColumns.filter((col) => resolvedKeys.has(col.key));
-  }, [candidateColumns, measuredWidth, showColumns]);
-
-  const shownColumnKeySet = React.useMemo(
-    () => new Set(visibleColumns.map((col) => col.key)),
-    [visibleColumns],
-  );
-
-  const onColumnsFit = props.columns?.onColumnsFit;
-  React.useEffect(() => {
-    if (!onColumnsFit) return;
-    onColumnsFit(showColumns ? visibleColumns.map((col) => col.key) : null);
-  }, [onColumnsFit, showColumns, visibleColumns]);
-
-  const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
-    const width = event.nativeEvent.layout.width;
-    if (width > 0) setMeasuredWidth((prev) => (prev === width ? prev : width));
-  }, []);
-
-  const secondaryActions = React.useMemo(
-    () => ROW_SECONDARY_ACTIONS.map((action) => ({ id: action.id, label: t(action.labelKey) })),
-    [],
-  );
-
-  const inSection = useItemGroupRowPosition() !== null;
-  const enclosingEdgePx = React.useContext(HappierColumnEdgeContext);
-  const sheetAfter = React.useContext(ServicesPageSheetAfterContext);
-  const highlightedEnvironmentId = React.useContext(DeploymentEnvironmentHighlightedIdContext);
-  const sheetMarginTop = sheetAfter === 'purpose'
-    ? HAPPIER_PAGE_METRICS.sectionGapPx
-    : sheetAfter === 'line'
-      ? HAPPIER_PAGE_METRICS.collectionLineSheetGapPx
-      : 0;
-
-  const renderRow = (row: Row, index: number) => {
-    const rowTestID = `${props.testID}.row.${row.environmentId}`;
-    const accessibilityLabel = [
-      row.projectName,
-      row.title,
-      row.titleQualifier,
-      row.state?.text,
-      row.state?.causeTitle,
-      row.runsOn,
-    ].filter(Boolean).join(', ');
-    return (
-      <DeploymentEnvironmentFlatRow
-        key={row.environmentId}
-        row={row}
-        index={index}
-        testID={rowTestID}
-        accessibilityLabel={accessibilityLabel}
-        secondaryActions={secondaryActions}
-        hereMachine={hereMachine}
-        showColumns={showColumns}
-        visibleColumns={visibleColumns}
-        shownColumnKeySet={shownColumnKeySet}
-        contributedByline={contributed.byline}
-        highlighted={highlightedEnvironmentId === row.environmentId}
-        onPress={openRow}
-        onOpenCheck={openCheck}
-        onSecondaryAction={openTab}
-      />
-    );
-  };
-
-  const flatList = (
-    <CoreCollectionScope>
-      <View
-        testID={`${props.testID}.table`}
-        accessibilityLabel={props.accessibilityLabel}
-        onLayout={handleLayout}
-        style={[
-          flatStyles.sheet,
-          {
-            backgroundColor: theme.colors.surface.base,
-            borderColor: theme.colors.border.surface,
-            marginTop: sheetMarginTop,
-          },
-        ]}
-      >
-        {props.columns ? (
-          <List
-            density="flush"
-            items={rows}
-            keyForItem={row => row.environmentId}
-            pageLayout={APPS_ROW_LAYOUT}
-            renderItem={renderRow}
-          />
-        ) : rows.map(renderRow)}
+    byline: (row, layout) => {
+      const columns = layout?.fieldColumns === true;
+      const facts = columns
+        ? contributed.byline.filter(fact => !layout?.shownColumnKeys?.has(fact.field.id))
+        : contributed.byline.slice(0, 2);
+      const deploying = row.steps?.some(step => step.state === 'running') === true;
+      const caption = deploying ? formatDeployingRowStepCaption(row.steps, row.stepCaption) : row.stepCaption;
+      const author = deploying && row.author === t('projects.deployments.byYou') ? `started ${row.author}` : row.author;
+      const line = deploymentEnvironmentRowLine(caption === row.stepCaption ? row : { ...row, stepCaption: caption }, author, { columns, hereMachine });
+      const age = !columns && !row.steps ? row.lastDeployAtMs : null;
+      if (age === null && line === null && facts.length === 0) return null;
+      return <View pointerEvents="box-none" style={rowStyles.byline}>
+        {age !== null || line !== null ? <View pointerEvents="none" style={rowStyles.bylineTextWrap}>
+          {age === null ? <Text variant="meta" numberOfLines={1} style={rowStyles.meta}>{line}</Text>
+            : <DeploymentRowAge atMs={age} prefix={[line, row.lastDeployVersion].filter(Boolean).join(' · ')} />}
+        </View> : null}
+        {facts.map(fact => <ServiceBylineFact key={fact.field.id} fact={fact}
+          environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} testID={`${testID(row)}:byline:${fact.field.id}`}
+          onOpen={() => openEnvironment(row)} />)}
+      </View>;
+    },
+    bylineHasControls: contributed.byline.length > 0,
+    fields: contributed.columns.map(column => ({ ...column, listColumn: !phone,
+      ...('field' in column ? { control: true } : {}),
+      render: row => renderDeploymentEnvironmentColumn(column, row, testID(row), openEnvironment),
+    })),
+    ...(highlighted === null ? {} : { wrapItem: (row, content) => row.environmentId !== highlighted ? content : (
+      <View testID={`${testID(row)}.highlighted`} style={[rowStyles.highlighted,
+        { backgroundColor: theme.colors.surface.elevated, borderColor: theme.colors.border.strong }]}
+        accessibilityState={{ selected: true }}>
+        {content}
       </View>
-    </CoreCollectionScope>
-  );
-
-  const list = (
-    <HappierColumnEdgeContext.Provider value={inSection ? HAPPIER_PAGE_METRICS.sheetInsetPx : enclosingEdgePx}>
-      <ListPresentationProvider value="page" pageInsets="contained">
-        {inSection ? (
-          <ItemGroupDefaultSurfaceProvider value="flat">
-            <ItemGroup header="none" surface="none" testID={props.testID}>{flatList}</ItemGroup>
-          </ItemGroupDefaultSurfaceProvider>
-        ) : <PageContentColumn testID={props.testID} style={phone ? flatStyles.phoneGutter : undefined}>{flatList}</PageContentColumn>}
-      </ListPresentationProvider>
-    </HappierColumnEdgeContext.Provider>
-  );
-
-  return (
-    <EnvironmentRowMenuContext.Provider value={openTab}>
-      {props.resourceScope?.lifetime ? <ServiceColumnResources {...props.resourceScope}>
-        {list}
-      </ServiceColumnResources> : list}
-    </EnvironmentRowMenuContext.Provider>
-  );
+    ) }),
+  }), [contributed, hereMachine, highlighted, openEnvironment, phone, testID, theme.colors.border.strong, theme.colors.surface.elevated, truncateTitle]);
+  return <EnvironmentRowActionsContext.Provider value={actions}>
+    <ServicesPageList testID={props.testID} model={model} anatomy={anatomy}
+      accessibilityLabel={props.accessibilityLabel} useRowActions={useEnvironmentRowActions}
+      hideListColumnHeader onColumnsFit={onColumnsFit}
+      {...(props.columns ? { columns: props.columns } : {})} />
+  </EnvironmentRowActionsContext.Provider>;
 }
 
-const EMPTY_COLUMNS: readonly DeploymentEnvironmentColumn[] = Object.freeze([]);
-const TWO_LINE_ROW_HEIGHT = 54;
-const APPS_ROW_LAYOUT = { estimatedRowHeight: TWO_LINE_ROW_HEIGHT };
+function renderDeploymentEnvironmentState(row: Row, testID: string): React.ReactNode {
+  if (row.stateWord) return <DeploymentEnvironmentStateMark state={row.stateWord} variant="list" testID={`${testID}.stateWord`} />;
+  return row.removedAtMs === undefined ? null : <DeploymentRemovedState atMs={row.removedAtMs} testID={`${testID}.stateWord`} />;
+}
 
-type EnvironmentRowMenuTab = 'variables' | 'settings';
-const EnvironmentRowMenuContext = React.createContext<((row: Row, tab: EnvironmentRowMenuTab) => void) | null>(null);
+// A built-in column keeps the chosen slot when the Environment has no value.
+const EMPTY_ENVIRONMENT_COLUMN_VALUE = <></>;
+
+function renderDeploymentEnvironmentColumn(column: DeploymentEnvironmentColumn, row: Row, testID: string,
+  openEnvironment: (row: Row) => void): React.ReactNode {
+  if ('field' in column) return <ServiceColumnCell column={column} environmentId={row.environmentId}
+    collectorMachineId={row.collectorMachineId} onOpen={() => openEnvironment(row)} />;
+  switch (column.key) {
+    case 'lastDeploy':
+      if (row.steps) return <DeploymentRowStepDots steps={row.steps} testID={`${testID}.steps`} />;
+      return row.lastDeployAtMs === null ? EMPTY_ENVIRONMENT_COLUMN_VALUE : <DeploymentRowAge atMs={row.lastDeployAtMs} prefix={row.lastDeployVersion} />;
+    case 'runsOn':
+      return row.runsOn ? <MiddleEllipsisText value={row.runsOn} style={rowStyles.meta} /> : EMPTY_ENVIRONMENT_COLUMN_VALUE;
+    case 'state':
+      return renderDeploymentEnvironmentState(row, testID) ?? EMPTY_ENVIRONMENT_COLUMN_VALUE;
+  }
+}
 
 const NO_SCOPE: ServerAccountScope = Object.freeze({ serverId: '', accountId: '' });
 
@@ -638,10 +368,9 @@ function useAuthoredRows(items: readonly EnvironmentItem[], parts: readonly RowP
 function DeploymentRowAge(props: Readonly<{
   atMs: number;
   prefix: string | null;
-  style: React.ComponentProps<typeof Text>['style'];
 }>) {
   const age = useCompactRelativeTime(props.atMs);
-  return <Text variant="meta" style={props.style} numberOfLines={1}>
+  return <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>
     {props.prefix ? `${props.prefix} · ${age}` : age}
   </Text>;
 }
@@ -727,6 +456,8 @@ export function ServicesPageList<Item>(props: Readonly<{
   presentation?: 'list' | 'grid';
   /** The table's Columns choice and the columns its width admits (Services → Apps). */
   columns?: DeploymentEnvironmentColumnsBinding;
+  hideListColumnHeader?: boolean;
+  onColumnsFit?: DeploymentEnvironmentColumnsBinding['onColumnsFit'];
 }>) {
   // Inside a page section's body (an Environment's Domains under "1 domain") the section already stands its content on
   // the sheet edge, so the list's sheet takes that edge; on the Services page the list is the page's own flat list.
@@ -734,7 +465,7 @@ export function ServicesPageList<Item>(props: Readonly<{
   const enclosingEdgePx = React.useContext(HappierColumnEdgeContext);
   const sheetAfter = React.useContext(ServicesPageSheetAfterContext);
   const collection = (
-    <CoreCollectionScope>
+    <CoreCollectionScope renderCollectionRowPresentation={props.columns ? renderServiceColumnRowPresentation : undefined}>
       <Collection<Item>
         testID={`${props.testID}.table`}
         {...(sheetAfter === undefined ? {} : { sheetAfter })}
@@ -742,6 +473,7 @@ export function ServicesPageList<Item>(props: Readonly<{
         anatomy={props.anatomy}
         accessibilityLabel={props.accessibilityLabel}
         presentation={props.presentation ?? 'list'}
+        {...(props.hideListColumnHeader ? { hideListColumnHeader: true } : {})}
         detail="none"
         scroll="page"
         minListWidth={0}
@@ -751,7 +483,7 @@ export function ServicesPageList<Item>(props: Readonly<{
         {...(props.useRowActions ? { useRowActions: props.useRowActions } : {})}
         {...(props.useRowItem ? { useRowItem: props.useRowItem } : {})}
         {...(props.columns ? { columns: { collectionId: props.columns.collectionId } } : {})}
-        {...(props.columns?.onColumnsFit ? { onColumnsFit: props.columns.onColumnsFit } : {})}
+        {...(props.onColumnsFit ? { onColumnsFit: props.onColumnsFit } : {})}
       />
     </CoreCollectionScope>
   );
@@ -770,114 +502,14 @@ export function ServicesPageList<Item>(props: Readonly<{
   );
 }
 
-/** The state word that needs the person (Failed, Running, not verified) or the work in progress; healthy says nothing. */
-function EnvironmentStateWord(props: Readonly<{ row: Row }>) {
-  return props.row.state ? <DeploymentEnvironmentStateMark state={props.row.state} /> : null;
-}
-
-const flatStyles = StyleSheet.create((theme) => ({
-  sheet: {
-    borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx,
-    borderWidth: 1,
-    overflow: 'hidden',
+const rowStyles = StyleSheet.create((theme) => ({
+  highlighted: { borderWidth: 1, borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx },
+  meta: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 },
+  byline: {
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, columnGap: theme.space.s8,
   },
-  divider: {
-    height: StyleSheet.hairlineWidth,
-    marginLeft: 18,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
-    gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
-  },
-  rowHighlighted: {
-    borderWidth: 1,
-    borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx,
-  },
-  rowMain: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
-  },
-  rowOneLine: {
-    minHeight: HAPPIER_PAGE_METRICS.rowMinHeightPx,
-    paddingVertical: theme.space.s8,
-  },
-  rowTwoLine: {
-    minHeight: TWO_LINE_ROW_HEIGHT,
-    paddingVertical: 7,
-  },
-  markSlot: {
-    width: HAPPIER_PAGE_METRICS.rowLeadingColumnPx,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  textColumn: {
-    flex: 1,
-    minWidth: 0,
-    gap: theme.space.s2,
-  },
-  title: {
-    ...Typography.variant('label'),
-  },
-  bylineRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    flexShrink: 1,
-    columnGap: theme.space.s8,
-  },
-  bylineTextWrap: {
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  columnCell: {
-    flexShrink: 0,
-    alignSelf: 'center',
-  },
-  columnCellStart: {
-    alignItems: 'flex-start',
-  },
-  columnCellEnd: {
-    alignItems: 'flex-end',
-  },
-  // Row-direction end-aligned container prevents RNW shrink-wrap ellipsis clipping on "• Deployed".
-  stateCell: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    flexShrink: 0,
-  },
-  phoneStateCell: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    flexShrink: 0,
-    marginLeft: theme.space.s8,
-  },
-  phoneGutter: {
-    paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx,
-  },
-  menuSlot: {
-    flexShrink: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stepDots: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-  },
-  stepDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 999,
-  },
-  stepDotNow: {
-    width: 12,
-  },
+  bylineTextWrap: { flexShrink: 1, minWidth: 0 },
+  stepDots: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  stepDot: { width: 5, height: 5, borderRadius: 999 },
+  stepDotNow: { width: 12 },
 }));

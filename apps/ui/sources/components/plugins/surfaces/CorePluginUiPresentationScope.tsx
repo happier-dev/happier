@@ -14,6 +14,7 @@ import { renderCoreDestinationRow } from '@/components/appShell/workspace/usePlu
 /** Core uses the same public presenters and real platform bindings as an installed plugin, without plugin state. */
 export function CorePluginUiPresentationScope(props: Readonly<{
   renderPageScroller?: (children: React.ReactNode) => React.ReactNode;
+  renderCollectionRowPresentation?: PluginUiPresentationHost['renderCollectionRowPresentation'];
   /** Core modal chrome fills a missing host without replacing a mounted plugin's presentation. */
   inherit?: boolean;
   children: React.ReactNode;
@@ -25,7 +26,7 @@ export function CorePluginUiPresentationScope(props: Readonly<{
     () => projectHappierUiEnvironment({ ...surface, translations }),
     [surface, translations],
   );
-  const { renderPageScroller } = props;
+  const { renderPageScroller, renderCollectionRowPresentation } = props;
   const mediaStage = usePluginUiMediaStage();
   const palette = usePluginUiHostPalette(theme);
   const presentationHost = React.useMemo((): PluginUiPresentationHost => ({
@@ -36,7 +37,8 @@ export function CorePluginUiPresentationScope(props: Readonly<{
       renderDestinationRow: renderCoreDestinationRow,
     }),
     ...(renderPageScroller === undefined ? {} : { renderPageScroller }),
-  }) as unknown as PluginUiPresentationHost, [mediaStage, palette, renderPageScroller, surface.direction]);
+    ...(renderCollectionRowPresentation === undefined ? {} : { renderCollectionRowPresentation }),
+  }) as unknown as PluginUiPresentationHost, [mediaStage, palette, renderCollectionRowPresentation, renderPageScroller, surface.direction]);
   return <PluginUiHostPresentationScope environment={environment} presentationHost={presentationHost} inherit={props.inherit}>
     {props.children}
   </PluginUiHostPresentationScope>;

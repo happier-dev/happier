@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { HAPPIER_PAGE_METRICS, HappierColumnEdgeContext, useHappierPageSection } from '@happier-dev/plugin-ui/presentation';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
@@ -18,6 +19,7 @@ import { useInPageContentColumn } from '@/components/ui/lists/PageContentColumn'
 export const CoreCollectionScope = React.memo(function CoreCollectionScope(props: Readonly<{
     /** The page's scroller (`ItemList` with the page's anatomy) for `Collection scroll="page"`. */
     renderPageScroller?: (children: React.ReactNode) => React.ReactNode;
+    renderCollectionRowPresentation?: PluginUiPresentationHost['renderCollectionRowPresentation'];
     children: React.ReactNode;
 }>) {
     // Mounted on a core page's column, the page's own sections already sit on the sheet edge (the Collection a
@@ -29,7 +31,8 @@ export const CoreCollectionScope = React.memo(function CoreCollectionScope(props
     const inContentColumn = useInPageContentColumn();
     const onPageColumn = useListPresentation() === 'page' && usePageListInsets() === 'standard' && !inSheet && !inContentColumn;
     const inner = (
-        <CorePluginUiPresentationScope renderPageScroller={props.renderPageScroller}>
+        <CorePluginUiPresentationScope renderPageScroller={props.renderPageScroller}
+            renderCollectionRowPresentation={props.renderCollectionRowPresentation}>
             {props.children}
         </CorePluginUiPresentationScope>
     );

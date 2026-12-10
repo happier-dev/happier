@@ -52,7 +52,7 @@ export function serviceFieldReadout(fact: Pick<DeploymentEnvironmentBylineFact, 
 
 /** A scalar and its picture. The readout (hover, focus, long press) and accessible text carry the full value and window. */
 export function ServiceColumnCell(props: Readonly<{ column: DeploymentEnvironmentResourceColumn;
-  environmentId: string; collectorMachineId: string | null }>) {
+  environmentId: string; collectorMachineId: string | null; onOpen?: () => void }>) {
   const { theme } = useUnistyles();
   const value = useServiceColumnValue({ ...props, pluginId: props.column.pluginId, field: props.column.field });
   const locale = getPreferredLanguage();
@@ -63,7 +63,7 @@ export function ServiceColumnCell(props: Readonly<{ column: DeploymentEnvironmen
   const points = React.useMemo(() => value?.trend?.map(interval => ({
     id: String(interval.at), x: interval.at, y: interval.value,
   })), [value?.trend]);
-  return <Tooltip label={label} accessibilityLabel={label}>
+  return <Tooltip label={label} accessibilityLabel={label} onPress={props.onOpen}>
     {/* One line, as the column reads down (lab p8Columns selected, LAB-P7 Services 1A): the trend, then its figure. */}
     <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8,

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
+import { HappierText } from '@happier-dev/plugin-ui/presentation';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
@@ -164,9 +165,11 @@ it('registers Requests only for the Apps viewport and releases them on scroll an
 
     await act(async () => { window = { top: 1600, bottom: 1760 }; for (const listener of listeners) listener(); });
     const afterScroll = renderedRows();
-    expect(afterScroll.length).toBeGreaterThan(0);
-    expect(afterScroll).not.toContain('window-app-0');
-    expect(requestedIds()).toEqual([...afterScroll].sort());
+    expect(afterScroll.some(id => !first.includes(id))).toBe(true);
+    // The roving tab stop stays mounted even after the visible window moves.
+    expect(afterScroll).toContain('window-app-0');
+    expect(requestedIds()).not.toContain('window-app-0');
+    expect(requestedIds()).toEqual(afterScroll.filter(id => id !== 'window-app-0').sort());
     expect(afterScroll).toEqual(items.map(item => item.environment.id).filter(id => afterScroll.includes(id)));
     await act(async () => setRequests('hidden'));
     expect(mounted.size).toBe(0);
@@ -225,8 +228,7 @@ it.each([4, 40])('a Workflow name arriving for one latest deploy redraws that ro
   expect(marks.renders).toBe(1);
 });
 
-it('wraps the row title to two lines on narrow phone widths and keeps one line on desktop', async () => {
-  const { Text } = await import('@/components/ui/text/Text');
+it('lets the row title wrap at narrow phone widths and keeps one line beside desktop columns', async () => {
   const items: EnvironmentItem[] = [
     {
       environment: createDeploymentEnvironmentHeaderV1({ id: 'acme-prod', serverId: 'services', projectSourceId: 'acme' }),
@@ -236,22 +238,23 @@ it('wraps the row title to two lines on narrow phone widths and keeps one line o
     },
   ];
   const screen = await renderScreen(<AllDeploymentsGroups items={items} serverId="services" lifetime={null} />);
-  const table = screen.findByTestId('all-deployments.table');
+  const table = screen.findHostByTestId('all-deployments.table:stage');
   expect(table).not.toBeNull();
 
-  // Desktop width (>= 520): single line title.
+  expect(screen.getTextContent()).toContain('Acme Web App · Production');
+  const title = () => screen.findAllByType(HappierText).find(node => node.props.variant === 'label');
+  // The title truncates to one line when it shares the row with fitted columns.
   await act(async () => {
     table!.props.onLayout?.({ nativeEvent: { layout: { width: 960, height: 100, x: 0, y: 0 } } });
   });
-  const desktopTitle = screen.findAllByType(Text).find((node) => node.props.children === 'Acme Web App · Production');
-  expect(desktopTitle?.props.numberOfLines).toBe(1);
+  expect(title()?.props.numberOfLines).toBe(1);
 
-  // Phone width (390 < 520): wrap title to two lines so the environment name is never truncated.
+  // The resting phone row gives an authored name room to wrap.
   await act(async () => {
     table!.props.onLayout?.({ nativeEvent: { layout: { width: 390, height: 100, x: 0, y: 0 } } });
   });
-  const phoneTitle = screen.findAllByType(Text).find((node) => node.props.children === 'Acme Web App · Production');
-  expect(phoneTitle?.props.numberOfLines).toBe(2);
+  expect(title()).toBeDefined();
+  expect(title()?.props.numberOfLines).not.toBe(1);
   await screen.unmount();
 });
 
