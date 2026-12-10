@@ -53,14 +53,17 @@ const axiosPost = vi.hoisted(() => vi.fn());
 const axiosRequest = vi.hoisted(() => vi.fn());
 
 vi.mock('socket.io-client', () => ({ io: vi.fn(() => socket) }));
-vi.mock('axios', () => ({
-  default: {
-    defaults: {},
-    get: (...args: unknown[]) => axiosGet(...args),
-    post: (...args: unknown[]) => axiosPost(...args),
-    request: (...args: unknown[]) => axiosRequest(...args),
-  },
-}));
+vi.mock('axios', async (importOriginal) => {
+  const axios = await importOriginal<typeof import('axios')>();
+  return {
+    ...axios,
+    default: Object.assign(axios.default.create(), {
+      get: (...args: unknown[]) => axiosGet(...args),
+      post: (...args: unknown[]) => axiosPost(...args),
+      request: (...args: unknown[]) => axiosRequest(...args),
+    }),
+  };
+});
 vi.mock('@/configuration', async (importOriginal) => {
   const { configuration } = await importOriginal<typeof import('@/configuration')>();
   const { tmpdir } = await import('node:os');
