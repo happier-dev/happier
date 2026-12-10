@@ -378,11 +378,25 @@ type HostedChannelsDeliveryRequest = Readonly<{
 const hostedChannelsCustodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' } as const;
 const hostedChannelsDestinationMismatch = { kind: 'refused', code: 'offline_delivery_destination_mismatch' } as const;
 
+type HostedChannelsDeliveryResult =
+    | typeof hostedChannelsCustodyRequired
+    | typeof hostedChannelsDestinationMismatch
+    | Readonly<{
+        kind: 'admitted';
+        connection: NonNullable<ReturnType<typeof import('@happier-dev/plugins-channels').projectHostedChannelsDeliveryConnection>>;
+        destination: HostedChannelsDeliveryDestination;
+        connectionRevision: number;
+        outboundTextLimit: number | undefined;
+        store: ReturnType<typeof import('@happier-dev/plugins-channels').createConversationOutwardDeliveryCollectionStore>;
+        authority: import('@happier-dev/plugins-channels').ConversationOutwardDeliveryAuthority;
+        openCredential: () => Promise<string | null>;
+    }>;
+
 /** Scope the Channels delivery store and credential use to one running View occurrence. */
 export async function acquireHostedChannelsDelivery(
     input: Readonly<{ claim: CloudDataViewClaim; workerId: string; templateVersion?: number }>,
     request: HostedChannelsDeliveryRequest,
-) {
+): Promise<HostedChannelsDeliveryResult> {
     const { claim, workerId } = input;
     const { requesterAccountId: accountId, automationId, runId, dataViewId, dataViewRevision } = claim;
     const { resultId, signal } = request;
