@@ -231,7 +231,7 @@ describe('personal usage Action execution', () => {
       agentId: 'muse', modelId: null, machineId: null, projectKey, workspaceId: null, source: 'runtime',
       tokens: accounting.totals.tokens, cost: accounting.totals.cost,
     });
-    const build = (projectKey: string, firstTitle = 'Work', requestedQuery = week) => {
+    const build = (projectKey: string, firstTitle = 'Work', requestedQuery = week, includeSiblingDetail = false) => {
       const contributions = Array.from({ length: 11 }, (_, index) => contribution(index, projectKey));
       const branchEvidence = contributions.slice(0, 10).map((row, index) => ({
         sessionId: row.sessionId, turnId: row.turnId, repositoryKey: 'repo',
@@ -252,7 +252,7 @@ describe('personal usage Action execution', () => {
         accounting: [{ query: requestedQuery, status: 'available', value: { ...accounting, contributions } }],
         work: [{ query: requestedQuery, status: 'partial', errorCode: 'machine_offline', asOfMs: 7,
           unreadSessions: { machine_unavailable: 1 }, evidence, branchEvidence }],
-        howYouWork: requestedQuery.includeCoach ? [{ query: requestedQuery, detail: { status: 'available', phaseEvents: [{
+        howYouWork: includeSiblingDetail ? [{ query: requestedQuery, detail: { status: 'available', phaseEvents: [{
           evidenceId: 'sibling-read', sessionId: 'session-0', turnId: 'turn-0', observedAtMs: 1,
           kind: 'read', method: 'tool_classification',
         }] } }] : [],
@@ -300,7 +300,8 @@ describe('personal usage Action execution', () => {
     });
     expect(await invoke(weekSized, 'ui')).toEqual(compact);
 
-    const sibling = build('sibling', 'Work', normalizeUsageQuery({ ...week, period: { startMs: 0, endMs: 6 * 86_400_000 }, includeCoach: true }));
+    const siblingQuery = normalizeUsageQuery({ ...week, period: { startMs: 0, endMs: 6 * 86_400_000 }, includeCoach: true });
+    const sibling = build('sibling', 'Work', siblingQuery, true);
     const completeSibling = await invoke(sibling, 'cli');
     expect(completeSibling.howYouWork?.autopsy?.events).toHaveLength(1);
     expect(completeSibling.coach).toBeDefined();
