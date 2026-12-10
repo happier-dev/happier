@@ -24,6 +24,8 @@ import {
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, '..', '..');
 const args = process.argv.slice(2);
+// EX_TEMPFAIL distinguishes an unavailable check from compiler diagnostics.
+const typecheckUnavailableStatus = 75;
 const projectBatchWorkerArg = '--prepare-typecheck-project-batch';
 const projectBatchPath = args.length === 2 && args[0] === projectBatchWorkerArg ? args[1] : undefined;
 // Executor options belong to its existing placement/admission policy, never
@@ -55,8 +57,8 @@ const lifecycleTask = process.env.npm_lifecycle_event === 'typecheck:tests:prepa
 const finiteTask = [lifecycleTask, process.env.TURBO_TASK_ID?.split('#').at(-1)]
   .find((task) => task === 'typecheck:finite' || task === 'typecheck:source:finite');
 if (finiteTask && process.env.HAPPIER_TYPECHECK_DISPATCHED !== '1') {
-  process.stderr.write(`run \`pnpm run typecheck\` (routed) instead of \`${finiteTask}\`\n`);
-  process.exit(1);
+  process.stderr.write(`[typecheck-failure] not-started: run \`pnpm run typecheck\` (routed) instead of \`${finiteTask}\`\n`);
+  process.exit(typecheckUnavailableStatus);
 }
 
 function compilerProjects(args) {
@@ -262,7 +264,11 @@ if (!projectBatchPath && process.platform !== 'win32'
       if (cancelled) return;
       if (prepared.error) throw prepared.error;
       if (prepared.status !== 0 || prepared.signal) {
-        result = prepared;
+        if (prepared.signal) result = prepared;
+        else {
+          process.stderr.write(`[typecheck-failure] not-started: project preparation exited with status ${prepared.status ?? 'unavailable'}\n`);
+          result = { status: typecheckUnavailableStatus, signal: null };
+        }
         return;
       }
       return deserialize(await readFile(path));
@@ -295,6 +301,7 @@ if (!projectBatchPath && process.platform !== 'win32'
       try { diagnostics = await createTypecheckDiagnosticRun({ projects, producers }); }
       catch (error) { process.stderr.write(`[typecheck-delta] unavailable: ${typecheckDiagnosticFailureIdentifier(error, 'initialization')}; compiler verdict unchanged\n`); }
     }
+    let attempted = false;
     for (const project of orderedProjects) {
       if (cancelled) break;
       // Output paths belong to the authored config; finite projections inherit
@@ -308,14 +315,20 @@ if (!projectBatchPath && process.platform !== 'win32'
         workspaceDir: process.cwd(), processExecPath: process.execPath, prepareWorkspaceDeclarations: false });
       const producer = producers.includes(project);
       failureStep = 'compiler';
+      attempted = true;
       const projectResult = await runCompiler(invocation, project, () => cancelled, diagnostics?.enabled || producer);
       diagnostics?.record(project, projectResult);
-      if (projectResult.error || projectResult.signal || projectResult.status == null) {
+      if (projectResult.signal) {
         result = projectResult;
         break;
       }
+      if (projectResult.error || projectResult.status == null) {
+        result = { status: typecheckUnavailableStatus, signal: null };
+        break;
+      }
+      if (projectResult.checkFailure) result = { status: typecheckUnavailableStatus, signal: null };
       if (projectResult.status !== 0) {
-        result = projectResult;
+        if (result.status !== typecheckUnavailableStatus) result = projectResult;
         // Semantic diagnostics do not stop the remaining strict checks. The
         // compiler owns reference resolution and reports missing declarations;
         // an incremental emit list is not a completeness/admission contract.
@@ -326,7 +339,15 @@ if (!projectBatchPath && process.platform !== 'win32'
       try { process.stderr.write(`[typecheck-inputs] ${JSON.stringify(await inputObservation.publish())}\n`); }
       catch (error) { process.stderr.write(`[typecheck-inputs] unavailable: ${typecheckDiagnosticFailureIdentifier(error, 'observation')}; compiler verdict unchanged\n`); }
     }
+    if (!cancelled && !attempted) {
+      process.stderr.write('[typecheck-failure] not-started: no compiler projects ran\n');
+      result = { status: typecheckUnavailableStatus, signal: null };
+    }
     if (!cancelled && diagnostics?.enabled) {
+      if (result.status === 0 && !diagnostics.hasCompleteResults()) {
+        process.stderr.write('[typecheck-failure] incomplete: no complete diagnostic result for every requested project\n');
+        result = { status: typecheckUnavailableStatus, signal: null };
+      }
       try {
         const locationsOnly = process.env.HAPPIER_TYPECHECK_LOCATIONS_ONLY === '1';
         const reports = await diagnostics.publish({ locationsOnly });
@@ -339,7 +360,7 @@ if (!projectBatchPath && process.platform !== 'win32'
         process.stderr.write(`[typecheck-delta] unavailable: ${typecheckDiagnosticFailureIdentifier(error, 'snapshot')}; compiler verdict unchanged\n`);
       }
     }
-    if (!sourceTypecheck && !cancelled && !result.error && !result.signal && Number.isInteger(result.status) && result.status > 0) {
+    if (!sourceTypecheck && !cancelled && !result.error && !result.signal && Number.isInteger(result.status) && result.status > 0 && result.status !== typecheckUnavailableStatus) {
       // Diagnose on the worker only after failure, never prepare or retry. A
       // broken/moving record must not replace the compiler's terminal result.
       try {
@@ -383,7 +404,7 @@ if (!projectBatchPath && process.platform !== 'win32'
       process.stderr.write(`[typecheck-failure] ${typecheckDiagnosticFailureIdentifier(error, failureStep)}\n`);
       process.stderr.write(`[typecheck-failure-detail] ${JSON.stringify(typecheckFailureDetail(error))}\n`);
       if (Array.isArray(error?.cycle)) process.stderr.write(`[typecheck-reference-cycle] ${error.cycle.join(' -> ')}\n`);
-      result = { status: 1, signal: null };
+      result = { status: typecheckUnavailableStatus, signal: null };
     }
   } finally {
     for (const [signal, handler] of cancellationHandlers) process.off(signal, handler);

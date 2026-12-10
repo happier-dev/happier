@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { buildNativeAdmissionFixtureEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 
+import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { installUiTypecheckFixtureDependencies } from '../testing/lib/typecheckProjectFixture.mjs';
 
 const buildScript = `node ${JSON.stringify(fileURLToPath(new URL('./buildTypeScriptPackageDist.mjs', import.meta.url)))} -p tsconfig.json`;
@@ -295,6 +296,8 @@ test('a second finite app check is refused while the first holds its project inp
   };
   const compilerOptions = { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler',
     strict: true, types: [], noEmit: true };
+  const runner = fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url));
+  const projectArgs = app => appProjects[app].flatMap(name => ['-p', `tsconfig.${name}.json`]);
   const files = {
     'package.json': '{"private":true}',
     'pnpm-lock.yaml': "lockfileVersion: '9.0'\nimporters: {}\n",
@@ -309,7 +312,10 @@ test('a second finite app check is refused while the first holds its project inp
     'apps/cli/src/entry.ts': 'export { forCli } from "../../server/src/forCli";',
   };
   for (const [app, projects] of Object.entries(appProjects)) {
-    files[`apps/${app}/package.json`] = JSON.stringify({ name: `@fixture/${app}` });
+    files[`apps/${app}/package.json`] = JSON.stringify({ name: `@fixture/${app}`, scripts: {
+      'typecheck:local': 'pnpm --silent run typecheck:source:finite',
+      'typecheck:source:finite': `node ${JSON.stringify(runner)} --pretty false ${projectArgs(app).join(' ')}`,
+    } });
     files[`apps/${app}/tsconfig.json`] = JSON.stringify({
       compilerOptions: { ...compilerOptions, paths: { '@/*': ['./src/*'] } },
       include: ['src/**/*.ts'],
@@ -339,11 +345,12 @@ test('a second finite app check is refused while the first holds its project inp
     HAPPIER_COMMIT_TYPECHECK_DIR: rollingState };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
   delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
-  const runner = fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url));
-  const child = (app, preload) => spawn(process.execPath, [
-    ...(preload ? ['--import', preload] : []), runner, '--pretty', 'false',
-    ...appProjects[app].flatMap(name => ['-p', `tsconfig.${name}.json`]),
-  ], { cwd: join(root, 'apps', app), env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = (app, preload) => {
+    const options = { cwd: join(root, 'apps', app), env, stdio: ['pipe', 'pipe', 'pipe'] };
+    if (preload) return spawn(process.execPath, ['--import', preload, runner, '--pretty', 'false', ...projectArgs(app)], options);
+    const pnpm = resolvePnpmCommandInvocation(['--silent', 'run', 'typecheck:local']);
+    return spawn(pnpm.command, pnpm.args, options);
+  };
   const observe = (process, milestone) => {
     let output = '';
     let reached;
@@ -393,7 +400,7 @@ test('a second finite app check is refused while the first holds its project inp
   }
   const [firstResult, secondResult] = await Promise.all([current.done, next?.done]);
   assert.equal(waiting, undefined, 'the second invocation queued for the finite project inputs');
-  assert.equal(secondResult.status, 1, secondResult.output);
+  assert.equal(secondResult.status, 75, secondResult.output);
   assert.match(secondResult.output, /\[typecheck-failure\] project-input-admission:EWORKSPACEBUNDLELOCKBUSY/);
   const detail = /^\[typecheck-failure-detail\] (.+)$/m.exec(secondResult.output);
   assert.ok(detail, secondResult.output);

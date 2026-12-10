@@ -261,8 +261,15 @@ export async function createTypecheckDiagnosticRun({ projects, producers = [], c
     group.projects.push(portable(relative(repoRoot, options.configFilePath)));
     projectGroups.set(project, group);
   }
+  function collectGroup(group) {
+    if (group.results.size !== group.projects.length || producerResults.size !== producers.length) return;
+    return collectDiagnostics([...producerResults.values(), ...group.results.values()], cwd, repoRoot);
+  }
   return {
     enabled: groups.size > 0,
+    hasCompleteResults() {
+      return [...groups.values()].every(group => collectGroup(group));
+    },
     record(project, result) {
       if (producers.includes(project)) producerResults.set(project, result);
       else projectGroups.get(project)?.results.set(project, result);
@@ -270,8 +277,7 @@ export async function createTypecheckDiagnosticRun({ projects, producers = [], c
     async publish({ locationsOnly = false } = {}) {
       const reports = [];
       for (const group of groups.values()) {
-        if (group.results.size !== group.projects.length || producerResults.size !== producers.length) continue;
-        const collected = collectDiagnostics([...producerResults.values(), ...group.results.values()], cwd, repoRoot);
+        const collected = collectGroup(group);
         if (!collected) continue;
         const { diagnosticsByPath, globalDiagnostics } = collected;
         const globalDiagnosticDetails = [...globalDiagnostics].map(line => {

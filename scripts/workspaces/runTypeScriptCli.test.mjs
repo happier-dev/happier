@@ -548,7 +548,7 @@ for (const env of [
   test(`finite compiler refuses undispatched ${env.TURBO_TASK_ID ?? env.npm_lifecycle_event}`, async (t) => {
     const setup = await fixture(t, { exitCode: 0 });
     const { child, stderr } = setup.start([runner], { env: { ...env, HAPPIER_TYPECHECK_DISPATCHED: '' } });
-    assert.deepEqual(await once(child, 'exit'), [1, null], stderr());
+    assert.deepEqual(await once(child, 'exit'), [75, null], stderr());
     assert.match(stderr(), /run `pnpm run typecheck` \(routed\) instead of `typecheck:(?:source:)?finite`/);
     await assert.rejects(readFile(setup.pidFile), { code: 'ENOENT' });
   });
@@ -737,7 +737,7 @@ test('actual CLI and Plugin SDK direct finite Pnpm entries refuse before compila
       env: { ...process.env, HAPPIER_TYPECHECK_DISPATCHED: '', TURBO_TASK_ID: '' },
     });
     assert.ifError(result.error);
-    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.status, 75, result.stderr);
     assert.ok(result.stderr.includes(`run \`pnpm run typecheck\` (routed) instead of \`${task}\``), result.stderr);
   }
 });
@@ -970,6 +970,16 @@ test(`package diagnostic delta reaches the runner without changing compiler outp
 });
 }
 
+test('a zero exit without complete diagnostics is an unavailable typecheck', async t => {
+  const setup = await fixture(t, { exitCode: 0, compilerBody: "process.stdout.write('compiler ended without diagnostics\\n');" });
+  await writeFile(join(setup.root, 'tsconfig.json'), '{"compilerOptions":{"noEmit":true},"files":["source.ts"]}');
+  await writeFile(join(setup.root, 'source.ts'), 'export const value = 1;');
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: setup.root }).status, 0);
+  const { child, stderr } = setup.start([runner, '--noEmit', '-p', 'tsconfig.json'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.deepEqual(await once(child, 'exit'), [75, null], stderr());
+  assert.match(stderr(), /no complete diagnostic result/);
+});
+
 test('pre-semantic compiler diagnostics report partition-not-checked instead of a baseline', async t => {
   const diagnostic = "error TS6053: File 'removed.config.ts' not found.\n";
   const setup = await fixture(t, { exitCode: 1, compilerBody: `process.stdout.write(${JSON.stringify(diagnostic)});` });
@@ -977,7 +987,7 @@ test('pre-semantic compiler diagnostics report partition-not-checked instead of 
   await writeFile(join(setup.root, 'source.ts'), 'export const value = 1;');
   assert.equal(spawnSync('git', ['init', '-q'], { cwd: setup.root }).status, 0);
   const { child, stderr, stdout } = setup.start([runner, '--noEmit', '-p', 'tsconfig.json'], { stdio: ['ignore', 'pipe', 'pipe'] });
-  assert.deepEqual(await once(child, 'exit'), [1, null], stderr());
+  assert.deepEqual(await once(child, 'exit'), [75, null], stderr());
   assert.equal(stdout().toString(), diagnostic);
   assert.match(stderr(), /reason=partition-not-checked/);
   assert.doesNotMatch(stderr(), /\[typecheck-delta\].*\d+ diagnostics/);
@@ -1098,7 +1108,7 @@ test('compiler partition coverage rejects new unassigned source before spawning 
   await writeFile(join(setup.root, 'test.json'), JSON.stringify({ compilerOptions: { noEmit: true }, files: ['owned.test.ts'] }));
   const args = [runner, '--verifyProjectCoverage', 'tsconfig.json', '--project', 'source.json', '--project', 'test.json'];
   const missing = setup.start(args);
-  assert.deepEqual(await once(missing.child, 'exit'), [1, null], missing.stderr());
+  assert.deepEqual(await once(missing.child, 'exit'), [75, null], missing.stderr());
   assert.match(missing.stderr(), /partition coverage.*new\.ts/s);
   await assert.rejects(readFile(setup.pidFile), { code: 'ENOENT' });
   await writeFile(join(setup.root, 'source.json'), JSON.stringify({ compilerOptions: { noEmit: false }, files: ['owned.ts', 'new.ts'] }));
@@ -1109,7 +1119,7 @@ test('compiler partition coverage rejects new unassigned source before spawning 
   assert.ok(executions.every(({ args }) => !args.includes('--verifyProjectCoverage')));
   await writeFile(join(setup.root, 'test.json'), JSON.stringify({ compilerOptions: { noEmit: true }, files: ['owned.test.ts', 'owned.ts'] }));
   const duplicate = setup.start(args);
-  assert.deepEqual(await once(duplicate.child, 'exit'), [1, null], duplicate.stderr());
+  assert.deepEqual(await once(duplicate.child, 'exit'), [75, null], duplicate.stderr());
   assert.match(duplicate.stderr(), /duplicate: owned\.ts.*source\.json.*test\.json/);
   assert.equal((await readFile(join(setup.root, 'executions.jsonl'), 'utf8')).trim().split('\n').length, 2);
 });
@@ -1270,7 +1280,7 @@ test('compiler measurement preserves inherited binary streams, cwd and environme
 test('compiler measurement stops at native spawn error without starting another project', { skip: process.platform !== 'linux' }, async (t) => {
   const setup = await fixture(t, { spawnError: true, exitCode: 0 });
   const { child, stderr } = setup.start([runner, '-p', 'missing.json', '-p', 'never.json'], { env: measuredEnv });
-  assert.deepEqual(await once(child, 'exit'), [1, null], stderr());
+  assert.deepEqual(await once(child, 'exit'), [75, null], stderr());
   assert.match(stderr(), /ENOENT/);
   assert.equal(await readFile(setup.pidFile, 'utf8').catch((error) => {
     if (error.code === 'ENOENT') return null;
@@ -1381,7 +1391,7 @@ test('preparation failures report their stage without starting the compiler', as
   }));
   await writeFile(join(setup.root, 'source.ts'), 'export const value = 1;\n');
   const { child, stderr } = setup.start([runner, '--verifyProjectCoverage', 'absent.json', '-p', 'tsconfig.json']);
-  assert.deepEqual(await once(child, 'exit'), [1, null]);
+  assert.deepEqual(await once(child, 'exit'), [75, null]);
   assert.match(stderr(), /\[typecheck-failure\] project-coverage:/u);
   // The verdict carries its thrown cause, not only a step code.
   assert.match(stderr(), /\[typecheck-failure-detail\] \{"name":"[A-Za-z]+","message":"[^"]+"/u);
