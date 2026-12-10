@@ -8,7 +8,8 @@ import { DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1, deployment
 import { createDeploymentCandidatePublicationV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema,
     projectDeploymentPreparationAdmissionV1, projectDeploymentNativeAdmissionV1,
     isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, sealExternalActionRequestV2, createActionExecutor } from '@happier-dev/protocol/actions';
+import { computeExternalActionRequestEnvelopeDigestV1, sealExternalActionRequestV2, createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -38,7 +39,8 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     serverHttpBaseUrl?: string;
     profileId?: string;
     job?: DeploymentChildRpcV1;
-    rootActionId?: 'deployments.templates.instantiate' | 'deployments.environments.create';
+    rootActionId?: 'deployments.templates.instantiate' | 'deployments.environments.create' | 'deployments.deploy';
+    reviewedChild?: Readonly<{ actionId: string; role: string; input: unknown }>;
     rootInput?: unknown;
     source?: Readonly<{ id: string; revision: number }>;
     receivingIdentity?: Readonly<{ machineId: string; installationId: string; homeIdentityId: string }>;
@@ -90,11 +92,25 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         ...(isDeploymentChildRootActionIdV1(binding.actionId, deploymentPreparationAdmission) ? { deploymentChildRoot: true } : {}),
         ...(reviewedChildPlan ? { deploymentReviewedChildPlan: reviewedChildPlan } : {}),
         ...(isDeploymentDomainNativeAdmissionV1(nativeAdmission) || isDeploymentDomainDnsNativeAdmissionV1(nativeAdmission) || nativeAdmission?.kind === 'restore'
-            ? { environmentId: nativeAdmission.environmentId, deploymentNativeAdmission: nativeAdmission } : {}),
+            ? { environmentId: nativeAdmission.environmentId, deploymentNativeAdmission: nativeAdmission }
+            : options.rootActionId === 'deployments.deploy' ? { environmentId: job.input.environmentId } : {}),
         ...(deploymentPreparationAdmission ? { deploymentPreparationAdmission } : {}),
-        ...(options.rootActionId || deploymentOperationForRootActionV1(job.actionId) === undefined ? {} : { deploymentCandidatePublication: createDeploymentCandidatePublicationV1({ ...binding, requestEnvelopeDigest,
+        ...((options.rootActionId && options.rootActionId !== 'deployments.deploy') || deploymentOperationForRootActionV1(job.actionId) === undefined ? {} : { deploymentCandidatePublication: createDeploymentCandidatePublicationV1({ ...binding, requestEnvelopeDigest,
             environmentId: job.input.environmentId, source: options.source ?? { id: 'source', revision: 1 } }) }) } });
+    let reviewedChildProof: ReturnType<typeof readHostAdmittedReviewedChildHttpProofV1> = undefined;
+    if (options.reviewedChild) {
+        const probe = createHostReviewedChildPortV1({ actionId: binding.actionId, input: rootInput, reviewAdmitted: true,
+            context: { surface: 'cli', runtimeAccountId: 'bob', externalActionExecutionAuthorization: root,
+                externalActionTarget: root.binding.target, originalActionEnvelope: envelope },
+            plan: { children: [{ action: options.reviewedChild.actionId, role: options.reviewedChild.role }] },
+            policies: [{ action: options.reviewedChild.actionId, role: options.reviewedChild.role, surface: 'cli' }],
+            execute: async (_input, context) => { reviewedChildProof = readHostAdmittedReviewedChildHttpProofV1(context); return { ok: true, result: null }; } });
+        const invoked = await probe.invoke({ action: options.reviewedChild.actionId, role: options.reviewedChild.role,
+            input: options.reviewedChild.input });
+        if (!invoked.ok || !reviewedChildProof) throw new Error(`Reviewed child fixture failed: ${invoked.ok ? 'missing proof' : invoked.errorCode}`);
+    }
     const purpose = { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
+        ...(reviewedChildProof ? { reviewedChild: reviewedChildProof } : {}),
         recipient: { machineId, installationId: installed.installationId } } as const;
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
         credentials: encodeRequesterCredentials(bob), installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes });
@@ -106,8 +122,19 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
             decryptRaw: async (value: string) => receiverCodec.decodeRpc(value) } };
     const method = `${machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
     const encodedJob = await socketRpcCodec.encodeParams(receiverContent, job, { method, callId: '71'.repeat(16) });
-    const execution = createExternalActionMachineRpcExecution({ context: {
-        externalActionExecutionAuthorization: sealed, externalActionTarget: root.binding.target },
+    let executionContext: ActionExecutorContext = {
+        externalActionExecutionAuthorization: sealed, externalActionTarget: root.binding.target };
+    if (options.reviewedChild) {
+        const port = createHostReviewedChildPortV1({ actionId: binding.actionId, input: rootInput, reviewAdmitted: true,
+            context: { surface: 'cli', runtimeAccountId: 'bob', ...executionContext, originalActionEnvelope: envelope },
+            plan: { children: [{ action: options.reviewedChild.actionId, role: options.reviewedChild.role }] },
+            policies: [{ action: options.reviewedChild.actionId, role: options.reviewedChild.role, surface: 'cli' }],
+            execute: async (_input, context) => { executionContext = context; return { ok: true, result: null }; } });
+        const invoked = await port.invoke({ action: options.reviewedChild.actionId, role: options.reviewedChild.role,
+            input: options.reviewedChild.input });
+        if (!invoked.ok) throw new Error(`Reviewed child execution fixture failed: ${invoked.errorCode}`);
+    }
+    const execution = createExternalActionMachineRpcExecution({ context: executionContext,
         effectActionId: job.actionId, installationId: root.binding.installationId, method,
         requestId: 'private-child-request', params: encodedJob, privateKey: controller.secretKey,
         deploymentChildRouting: projectDeploymentChildRoutingV1(job) });

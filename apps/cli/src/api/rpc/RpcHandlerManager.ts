@@ -1255,6 +1255,7 @@ export class RpcHandlerManager {
             const decryptedDeploymentChild = callerInputAuthorization && targetMethod === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD
                 ? readDeploymentChildRpcV1({ deploymentChildRoot: callerInputAuthorization.binding.deploymentChildRoot, rootActionId: callerInputAuthorization.binding.actionId,
                     rootPreparationAdmission: callerInputAuthorization.binding.deploymentPreparationAdmission,
+                    reviewedChild: workspaceSyncSourceExecution?.success ? workspaceSyncSourceExecution.data.externalActionExecution.reviewedChild : undefined,
                     effectActionId: workspaceSyncSourceExecution?.success ? workspaceSyncSourceExecution.data.externalActionExecution.effectActionId : '',
                     method: targetMethod, params: decryptedParams }) : null;
             if (targetMethod === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD

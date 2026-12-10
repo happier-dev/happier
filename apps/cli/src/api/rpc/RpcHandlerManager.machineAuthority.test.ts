@@ -20,6 +20,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 it.each([
   { authority: 'present_user', mode: 'plain' }, { authority: 'account_automation', mode: 'plain' },
@@ -361,3 +362,65 @@ it('admits a Backup receiver Setup child only on the Manage receiver its root re
   expect(await receiver('elsewhere').handleRequest(request('elsewhere'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
   expect(effects).toBe(1);
 });
+
+it.each(['plain', 'e2ee'] as const)(
+  'admits an automatic rollout-recovery rollback child under a deployments.deploy root only with its reviewed recovery proof (%s)', async mode => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    try {
+      const requestKey = `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:failed`;
+      const h = await createDeploymentChildRequesterHarness({ encryptionMode: mode,
+        rootActionId: 'deployments.deploy',
+        rootInput: { serverId: 'srv_archive_home', environmentId: 'environment', targetLinkId: 'link',
+          expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'deploy-1',
+          contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 },
+        reviewedChild: { actionId: 'deployments.rollback', role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
+          input: { serverId: 'srv_archive_home', environmentId: 'environment', deploymentId: 'predecessor', requestKey } },
+        job: DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: 'deployments.rollback',
+          machineId: 'receiver', installationId: 'receiver-installation', phase: 'activate', deploymentId: 'recovery',
+          selectedDeploymentId: 'predecessor', actionOperationId: 'recovery-operation', input: {
+            serverId: 'srv_archive_home', environmentId: 'environment', deploymentId: 'predecessor', targetLinkId: 'link',
+            expectedRevision: 2, expectedTargetLinkRevision: 1, requestKey,
+            contentArtifactId: 'recovery-content', contentHeaderVersion: 1, contentBodyVersion: 1 } }) });
+      // Profile, Settings and their push transport are genuine Home boundaries.
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+        if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: h.settingsContent, version: 1 } };
+        if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: h.currentness };
+        throw new Error('Unexpected requester HTTP read');
+      });
+      let effects = 0;
+      const logs: string[] = [];
+      const rpc = new RpcHandlerManager({ scopePrefix: 'receiver', localMachineId: 'receiver', ...h.receiverEncryption,
+        logger: (...entry: unknown[]) => { logs.push(JSON.stringify(entry)); },
+        // Home verified the controller signature and Use on this Machine; local child routing, custody and derivation stay real.
+        authorizeRequest: async () => ({ ok: true }), prepareRequesterAccountContext: () => h.prepare() });
+      rpc.registerHandler(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, input => {
+        effects += 1;
+        return { selectedDeploymentId: DeploymentChildRpcV1Schema.parse(input).kind === 'member' ? 'predecessor' : null };
+      });
+      const request = { method: h.packet.method, requestId: h.packet.requestId, params: h.packet.params,
+        originalActionEnvelope: h.envelope, workspaceSyncSourceExecution: h.packet,
+        callerInputAuthorization: h.sealed, callerAuthority: 'account_automation' as const,
+        machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'receiver-owner', machineId: 'receiver',
+          installationId: 'receiver-installation', role: 'use' as const, encryptionMode: mode } };
+      const run = async (packet: typeof request) => {
+        const response = await rpc.handleRequest(packet);
+        return typeof response === 'string' ? socketRpcCodec.decodeResult(h.receiverContent,
+          { ok: true, result: response }, '71'.repeat(16)) : response;
+      };
+      expect(await run(request), logs.join('\n')).toEqual({ selectedDeploymentId: 'predecessor' });
+      const validReviewedChild = h.packet.externalActionExecution.reviewedChild!;
+      const withReviewedChild = (reviewedChild: typeof validReviewedChild | undefined) => ({
+        ...request,
+        workspaceSyncSourceExecution: { ...h.packet, externalActionExecution: {
+          ...h.packet.externalActionExecution, reviewedChild } },
+      });
+      for (const refused of [
+        withReviewedChild(undefined),
+        withReviewedChild({ ...validReviewedChild, environmentId: 'other-environment' }),
+        withReviewedChild({ ...validReviewedChild, role: 'template.deploy' }),
+        withReviewedChild({ ...validReviewedChild, inputDigest: 'A'.repeat(43) }),
+      ]) expect(await run(refused)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      expect(effects).toBe(1);
+    } finally { await channel.close(); vi.restoreAllMocks(); }
+  });
