@@ -283,18 +283,21 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     return { kind: 'skip' as const };
                 }
             }
-            const automation = await tx.automation.findFirst({ where: { id: run.automationId, accountId: run.accountId },
+            // Social consumes its frozen admitted Run even after the future schedule is edited or disabled.
+            const automation = run.cloudJobKind === 'social_publish' ? null : await tx.automation.findFirst({ where: { id: run.automationId, accountId: run.accountId },
                 select: { enabled: true, deletedAt: true, cloudSiteId: true, cloudJobKind: true,
                     cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true,
                     cloudDataViewId: true, cloudDataViewRevision: true } });
-            const trigger = scheduledCause && await tx.automationTrigger.findFirst({ where: { id: scheduledCause.triggerId,
+            const trigger = run.cloudJobKind !== 'social_publish' && scheduledCause && await tx.automationTrigger.findFirst({ where: { id: scheduledCause.triggerId,
                 automationId: run.automationId }, select: { revision: true, enabled: true, deletedAt: true } });
             const handoffs = StoredCloudMediaHandoffsSchema.safeParse(run.cloudMediaHandoffs ?? []);
             const gscTarget = run.cloudJobKind === 'gsc_sync'
                 ? AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget) : null;
             const seoTarget = run.cloudJobKind === 'seo_crawl' ? readCloudSeoCrawlTarget(run.cloudGrowthTarget) : null;
             const seoPlacement = seoTarget && await readGrowthPlacementForAdmissionInTx(tx, run.accountId, seoTarget.siteId);
-            const current = automation?.enabled === true && automation.deletedAt === null
+            const current = handoffs.success && (run.cloudJobKind === 'social_publish'
+                ? run.cloudScheduledPostId !== null && run.cloudGrowthTarget === null
+                : automation?.enabled === true && automation.deletedAt === null
                 && automation.cloudSiteId === run.cloudSiteId && automation.cloudJobKind === run.cloudJobKind
                 && automation.cloudScheduledPostId === run.cloudScheduledPostId
                 && automation.cloudTeamId === run.cloudTeamId
@@ -302,17 +305,15 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 && automation.cloudDataViewRevision === run.cloudDataViewRevision
                 && JSON.stringify(automation.cloudMediaHandoffs ?? []) === JSON.stringify(run.cloudMediaHandoffs ?? [])
                 && JSON.stringify(automation.cloudGrowthTarget) === JSON.stringify(run.cloudGrowthTarget)
-                && (run.cloudJobKind === 'social_publish'
-                    ? run.cloudScheduledPostId !== null && run.cloudGrowthTarget === null
-                    : run.cloudJobKind === 'gsc_sync'
+                && (run.cloudJobKind === 'gsc_sync'
                         ? gscTarget?.success === true && gscTarget.data.siteId === run.cloudSiteId
                             && run.cloudScheduledPostId === null && run.cloudTeamId === null && handoffs.data?.length === 0
                         : run.cloudJobKind === 'seo_crawl'
                             ? seoTarget?.siteId === run.cloudSiteId && seoPlacement?.placement.kind === 'cloud'
                                 && run.cloudScheduledPostId === null && run.cloudTeamId === null && handoffs.data?.length === 0
                             : run.cloudSiteId === null && run.cloudGrowthTarget === null)
-                && (manualSeo || manualSocial || (trigger?.enabled === true && trigger.deletedAt === null
-                    && trigger.revision === scheduledCause?.causeTriggerRevision)) && handoffs.success;
+                && (manualSeo || (trigger?.enabled === true && trigger.deletedAt === null
+                    && trigger.revision === scheduledCause?.causeTriggerRevision)));
             const socialCurrent = run.cloudJobKind !== 'social_publish' || (socialCause !== null
                 && (!manualSocial || (manualSocialRow?.value.automationId === run.automationId
                     && manualSocialRow.value.siteId === run.cloudSiteId
@@ -629,10 +630,10 @@ export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
     const invalidatedIds: string[] = [];
     for (const run of runs) {
         if (run.state !== 'queued' && run.state !== 'claimed' && run.state !== 'running') continue;
-        const uncertain = run.state === 'running' && run.cloudJobKind === 'social_publish';
+        // Social scheduling changes affect future occurrences; the admitted Run owns this publication.
+        if (run.cloudJobKind === 'social_publish') continue;
         const invalidated = await settleCloudRunInTx({ tx, runId: run.id, accountId: input.accountId,
-            previousState: run.state, state: uncertain ? 'outcome_uncertain' : 'failed',
-            errorCode: uncertain ? 'cloud_effect_outcome_unknown' : 'cloud_occurrence_superseded',
+            previousState: run.state, state: 'failed', errorCode: 'cloud_occurrence_superseded',
             now: input.now, revision: run.revision });
         if (invalidated) invalidatedIds.push(run.id);
     }

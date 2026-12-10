@@ -207,7 +207,6 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
             }
             if (authoring) {
-                if (await activeScheduledSocialRunInTx(tx, parsed.id)) return { ok: false, error: 'scheduled_post_active' } as const;
                 const next = parsed.outcome;
                 const prior = current.value.outcome;
                 const sameContent = samePostExceptOutcome(parsed, current.value);
@@ -218,11 +217,15 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 const reconciliation = sameContent && (canReconcileScheduledPostOutcome(prior)
                     || prior === null && current.value.automationId === null)
                     && (nextStatus === 'published' || nextStatus === 'failed' || nextStatus === 'outcome_unknown');
+                const cancelOnly = prior === null && sameContent && nextStatus === 'cancelled'
+                    && next !== null && typeof next === 'object' && !Array.isArray(next)
+                    && Object.keys(next).length === 1 && !!disabledAutomation;
                 const valid = prior === null
-                    ? next === null || sameContent && nextStatus === 'cancelled' && next !== null
-                        && typeof next === 'object' && !Array.isArray(next) && Object.keys(next).length === 1
-                        && !!disabledAutomation || reconciliation
+                    ? next === null || cancelOnly || reconciliation
                     : canEditFailedScheduledPost(prior) && next === null || reconciliation;
+                if (!cancelOnly && await activeScheduledSocialRunInTx(tx, parsed.id)) {
+                    return { ok: false, error: 'scheduled_post_active' } as const;
+                }
                 if (!valid) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
                 if (prior !== null && next === null && (!parsed.siteId
                     || (await lockGrowthPlacementInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud')) {

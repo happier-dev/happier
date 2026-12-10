@@ -16,12 +16,14 @@ import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessio
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
+import { reconcileAutomationDefinition } from '@/app/automations/automationCrudService';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
@@ -1030,7 +1032,7 @@ describe('Growth worker SQLite execution', () => {
         }
     });
 
-    it.each(['edit', 'cancel'] as const)('refuses a frozen Cloud Social occurrence after %s', async change => {
+    it('keeps an admitted Cloud Social occurrence claimable after future scheduling is disabled', async () => {
         await worker.stop();
         const owner = await account('pro');
         const { store, siteId } = await cloudSite(owner.id);
@@ -1043,21 +1045,34 @@ describe('Growth worker SQLite execution', () => {
         }, include: { triggers: true } });
         expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId,
             account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
-            parts: [{ text: 'Original' }], scheduledAt: due.getTime(), automationId: automation.id, outcome: null,
+            parts: [{ text: 'Approved before cancellation' }], scheduledAt: due.getTime(),
+            automationId: automation.id, outcome: null, activeDraftRevision: automation.triggers[0]!.revision,
+            approvedDrafts: [{ triggerRevision: automation.triggers[0]!.revision,
+                parts: [{ text: 'Approved before cancellation' }], scheduledAt: due.getTime(), outcome: null }],
             cloudCredential: { resourceId: 'unneeded', revision: 1 },
         })).toMatchObject({ ok: true });
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
-        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
-        await db.automationTrigger.update({ where: { id: automation.triggers[0]!.id },
-            data: change === 'edit' ? { revision: { increment: 1 } } : { enabled: false } });
-        const fetch = vi.spyOn(globalThis, 'fetch');
-        worker = execution.startGrowthWorker({ env });
-        await vi.waitFor(async () => {
-            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
-                select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'cloud_occurrence_superseded' });
-        }, { timeout: 3_000 });
-        expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toBeNull();
-        expect(fetch).not.toHaveBeenCalled();
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
+            select: { id: true, causeTriggerRevision: true } });
+        await reconcileAutomationDefinition({ accountId: owner.id, automationId: automation.id, input: {
+            expectedTemplateVersion: 1, name: automation.name, description: null, enabled: false,
+            assignments: [], cloudGrowth: { siteId, jobKind: 'social_publish', teamId: null,
+                scheduledPostId, mediaHandoffs: [] },
+            triggers: [{ kind: 'existing', triggerId: AutomationTriggerIdSchema.parse(automation.triggers[0]!.id),
+                expectedRevision: automation.triggers[0]!.revision,
+                trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: due.getTime() } } }],
+            removedTriggers: [],
+        } });
+        const saved = await store.readScheduledSocialPost(scheduledPostId);
+        expect(saved).not.toBeNull();
+        expect(await store.putAuthoringScheduledSocialPost({ ...saved!.value,
+            outcome: { status: 'cancelled' } }, saved!.revision)).toMatchObject({ ok: true });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
+            .toMatchObject({ state: 'queued' });
+        expect(await claimNextCloudAutomationRun({ workerId: 'post-cancel-worker' }))
+            .toMatchObject({ runId: run.id, triggerRevision: run.causeTriggerRevision });
+        await runAutomationScheduleWorkerPass({ now: new Date(due.getTime() + 1_000) });
+        expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
     });
 
     it('wakes growth_worker for a due zero-Machine Cloud Social occurrence and settles a missing saved row', async () => {
