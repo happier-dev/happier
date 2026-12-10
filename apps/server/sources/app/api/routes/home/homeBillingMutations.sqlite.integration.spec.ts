@@ -1,3 +1,5 @@
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from '@happier-dev/protocol/plans/accountPlanV1';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -7,7 +9,7 @@ import { auth } from "@/app/auth/auth";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
 import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
 import { formatUtcUsagePeriod } from "@/app/plans/hostedUsageBucket";
-import { applyUsageGrantsInTx } from "@/app/plans/usageGrants";
+import { applyUsageGrantsInTx, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE } from "@/app/plans/usageGrants";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -122,11 +124,22 @@ describe("Home billing mutations", () => {
             const voiceMeter = (snapshot: typeof before) => snapshot?.meters.find((meter) => meter.metric === "voice_seconds");
             expect(voiceMeter(after)?.granted).toBe((voiceMeter(before)?.granted ?? 0) + 90);
 
+            const readMemberChange = (entityId: string) => db.accountChange.findFirst({
+                where: { accountId: memberIds[0], kind: 'account', entityId }, select: { cursor: true },
+            });
+            const previousPlanChange = await readMemberChange(ACCOUNT_PLAN_CHANGE_ENTITY_ID);
             const bucketBatchId = "billing-bulk-team-bucket";
             const bucket = await post("apply", "hosted_ingress_events", bucketBatchId);
             expect(bucket.statusCode).toBe(200);
             expect(await db.usageGrant.count({ where: { batchId: bucketBatchId,
                 ownerKind: "team", ownerId: team.id, meter: "hosted_ingress_events" } })).toBe(1);
+            const planChange = await readMemberChange(ACCOUNT_PLAN_CHANGE_ENTITY_ID);
+            const teamChange = await readMemberChange(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1);
+            expect(planChange?.cursor).toBeGreaterThan(previousPlanChange?.cursor ?? 0);
+            expect(teamChange).not.toBeNull();
+            expect((await post("apply", "hosted_ingress_events", bucketBatchId)).json()).toEqual(bucket.json());
+            expect(await readMemberChange(ACCOUNT_PLAN_CHANGE_ENTITY_ID)).toEqual(planChange);
+            expect(await readMemberChange(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)).toEqual(teamChange);
         } finally {
             await app.close();
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
@@ -643,7 +656,7 @@ describe("Home billing mutations", () => {
             expect(changedSelection.json()).toEqual({ error: "home_billing_batch_conflict" });
             expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(initialAuditCount + 1);
 
-            // Resume a batch whose first 76 Account owners were committed before its response was lost.
+            // Resume a batch whose first chunk was committed before its response was lost.
             const crossIds = Array.from({ length: 79 }, (_, i) => `billing-bulk-cross-${String(i).padStart(3, "0")}`);
             await db.account.createMany({ data: crossIds.map((id) => ({
                 id, publicKey: id, plan: "lite", planSource: "bulk_fixture",
@@ -653,7 +666,7 @@ describe("Home billing mutations", () => {
                 teamId: team.id, accountId, role: "member", status: "active",
             })) });
             const crossPayload = { ...payload, batchId: "billing-bulk-batch-cross", filter: { source: "bulk_fixture" } };
-            const firstOwners = crossIds.slice(1, 77);
+            const firstOwners = crossIds.slice(1, 1 + USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE);
             await db.usageGrantBatch.create({ data: {
                 id: crossPayload.batchId, meter: payload.grant.meter, amount: payload.grant.amount,
                 status: "running", cursor: firstOwners.at(-1), issuedByAccountId: owner.id,

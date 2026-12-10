@@ -1,4 +1,4 @@
-import { markAccountChanged, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { afterTx, type Tx } from "@/storage/inTx";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
 import { emitHostedPresetWake } from "@/app/automations/automationScheduleWake";
@@ -48,12 +48,7 @@ export async function writeTeamPlanStateInTx(
     if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, accountIds);
     if (changedEntitlement || changedBillingBlocked) afterTx(tx, () => { emitHostedPresetWake({ kind: 'lifecycle' }); });
     await publishTeamChangedInTx(tx, { teamId });
-    await markAccountsChanged(tx, {
-        accountIds,
-        kind: "account",
-        entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID,
-        hint: { plan: true },
-    });
+    await markAccountsChangedForPlanInTx(tx, accountIds);
 }
 
 /**
@@ -101,8 +96,12 @@ export async function writeAccountPlanStateInTx(
  * supporter record changes, since `GET /v1/account/plan` carries the supporter facts.
  */
 export async function markAccountChangedForPlanInTx(tx: Tx, accountId: string): Promise<void> {
-    await markAccountChanged(tx, {
-        accountId,
+    await markAccountsChangedForPlanInTx(tx, [accountId]);
+}
+
+export async function markAccountsChangedForPlanInTx(tx: Tx, accountIds: readonly string[]): Promise<void> {
+    await markAccountsChanged(tx, {
+        accountIds,
         kind: "account",
         entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID,
         hint: { plan: true },

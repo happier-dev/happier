@@ -33,7 +33,7 @@ import {
 } from "@/app/teams/memberships/erasurePrecondition";
 import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
-import { applyUsageGrantInTx, applyUsageGrantsInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
+import { applyUsageGrantInTx, applyUsageGrantsInTx, publishUsageGrantChangesInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
 import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { countEffectiveAccountPlansInTx, readEffectiveAccountPlanPageInTx } from "@/app/plans/accountEntitlementSql";
 import { readAccountQuotaSnapshotInTx, resolveAccountQuotaOwner } from "@/app/plans/planQuotaSnapshot";
@@ -377,13 +377,14 @@ export async function applyHomeBillingBulk(input: Readonly<{
                     admitted.meter);
                 (owner.ownerKind === 'team' ? teamOwnerIds : accountOwnerIds).add(owner.ownerId);
             }
-            await applyUsageGrantsInTx(tx, {
+            const granted = await applyUsageGrantsInTx(tx, {
                 owners: [
                     ...[...accountOwnerIds].map((ownerId) => ({ ownerKind: "account" as const, ownerId })),
                     ...[...teamOwnerIds].map((ownerId) => ({ ownerKind: "team" as const, ownerId })),
                 ], meter: admitted.meter,
                 amount: input.amount, now: input.now, batchId,
             });
+            await publishUsageGrantChangesInTx(tx, granted);
             if (!isLastPage) return { status: "next", cursor: nextCursor, completed: false } as const;
             const affectedCount = await tx.usageGrant.count({ where: { batchId } });
             await recordHomeAdministrationEventInTx(tx, {

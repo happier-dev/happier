@@ -4,6 +4,8 @@ import type { Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv } from '@/storage/prisma';
+import { publishTeamsChangedInTx } from '@/app/teams/teamChanges';
+import { markAccountChangedForPlanInTx, markAccountsChangedForPlanInTx } from './accountPlanState';
 import { resolveLimitTable } from './accountLimits';
 import { formatUtcUsagePeriod, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS, utcUsagePeriodExpiresAt } from './hostedUsageBucket';
 
@@ -33,29 +35,37 @@ function currentMonthGrantData(input: Readonly<GrantInput>) {
     };
 }
 
+type GrantOwner = Readonly<Pick<GrantInput, 'ownerKind' | 'ownerId'>>;
+
+export async function publishUsageGrantChangesInTx(tx: Tx, owners: readonly GrantOwner[]): Promise<void> {
+    const accountIds = owners.filter(owner => owner.ownerKind === 'account').map(owner => owner.ownerId);
+    const teamIds = owners.filter(owner => owner.ownerKind === 'team').map(owner => owner.ownerId);
+    if (teamIds.length) {
+        const members = await tx.teamMembership.findMany({ where: { teamId: { in: teamIds }, status: 'active' },
+            select: { accountId: true } });
+        accountIds.push(...members.map(member => member.accountId));
+        await publishTeamsChangedInTx(tx, { teamIds }, { discussions: 'unchanged' });
+    }
+    await markAccountsChangedForPlanInTx(tx, accountIds);
+}
+
 /** Adds allowance to the current UTC month. The paid pack ledgers are separate. */
-export async function applyUsageGrantInTx(tx: Tx, input: Readonly<GrantInput>) {
-    const data = currentMonthGrantData(input);
-    if (!input.batchId) return tx.usageGrant.create({ data });
-    return input.ownerKind === 'account'
-        ? tx.usageGrant.upsert({ where: { batchId_accountId_meter: {
-            batchId: input.batchId, accountId: input.ownerId, meter: input.meter,
-        } }, create: data, update: {} })
-        : tx.usageGrant.upsert({ where: { batchId_teamId_meter: {
-            batchId: input.batchId, teamId: input.ownerId, meter: input.meter,
-        } }, create: data, update: {} });
+export async function applyUsageGrantInTx(tx: Tx, input: Readonly<Omit<GrantInput, 'batchId'>>) {
+    const grant = await tx.usageGrant.create({ data: currentMonthGrantData(input) });
+    await publishUsageGrantChangesInTx(tx, [input]);
+    return grant;
 }
 
 type BatchGrantInput = Readonly<Pick<GrantInput, 'meter' | 'amount' | 'now'> & { batchId: string } & (
-    { owners: readonly Pick<GrantInput, 'ownerKind' | 'ownerId'>[] }
+    { owners: readonly GrantOwner[] }
     | { ownerKind: GrantInput['ownerKind']; ownerIds: readonly string[] }
 )>;
 
 /** One idempotent set insert for a provider-bound chunk, including mixed Account and Team owners. */
-export async function applyUsageGrantsInTx(tx: Tx, input: BatchGrantInput): Promise<number> {
+export async function applyUsageGrantsInTx(tx: Tx, input: BatchGrantInput): Promise<readonly GrantOwner[]> {
     const owners = 'owners' in input ? input.owners
         : input.ownerIds.map(ownerId => ({ ownerKind: input.ownerKind, ownerId }));
-    if (owners.length === 0) return 0;
+    if (owners.length === 0) return [];
     if (owners.length > USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE) {
         throw new Error('Usage grant chunk exceeds the portable SQL bind boundary');
     }
@@ -63,18 +73,24 @@ export async function applyUsageGrantsInTx(tx: Tx, input: BatchGrantInput): Prom
     const storedAt = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? input.now.getTime() : input.now;
     const columns = ['id', 'ownerKind', 'ownerId', 'accountId', 'teamId', 'meter', 'period', 'amount',
         'expiresAt', 'status', 'batchId', 'createdAt', 'updatedAt'].map(identifier);
-    const rows = owners.map(owner => {
+    const ids = owners.map(() => randomUUID());
+    const rows = owners.map((owner, index) => {
         const grant = currentMonthGrantData({ ...owner,
             meter: input.meter, amount: input.amount, now: input.now, batchId: input.batchId });
-        return sql.sql`(${randomUUID()}, ${grant.ownerKind}, ${grant.ownerId}, ${grant.accountId}, ${grant.teamId},
+        return sql.sql`(${ids[index]}, ${grant.ownerKind}, ${grant.ownerId}, ${grant.accountId}, ${grant.teamId},
             ${grant.meter}, ${grant.period}, ${grant.amount},
             ${storedAt instanceof Date ? grant.expiresAt : grant.expiresAt.getTime()}, ${grant.status},
             ${grant.batchId}, ${storedAt}, ${storedAt})`;
     });
     const insert = sql.raw(mysql ? 'INSERT IGNORE INTO' : 'INSERT INTO');
     const onConflict = sql.raw(mysql ? '' : 'ON CONFLICT DO NOTHING');
-    return tx.$executeRaw(sql.sql`${insert} ${identifier('UsageGrant')} (${sql.join(columns)})
+    const inserted = await tx.$executeRaw(sql.sql`${insert} ${identifier('UsageGrant')} (${sql.join(columns)})
         VALUES ${sql.join(rows)} ${onConflict}`);
+    if (inserted === 0) return [];
+    if (inserted === owners.length) return owners;
+    const grants = await tx.usageGrant.findMany({ where: { id: { in: ids } },
+        select: { ownerId: true, accountId: true } });
+    return grants.map(grant => ({ ownerId: grant.ownerId, ownerKind: grant.accountId ? 'account' : 'team' }));
 }
 
 /** Issues one Account-bound token; only its hash is stored. */
@@ -92,6 +108,7 @@ export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
         meter: input.meter, amount: input.amount, status: 'unredeemed',
         expiresAt: claimExpiresAt, tokenHash: createHash('sha256').update(token).digest('hex'),
     } });
+    await markAccountChangedForPlanInTx(tx, input.accountId);
     return { token, grantId: grant.id, claimExpiresAt };
 }
 
@@ -130,5 +147,6 @@ export async function redeemUsageResetTokenInTx(tx: Tx, input: Readonly<{
             ? { ok: true, amount: replay.amount, meter: replay.meter, period: replay.period, expiresAt: replay.expiresAt }
             : { ok: false, error: 'reset_token_expired' };
     }
+    await markAccountChangedForPlanInTx(tx, input.accountId);
     return { ok: true, amount: grant.amount, meter: grant.meter, period, expiresAt };
 }

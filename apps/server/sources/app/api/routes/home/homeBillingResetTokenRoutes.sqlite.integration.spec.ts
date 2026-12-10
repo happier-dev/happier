@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -19,6 +20,9 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
     const member = await db.account.create({ data: { publicKey: `reset-member-${randomUUID()}`, homeRole: 'member' } });
     const target = await db.account.create({ data: { publicKey: `reset-target-${randomUUID()}` } });
     const unrelated = await db.account.create({ data: { publicKey: `reset-other-${randomUUID()}` } });
+    const readPlanChange = (accountId: string) => db.accountChange.findFirst({
+        where: { accountId, kind: 'account', entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID }, select: { cursor: true },
+    });
     await withAuthenticatedTestApp(app => {
         homeGovernanceRoutes(app);
         registerAccountPlanRoute(app);
@@ -38,6 +42,8 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         const body = response.json() as { token: string; grantId: string; claimExpiresAt: number };
         expect(body.claimExpiresAt).toBeGreaterThanOrEqual(before + 90 * 86_400_000);
         expect(body.claimExpiresAt).toBeLessThanOrEqual(after + 90 * 86_400_000);
+        const issuedChange = await readPlanChange(target.id);
+        expect(issuedChange).not.toBeNull();
         const grant = await db.usageGrant.findUniqueOrThrow({ where: { id: body.grantId } });
         expect(grant).toMatchObject({ accountId: target.id, ownerId: target.id, ownerKind: 'account',
             status: 'unredeemed', meter: 'hosted_ingress_events', amount: 120,
@@ -55,7 +61,11 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         expect((await redeem(unrelated.id)).statusCode).toBe(404);
         const receipt = await redeem(target.id);
         expect(receipt.statusCode).toBe(200);
+        const redeemedChange = await readPlanChange(target.id);
+        expect(redeemedChange?.cursor).toBeGreaterThan(issuedChange?.cursor ?? 0);
         expect((await redeem(target.id)).json()).toEqual(receipt.json());
+        expect(await readPlanChange(target.id)).toEqual(redeemedChange);
+        expect(await readPlanChange(unrelated.id)).toBeNull();
         expect(await db.usageGrant.findUniqueOrThrow({ where: { id: body.grantId } })).toMatchObject({
             status: 'redeemed', ownerKind: 'account', ownerId: target.id, teamId: null,
         });
