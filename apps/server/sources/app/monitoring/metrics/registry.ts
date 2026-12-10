@@ -97,14 +97,16 @@ export function bindFastCounterLabels<T extends string>(
     return {
         inc(value?: number): void {
             let delta = 1;
-            if (value !== undefined && value !== null) {
-                if (!Number.isFinite(value)) {
-                    throw new TypeError(`Value is not a valid number: ${String(value)}`);
+            if (value !== undefined) {
+                if (value !== null) {
+                    if (!Number.isFinite(value)) {
+                        throw new TypeError(`Value is not a valid number: ${String(value)}`);
+                    }
+                    if (value < 0) {
+                        throw new Error("It is not possible to decrease a counter");
+                    }
+                    delta = value;
                 }
-                if (value < 0) {
-                    throw new Error("It is not possible to decrease a counter");
-                }
-                delta = value;
             }
             const hashMap = raw.hashMap!;
             if (hashMap !== lastHashMap || entry === null) {
@@ -151,7 +153,12 @@ export function bindFastHistogramLabels<T extends string>(
     const hash = computePromLabelHash(raw.sortedLabelNames, frozenLabels);
     const upperBounds = raw.upperBounds;
     const boundCount = upperBounds.length;
+    const bounds = Float64Array.from(upperBounds);
     const boundKeys = upperBounds.map(String);
+    const b0 = boundCount > 0 ? bounds[0]! : 0;
+    const bLast = boundCount > 0 ? bounds[boundCount - 1]! : 0;
+    const k0 = boundCount > 0 ? boundKeys[0]! : "";
+    const lastIdx = boundCount - 1;
     const templateBucketValues = raw.bucketValues;
     let lastHashMap: Record<string, PromHistogramBucketEntry | undefined> | null = null;
     let entry: PromHistogramBucketEntry | null = null;
@@ -180,12 +187,22 @@ export function bindFastHistogramLabels<T extends string>(
             }
             entry.sum += value;
             entry.count += 1;
-            for (let i = 0; i < boundCount; i += 1) {
-                if (value <= upperBounds[i]!) {
-                    bucketValues[boundKeys[i]!]! += 1;
-                    return;
+            if (boundCount === 0 || value > bLast) return;
+            if (value <= b0) {
+                bucketValues[k0]! += 1;
+                return;
+            }
+            let lo = 1;
+            let hi = lastIdx;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (value <= bounds[mid]!) {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
                 }
             }
+            bucketValues[boundKeys[lo]!]! += 1;
         },
     };
 }
@@ -212,7 +229,12 @@ export function optimizeZeroLabelHistogram<T extends string>(histogram: Histogra
     const emptyLabels: Readonly<Record<string, string | number>> = Object.freeze({});
     const upperBounds = raw.upperBounds;
     const boundCount = upperBounds.length;
+    const bounds = Float64Array.from(upperBounds);
     const boundKeys = upperBounds.map(String);
+    const b0 = boundCount > 0 ? bounds[0]! : 0;
+    const bLast = boundCount > 0 ? bounds[boundCount - 1]! : 0;
+    const k0 = boundCount > 0 ? boundKeys[0]! : "";
+    const lastIdx = boundCount - 1;
     const templateBucketValues = raw.bucketValues;
     let lastHashMap: Record<string, PromHistogramBucketEntry | undefined> | null = null;
     let entry: PromHistogramBucketEntry | null = null;
@@ -247,12 +269,22 @@ export function optimizeZeroLabelHistogram<T extends string>(histogram: Histogra
         }
         entry.sum += first;
         entry.count += 1;
-        for (let i = 0; i < boundCount; i += 1) {
-            if (first <= upperBounds[i]!) {
-                bucketValues[boundKeys[i]!]! += 1;
-                return;
+        if (boundCount === 0 || first > bLast) return;
+        if (first <= b0) {
+            bucketValues[k0]! += 1;
+            return;
+        }
+        let lo = 1;
+        let hi = lastIdx;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (first <= bounds[mid]!) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
             }
         }
+        bucketValues[boundKeys[lo]!]! += 1;
     };
     return histogram;
 }

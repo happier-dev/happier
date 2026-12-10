@@ -153,29 +153,35 @@ const verifiedFrozenEvidenceCache = new WeakMap<
 function parseStrictAuthenticationEvidenceSet(
     raw: unknown,
 ): AuthTokenAuthenticationEvidenceV1[] | null {
-    if (Array.isArray(raw) && Object.isFrozen(raw)) {
+    if (Array.isArray(raw)) {
+        // Only frozen arrays are ever inserted below, and frozenness is monotonic in JS,
+        // so a WeakMap hit avoids the C++ Object.isFrozen descriptor walk on every request.
         const cached = verifiedFrozenEvidenceCache.get(raw);
         if (cached !== undefined) return cached;
     }
     if (!Array.isArray(raw) || raw.length < 1 || raw.length > AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS) {
         return null;
     }
-    const parsed: AuthTokenAuthenticationEvidenceV1[] = [];
-    const seen = new Set<string>();
-    for (let i = 0; i < raw.length; i += 1) {
+    const len = raw.length;
+    const parsed: AuthTokenAuthenticationEvidenceV1[] = new Array(len);
+    const seen = len > 1 ? new Set<string>() : null;
+    for (let i = 0; i < len; i += 1) {
         const entry = raw[i];
         if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
         const record = entry as Record<string, unknown>;
-        const keys = Object.keys(record);
+        let keyCount = 0;
+        for (const k in record) {
+            if (Object.prototype.hasOwnProperty.call(record, k)) keyCount += 1;
+        }
         let item: AuthTokenAuthenticationEvidenceV1;
         if (record.kind === "home_method") {
-            if (keys.length !== 2) return null;
+            if (keyCount !== 2) return null;
             const methodId = parseTrimmedEvidenceString(record.methodId);
             if (methodId === null) return null;
             item = { kind: "home_method", methodId };
         } else if (record.kind === "provider") {
             const hasTeamConnectionId = Object.prototype.hasOwnProperty.call(record, "teamConnectionId");
-            if (keys.length !== (hasTeamConnectionId ? 5 : 4)) return null;
+            if (keyCount !== (hasTeamConnectionId ? 5 : 4)) return null;
             const providerId = parseTrimmedEvidenceString(record.providerId);
             const identityId = parseTrimmedEvidenceString(record.identityId);
             const runtimeFingerprint = parseTrimmedEvidenceString(record.runtimeFingerprint);
@@ -190,12 +196,16 @@ function parseStrictAuthenticationEvidenceSet(
         } else {
             return null;
         }
-        const identity = authTokenAuthenticationEvidenceIdentityV1(item);
-        if (seen.has(identity)) return null;
-        seen.add(identity);
-        parsed.push(item);
+        if (seen !== null) {
+            const identity = authTokenAuthenticationEvidenceIdentityV1(item);
+            if (seen.has(identity)) return null;
+            seen.add(identity);
+        }
+        parsed[i] = item;
     }
     if (Object.isFrozen(raw)) {
+        for (let i = 0; i < len; i += 1) Object.freeze(parsed[i]);
+        Object.freeze(parsed);
         verifiedFrozenEvidenceCache.set(raw as readonly AuthTokenAuthenticationEvidenceV1[], parsed);
     }
     return parsed;

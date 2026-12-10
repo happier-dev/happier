@@ -652,24 +652,40 @@ function getUsageTimingBoundsSchema(): typeof UsageTimingBoundsV1Schema {
     return resolvedUsageTimingBoundsSchema;
 }
 
-function toSessionMessageWriteRow(row: SessionMessageWriteRowInput): SessionMessageWriteRow {
-    const {
-        transcriptObservationProvenance: rawProvenance,
-        rowRevision: _rowRevision,
-        ...rest
-    } = row;
+function toSessionMessageWriteRow(
+    row: SessionMessageWriteRowInput,
+    authorAccountProfileOverride?: AccountDisplayProfileRow | null,
+): SessionMessageWriteRow {
+    const rawProvenance = row.transcriptObservationProvenance;
     const provenance = rawProvenance === null || rawProvenance === undefined
         ? null
         : getTranscriptProvenanceSchema().safeParse(rawProvenance);
     const parsedReceipt = row.inputAdmissionReceipt === null || row.inputAdmissionReceipt === undefined
         ? null
         : readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt) ?? null;
-    return {
-        ...rest,
+    const out: SessionMessageWriteRow = {
+        id: row.id,
+        sessionId: row.sessionId,
+        seq: row.seq,
+        localId: row.localId,
+        sidechainId: row.sidechainId,
         messageRole: parseSessionMessageRole(row.messageRole),
+        content: row.content,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        sourceCreatedAt: row.sourceCreatedAt,
+        sourceUpdatedAt: row.sourceUpdatedAt,
         inputAdmissionReceipt: parsedReceipt,
-        ...(provenance?.success ? { transcriptObservationProvenance: provenance.data } : {}),
+        authorAccountId: row.authorAccountId,
     };
+    const profile = authorAccountProfileOverride !== undefined ? authorAccountProfileOverride : row.authorAccountProfile;
+    if (profile !== undefined) {
+        out.authorAccountProfile = profile;
+    }
+    if (provenance?.success) {
+        out.transcriptObservationProvenance = provenance.data;
+    }
+    return out;
 }
 
 export async function updateSessionMessageActivityProjection(
@@ -777,17 +793,38 @@ function selectSessionActivityBadgeInputs() {
 function toSessionActivityBadgeInputs(
     value: SessionActivityBadgeInputs | null | undefined,
 ): SessionActivityBadgeInputs {
+    if (!value) {
+        return {
+            seq: 0,
+            pendingCount: 0,
+            pendingBlockedCount: 0,
+            pendingPermissionRequestCount: 0,
+            pendingUserActionRequestCount: 0,
+            latestTurnStatus: null,
+            lastRuntimeIssue: null,
+            active: true,
+            archivedAt: null,
+        };
+    }
     return {
-        ...(value ?? {}),
-        seq: value?.seq ?? 0,
-        pendingCount: value?.pendingCount ?? 0,
-        pendingBlockedCount: value?.pendingBlockedCount ?? 0,
-        pendingPermissionRequestCount: value?.pendingPermissionRequestCount ?? 0,
-        pendingUserActionRequestCount: value?.pendingUserActionRequestCount ?? 0,
-        latestTurnStatus: value?.latestTurnStatus ?? null,
-        lastRuntimeIssue: value?.lastRuntimeIssue ?? null,
-        active: value?.active ?? true,
-        archivedAt: value?.archivedAt ?? null,
+        accountId: value.accountId,
+        currentStorageState: value.currentStorageState,
+        acceptedThroughServerSeq: value.acceptedThroughServerSeq,
+        materializationPublicationId: value.materializationPublicationId,
+        materializedThroughSourceAt: value.materializedThroughSourceAt,
+        publishedThroughServerSeq: value.publishedThroughServerSeq,
+        lastViewedSessionSeq: value.lastViewedSessionSeq,
+        latestReadyEventSeq: value.latestReadyEventSeq,
+        latestFailureSeq: value.latestFailureSeq,
+        seq: value.seq ?? 0,
+        pendingCount: value.pendingCount ?? 0,
+        pendingBlockedCount: value.pendingBlockedCount ?? 0,
+        pendingPermissionRequestCount: value.pendingPermissionRequestCount ?? 0,
+        pendingUserActionRequestCount: value.pendingUserActionRequestCount ?? 0,
+        latestTurnStatus: value.latestTurnStatus ?? null,
+        lastRuntimeIssue: value.lastRuntimeIssue ?? null,
+        active: value.active ?? true,
+        archivedAt: value.archivedAt ?? null,
     };
 }
 
@@ -920,13 +957,11 @@ async function loadSessionMutationContextInTx(
             return { ok: false, error: "session-not-found" };
         }
         if (folded.foldedRow !== null) {
-            return buildPostgresMutationContextResultFromRow(tx, params, {
-                ...folded.foldedRow,
-                runtimeMachineTarget: folded.foldedRow.runtimeMachineTarget as Prisma.JsonValue | null,
-                runtimeActivityScheduledWake: folded.foldedRow.runtimeActivityScheduledWake as Prisma.JsonValue | null,
-                accountStatus: folded.foldedRow.accountStatus as SessionDeliveryAccessRow['account']['status'],
-                grants: [],
-            });
+            return buildPostgresMutationContextResultFromRow(
+                tx,
+                params,
+                folded.foldedRow as unknown as PostgresMutationContextRawRow,
+            );
         }
         return readSessionMutationContextInTx(tx, params);
     }
@@ -999,7 +1034,7 @@ type PostgresMutationContextRawRow = Readonly<{
     ownerAccountLastName: string | null;
     ownerAccountUsername: string | null;
     ownerAccountAvatar: unknown;
-    grants: readonly PostgresMutationContextGrantJson[] | string | null;
+    grants?: readonly PostgresMutationContextGrantJson[] | string | null;
     followCandidates: readonly SessionFollowCandidateRow[] | string | null;
 }>;
 
@@ -1184,7 +1219,7 @@ async function buildPostgresMutationContextResultFromRow(
 ): Promise<SessionMutationContextResult | SessionMutationContextTypedResult> {
     const input = { tx, accountId: params.actorUserId, sessionId: params.sessionId };
     const includeFollowCandidates = params.includeFollowCandidates === true;
-    const parsedAllGrants: readonly PostgresMutationContextGrantJson[] = raw.grants === null
+    const parsedAllGrants: readonly PostgresMutationContextGrantJson[] = raw.grants == null
         ? []
         : typeof raw.grants === "string"
             ? (JSON.parse(raw.grants) as PostgresMutationContextGrantJson[])
@@ -2309,16 +2344,22 @@ async function createSessionMessageAttempt(
                 result: "ok",
             });
 
+            const deliveryAccess = recipientCursors.length === 1 && access.deliveryAccess.has(recipientCursors[0]!.accountId)
+                ? access.deliveryAccess
+                : await readSessionDeliveryAccessInTx(tx, {
+                    sessionId,
+                    recipientAccountIds: recipientCursors.map(cursor => cursor.accountId),
+                    known: access.deliveryAccess,
+                });
             return sessionRecipientPublicationResult({
                 ok: true,
                 didWrite: true,
                 didUpdate: false,
                 badgeAttentionChanged,
                 attentionImpact,
-                message: toSessionMessageWriteRow({ ...created, authorAccountProfile: persisted.authorAccountProfile }),
+                message: toSessionMessageWriteRow(created, persisted.authorAccountProfile),
                 recipientCursors,
-                deliveryAccess: await readSessionDeliveryAccessInTx(tx, { sessionId,
-                    recipientAccountIds: recipientCursors.map(cursor => cursor.accountId), known: access.deliveryAccess }),
+                deliveryAccess,
                 ...(readyProjection ? { readyProjection } : {}),
             });
         }, { isolationLevel: "ReadCommitted" });

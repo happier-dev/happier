@@ -28,19 +28,49 @@ export class AsyncLock {
         this.permits = capacity;
     }
 
-    async inLock<T>(
+    inLock<T>(
         func: () => Promise<T> | T,
         options?: Readonly<{ deadlineAtMs?: number }>,
     ): Promise<T> {
         const deadlineAtMs = options?.deadlineAtMs;
         if (deadlineAtMs !== undefined && deadlineAtMs <= Date.now()) {
-            throw new LockAdmissionDeadlineExceededError();
+            return Promise.reject(new LockAdmissionDeadlineExceededError());
         }
         if (this.permits > 0) {
             this.permits -= 1;
-        } else {
-            await this.waitForPermit(deadlineAtMs);
+            let result: Promise<T> | T;
+            try {
+                result = func();
+            } catch (error) {
+                this.unlock();
+                return Promise.reject(error);
+            }
+            if (
+                result !== null
+                && (typeof result === "object" || typeof result === "function")
+                && typeof (result as PromiseLike<T>).then === "function"
+            ) {
+                return this.awaitHeld(result as PromiseLike<T>);
+            }
+            this.unlock();
+            return Promise.resolve(result);
         }
+        return this.inLockContended(func, deadlineAtMs);
+    }
+
+    private async awaitHeld<T>(promise: PromiseLike<T>): Promise<T> {
+        try {
+            return await promise;
+        } finally {
+            this.unlock();
+        }
+    }
+
+    private async inLockContended<T>(
+        func: () => Promise<T> | T,
+        deadlineAtMs: number | undefined,
+    ): Promise<T> {
+        await this.waitForPermit(deadlineAtMs);
         try {
             return await func();
         } finally {
@@ -65,11 +95,13 @@ export class AsyncLock {
     }
 
     private unlock() {
-        this.permits += 1;
-        if (this.permits > this.capacity) {
+        const nextPermits = this.permits + 1;
+        if (nextPermits > this.capacity) {
             throw new Error('Lock released without an acquired permit.');
         }
+        this.permits = nextPermits;
         const queue = this.promiseResolverQueue;
+        if (this.queueHead >= queue.length) return;
         while (this.queueHead < queue.length) {
             const nextWaiter = queue[this.queueHead];
             queue[this.queueHead] = undefined;

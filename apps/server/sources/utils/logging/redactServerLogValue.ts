@@ -39,28 +39,63 @@ const CREDENTIAL_KEY = new RegExp(`^(?:${CREDENTIAL_KEY_VARIANTS.join('|')})$`, 
 function isCredentialKey(key: string): boolean {
     const len = key.length;
     if (len < 5 || len > 36) return false;
+    if (len > 13 && len !== 17 && len !== 18 && len !== 36) return false;
+    const c0 = key.charCodeAt(0);
+    if (c0 < 128) {
+        // Every credential key starts with a, b, c, p, r, s, t, or x (case-insensitive).
+        const l0 = c0 | 32;
+        if (
+            l0 !== 97 && l0 !== 98 && l0 !== 99 && l0 !== 112
+            && l0 !== 114 && l0 !== 115 && l0 !== 116 && l0 !== 120
+        ) {
+            return false;
+        }
+    } else {
+        return CREDENTIAL_KEY.test(key);
+    }
     if (CREDENTIAL_KEY_LOWERCASE_SET.has(key)) return true;
-    for (let i = 0; i < len; i += 1) {
-        if (key.charCodeAt(i) >= 128) {
+    let hasUpper = c0 >= 65 && c0 <= 90;
+    for (let i = 1; i < len; i += 1) {
+        const c = key.charCodeAt(i);
+        if (c >= 128) {
             return CREDENTIAL_KEY.test(key);
         }
+        if (c >= 65 && c <= 90) {
+            hasUpper = true;
+        }
     }
-    return CREDENTIAL_KEY_LOWERCASE_SET.has(key.toLowerCase());
+    return hasUpper && CREDENTIAL_KEY_LOWERCASE_SET.has(key.toLowerCase());
 }
 
 /**
- * Cheap literal precheck matching the exact case-sensitive path prefixes of
- * `redactPublicShareCapabilityUrl`: when none appear, all 8 RegExp passes are
- * mathematically guaranteed to be no-ops.
+ * Single-pass slash-anchored literal precheck matching the exact case-sensitive path
+ * prefixes of `redactPublicShareCapabilityUrl`: when none appear, all 8 RegExp passes
+ * are mathematically guaranteed to be no-ops.
  */
 export function mightContainPublicShareCapabilityPath(text: string): boolean {
-    return text.includes('/s/')
-        || text.includes('/a/')
-        || text.includes('/share/')
-        || text.includes('/join')
-        || text.includes('/auth/')
-        || text.includes('/v1/public-share')
-        || text.includes('/v1/plugins/');
+    let idx = text.indexOf('/');
+    const len = text.length;
+    while (idx !== -1 && idx + 2 < len) {
+        const c1 = text.charCodeAt(idx + 1);
+        if (c1 === 115) { // s -> /s/ or /share/
+            if (text.charCodeAt(idx + 2) === 47 || text.startsWith('/share/', idx)) return true;
+        } else if (c1 === 97) { // a -> /a/ or /auth/
+            if (text.charCodeAt(idx + 2) === 47 || text.startsWith('/auth/', idx)) return true;
+        } else if (c1 === 106) { // j -> /join
+            if (text.startsWith('/join', idx)) return true;
+        } else if (c1 === 118) { // v -> /v1/public-share or /v1/plugins/
+            if (
+                text.charCodeAt(idx + 2) === 49
+                && text.charCodeAt(idx + 3) === 47
+                && text.charCodeAt(idx + 4) === 112
+                && (text.startsWith('/v1/public-share', idx) || text.startsWith('/v1/plugins/', idx))
+            ) {
+                return true;
+            }
+        }
+        idx = text.indexOf('/', idx + 1);
+    }
+    return false;
 }
 
 export function redactServerLogText(text: string): string {
@@ -163,10 +198,18 @@ function redactContainer(
             let clone: unknown[] | null = null;
             for (let i = 0; i < input.length; i += 1) {
                 const item = input[i];
-                const redactedItem = redactContainer(item, credentials, nextActive, nextSingleAncestor);
+                let redactedItem: unknown;
+                if (typeof item === 'string') {
+                    redactedItem = redactString(item, credentials);
+                } else if (item !== null && typeof item === 'object') {
+                    redactedItem = redactContainer(item, credentials, nextActive, nextSingleAncestor);
+                } else {
+                    if (clone !== null) clone.push(item);
+                    continue;
+                }
                 if (clone !== null) {
                     clone.push(redactedItem);
-                } else if (!Object.is(redactedItem, item)) {
+                } else if (redactedItem !== item) {
                     clone = input.slice(0, i);
                     clone.push(redactedItem);
                 }
@@ -202,12 +245,20 @@ function redactContainer(
                 }
                 continue;
             }
-            const redactedField = isCredentialKey(key)
-                ? REDACTED
-                : redactContainer(field, credentials, nextActive, nextSingleAncestor);
+            let redactedField: unknown;
+            if (isCredentialKey(key)) {
+                redactedField = REDACTED;
+            } else if (typeof field === 'string') {
+                redactedField = redactString(field, credentials);
+            } else if (field !== null && typeof field === 'object') {
+                redactedField = redactContainer(field, credentials, nextActive, nextSingleAncestor);
+            } else {
+                if (clone !== null) clone[key] = field;
+                continue;
+            }
             if (clone !== null) {
                 clone[key] = redactedField;
-            } else if (!Object.is(redactedField, field)) {
+            } else if (redactedField !== field) {
                 clone = {};
                 for (const prevKey in record) {
                     if (prevKey === key) break;

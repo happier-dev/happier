@@ -911,8 +911,34 @@ export async function acquireSessionAccountCursorLocksInTx(
   options?: SessionAccountCursorLockOptions,
 ): Promise<readonly string[]> {
   if (!sessionAccountCursorLocksHoldSessionRows()) return [];
-  const requestedSessionIds = [...new Set(sessionIds)].sort();
-  const requestedAccountIds = [...new Set(additionalAccountIds)].sort();
+  if (
+    options?.reuseHeldAudience === true &&
+    sessionIds.length === 1 &&
+    additionalAccountIds.length === 0 &&
+    !options.publicationOnlyAccountIds?.length &&
+    options.includeLifecyclePublications !== true &&
+    options.readAdditionalAccountIdsInTx === undefined
+  ) {
+    const singleSessionId = sessionIds[0]!;
+    const minStrength = admissionStrength[options.intent ?? 'content'];
+    const scopes = (
+      getTransactionContext(tx, { optional: true }) as SessionAudienceContext | undefined
+    )?.[heldSessionAudiences];
+    if (scopes !== undefined) {
+      for (let i = 0; i < scopes.length; i += 1) {
+        const scope = scopes[i]!;
+        if (
+          scope.sessionIds.length === 1 &&
+          scope.sessionIds[0] === singleSessionId &&
+          admissionStrength[scope.intent] >= minStrength
+        ) {
+          return [...scope.accountIds];
+        }
+      }
+    }
+  }
+  const requestedSessionIds = sessionIds.length <= 1 ? [...sessionIds] : [...new Set(sessionIds)].sort();
+  const requestedAccountIds = additionalAccountIds.length <= 1 ? [...additionalAccountIds] : [...new Set(additionalAccountIds)].sort();
   const requestedIntent = options?.intent ?? 'content';
   const matchHeldScopes = (context: SessionAudienceContext | undefined) =>
     options?.publicationOnlyAccountIds?.length ? undefined : context?.[heldSessionAudiences]?.filter(

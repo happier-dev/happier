@@ -56,10 +56,7 @@ const COMMON_HTTP_STATUS_STRINGS: Readonly<Record<number, string>> = Object.free
 });
 
 type CachedHttpMetricHandles = Readonly<{
-    baseCounter: FastCounterHandle;
-    baseHistogram: FastHistogramHandle;
-    hotCounter: FastCounterHandle | null;
-    hotHistogram: FastHistogramHandle | null;
+    record: (duration: number) => void;
 }>;
 
 // Bounded by finite registered Fastify route templates × HTTP methods × status codes
@@ -126,12 +123,21 @@ function getCachedHttpMetricHandles(method: string, route: string, statusCode: n
     const hotLabels = family ? { family, method, route, status } : null;
     const hotCounter = hotLabels ? bindFastCounterLabels(httpHotEndpointRequestsCounter, hotLabels) : null;
     const hotHistogram = hotLabels ? bindFastHistogramLabels(httpHotEndpointRequestDurationHistogram, hotLabels) : null;
-    const entry: CachedHttpMetricHandles = {
-        baseCounter,
-        baseHistogram,
-        hotCounter,
-        hotHistogram,
-    };
+    const entry: CachedHttpMetricHandles = hotCounter !== null && hotHistogram !== null
+        ? {
+            record(duration: number): void {
+                baseCounter.inc();
+                baseHistogram.observe(duration);
+                hotCounter.inc();
+                hotHistogram.observe(duration);
+            },
+        }
+        : {
+            record(duration: number): void {
+                baseCounter.inc();
+                baseHistogram.observe(duration);
+            },
+        };
     if (httpMetricLabelsCacheCount < MAX_CACHED_HTTP_METRIC_LABELS) {
         if (slot === undefined) {
             slot = {};
@@ -184,13 +190,7 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
             recordWebLatencyPhase(`http.${method}.${route}`, duration * 1000);
         }
 
-        const handles = getCachedHttpMetricHandles(method, route, reply.statusCode);
-        handles.baseCounter.inc();
-        handles.baseHistogram.observe(duration);
-        if (handles.hotCounter !== null) {
-            handles.hotCounter.inc();
-            handles.hotHistogram!.observe(duration);
-        }
+        getCachedHttpMetricHandles(method, route, reply.statusCode).record(duration);
         done();
     });
 

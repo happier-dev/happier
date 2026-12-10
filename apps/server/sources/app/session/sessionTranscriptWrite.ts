@@ -590,10 +590,9 @@ async function tryAllocateInsertHostedMessageAndApplyAttentionPostgresInTx(
     ) {
         return null;
     }
-    const impact = resolveMessageAttentionImpact({
+    const impact = params.attentionImpact ?? resolveMessageAttentionImpact({
         content: params.content,
         localId: params.localId,
-        explicitAttentionImpact: params.attentionImpact,
     });
     const sql = impact.affectsUnread
         ? POSTGRES_ALLOCATE_INSERT_HOSTED_AND_STAMP_UNREAD_SQL
@@ -674,7 +673,9 @@ export async function writeSessionTranscriptMessageInTx(
     assertValidSessionTranscriptUsageTiming(params.usageTimingV1);
     const content = normalizeSessionMessageContentForStorage(params.content);
     if (!content) throw new Error("Session message content cannot be represented in storage");
-    params = { ...params, content };
+    if (content !== params.content) {
+        params = { ...params, content };
+    }
     const storageAdmission = validateSessionTranscriptStoredContent(params);
     if (!storageAdmission.ok) return storageAdmission;
     let toolOutputBytes: Uint8Array<ArrayBuffer> | null;

@@ -13,6 +13,7 @@ import { chargePluginWebhookWorkingBytesV1 } from '@/app/plugins/webhooks/admiss
 import { FEATURE_ENV_KEYS, type FeatureEnvKey } from './featureEnvSchema';
 import { FEATURE_READER_DEFAULTS, type FeatureEnvProperty } from './featureReaderDefaults';
 import { FEATURE_CONFIG } from './featureServerConfig';
+import { readRuntimeHomeBaseEnv } from '../../home/settings/startupHomeEnv';
 
 export { FEATURE_READER_DEFAULTS };
 
@@ -1090,27 +1091,41 @@ export function readAuthOauthKeylessFeatureEnv(env: NodeJS.ProcessEnv): AuthOaut
   };
 }
 
+let cachedFrozenEncryptionEnv: Readonly<{ base: object; value: EncryptionFeatureEnv }> | null = null;
+
 export function readEncryptionFeatureEnv(env: NodeJS.ProcessEnv): EncryptionFeatureEnv {
-  const rawStoragePolicy = (env[FEATURE_ENV_KEYS.encryptionStoragePolicy] ?? "").toString().trim();
+  let effectiveEnv = env;
+  let frozenBase: object | null = null;
+  if (env === process.env) {
+    const base = readRuntimeHomeBaseEnv();
+    if (base !== null) {
+      if (cachedFrozenEncryptionEnv !== null && cachedFrozenEncryptionEnv.base === base) {
+        return cachedFrozenEncryptionEnv.value;
+      }
+      effectiveEnv = base as NodeJS.ProcessEnv;
+      frozenBase = base;
+    }
+  }
+  const rawStoragePolicy = (effectiveEnv[FEATURE_ENV_KEYS.encryptionStoragePolicy] ?? "").toString().trim();
   const storagePolicy: EncryptionFeatureEnv["storagePolicy"] =
     rawStoragePolicy === "optional" || rawStoragePolicy === "plaintext_only" || rawStoragePolicy === "required_e2ee"
       ? rawStoragePolicy
       : FEATURE_READER_DEFAULTS.encryptionStoragePolicy.default;
 
-  const allowAccountOptOut = readFeatureConfig(env, 'encryptionAllowAccountOptOut');
-  const rawDefaultAccountMode = (env[FEATURE_ENV_KEYS.encryptionDefaultAccountMode] ?? "").toString().trim();
+  const allowAccountOptOut = readFeatureConfig(effectiveEnv, 'encryptionAllowAccountOptOut');
+  const rawDefaultAccountMode = (effectiveEnv[FEATURE_ENV_KEYS.encryptionDefaultAccountMode] ?? "").toString().trim();
   const defaultAccountMode: EncryptionFeatureEnv["defaultAccountMode"] =
     rawDefaultAccountMode === "plain" || rawDefaultAccountMode === "e2ee"
       ? rawDefaultAccountMode
       : FEATURE_READER_DEFAULTS.encryptionDefaultAccountMode.default;
 
-  const plainAccountSettingsAtRest = readFeatureConfig(env, 'encryptionPlainAccountSettingsAtRest') as EncryptionFeatureEnv["plainAccountSettingsAtRest"];
+  const plainAccountSettingsAtRest = readFeatureConfig(effectiveEnv, 'encryptionPlainAccountSettingsAtRest') as EncryptionFeatureEnv["plainAccountSettingsAtRest"];
 
-  const plainAccountCredentialsAtRest = readFeatureConfig(env, 'encryptionPlainAccountCredentialsAtRest') as EncryptionFeatureEnv["plainAccountCredentialsAtRest"];
+  const plainAccountCredentialsAtRest = readFeatureConfig(effectiveEnv, 'encryptionPlainAccountCredentialsAtRest') as EncryptionFeatureEnv["plainAccountCredentialsAtRest"];
 
-  const plainAccountArtifactsAtRest = readFeatureConfig(env, 'encryptionPlainAccountArtifactsAtRest') as EncryptionFeatureEnv["plainAccountArtifactsAtRest"];
+  const plainAccountArtifactsAtRest = readFeatureConfig(effectiveEnv, 'encryptionPlainAccountArtifactsAtRest') as EncryptionFeatureEnv["plainAccountArtifactsAtRest"];
 
-  return {
+  const result: EncryptionFeatureEnv = {
     storagePolicy,
     allowAccountOptOut,
     defaultAccountMode,
@@ -1118,6 +1133,10 @@ export function readEncryptionFeatureEnv(env: NodeJS.ProcessEnv): EncryptionFeat
     plainAccountCredentialsAtRest,
     plainAccountArtifactsAtRest,
   };
+  if (frozenBase !== null) {
+    cachedFrozenEncryptionEnv = { base: frozenBase, value: Object.freeze(result) };
+  }
+  return result;
 }
 
 export function readE2eeFeatureEnv(env: NodeJS.ProcessEnv): E2eeFeatureEnv {
