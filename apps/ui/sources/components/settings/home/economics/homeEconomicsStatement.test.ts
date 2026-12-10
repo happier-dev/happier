@@ -205,6 +205,21 @@ describe('Economics statement', () => {
     expect(line(statement, 'operating-profit')).toMatchObject({ estimated: true });
   });
 
+  it('carries estimated payment fees into the profit lines that subtract them', () => {
+    const statement = buildHomeEconomicsStatement(
+      {
+        revenue: [{ currency: 'usd', grossCents: 2_000, feeCents: 120, netCents: 1_880, feeEstimated: true }],
+        costs: cost({ voiceCents: 300 }),
+        fixedCosts: [],
+      },
+      'en-US',
+    );
+
+    expect(statement.incomplete).toBe(false);
+    expect(line(statement, 'gross-profit')).toMatchObject({ estimated: true });
+    expect(line(statement, 'operating-profit')).toMatchObject({ estimated: true });
+  });
+
   it('keeps a month with no money and no costs as an empty month, not an incomplete one', () => {
     const statement = buildHomeEconomicsStatement({ revenue: [], costs: null, fixedCosts: [] }, 'en-US');
 

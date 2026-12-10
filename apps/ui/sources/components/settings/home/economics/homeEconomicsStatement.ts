@@ -279,7 +279,8 @@ export function buildHomeEconomicsStatement(
           amount: signed(cents),
           aux: pct(cents, revenueBase),
           ...(cents < 0 ? { tone: 'negative' as const } : {}),
-          ...(incomplete ? { estimated: true } : {}),
+          // A profit is only as certain as what it subtracts: uncounted costs or estimated payment fees.
+          ...(incomplete || usd.feeEstimated ? { estimated: true } : {}),
         }
       : {
           id,
