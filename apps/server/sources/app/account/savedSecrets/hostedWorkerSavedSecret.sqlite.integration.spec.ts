@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { auth } from '@/app/auth/auth';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
@@ -88,6 +91,39 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it('denies guarded Automation arming and Terms writes by a Machine while allowing ordinary edits through', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machineToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+        const signInId = (await auth.verifyToken(machineToken))?.signIn?.id;
+        if (!signInId) throw new Error('Missing Machine sign-in');
+        await db.machine.create({ data: { id: randomUUID(), accountId: account.id, signInId, metadata: '{}' } });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerAutomationV3Routes(app);
+        try {
+            const automationId = randomUUID();
+            const patch = (payload: object) => app.inject({ method: 'PATCH', url: `/v3/automations/${automationId}`,
+                headers: { authorization: `Bearer ${machineToken}` }, payload: { expectedTemplateVersion: 1, ...payload } });
+            const ordinary = await patch({ name: 'Ordinary edit' });
+            expect(ordinary.statusCode, ordinary.body).toBe(404);
+            expect(ordinary.json()).toEqual({ error: 'automation_not_found' });
+
+            const refusedArm = await patch({ restrictedArmingGrant: { v: 1, homeId: 'srv_home', automationId, templateVersion: 1,
+                armingGrantId: randomUUID(), recipientBindingDigest: 'A'.repeat(43), resources: [], sealedContent: 'fixture' } });
+            expect.soft(refusedArm.statusCode, refusedArm.body).toBe(403);
+            expect.soft(refusedArm.json()).toEqual({ error: 'present_user_required' });
+
+            const refusedTerms = await app.inject({ method: 'PUT', url: `/v3/automations/${automationId}`,
+                headers: { authorization: `Bearer ${machineToken}` }, payload: {
+                    expectedTemplateVersion: 1, name: 'Terms edit', description: null, enabled: false,
+                    assignments: [], triggers: [], removedTriggers: [], termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                } });
+            expect.soft(refusedTerms.statusCode, refusedTerms.body).toBe(403);
+            expect.soft(refusedTerms.json()).toEqual({ error: 'present_user_required' });
+        } finally {
+            await app.close();
+        }
     });
 
     it('pins exactly one owned standalone hosted credential without revealing its value', async () => {

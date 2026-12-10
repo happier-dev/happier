@@ -15,6 +15,7 @@ import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
   openMachineSecretGrantBoxV1, readTeamControllerArmingDelegationV1, readTeamControllerArmingSigningSeedV1,
   sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1, TeamControllerArmingKeyAttestationV1Schema,
   TeamControllerArmingScopeV1Schema, type TeamControllerArmingScopeV1 } from '../deployments/machineSecretGrantV1.js';
+import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '../auth/accountApiTokenCredentialV1.js';
 import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
@@ -226,10 +227,15 @@ function matchesArmedWorkflowRunMaterial(
     && ownerWriteRecipient.publicKey === encodeBase64(currentOwnerRecipient.publicKey);
 }
 
+export function isAutomationArmingSecretAllowedV1(value: string): boolean {
+  const credential = value.trim();
+  return parseAccountApiTokenBearerV1(credential) === null && parseAccountApiTokenCredentialV1(credential) === null;
+}
+
 const selectedResourceSchema = lazyZodSchema(() => z.strictObject({
   resource: AutomationArmingResourceV1Schema,
   content: MachineSessionSecretGrantContentV1Schema,
-}));
+}).check(z.refine(({ content }) => content.kind !== 'savedSecret' || isAutomationArmingSecretAllowedV1(content.value))));
 
 export const OpenedAutomationArmV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), resources: z.array(selectedResourceSchema) }));
 const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({

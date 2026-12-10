@@ -1,3 +1,4 @@
+import { isAutomationArmingSecretAllowedV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse } from "./admittedSecretUse";
@@ -1061,6 +1062,9 @@ export async function readOwnedHostedCredentialPinInTx(tx: Tx, input: Extract<Sh
     if (!row) return { ok: false as const, error: 'resource_not_found' as const };
     const admitted = readHostedWorkerConsentedValue(row, { service: 'always_on', purpose: input.purpose });
     if (!admitted.ok) return admitted;
+    if (input.purpose === 'telegram_automation_result' && !isAutomationArmingSecretAllowedV1(admitted.value)) {
+        return { ok: false as const, error: 'external_secret_unsupported' as const };
+    }
     return { ok: true as const, value: {
         resourceId: row.id, revision: row.revision, displayName: row.displayName, source: 'standalone' as const,
     } };

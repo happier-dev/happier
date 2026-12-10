@@ -6,7 +6,7 @@ import { readAutomationTriggerEventDeclarations } from '@/app/automations/automa
 import { z } from "zod/mini";
 import { AutomationSchedulePreviewRequestSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { previewAutomationSchedule } from '@/app/automations/automationSchedulePreview';
-import type { FastifyReply } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -88,7 +88,7 @@ import {
     retryBlockedAutomationReplyHandoff,
 } from "@/app/automations/automationReplyHandoffService";
 import type { AutomationListItem, AutomationPatchInput, AutomationRunItem } from "@/app/automations/automationTypes";
-import { requirePresentUser } from "../../utils/requirePresentUser";
+import { requireAccountSecurityMutation, requirePresentUser } from "../../utils/requirePresentUser";
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -352,8 +352,13 @@ export function registerAutomationV3Routes(
         return { clearedRuns: result.clearedRuns } satisfies z.infer<typeof AutomationV3ClearRunHistoryResponseSchema>;
     });
 
+    const preHandlerForAutomationArming = (request: FastifyRequest<{ Body?: { restrictedArmingGrant?: unknown; termsAcceptance?: unknown } | null }>, reply: FastifyReply) =>
+        request.body?.restrictedArmingGrant !== undefined || request.body?.termsAcceptance !== undefined
+            ? requireAccountSecurityMutation(request, reply)
+            : requirePresentUser(request, reply);
+
     app.post("/v3/automations", {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, preHandlerForAutomationArming],
         schema: {
             body: AutomationDefinitionCreateRequestSchema,
         },
@@ -413,7 +418,7 @@ export function registerAutomationV3Routes(
     });
 
     app.patch("/v3/automations/:id", {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, preHandlerForAutomationArming],
         schema: {
             params: z.object({ id: z.string() }),
             body: AutomationDefinitionPatchRequestSchema,
@@ -468,7 +473,7 @@ export function registerAutomationV3Routes(
     });
 
     app.put("/v3/automations/:id", {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, preHandlerForAutomationArming],
         schema: {
             params: z.object({ id: z.string() }),
             body: AutomationDefinitionReconcileRequestSchema,
@@ -690,7 +695,7 @@ export function registerAutomationV3Routes(
     });
 
     app.post("/v3/automations/:id/resume", {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, preHandlerForAutomationArming],
         schema: { params: z.object({ id: z.string() }) },
     }, async (request, reply) => {
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
