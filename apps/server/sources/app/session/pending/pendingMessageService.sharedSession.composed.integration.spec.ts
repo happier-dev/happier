@@ -290,6 +290,46 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingCount: 1 });
     });
 
+    it('does not present the original Pending refusal after a retry is blocked by a newer activation failure', async () => {
+        const { owner, session, controller, guest, managed } = await createManagedPendingFixture();
+        const localId = `retry-cause-${randomUUID()}`;
+        const input = { actorUserId: owner.id, sessionId: session.id, localId };
+        const requestedAction = { v: 1, kind: 'send_now' } as const;
+        const runtimeIssue = { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'kilo_launch_permission_intent_unverified', occurredAt: 2 } as const;
+        await expect(enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: controller.id,
+            targetMachineId: guest.id, sessionId: session.id, localId,
+            content: { t: 'encrypted', c: 'original-protected-input' }, requestedAction })).resolves.toMatchObject({ status: 'accepted' });
+        await expect(blockPendingDelivery({ ...input, reason: 'runtime_config_blocked', runtimeIssueV1: runtimeIssue }))
+            .resolves.toMatchObject({ ok: true, didUpdate: true });
+        const readPending = async () => {
+            const result = await listPendingMessages({ actorUserId: owner.id, sessionId: session.id });
+            if (!result.ok) throw new Error(result.error);
+            return result.pending.find(row => row.localId === localId);
+        };
+        expect((await readPending())?.deliveryStatus).toEqual({ status: 'blocked', reason: 'runtime_config_blocked', runtimeIssueV1: runtimeIssue });
+        await expect(updatePendingRequestedAction({ ...input, requestedAction, resumeWhenAvailable: true }))
+            .resolves.toMatchObject({ ok: true, didUpdate: true });
+        const waiting = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        const activation = mapPendingActivationAuthorization(waiting);
+        expect(activation).toMatchObject({ status: 'waiting', requestId: localId });
+        if (!activation) throw new Error('Pending retry did not arm activation');
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            observation: { observedAt: Date.now(), availability: 'present', power: 'running' },
+        } });
+        const failure = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'no_eligible_member' };
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const url = `/v2/sessions/${session.id}/pending/activation/fail?failureDetails=${encodeURIComponent(JSON.stringify(failure))}`;
+            const result = await app.inject({ method: 'POST', url, headers: { 'x-test-user-id': owner.id },
+                payload: { requestId: localId, requestedAt: activation.requestedAt, failureCode: 'runtime_start_failed' } });
+            expect(result.json()).toEqual({ ok: true, didFail: true });
+        });
+        const failed = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        expect(mapPendingActivationFailureDetails(failed)).toEqual(failure);
+        expect(await readPending()).toMatchObject({ content: { t: 'encrypted', c: 'original-protected-input' } });
+        expect((await readPending())?.deliveryStatus).toEqual({ status: 'blocked', reason: 'runtime_config_blocked' });
+    });
+
     it.each(['spawn-rejected', 'identity-unavailable'] as const)('retains activation through publisher presence and settles a definite runtime refusal through the exact failure route (%s)', async reason => {
         const { owner, session, homeId, controller, guest, managed } = await createManagedPendingFixture();
         const localId = `diagnostic-${randomUUID()}`;

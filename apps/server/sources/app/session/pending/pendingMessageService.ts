@@ -329,6 +329,7 @@ function pendingRequestedActionReplacementData(
         providerAction: null,
         deliveryState: null,
         deliveryBlockedReason: null,
+        deliveryFailure: getActivePrismaRuntime().DbNull,
         updatedAt,
     } as const;
 }
@@ -3844,7 +3845,7 @@ async function blockUnclaimedPendingInputInTx(tx: Tx, sessionId: string, localId
     const updated = await tx.sessionPendingMessage.updateMany({
         where: { sessionId, localId, targetExecutionRunId: null, status: 'queued', deliveryState: null,
             providerAction: null, updatedAt: existing.updatedAt },
-        data: { deliveryState: 'blocked', deliveryBlockedReason: reason },
+        data: { deliveryState: 'blocked', deliveryBlockedReason: reason, deliveryFailure: getActivePrismaRuntime().DbNull },
     });
     return updated.count === 1 ? 'blocked' as const : 'conflict' as const;
 }

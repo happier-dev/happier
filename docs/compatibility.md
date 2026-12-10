@@ -505,7 +505,9 @@ A Pending input blocked by runtime configuration can carry a content-free
 Pending failure column. Waiting `session.message.send` callers receive it in
 `details.runtimeIssueV1` alongside the admission receipt. The original Local
 ID remains available for retry. Earlier readers use the same block reason
-and updated readers accept records without the diagnostic.
+and updated readers accept records without the diagnostic. When Home
+rearms the input, the previous attempt's diagnostic is cleared. A later
+activation failure can report its own cause for the same Local ID.
 
 ## Session readiness reasons (unreleased 0.3)
 
