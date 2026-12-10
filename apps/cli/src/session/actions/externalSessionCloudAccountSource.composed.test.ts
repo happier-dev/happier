@@ -383,7 +383,18 @@ it('uses only the admitted requester Connected Account through the daemon Extern
             hostedDispatches++;
             const { createCliActionExecutorFromCredentials } = await import('./createCliActionExecutorFromCredentials');
             return await createCliActionExecutorFromCredentials({ credentials: foreign ? installedCredentials : credentials,
-              serverId, serverApiUrl: serverHttpBaseUrl, machineId }).execute(id, value, context);
+              serverId, serverIdentityId: serverId, serverApiUrl: serverHttpBaseUrl, machineId,
+              externalActionMachineInstallationId: installationId,
+              externalActionMachineRequestPrivateKey: installation.secretKey,
+              machineAdmissionTransport: unexpectedCustodianEffect,
+              sessionSpawnDirectTargetTransport: {
+                machineId,
+                prepare: async () => ({ ok: true, directory: home, directoryKind: 'managed',
+                  directoryCreationRequired: false, checkout: null }),
+                // This signed request reached the exact receiver. Refusal must precede spawning.
+                spawnedSession: { spawn: unexpectedCustodianEffect, resolveSpawnSessionByNonce: unexpectedCustodianEffect },
+              },
+            }).execute(id, value, context);
           }
           return await execute(id as typeof actionId, value, context);
         }
@@ -424,7 +435,7 @@ it('uses only the admitted requester Connected Account through the daemon Extern
       errorCode: 'action_forbidden', failureCause: { httpStatus: 403 } });
     const callsBeforeHostedWrite = providerPaths.length;
     const foreignHostedWrite = await executePat(true, 'hosted-write');
-    expect(foreignHostedWrite).toMatchObject({
+    expect(foreignHostedWrite, JSON.stringify(foreignHostedWrite)).toMatchObject({
       kind: 'response', response: {
         execution: { ok: false, errorCode: 'permission_denied' },
       },
