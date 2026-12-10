@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import {
     View,
     StyleProp,

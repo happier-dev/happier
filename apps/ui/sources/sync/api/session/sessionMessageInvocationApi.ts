@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readSessionMessageByLocalId } from './readSessionMessageByLocalId';
 import { persistSessionTranscriptMessage } from '@happier-dev/session-core/messages';
 import { SessionMessageInvocationV1Schema, deriveSessionMessageInvocationLocalIdV1,
@@ -66,12 +67,13 @@ export async function persistSessionMessageInvocation(input: Readonly<{
         const { authority, guard, encryption, mode } = context;
         const previous = await readSourceInvocation(context, input.sessionId, invocation.localId);
         if (previous && (previous.text !== input.text || previous.invocation.reply !== invocation.reply
-            || JSON.stringify(normalizeSessionTargetV1(previous.invocation.target)) !== JSON.stringify(normalizeSessionTargetV1(invocation.target)))) {
+            || !sameStrictJsonValue(normalizeSessionTargetV1(previous.invocation.target), normalizeSessionTargetV1(invocation.target), { omitUndefinedObjectMembers: true }))) {
             throw new Error('Source invocation identity changed');
         }
-        const key = (row: SessionMessageInvocationV1['targets'][number]) => JSON.stringify([
-            resolveServerProfileScopeIdForIdentifier(row.target.serverId), row.target.sessionId, row.localId,
-        ]);
+        const key = (row: SessionMessageInvocationV1['targets'][number]) => {
+            const scopeId = resolveServerProfileScopeIdForIdentifier(row.target.serverId);
+            return `${scopeId.length}:${scopeId}:${row.target.sessionId.length}:${row.target.sessionId}:${row.localId}`;
+        };
         const current = new Map(invocation.targets.map(row => [key(row), row]));
         const presentation = previous?.invocation.targets.length ? { ...previous.invocation,
             targets: previous.invocation.targets.map(row => {

@@ -1826,7 +1826,7 @@ function selectExactHostedPackageAssetLinks(current: Extract<CurrentReleaseAdmis
         link.release.pluginId === current.release.ref.pluginId
         && link.release.version === current.release.ref.version
         && link.descriptor.archiveDigestSha256 === current.release.packageAssetArchive.archiveDigestSha256
-        && JSON.stringify(link.descriptor.resources) === JSON.stringify(current.release.packageAssetArchive.resources)
+        && (link.descriptor.resources === current.release.packageAssetArchive.resources || sameStrictJsonValue(link.descriptor.resources, current.release.packageAssetArchive.resources, { omitUndefinedObjectMembers: true }))
     ));
 }
 

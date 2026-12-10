@@ -68,8 +68,14 @@ export function replaceGroupTabId(group: TabGroupState, oldId: string, newId: st
         seen.add(nextId);
         return [nextId];
     });
-    const mru = recentTabs(group).map((id) => id === oldId ? newId : id)
-        .filter((id, index, values) => values.indexOf(id) === index);
+    const seenMru = new Set<string>();
+    const mru: string[] = [];
+    for (const id of recentTabs(group)) {
+        const nextId = id === oldId ? newId : id;
+        if (seenMru.has(nextId)) continue;
+        seenMru.add(nextId);
+        mru.push(nextId);
+    }
     return {
         ...group,
         tabIds,

@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizePluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '@happier-dev/protocol/actions/pluginAccountAdministrationActionIds';
 import {
@@ -95,9 +96,13 @@ function responseMatchesRequest(input: Readonly<{
         && intent.desiredVersion === input.request.desiredVersion
         && intent.enabled === input.request.enabled
         && intent.offlineUiHosting === input.request.offlineUiHosting
-        && (requestedProjects === undefined || JSON.stringify(intent.projectScope) === JSON.stringify(
-            requestedProjects === null ? undefined : normalizePluginProjectScopeV1(requestedProjects)))
-        && JSON.stringify(intent.writableCollections) === JSON.stringify(input.request.writableCollections);
+        && (requestedProjects === undefined || sameStrictJsonValue(
+            intent.projectScope,
+            requestedProjects === null ? undefined : normalizePluginProjectScopeV1(requestedProjects),
+            { omitUndefinedObjectMembers: true },
+        ))
+        && (intent.writableCollections === input.request.writableCollections
+            || sameStrictJsonValue(intent.writableCollections, input.request.writableCollections, { omitUndefinedObjectMembers: true }));
 }
 
 function isIntentRevisionConflictResponse(value: unknown): boolean {

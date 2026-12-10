@@ -10,6 +10,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Typography } from '@/constants/Typography';
+import { useShallow } from 'zustand/react/shallow';
 import { useStorage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -22,19 +23,35 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { t } from '@/text';
 import { useProjectAuthoringReturn } from './useProjectSetupAuthoring';
 
+const PROJECT_AUTHORED_LOOKUP_SCOPE = Object.freeze({
+  projectAccountRows: true as const,
+  profileScope: true as const,
+  projectAuthoringSessions: true as const,
+});
+const EMPTY_SESSION_SCOPE = Object.freeze({ sessions: Object.freeze([] as readonly string[]) });
+
 /** Server-visible ids discover one private Session; older rows retain hydrated provenance discovery. */
 export const ProjectSetupAuthoredLine = React.memo(function ProjectSetupAuthoredLine(props: Readonly<{ workspace: WorkspaceAddressV1; compact?: boolean }>) {
   const { binding } = useServerCredentialAccountScopeBinding(props.workspace.serverId);
   const accountId = binding?.isCurrent() ? binding.accountId : null;
-  const addressKey = useStorage(state => {
+  const authored = useStorage(useShallow(state => {
     const relationship = selectProjectAuthoringSessionRelationship(state, props.workspace, accountId);
-    if (relationship) return JSON.stringify([relationship.serverId, relationship.sessionId]);
+    if (relationship) return { serverId: relationship.serverId as string | null, sessionId: relationship.sessionId };
     const id = selectProjectLastAuthoringSessionId(state, props.workspace, accountId);
-    return id ? JSON.stringify([state.sessions[id]?.serverId ?? props.workspace.serverId, id]) : null;
-  });
-  const address = React.useMemo(() => addressKey ? JSON.parse(addressKey) as [string, string] : null, [addressKey]);
-  if (!address) return null;
-  return <ProjectSetupAuthoredLineBody serverId={address[0]} sessionId={address[1]} compact={props.compact === true} />;
+    return id ? { serverId: null as string | null, sessionId: id } : null;
+  }), PROJECT_AUTHORED_LOOKUP_SCOPE);
+  const fallbackSessionId = authored && authored.serverId === null ? authored.sessionId : null;
+  const fallbackSessionScope = React.useMemo(
+    () => (fallbackSessionId ? { sessions: [fallbackSessionId] } : EMPTY_SESSION_SCOPE),
+    [fallbackSessionId],
+  );
+  const fallbackServerId = useStorage(
+    state => (fallbackSessionId ? (state.sessions[fallbackSessionId]?.serverId ?? props.workspace.serverId) : null),
+    fallbackSessionScope,
+  );
+  if (!authored) return null;
+  const serverId = authored.serverId ?? fallbackServerId ?? props.workspace.serverId;
+  return <ProjectSetupAuthoredLineBody serverId={serverId} sessionId={authored.sessionId} compact={props.compact === true} />;
 });
 
 function ProjectSetupAuthoredLineBody(props: Readonly<{ serverId: string; sessionId: string; compact: boolean }>) {

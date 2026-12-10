@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import * as React from 'react';
 import { BULK_SESSION_COMPOSE_PATHNAME } from '@/components/sessions/bulkCompose/bulkSessionComposeRoute';
 import { reconcilePluginUiProjectionValue } from '@/sync/domains/plugins/ui/projection';
@@ -1627,6 +1628,7 @@ export function useDestinationInstanceTitles(
     return React.useSyncExternalStore(source.subscribe, source.read, source.read);
 }
 
+const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 const PROFILE_SCOPE_ONLY = Object.freeze({ profileScope: true as const });
 
@@ -1693,21 +1695,27 @@ export function useDestinationInstanceTitleSources(
             ? { profileScope: true as const, workflowRunsById: runKeys }
             : PROFILE_SCOPE_ONLY;
     }, [runEntries, runProfileScope]);
-    const unreadRunIdsKey = useStorage(state => runEntries.length === 0 ? '[]' : JSON.stringify([...new Set(runEntries.flatMap(entry => {
-        const { ref } = entry.entry;
-        return state.profileScope && (!ref.params.serverId || areServerProfileIdentifiersEquivalent(ref.params.serverId, state.profileScope.serverId))
-            && !state.workflowRunsById[workflowRunStoreKey(entry.managedRunId!, state.profileScope)] ? [entry.managedRunId!] : [];
-    }))].sort()), unreadRunScope);
+    const unreadRunIds = useStorage(useShallow(state => {
+        if (runEntries.length === 0 || !state.profileScope) return EMPTY_STRING_ARRAY;
+        const unique = new Set<string>();
+        for (const entry of runEntries) {
+            const { ref } = entry.entry;
+            if ((!ref.params.serverId || areServerProfileIdentifiersEquivalent(ref.params.serverId, state.profileScope.serverId))
+                && !state.workflowRunsById[workflowRunStoreKey(entry.managedRunId!, state.profileScope)]) {
+                unique.add(entry.managedRunId!);
+            }
+        }
+        return unique.size === 0 ? EMPTY_STRING_ARRAY : [...unique].sort();
+    }), unreadRunScope);
     React.useEffect(() => {
-        if (unreadRunIdsKey === '[]' || !accountLifetime?.isCurrent()) return;
+        if (unreadRunIds.length === 0 || !accountLifetime?.isCurrent()) return;
         // Restored chrome demands only the existing Account summary projection. It never
         // mounts an inactive page or reads its definition, usage or invocation history.
         fireAndForget(import('@/sync/engine/workflows/refreshWorkflowRun').then(owner => {
             if (!accountLifetime.isCurrent()) return;
-            const runIds = JSON.parse(unreadRunIdsKey) as string[];
-            return owner.refreshWorkflowRunSummaries(runIds.map(runId => ({ runId })));
+            return owner.refreshWorkflowRunSummaries(unreadRunIds.map(runId => ({ runId })));
         }), { tag: 'Workspace.runTitles' });
-    }, [accountLifetime, unreadRunIdsKey]);
+    }, [accountLifetime, unreadRunIds]);
     const sessionEntries = React.useMemo(() => projections.filter(entry => entry.session && entry.entry.ref.params.id
         && (!contentDemandKeys || contentDemandKeys.has(entry.entry.key))).map(entry => entry.entry), [projections, contentDemandKeys]);
     const addresses = React.useMemo(() => sessionEntries.map((entry) => ({

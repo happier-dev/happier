@@ -14,6 +14,7 @@ import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/mac
 import type { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import { readDaemonVoiceInferenceClientErrorCode, type DaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
 export type DaemonVoiceModelCatalogErrorCode = DaemonVoiceInferenceClientErrorCode | null;
@@ -114,7 +115,7 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             next = { ...next, statuses: retainKeyedRows(snapshot.statuses, next.statuses, status => resolveCanonicalModelPackId(status.packId)) };
         }
         if (snapshot.statuses === next.statuses && snapshot.errorCode === next.errorCode
-            && snapshot.message === next.message && JSON.stringify(snapshot.failureCause) === JSON.stringify(next.failureCause)
+            && snapshot.message === next.message && (snapshot.failureCause === next.failureCause || sameStrictJsonValue(snapshot.failureCause, next.failureCause, { omitUndefinedObjectMembers: true }))
             && snapshot.loading === next.loading && snapshot.stale === next.stale) return;
         snapshot = next;
         scheduleInstallProgress();

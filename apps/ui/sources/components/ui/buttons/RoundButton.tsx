@@ -1,8 +1,8 @@
 import { resolveThemeSurfaceAddress, resolveThemeSurfaceState } from '@happier-dev/plugin-ui/presentation';
-import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
-import type { SurfaceAddress } from '@happier-dev/plugin-ui';
+import type { SurfaceAddress } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE, HappierPressable, happierRaisedEdgeStyle, type HappierPressableProps, type HappierTypeRole } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import * as React from 'react';

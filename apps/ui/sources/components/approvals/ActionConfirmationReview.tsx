@@ -37,8 +37,11 @@ type ReviewRecovery = Readonly<{ notice: ReviewNotice; retry: () => Promise<Revi
 export const ActionConfirmationReviewFacts = React.memo(function ActionConfirmationReviewFacts(
   props: ActionConfirmationReviewInput & Readonly<{ serverId: string | null; testID: string; summaryPlacement?: 'body' | 'host' }>,
 ) {
-  return <SharePrincipalNamesContext.Provider value={props.principalNames
-    ? { serverId: props.serverId, names: props.principalNames } : null}>
+  const principalNamesContext = React.useMemo(
+    () => (props.principalNames ? { serverId: props.serverId, names: props.principalNames } : null),
+    [props.principalNames, props.serverId],
+  );
+  return <SharePrincipalNamesContext.Provider value={principalNamesContext}>
     <ApprovalReviewFacts {...props} />
   </SharePrincipalNamesContext.Provider>;
 });

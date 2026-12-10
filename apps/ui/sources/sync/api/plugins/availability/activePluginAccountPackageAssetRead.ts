@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
 import { apiSocket } from '@/sync/api/session/apiSocket';
@@ -131,7 +132,7 @@ function responseMatchesIdentity(input: Readonly<{
     return link.release.pluginId === input.identity.pluginId
         && link.release.version === input.identity.releaseVersion
         && link.descriptor.archiveDigestSha256 === input.identity.descriptor.archiveDigestSha256
-        && JSON.stringify(link.descriptor.resources) === JSON.stringify(input.identity.descriptor.resources);
+        && (link.descriptor.resources === input.identity.descriptor.resources || sameStrictJsonValue(link.descriptor.resources, input.identity.descriptor.resources, { omitUndefinedObjectMembers: true }));
 }
 
 /**

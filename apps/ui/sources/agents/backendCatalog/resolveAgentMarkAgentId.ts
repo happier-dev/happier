@@ -1,4 +1,4 @@
-import { isBundledAgentId, type BundledAgentId } from '@happier-dev/agents';
+import { isBundledAgentId, type BundledAgentId } from '@happier-dev/agents/types';
 
 /**
  * Which bundled Agent's mark an Agent contribution shows: the mark it names (`iconAgentId`), else the

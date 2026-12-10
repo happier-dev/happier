@@ -2315,14 +2315,24 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   );
   // Page rows and virtualizer overscan stay mounted offscreen; the highlight reads physical visibility.
   const needsYou = anatomy.needsYou?.(item) ?? null;
-  const destinationRow = (
-    <HappierCollectionTableRowContext.Provider value={stage.directoryRow !== null && geometry === 'list' ? stage.directoryRow
+  const tableRowContextValue = useMemo<HappierCollectionTableRowFacts | null>(() => (
+    stage.directoryRow !== null && geometry === 'list' ? stage.directoryRow
       : stage.wrapTitles && !stage.restingRuled ? RESTING_LIST_ROW
       : catalog && geometry === 'list' && !stage.wrapTitles ? CATALOG_SIDE_ROW
-      : geometry === 'table' ? { ...(props.beforeBand ? TABLE_ROW_BEFORE_BAND : TABLE_ROW), ruleStartPx: stage.tableRuleStartPx,
-        ...(restingActions ? { restingEndCell: { slotPx: stage.tableAccessorySlotPx, report: stage.reportAccessoryWidth } } : null) }
+      : geometry === 'table' ? {
+        ...(props.beforeBand ? TABLE_ROW_BEFORE_BAND : TABLE_ROW),
+        ruleStartPx: stage.tableRuleStartPx,
+        ...(restingActions ? { restingEndCell: { slotPx: stage.tableAccessorySlotPx, report: stage.reportAccessoryWidth } } : null),
+      }
       : props.beforeBand ? RULED_ROW_BEFORE_BAND
-      : geometry === 'list' && stage.dividedKeys === null ? RULED_LIST_ROW : RULED_ROW}>
+      : geometry === 'list' && stage.dividedKeys === null ? RULED_LIST_ROW : RULED_ROW
+  ), [
+    catalog, geometry, props.beforeBand, restingActions,
+    stage.directoryRow, stage.dividedKeys, stage.reportAccessoryWidth,
+    stage.restingRuled, stage.tableAccessorySlotPx, stage.tableRuleStartPx, stage.wrapTitles,
+  ]);
+  const destinationRow = (
+    <HappierCollectionTableRowContext.Provider value={tableRowContextValue}>
       <HappierCollectionTreeRowContext.Provider value={treeFacts}>
         {/* Always this provider, so the row never remounts as the selected cell arrives or leaves. */}
         <HappierListRowFocusDelegatedContext.Provider value={cursorColumn !== undefined && geometry === 'table'}>
@@ -3927,6 +3937,25 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   });
   const routeActions = largeTitle === null ? null
     : pageChrome?.renderNavigationActions?.(titleLineLend === null ? null : <CollectionToolbarLent lend={titleLineLend} />, 'page') ?? null;
+  const hasHostSearchToggle = renderSearchToggle !== undefined;
+  const searchLabel = props.search?.placeholder ?? props.search?.label;
+  const searchTestId = props.search?.testID;
+  const hasSearchProp = props.search !== undefined;
+  const stableSearchDisclosure = useMemo(() => searchDisclosure, [
+    searchDisclosure.open, searchDisclosure.focusOnOpen, searchDisclosure.toggle,
+    searchDisclosure.reveal, searchDisclosure.close, searchDisclosure.onKeyPress, searchDisclosure.toggleRef,
+  ]);
+  const toolbarSearchContextValue = useMemo(() => (
+    !hasSearchProp ? null : {
+      columnFolded: columnSearchFolded, setColumnFolded: setColumnSearchFolded,
+      hostToggle: hasHostSearchToggle, shown: searchShown,
+      label: searchLabel!,
+      ...(searchTestId === undefined ? {} : { testID: `${searchTestId}:toggle` }),
+      disclosure: stableSearchDisclosure,
+    }
+  ), [
+    columnSearchFolded, hasHostSearchToggle, hasSearchProp, searchLabel, searchShown, searchTestId, stableSearchDisclosure,
+  ]);
   const largeTitleActions = searchToggle === null && routeActions === null ? undefined : <>{searchToggle}{routeActions}</>;
   const toolbarHeader = header == null ? header : (
     <PageColumn maxWidthPx={pageColumnMaxWidthPx}>
@@ -3947,13 +3976,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           )}
           <View style={largeTitle !== null || (props.title === undefined && props.pageRoot !== true) ? headerStackStyle : pageHeaderStackStyle}>
             <CollectionFoldedSearchContext.Provider value={retainSearchAction && !searchShown ? foldedSearch : null}>
-              <CollectionToolbarSearchContext.Provider value={props.search === undefined ? null : {
-                columnFolded: columnSearchFolded, setColumnFolded: setColumnSearchFolded,
-                hostToggle: renderSearchToggle !== undefined, shown: searchShown,
-                label: props.search.placeholder ?? props.search.label,
-                ...(props.search.testID === undefined ? {} : { testID: `${props.search.testID}:toggle` }),
-                disclosure: searchDisclosure,
-              }}>
+              <CollectionToolbarSearchContext.Provider value={toolbarSearchContextValue}>
                 {header}
               </CollectionToolbarSearchContext.Provider>
             </CollectionFoldedSearchContext.Provider>

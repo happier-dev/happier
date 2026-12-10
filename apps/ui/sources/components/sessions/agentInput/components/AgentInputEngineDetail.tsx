@@ -251,22 +251,25 @@ export function AgentInputEngineDetail(props: AgentInputEngineDetailProps) {
   });
 
   const routingHint = hasModelSection ? props.modelRoutingHint ?? null : null;
+  const block0 = configBlockNodes[0];
+  const block1 = configBlockNodes[1];
+  const block2 = configBlockNodes[2];
+  // The model surface's one scroll owner carries everything around it, so the whole pane scrolls as one.
+  const paneSlots = React.useMemo(() => ({
+    leading: routingHint || block0 ? <View style={styles.container}>{routingHint}{block0}</View> : null,
+    trailing: block1 || block2 ? <View style={styles.container}>{block1}{block2}</View> : null,
+  }), [block0, block1, block2, routingHint]);
   if (props.fillAvailableSpace !== true) {
     return (
       <View style={styles.container}>
         {routingHint}
-        {configBlockNodes[0]}
+        {block0}
         {modelSection}
-        {configBlockNodes[1]}
-        {configBlockNodes[2]}
+        {block1}
+        {block2}
       </View>
     );
   }
-  // The model surface's one scroll owner carries everything around it, so the whole pane scrolls as one.
-  const paneSlots = {
-    leading: routingHint || configBlockNodes[0] ? <View style={styles.container}>{routingHint}{configBlockNodes[0]}</View> : null,
-    trailing: configBlockNodes[1] || configBlockNodes[2] ? <View style={styles.container}>{configBlockNodes[1]}{configBlockNodes[2]}</View> : null,
-  };
   // One container for the whole life of a filling pane: the producer's catalog arriving or being
   // withdrawn only changes whether this scrolls, so the model surface keeps its search, scroll and focus.
   return (

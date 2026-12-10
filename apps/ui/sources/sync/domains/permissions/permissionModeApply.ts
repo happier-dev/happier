@@ -1,6 +1,6 @@
 import { buildExistingSessionPermissionModeActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
-import { parsePermissionIntentAlias } from '@happier-dev/agents';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';

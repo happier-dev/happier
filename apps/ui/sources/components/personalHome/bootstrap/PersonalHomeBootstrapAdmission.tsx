@@ -29,10 +29,16 @@ export function PersonalHomeBootstrapAdmission(props: Readonly<{
     }, [props.onRequest]);
     const admittedRequest = props.admission === 'off' ? null : request;
     React.useLayoutEffect(() => admittedRequest ? bindPersonalHomeBootstrapRequest(admittedRequest) : undefined, [admittedRequest]);
+    const firstRunProfile = firstRun?.profile ?? null;
+    const isFirstRun = firstRun !== null;
+    const firstRunContextValue = React.useMemo(
+        () => (isFirstRun ? { profile: firstRunProfile, finish } : null),
+        [finish, firstRunProfile, isFirstRun],
+    );
     const Runtime = props.runtime;
     return (
         <PersonalHomeBootstrapRequestContext.Provider value={admittedRequest}>
-            <FirstRunPersonalHomeContext.Provider value={firstRun ? { profile: firstRun.profile, finish } : null}>
+            <FirstRunPersonalHomeContext.Provider value={firstRunContextValue}>
                 {props.recoverExistingHome || (props.admission !== 'off' && (props.admission === 'auto' || activation))
                     ? <Runtime requested={requested} onSettled={settle}>{props.children}</Runtime>
                     : props.children}

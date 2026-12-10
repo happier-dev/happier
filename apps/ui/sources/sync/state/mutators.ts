@@ -1,4 +1,4 @@
-import { parsePermissionIntentAlias } from '@happier-dev/agents';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';

@@ -339,11 +339,17 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
     const openSurface = navigationBinding.openSurface;
     const pluginBinding = React.useMemo<BoundPluginSurfaceBinding>(() => ({ openSurface }), [openSurface]);
 
-    return {
-        pane, catalog, scopeId: props.scopeId, projectId: projectContext.target?.checkout?.id, projectContext, workspaceScope, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
+    const projectId = projectContext.target?.checkout?.id;
+    const checkoutWorkspace = controller.checkoutWorkspace;
+    return React.useMemo(() => ({
+        pane, catalog, scopeId: props.scopeId, projectId, projectContext, workspaceScope, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
         availableTabIds, rightTabSelection, activeTab, activeInstanceKey,
-        activePaneLaunch, pluginBinding, selectTab, terminal, setActiveTab, checkoutWorkspace: controller.checkoutWorkspace,
-    };
+        activePaneLaunch, pluginBinding, selectTab, terminal, setActiveTab, checkoutWorkspace,
+    }), [
+        pane, catalog, props.scopeId, projectId, projectContext, workspaceScope, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
+        availableTabIds, rightTabSelection, activeTab, activeInstanceKey,
+        activePaneLaunch, pluginBinding, selectTab, terminal, setActiveTab, checkoutWorkspace,
+    ]);
 }
 
 /** Standalone pane specimens borrow the same admitted registry; mounted Projects lend their catalog owner. */

@@ -1,6 +1,7 @@
 import type { TranslationKey } from '@/text';
 
-import { getAgentResumeConfig, type AgentId } from '@happier-dev/agents';
+import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
+import type { AgentId } from '@happier-dev/agents/types';
 
 import type { AgentCoreConfig } from './registryCore';
 

@@ -1,4 +1,5 @@
-import { getAgentSessionModeDescriptor, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { getAgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import type { Metadata } from '@happier-dev/session-core/state';
 

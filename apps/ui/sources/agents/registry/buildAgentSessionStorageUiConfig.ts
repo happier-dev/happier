@@ -1,4 +1,4 @@
-import { getAgentCore } from '@happier-dev/agents';
+import { getAgentCore } from '@happier-dev/agents/manifest';
 
 import type { BundledAgentId } from './registryCore';
 

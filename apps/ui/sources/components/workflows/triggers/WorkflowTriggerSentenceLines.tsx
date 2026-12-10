@@ -329,24 +329,21 @@ function WorkflowSentenceRowsChip(
           maxWidthCap={SENTENCE_POPOVER_MAX_WIDTH_PX}
           onRequestClose={close}
         >
-          {({ maxHeight, maxWidth }) => {
-            const step: TriggerEventStep = { editing: stepping, onEditingChange: setStepping, maxHeight };
-            return (
-              <TriggerEventStepContext.Provider value={step}>
-                {stepping ? props.renderRows() : (
-                  <FloatingOverlay
-                    maxHeight={maxHeight}
-                    surfaceChrome="theme"
-                    containerStyle={{
-                      width: Math.min(maxWidth, SENTENCE_POPOVER_MAX_WIDTH_PX),
-                    }}
-                  >
-                    <View style={styles.rows}>{props.renderRows()}</View>
-                  </FloatingOverlay>
-                )}
-              </TriggerEventStepContext.Provider>
-            );
-          }}
+          {({ maxHeight, maxWidth }) => (
+            <TriggerEventStepProvider editing={stepping} onEditingChange={setStepping} maxHeight={maxHeight}>
+              {stepping ? props.renderRows() : (
+                <FloatingOverlay
+                  maxHeight={maxHeight}
+                  surfaceChrome="theme"
+                  containerStyle={{
+                    width: Math.min(maxWidth, SENTENCE_POPOVER_MAX_WIDTH_PX),
+                  }}
+                >
+                  <View style={styles.rows}>{props.renderRows()}</View>
+                </FloatingOverlay>
+              )}
+            </TriggerEventStepProvider>
+          )}
         </Popover>
       ) : null}
     </>
@@ -359,3 +356,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.space.s8,
   },
 }));
+
+function TriggerEventStepProvider(props: Readonly<TriggerEventStep & { children: React.ReactNode }>): React.ReactElement {
+  const { editing, onEditingChange, maxHeight, children } = props;
+  const step = React.useMemo<TriggerEventStep>(
+    () => ({ editing, onEditingChange, maxHeight }),
+    [editing, maxHeight, onEditingChange],
+  );
+  return <TriggerEventStepContext.Provider value={step}>{children}</TriggerEventStepContext.Provider>;
+}

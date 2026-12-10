@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { resolveToolRowPaint } from '../toolRowPaint';
 import { Platform, Pressable, View } from 'react-native';

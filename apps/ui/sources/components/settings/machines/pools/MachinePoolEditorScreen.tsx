@@ -111,16 +111,24 @@ type MachinePoolEditorContentProps = MachinePoolEditorScreenProps & Readonly<{
  * here withdraws every private draft/ref/approval lifetime as soon as that owner publishes an
  * unbound or replacement Account, without teaching Settings how credentials are observed.
  */
+export function useMachinePoolEditorServerStatus(serverId: string): 'idle' | 'loading' | 'signedOut' | 'error' {
+    const machineListStatusScope = React.useMemo(
+        () => ({ machineListStatusByServerId: serverId ? [serverId] : [] }),
+        [serverId],
+    );
+    return useStorage(
+        React.useCallback(
+            (state) => state.machineListStatusByServerId?.[serverId] ?? 'idle',
+            [serverId],
+        ),
+        machineListStatusScope,
+    );
+}
+
 export function MachinePoolEditorScreen(props: MachinePoolEditorScreenProps) {
     const serverMachines = useMachineListForServer(props.serverId);
     const machines = serverMachines ?? NO_MACHINES;
-    const machineListStatus = useStorage(
-        React.useCallback(
-            (state) => state.machineListStatusByServerId?.[props.serverId] ?? 'idle',
-            [props.serverId],
-        ),
-        { machineListStatusByServerId: true },
-    );
+    const machineListStatus = useMachinePoolEditorServerStatus(props.serverId);
     const poolScopes = React.useMemo(
         () => props.serverId ? [{ serverId: props.serverId, machines }] : [],
         [machines, props.serverId],

@@ -193,7 +193,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
                 {segments.map((segment, index) => (
                     <MarkdownCodeBlockWrapKeyProvider
                         key={segmentKeys[index]}
-                        value={props.codeBlockStateKey ? JSON.stringify([props.codeBlockStateKey, segment.sourceStart]) : null}
+                        value={props.codeBlockStateKey ? `${props.codeBlockStateKey.length}:${props.codeBlockStateKey}:${segment.sourceStart}` : null}
                     >
                         <MarkdownSegmentView
                             segment={segment}

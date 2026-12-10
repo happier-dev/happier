@@ -34,6 +34,15 @@ type MarkdownContainerViewProps = Readonly<{
     inlineReferences?: MarkdownInlineReferences;
 }>;
 
+function countNewlines(text: string, start: number, end: number): number {
+    let count = 0;
+    const limit = Math.min(end, text.length);
+    for (let i = Math.max(0, start); i < limit; i += 1) {
+        if (text.charCodeAt(i) === 10) count += 1;
+    }
+    return count;
+}
+
 export const MarkdownContainerView = React.memo((props: MarkdownContainerViewProps) => {
     const parentKey = useMarkdownCodeBlockWrapKey();
     const { markdownStyle } = useEnrichedMarkdownStyle({ profile: props.profile, textStyle: props.textStyle });
@@ -46,10 +55,10 @@ export const MarkdownContainerView = React.memo((props: MarkdownContainerViewPro
         const parent = props.sourceAction;
         const relativeStart = start - parent.sourceStart;
         const markdown = parent.markdown.slice(relativeStart, last + 1 - parent.sourceStart);
-        const startLine = parent.sourceRange.startLine + parent.markdown.slice(0, relativeStart).split('\n').length - 1;
+        const startLine = parent.sourceRange.startLine + countNewlines(parent.markdown, 0, relativeStart);
         return {
             sourceStart: start, sourceLength: last + 1 - start, markdown, renderMarkdown: block.markdown,
-            sourceRange: { startLine, endLine: startLine + markdown.split('\n').length - 1 },
+            sourceRange: { startLine, endLine: startLine + countNewlines(markdown, 0, markdown.length) },
         };
     }, [block, props.sourceAction]);
     const contextMenuItems = useMarkdownSelectionMenu(props.selectionActions, proseSource);
@@ -57,7 +66,7 @@ export const MarkdownContainerView = React.memo((props: MarkdownContainerViewPro
 
     if (block.type === 'code') {
         return (
-            <MarkdownCodeBlockWrapKeyProvider value={parentKey ? JSON.stringify([parentKey, block.sourceStart - props.sourceStart]) : null}>
+            <MarkdownCodeBlockWrapKeyProvider value={parentKey ? `${parentKey.length}:${parentKey}:${block.sourceStart - props.sourceStart}` : null}>
                 <SpecialMarkdownBlockView
                     blocks={[block.block]}
                     codeFindRanges={block.block.type === 'code-block' && props.findSourceRanges?.length

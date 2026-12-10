@@ -234,17 +234,30 @@ export function appendSegment(
 export function inferProjectTitleFromPath(path: string): string {
     if (path.length === 0) return '';
     // Use both separator chars if the string contains any backslash; else unix only.
-    const separators = path.includes('\\') ? ['\\', '/'] : ['/'];
-    const segments = path.split(new RegExp(`[${separators.map(escapeForRegex).join('')}]+`));
-    for (let i = segments.length - 1; i >= 0; i -= 1) {
-        const seg = segments[i]!;
-        if (seg.length === 0) continue;
-        // Skip drive letter / UNC server segments at the head of the path
-        // when they are the only thing left.
-        if (i === 0 && /^[a-zA-Z]:$/.test(seg)) return '';
-        return seg;
+    const hasBackslash = path.includes('\\');
+    let end = path.length;
+    while (end > 0) {
+        const c = path.charCodeAt(end - 1);
+        if (c === 47 || (hasBackslash && c === 92)) {
+            end -= 1;
+        } else {
+            break;
+        }
     }
-    return '';
+    if (end === 0) return '';
+    let start = end;
+    while (start > 0) {
+        const c = path.charCodeAt(start - 1);
+        if (c === 47 || (hasBackslash && c === 92)) break;
+        start -= 1;
+    }
+    const seg = path.slice(start, end);
+    // Skip drive letter segment at the head of the path when it is the only thing left.
+    if (start === 0 && seg.length === 2 && seg.charCodeAt(1) === 58) {
+        const letter = seg.charCodeAt(0);
+        if ((letter >= 65 && letter <= 90) || (letter >= 97 && letter <= 122)) return '';
+    }
+    return seg;
 }
 
 /** Preferred separator: `'\\'` for Windows-shaped input/target, `'/'` otherwise. */

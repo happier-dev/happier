@@ -38,8 +38,14 @@ export function appendStructuredToolFact(facts: StructuredToolFact[], label: str
 
 export function omitStructuredToolKnownKeys(value: unknown, knownKeys: readonly string[]): unknown | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value ?? null;
-    const rest = Object.fromEntries(
-        Object.entries(value as Record<string, unknown>).filter(([key]) => !knownKeys.includes(key)),
-    );
-    return Object.keys(rest).length > 0 ? rest : null;
+    const known = new Set(knownKeys);
+    const record = value as Record<string, unknown>;
+    const rest: Record<string, unknown> = {};
+    let hasAny = false;
+    for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key) || known.has(key)) continue;
+        rest[key] = record[key];
+        hasAny = true;
+    }
+    return hasAny ? rest : null;
 }

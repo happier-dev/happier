@@ -1,4 +1,4 @@
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
 export function resolveAgentTeamSessionFlavor(metadata: unknown): string | null {
     if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {

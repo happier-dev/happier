@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { flushSync } from 'react-dom';
 import { getActionSpec, type DesktopWindowsOpenInput, type DesktopWindowsOpenResult } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -826,7 +827,7 @@ async function openWindow(input: DesktopWindowsOpenInput,
     };
     try {
         if (previous && (commitPaneSelection || previous.homeId !== record.homeId || previous.accountId !== record.accountId
-            || JSON.stringify(previous.selectedAddress) !== JSON.stringify(record.selectedAddress))) {
+            || (previous.selectedAddress !== record.selectedAddress && !sameStrictJsonValue(previous.selectedAddress, record.selectedAddress, { omitUndefinedObjectMembers: true })))) {
             const bridge = await import('@/sync/ops/actions/desktopAppWindowActionDispatch');
             released = getDesktopHostWindowLabel() === `destination_${windowId}`
                 ? await bridge.prepareDesktopAppWindowReturn() : await bridge.requestDesktopAppWindowReturn(`destination_${windowId}`);

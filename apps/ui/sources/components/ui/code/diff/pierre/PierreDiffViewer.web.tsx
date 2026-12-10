@@ -706,8 +706,15 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             // a global diagnostic before throwing, so admit its declared line counts here
             // through the canonical hunk reader and keep unavailable evidence in this file.
             const hunks = parseUnifiedDiffHunks(sanitizedPatch);
-            if (hunks.some((hunk) => hunk.lines.filter((line) => line.kind !== 'add').length !== hunk.oldLines
-                || hunk.lines.filter((line) => line.kind !== 'remove').length !== hunk.newLines)) return null;
+            for (const hunk of hunks) {
+                let oldCount = 0;
+                let newCount = 0;
+                for (const line of hunk.lines) {
+                    if (line.kind !== 'add') oldCount += 1;
+                    if (line.kind !== 'remove') newCount += 1;
+                }
+                if (oldCount !== hunk.oldLines || newCount !== hunk.newLines) return null;
+            }
         }
         try {
             if (props.mode === 'text') {

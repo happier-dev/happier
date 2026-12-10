@@ -1,7 +1,7 @@
 import {
     hasConstrainedFreeformModelIds,
     isFreeformModelIdAllowed,
-} from '@happier-dev/agents';
+} from '@happier-dev/agents/models';
 import type { SessionModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 

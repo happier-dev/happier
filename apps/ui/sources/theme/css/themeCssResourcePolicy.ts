@@ -11,10 +11,13 @@ const trimCssWhitespace = (value: string): string => {
 export type ThemeCssKind = 'shareable' | 'personal';
 const fetchingFunctions = new Set(['image-set', '-webkit-image-set', 'src', 'image']);
 const cssEscape = /\\([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\\(?:\r\n|[\s\S])/giy;
+const cssEscapeGlobal = /\\([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\\(?:\r\n|[\s\S])/gi;
 
 /** CSSOM may still serialize authored tokens in custom properties. Decode token contents only. */
 export function decodeThemeCssEscapes(value: string): string {
-    return value.replace(new RegExp(cssEscape.source, 'gi'), (escape: string, hex?: string) => {
+    if (!value.includes('\\')) return value;
+    cssEscapeGlobal.lastIndex = 0;
+    return value.replace(cssEscapeGlobal, (escape: string, hex?: string) => {
         if (!hex) return /^[\r\n\f]/.test(escape.slice(1)) ? '' : escape.slice(1);
         const point = Number.parseInt(hex, 16);
         return point === 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)

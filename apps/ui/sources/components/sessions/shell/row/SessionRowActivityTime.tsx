@@ -1,6 +1,6 @@
 import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import type { StyleProp, TextStyle } from 'react-native';
 

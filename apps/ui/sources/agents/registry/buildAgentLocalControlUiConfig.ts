@@ -1,4 +1,5 @@
-import { getAgentLocalControlCapability, type AgentId } from '@happier-dev/agents';
+import { getAgentLocalControlCapability } from '@happier-dev/agents/localControl';
+import type { AgentId } from '@happier-dev/agents/types';
 
 import type { AgentCoreConfig } from './registryCore';
 
