@@ -52,8 +52,14 @@ export async function probeStackAgentStart({ rootDir, stackName, runtimeMode, ma
   const inventory = await cli(['actions', 'invoke', 'agents.backends.list', '--input-json',
     JSON.stringify({ machineId })], 'actions_invoke');
   if (inventory?.ok !== true) return readAgentProbeFailure('inventory', inventory);
-  const target = inventory.data?.items?.find(item => item.enabled === true && item.readiness === 'ready');
-  if (!target) return readAgentProbeFailure('inventory', { error: { code: 'agent_cli_not_ready' } });
+  const items = inventory.data?.items;
+  const target = items?.find(item => item.enabled === true && item.readiness === 'ready');
+  if (!target) {
+    const unavailable = !items || items.some(item => item.enabled === true
+      && (item.readiness === undefined || item.readiness === 'unknown'));
+    const code = unavailable ? 'machine_agent_inventory_unavailable' : 'agent_cli_not_ready';
+    return readAgentProbeFailure('inventory', { error: { code } });
+  }
   const created = await cli(['session', 'create', '--backend', target.targetKey,
     '--machine-id', machineId, '--title', 'Stack readiness probe'], 'session_create');
   const sessionId = created?.ok === true ? created.data?.session?.id : null;

@@ -343,18 +343,19 @@ test('readiness probe explicitly starts a ready Agent instead of the signed-out 
   assert.equal(create[create.indexOf('--machine-id') + 1], 'probe-machine');
 });
 
-test('an unavailable inventory or no ready Agent settles without creating a Session', async () => {
-  for (const envelope of [
-    { ok: false, kind: 'actions_invoke', error: { code: 'catalog_unavailable', message: 'private' } },
-    { ok: true, kind: 'actions_invoke', data: { items: [{ targetKey: 'agent:claude', enabled: true, readiness: 'signedOut' }] } },
-    { ok: true, kind: 'actions_invoke', data: { items: [{ targetKey: 'agent:claude', enabled: true }] } },
+test('the Agent probe distinguishes unavailable Machine inventory from known non-readiness', async () => {
+  for (const [envelope, code] of [
+    [{ ok: false, kind: 'actions_invoke', error: { code: 'catalog_unavailable', message: 'private' } }, 'catalog_unavailable'],
+    [{ ok: true, kind: 'actions_invoke', data: { items: [{ targetKey: 'agent:claude', enabled: true, readiness: 'needsSignIn' }] } }, 'agent_cli_not_ready'],
+    [{ ok: true, kind: 'actions_invoke', data: { items: [{ targetKey: 'agent:claude', enabled: true }] } }, 'machine_agent_inventory_unavailable'],
+    [{ ok: true, kind: 'actions_invoke', data: { items: [{ targetKey: 'agent:claude', enabled: true, readiness: 'unknown' }] } }, 'machine_agent_inventory_unavailable'],
   ]) {
     const calls = [];
     const result = await probeStackAgentStart({ rootDir: '/repo', stackName: 'qa', machineId: 'probe-machine',
       run: async (_command, args) => { calls.push(args); return { ok: envelope.ok, out: JSON.stringify(envelope) }; } });
     assert.equal(result.status, 'failed');
     assert.equal(result.phase, 'inventory');
-    assert.equal(result.code, envelope.ok ? 'agent_cli_not_ready' : 'catalog_unavailable');
+    assert.equal(result.code, code);
     assert.equal(calls.length, 1);
   }
 });
