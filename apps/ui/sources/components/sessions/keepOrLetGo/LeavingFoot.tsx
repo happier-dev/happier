@@ -11,8 +11,7 @@ import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
-import { writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
-import { useLocalSetting } from '@/sync/domains/state/storage';
+import { useLeavingFootDismissal, writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -95,9 +94,9 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
     const styles = stylesheet;
     const view = useLeavingSessionsView();
     const activeServer = useActiveServerSnapshot();
-    const dismissals = useLocalSetting('leavingFootDismissals');
     const serverId = view?.serverId ?? activeServer.serverId;
-    const dismissal = dismissals[serverId];
+    // The dismissal owner reads what its writer stores (device-local, scoped to this Home), with the legacy setting under it.
+    const dismissal = useLeavingFootDismissal(serverId);
     const nowMs = Date.now();
 
     const showLeaving = view !== null

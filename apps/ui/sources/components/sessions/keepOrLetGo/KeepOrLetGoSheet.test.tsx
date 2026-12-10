@@ -3,12 +3,12 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
-import { loadLocalSettings } from '@/sync/domains/state/persistence';
+import { useLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import { storage } from '@/sync/domains/state/storage';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -217,8 +217,11 @@ describe('KeepOrLetGoSheet', () => {
         await act(async () => {
             screen.pressByTestId('keep-or-let-go-done-primary');
         });
-        expect(loadLocalSettings().leavingFootDismissals[getActiveServerSnapshot().serverId]?.leavingThrough)
-            .toBe((leavingPayload as { newestLeavesAt: number }).newestLeavesAt);
+        // The foot reads its dismissal through the same owner the sheet writes to.
+        const serverId = getActiveServerSnapshot().serverId;
+        const dismissal = await renderHook(() => useLeavingFootDismissal(serverId));
+        expect(dismissal.getCurrent()?.leavingThrough).toBe((leavingPayload as { newestLeavesAt: number }).newestLeavesAt);
+        await dismissal.unmount();
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(serverWrites()).toHaveLength(1);
     });
