@@ -1608,7 +1608,7 @@ function VirtualizedList<Item>(
       : null;
     let pageTargetIndex: number | undefined;
     if (pageLocation != null) {
-      if (pageLocation.sectionIndex === undefined && virtualizedSections === undefined) {
+      if (visibleSections === undefined) {
         pageTargetIndex = pageLocation.index;
       } else if (pageLocation.sectionIndex !== undefined) {
         const section = virtualizedSections?.[pageLocation.sectionIndex];
