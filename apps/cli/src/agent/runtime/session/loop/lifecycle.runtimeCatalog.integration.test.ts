@@ -322,7 +322,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
     const renderFn: NonNullable<SessionLoopLifecycleParams['deps']['renderFn']> = vi.fn(() => {
       renderAttempts += 1;
       if (phase === 'rendering' && renderAttempts === 1) throw displayFailure;
-      return { rerender: vi.fn(), unmount, waitUntilExit: async () => undefined, cleanup: vi.fn(), clear: vi.fn() };
+      return { rerender: vi.fn(), unmount, waitUntilExit: async () => undefined, waitUntilRenderFlush: async () => undefined, cleanup: vi.fn(), clear: vi.fn() };
     });
     const warn = vi.spyOn(logger, 'warnLocalFile');
     let controller: Parameters<NonNullable<typeof base.config.onTerminalDisplayControllerReady>>[0] | undefined;
@@ -408,7 +408,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
     params.deps.cleanupBackendRunResourcesFn = cleanupBackendRunResources;
     const unmount = vi.fn();
     const renderFn: NonNullable<SessionLoopLifecycleParams['deps']['renderFn']> = vi.fn(() => ({
-      rerender: vi.fn(), unmount, waitUntilExit: async () => undefined,
+      rerender: vi.fn(), unmount, waitUntilExit: async () => undefined, waitUntilRenderFlush: async () => undefined,
       cleanup: vi.fn(), clear: vi.fn(),
     }));
     params.deps.renderFn = renderFn;
@@ -1433,6 +1433,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
         rerender: vi.fn(),
         unmount: vi.fn(),
         waitUntilExit: vi.fn(async () => undefined),
+        waitUntilRenderFlush: async () => undefined,
         cleanup: vi.fn(),
         clear: vi.fn(),
       };

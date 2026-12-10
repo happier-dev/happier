@@ -36,8 +36,10 @@ export const RemoteControlDisplay: React.FC<RemoteControlDisplayProps> = ({
   const [actionInProgress, setActionInProgress] = useState<RemoteModeActionInProgress>(null);
   const controllerRef = useRef<RemoteModeControlController | null>(null);
   const { stdout } = useStdout();
-  const terminalWidth = stdout.columns || 80;
-  const terminalHeight = stdout.rows || 24;
+  const columns = 'columns' in stdout ? stdout.columns : undefined;
+  const rows = 'rows' in stdout ? stdout.rows : undefined;
+  const terminalWidth = (typeof columns === 'number' && columns) || 80;
+  const terminalHeight = (typeof rows === 'number' && rows) || 24;
 
   const switchEnabled = allowSwitchToTerminal === true && typeof onSwitchToTerminal === 'function';
 
