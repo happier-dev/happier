@@ -157,6 +157,7 @@ describe('Growth worker SQLite execution', () => {
         failSocialRepair = false;
         socialHistoryWrites = 0;
         await worker?.stop();
+        vi.useRealTimers();
         vi.unstubAllEnvs();
         vi.restoreAllMocks();
     });
@@ -404,9 +405,16 @@ describe('Growth worker SQLite execution', () => {
         });
     });
 
-    it('retains the original Cloud SEO page reservation when the scheduled Run is reclaimed', async () => {
+    it('settles each reclaimed Cloud SEO attempt in its original UTC period', async () => {
         await worker.stop();
-        const owner = await account('pro');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-31T23:59:50Z'));
+        const owner = await account();
+        const second = await account();
+        const team = await db.team.create({ data: { name: 'Crawl attempts', paidSeats: 2 } });
+        await db.teamMembership.createMany({ data: [owner, second].map(({ id: accountId }) => ({
+            teamId: team.id, accountId, role: 'member', status: 'active',
+        })) });
         const { siteId } = await cloudSite(owner.id);
         const due = new Date(Date.now() - 1_000);
         const automation = await db.automation.create({ data: {
@@ -424,28 +432,45 @@ describe('Growth worker SQLite execution', () => {
         const firstAttempt = { ...identity, workerId: 'original', attempt: before.attempt };
         expect(await startCloudAutomationRun(firstAttempt)).toBe(true);
         expect(await reserveCloudGrowthOccurrenceUsage(firstAttempt, env)).toMatchObject({ ok: true });
-        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 3, settled: 0 });
+        const periodUsage = (period: string) => db.hostedUsageBucket.findUniqueOrThrow({ where: {
+            ownerKind_ownerId_period_metric: { ownerKind: 'team', ownerId: team.id, period, metric: 'growth_crawl_pages' },
+        } });
+        expect(await periodUsage('2026-12')).toMatchObject({ reserved: 3, settled: 0 });
         expect(await recordCloudSeoCrawlPageProgress(firstAttempt, 1, signal())).toBe(true);
         const row = await db.automationRun.findUniqueOrThrow({ where: { id: before.runId },
             select: { cloudGrowthUsageReservation: true, causeKind: true } });
         expect(row.causeKind).toBe('trigger');
 
         await db.automationRun.update({ where: { id: before.runId }, data: { leaseExpiresAt: new Date(0) } });
+        vi.setSystemTime(new Date('2027-01-01T00:00:10Z'));
         const replacement = await claimNextCloudAutomationRun({ workerId: 'replacement' });
         expect(replacement).toMatchObject({ runId: before.runId, attempt: 2 });
+        expect(await periodUsage('2026-12')).toMatchObject({ reserved: 0, settled: 1 });
         const retry = { ...identity, workerId: 'replacement', attempt: 2 };
         expect(await startCloudAutomationRun(retry)).toBe(true);
         expect(await reserveCloudGrowthOccurrenceUsage(firstAttempt, env)).toMatchObject({ ok: false });
         expect(await reserveCloudGrowthOccurrenceUsage(retry, env)).toMatchObject({ ok: true });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: before.runId },
-            select: { cloudGrowthUsageReservation: true } })).toEqual({
-            cloudGrowthUsageReservation: row.cloudGrowthUsageReservation,
+            select: { cloudGrowthUsageReservation: true } })).toMatchObject({
+            cloudGrowthUsageReservation: { period: '2027-01', reservedPages: 3, usedPages: 0 },
         });
-        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 3, settled: 0 });
+        expect(await periodUsage('2027-01')).toMatchObject({ reserved: 3, settled: 0 });
         expect(await recordCloudSeoCrawlPageProgress(firstAttempt, 3, signal())).toBe(false);
         expect(await recordCloudSeoCrawlPageProgress(retry, 2, signal())).toBe(true);
         expect(await settleCloudAutomationRun({ ...retry, outcome: { kind: 'failed' } })).toBe(true);
-        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 2 });
+        expect(await periodUsage('2026-12')).toMatchObject({ reserved: 0, settled: 1 });
+        expect(await periodUsage('2027-01')).toMatchObject({ reserved: 0, settled: 2 });
+        const { siteId: secondSiteId } = await cloudSite(second.id);
+        const secondAutomation = await savedSeoAutomation(second.id, seoTarget(secondSiteId, undefined, 1));
+        const secondRun = await startSeoRun(second.id, secondAutomation.id);
+        const secondClaim = await claimNextCloudAutomationRun({ workerId: 'second-member' });
+        expect(secondClaim).toMatchObject({ runId: secondRun.id, requesterAccountId: second.id });
+        const secondAttempt = { runId: secondRun.id, accountId: second.id, workerId: 'second-member', attempt: 1 };
+        expect(await startCloudAutomationRun(secondAttempt)).toBe(true);
+        expect(await reserveCloudGrowthOccurrenceUsage(secondAttempt, env)).toMatchObject({ ok: true });
+        expect(await recordCloudSeoCrawlPageProgress(secondAttempt, 1, signal())).toBe(true);
+        expect(await settleCloudAutomationRun({ ...secondAttempt, outcome: { kind: 'failed' } })).toBe(true);
+        expect(await periodUsage('2027-01')).toMatchObject({ reserved: 0, settled: 3 });
     });
 
     it('shares the Team crawl cap across members on Team-funded entitlement', async () => {

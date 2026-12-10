@@ -63,7 +63,7 @@ export async function reserveCloudGrowthOccurrenceUsage(
     }, { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
 }
 
-/** Reclaimed attempts repeat the crawl but account for each logical page only once. */
+/** Record the pages observed by this crawl attempt before its lease expires. */
 export async function recordCloudSeoCrawlPageProgress(attempt: CloudGrowthAttempt, total: number, signal: AbortSignal) {
     return await inTx(async tx => {
         const run = await lockActiveGrowthRunInTx(tx, attempt);
@@ -111,7 +111,7 @@ export async function reconcileStoppedCloudSeoCrawlPages(attempt: CloudGrowthAtt
 
 /** Call inside the transaction that changes the Run's lease or terminal state. */
 export async function settleCloudGrowthOccurrenceUsageInTx(
-    tx: Tx, runId: string, accountId: string, settled: boolean,
+    tx: Tx, runId: string, accountId: string, settled: boolean, disposition: 'terminal' | 'reclaimed' = 'terminal',
 ): Promise<void> {
     const run = await tx.automationRun.findUnique({ where: { id: runId },
         select: { cloudJobKind: true, cloudGrowthUsageReservation: true },
@@ -126,11 +126,11 @@ export async function settleCloudGrowthOccurrenceUsageInTx(
         ownerKind, ownerId, period, accountId, metric: selectVerifiedCloudGrowthJob(run.cloudJobKind).metric,
         reservedDelta: crawl?.reservedPages ?? 1, settledDelta: crawl?.usedPages ?? (settled ? 1 : 0),
     });
-    if (crawl) await tx.automationRunEvent.create({ data: {
+    if (crawl && disposition === 'terminal') await tx.automationRunEvent.create({ data: {
         runId, type: 'seo_crawl_progress', payload: { pagesVisited: crawl.usedPages },
     } });
     // The terminal Run keeps this bounded charge receipt for a worker aborted after the last heartbeat.
-    if (!crawl) await tx.automationRun.update({ where: { id: runId }, data: {
+    if (!crawl || disposition === 'reclaimed') await tx.automationRun.update({ where: { id: runId }, data: {
         cloudGrowthUsageReservation: prismaRuntime.DbNull,
     }, select: { id: true } });
 }

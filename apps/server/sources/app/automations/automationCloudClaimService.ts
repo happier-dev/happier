@@ -354,8 +354,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             }, data: { state: 'claimed', claimedAt: now, claimedByWorkerId: params.workerId,
                 leaseExpiresAt, attempt: { increment: 1 }, revision: { increment: 1 } } });
             if (updated.count !== 1) return { kind: 'skip' as const };
-            if (previousState !== 'queued' && run.cloudJobKind === 'gsc_sync') {
-                await settleCloudGrowthOccurrenceUsageInTx(tx, run.id, run.accountId, false);
+            if (previousState !== 'queued' && (run.cloudJobKind === 'gsc_sync' || run.cloudJobKind === 'seo_crawl')) {
+                await settleCloudGrowthOccurrenceUsageInTx(tx, run.id, run.accountId, false, 'reclaimed');
             }
             await tx.automationRunEvent.create({ data: { runId: run.id, ts: now, type: 'claimed' } });
             const base = { runId: run.id, automationId: run.automationId, requesterAccountId: run.accountId,
