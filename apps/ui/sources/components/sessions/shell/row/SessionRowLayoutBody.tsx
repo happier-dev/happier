@@ -60,6 +60,6 @@ export function SessionRowLayoutBody({
         sidebar={sidebar && lines.length === 0}
         title={layout.top.map((slot, index) => statusAtEnd && slot === 'status' ? null : renderSlot(slot, index))}
         trailing={<>{statusAtEnd ? status : null}{trailing}</>}
-        lines={lines.length > 0 ? lines : undefined}
+        lines={lines}
     />;
 }
