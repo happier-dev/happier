@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { join, resolve } from 'node:path';
 import createGitIgnore from 'ignore';
@@ -329,11 +330,21 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
         // ignores, so the selection owner applies them here (Git exclude syntax).
         const extraIgnores = input.workspaceTransfer.extraIgnorePatterns ?? [];
         const ignoreMatcher = extraIgnores.length > 0 ? createGitIgnore({ ignorecase: false }).add([...extraIgnores]) : null;
-        const excludedPaths = ignoreMatcher
-            ? fallback.entries.filter((entry) => ignoreMatcher.ignores(entry.relativePath)).map((entry) => entry.relativePath)
-            : [];
+        const excludedPaths: string[] = [];
+        let candidateEntries = fallback.entries;
+        if (ignoreMatcher) {
+            const kept: Array<typeof fallback.entries[number]> = [];
+            for (const entry of fallback.entries) {
+                if (ignoreMatcher.ignores(entry.relativePath)) {
+                    excludedPaths.push(entry.relativePath);
+                } else {
+                    kept.push(entry);
+                }
+            }
+            candidateEntries = kept;
+        }
         const entries = await selectWorkspaceTransferContentEntries({
-            entries: ignoreMatcher ? fallback.entries.filter((entry) => !ignoreMatcher.ignores(entry.relativePath)) : fallback.entries,
+            entries: candidateEntries,
             sourceRoot: input.sourcePath, contentOnly: input.workspaceTransfer.contentOnly, registry });
         return {
             entries,
@@ -375,21 +386,31 @@ async function selectWorkspaceTransferContentEntries(input: Readonly<{
         if (nested && nested.repositoryRoot === await currentWorkspaceSource().realpath(sourcePath)) refuseNestedRepository(path);
     }
     const entries = input.entries.filter(entry => !administrativeEntries.has(entry));
-    for (const entry of entries) {
+    const TRANSFER_CONTENT_LSTAT_CONCURRENCY = 32;
+    const outcomes = await mapWithConcurrency(entries, TRANSFER_CONTENT_LSTAT_CONCURRENCY, async (entry) => {
         const stats = await currentWorkspaceSource().lstat(entry.sourcePath).catch(error => {
             if (isIgnorableWorkspaceExportAccessError(error)) return null;
             throw error;
         });
-        if (!stats) continue;
+        if (!stats) return null;
         if (!stats.isDirectory()) {
-            if (!stats.isFile() && !stats.isSymbolicLink()) input.unsupportedFilePaths?.push(entry.relativePath);
-            continue;
+            return !stats.isFile() && !stats.isSymbolicLink()
+                ? { kind: 'unsupported' as const, relativePath: entry.relativePath }
+                : null;
         }
         const nested = await resolveWorkspaceTransferRootWithScmWorkspace({ sessionCwd: entry.sourcePath, registry: input.registry });
         if (nested && nested.repositoryRoot === await currentWorkspaceSource().realpath(entry.sourcePath)) {
-            const path = normalizeWorkspacePath(entry.relativePath).replace(/\/$/u, '');
-            refuseNestedRepository(path);
+            return {
+                kind: 'nestedRepository' as const,
+                path: normalizeWorkspacePath(entry.relativePath).replace(/\/$/u, ''),
+            };
         }
+        return null;
+    });
+    for (const outcome of outcomes) {
+        if (!outcome) continue;
+        if (outcome.kind === 'nestedRepository') refuseNestedRepository(outcome.path);
+        input.unsupportedFilePaths?.push(outcome.relativePath);
     }
     return entries;
 }

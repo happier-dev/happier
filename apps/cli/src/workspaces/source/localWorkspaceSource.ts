@@ -1,6 +1,6 @@
 // Same specifiers as the leaves this source replaced, so OS-boundary test doubles keep applying.
 import { spawn } from 'child_process';
-import { accessSync, closeSync, constants as fsConstants, openSync, writeSync } from 'node:fs';
+import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, writeSync } from 'node:fs';
 import { access, copyFile, symlink, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, unlink, utimes, writeFile, type FileHandle } from 'fs/promises';
 import path, { delimiter as PATH_DELIMITER } from 'node:path';
 
@@ -8,6 +8,7 @@ import { resolveWindowsCommandOnPath } from '@happier-dev/cli-common/process';
 import { startDirectoryTopologyWatchers } from '@/integrations/watcher/startDirectoryTopologyWatcher';
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
+import { projectPath } from '@/projectPath';
 import { requireJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/requireJavaScriptRuntimeExecutable';
 import { commitGuardedFileReplace } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
@@ -60,6 +61,99 @@ async function openWorkspaceFile(target: string, options?: Readonly<{ noFollow?:
   }
   await handle.close();
   throw Object.assign(new Error('Workspace path is not a regular file'), { code: 'workspace_file_not_regular' });
+}
+
+const WINDOWS_CREATE_PROCESS_MAX_CHARS = 32_767;
+
+function isExecutableFile(candidate: string, platform: NodeJS.Platform): boolean {
+  if (platform === 'win32') return existsSync(candidate);
+  try {
+    accessSync(candidate, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveLocalRipgrepBinaryPath(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const binaryName = platform === 'win32' ? 'rg.exe' : 'rg';
+  const bundled = resolveCliRuntimeAssetPath('tools', 'unpacked', binaryName);
+  if (isExecutableFile(bundled, platform)) return bundled;
+  const projectBinary = path.resolve(path.join(projectPath(), 'tools', 'unpacked', binaryName));
+  if (projectBinary !== bundled && isExecutableFile(projectBinary, platform)) return projectBinary;
+
+  const onPath = resolveLocalExecutableOnPath('rg', env);
+  if (onPath) return onPath;
+
+  const commonPaths = platform === 'win32'
+    ? ['C:\\Program Files\\ripgrep\\rg.exe', 'C:\\Program Files (x86)\\ripgrep\\rg.exe']
+    : platform === 'darwin'
+      ? ['/opt/homebrew/bin/rg', '/usr/local/bin/rg']
+      : platform === 'linux'
+        ? ['/usr/bin/rg', '/usr/local/bin/rg', '/opt/homebrew/bin/rg']
+        : [];
+  for (const candidate of commonPaths) {
+    if (isExecutableFile(candidate, platform)) return candidate;
+  }
+  return null;
+}
+
+function windowsQuotedArgLength(arg: string): number {
+  return arg && !/[ \t"]/.test(arg)
+    ? arg.length
+    : 2 + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').length;
+}
+
+/**
+ * Resolve a direct native rg invocation without spawning the Node launcher script
+ * whenever the packaged/system rg binary is available and all operands fit in one
+ * portable CreateProcessW command line. Multi-batch (>32,767 chars), empty-paths,
+ * and missing-binary cases continue through ripgrep_launcher.cjs.
+ */
+function tryResolveDirectLocalRipgrepLaunch(
+  request: Readonly<{ args: readonly string[]; paths?: readonly string[] }>,
+): Readonly<{ command: string; args: readonly string[]; stdin?: string }> | null {
+  if (!Array.isArray(request?.args)) return null;
+  if (request.paths !== undefined && request.paths.length === 0) return null;
+  const binaryPath = resolveLocalRipgrepBinaryPath();
+  if (!binaryPath) return null;
+
+  // rg's pattern-file input accepts the same newline-separated regexes as -e.
+  // Carry them on stdin, avoiding Windows escaping amplification.
+  const patterns: string[] = [];
+  const nativeArgs: string[] = [];
+  let operands = false;
+  for (let i = 0; i < request.args.length; i += 1) {
+    const arg = request.args[i]!;
+    if (arg === '--') operands = true;
+    if (!operands && (arg === '-e' || arg === '--regexp') && i + 1 < request.args.length) {
+      patterns.push(request.args[++i]!);
+    } else if (!operands && arg.startsWith('--regexp=')) {
+      patterns.push(arg.slice('--regexp='.length));
+    } else {
+      nativeArgs.push(arg);
+    }
+  }
+  if (patterns.length > 0) nativeArgs.unshift('--file', '-');
+  if (request.paths !== undefined) {
+    if (!operands) nativeArgs.push('--');
+    let commandLength = windowsQuotedArgLength(binaryPath) + 1;
+    for (const arg of nativeArgs) commandLength += 1 + windowsQuotedArgLength(arg);
+    for (const operand of request.paths) {
+      commandLength += 1 + windowsQuotedArgLength(operand);
+      if (commandLength > WINDOWS_CREATE_PROCESS_MAX_CHARS) return null;
+    }
+    nativeArgs.push(...request.paths);
+  }
+
+  return {
+    command: binaryPath,
+    args: nativeArgs,
+    ...(patterns.length > 0 ? { stdin: `${patterns.join('\n')}\n` } : {}),
+  };
 }
 
 /** This process's disk: today's native leaves, unchanged. */
@@ -127,15 +221,20 @@ export const localWorkspaceSource: WorkspaceSource = Object.freeze<WorkspaceSour
     stdio: ['pipe', request.stdoutFd ?? 'pipe', 'pipe'],
     windowsHide: true,
   })),
-  toolLaunch: async (request) => request.tool === 'difftastic'
-    // Loaded on use: the difftastic integration graph must not load with every workspace consumer.
-    ? { command: await (await import('@/integrations/difftastic/index')).resolveDifftasticBinaryPath(), args: request.args }
-    : {
+  toolLaunch: async (request) => {
+    if (request.tool === 'difftastic') {
+      // Loaded on use: the difftastic integration graph must not load with every workspace consumer.
+      return { command: await (await import('@/integrations/difftastic/index')).resolveDifftasticBinaryPath(), args: request.args };
+    }
+    const direct = tryResolveDirectLocalRipgrepLaunch(request);
+    if (direct) return direct;
+    return {
       command: await requireJavaScriptRuntimeExecutable({ isBunRuntime: isBun(), targetLabel: 'ripgrep launcher' }),
       args: [resolveCliRuntimeAssetPath('scripts', 'ripgrep_launcher.cjs'), '--stdin'],
       // Payload size is governed by the caller, never an OS argv limit.
       stdin: JSON.stringify({ args: request.args, ...(request.paths ? { paths: request.paths } : {}) }),
-    },
+    };
+  },
   watchTree: (targets, options) => startDirectoryTopologyWatchers(targets, options),
   watchFile: (target, onChange, options) => startFileWatcher(target, onChange, options),
 });

@@ -38,7 +38,47 @@ describe('ripgrep runtime resolution', () => {
     requireJavaScriptRuntimeExecutableMock.mockResolvedValue(process.execPath);
   });
 
-  it('uses the ensured JavaScript runtime instead of process.execPath', async () => {
+  it('invokes the native rg binary directly without spawning a JavaScript runtime for single-launch queries', async () => {
+    const stdout = new EventEmitter();
+    const stderr = new EventEmitter();
+    const child = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+    };
+    child.stdout = stdout;
+    child.stderr = stderr;
+
+    mockSpawn(child);
+    requireJavaScriptRuntimeExecutableMock.mockRejectedValue(new Error('should not resolve JS runtime'));
+
+    const { run } = await import('./index');
+    const promise = run(['describe', 'needle']);
+    await vi.waitFor(() => {
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+    });
+
+    stdout.emit('data', Buffer.from('ok'));
+    stderr.emit('data', Buffer.from(''));
+    child.emit('close', 0);
+
+    await expect(promise).resolves.toEqual({
+      exitCode: 0,
+      stdout: 'ok',
+      stderr: '',
+    });
+
+    expect(requireJavaScriptRuntimeExecutableMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[\\/])rg(?:\.exe)?$/),
+      ['describe', 'needle'],
+      expect.objectContaining({
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      }),
+    );
+  });
+
+  it('uses the ensured JavaScript runtime instead of process.execPath when multi-batch launcher fallback is required', async () => {
     const stdout = new EventEmitter();
     const stderr = new EventEmitter();
     const child = new EventEmitter() as EventEmitter & {
@@ -50,9 +90,10 @@ describe('ripgrep runtime resolution', () => {
 
     const stdin = mockSpawn(child);
     requireJavaScriptRuntimeExecutableMock.mockResolvedValue('/managed/js-runtime');
+    const hugePaths = Array.from({ length: 400 }, (_, i) => `/admitted/${'r'.repeat(120)}/file-${i}.jsonl`);
 
     const { run } = await import('./index');
-    const promise = run(['describe', 'needle']);
+    const promise = run(['describe', 'needle'], { paths: hugePaths });
     await vi.waitFor(() => {
       expect(spawnMock).toHaveBeenCalledTimes(1);
     });
@@ -75,15 +116,16 @@ describe('ripgrep runtime resolution', () => {
         windowsHide: true,
       }),
     );
-    expect(JSON.parse(stdin.read().toString())).toEqual({ args: ['describe', 'needle'] });
+    expect(JSON.parse(stdin.read().toString())).toEqual({ args: ['describe', 'needle'], paths: hugePaths });
   });
 
-  it('fails closed when no JavaScript runtime is available', async () => {
+  it('fails closed when multi-batch launcher fallback needs a JavaScript runtime and none is available', async () => {
     requireJavaScriptRuntimeExecutableMock.mockRejectedValue(new ReferenceError('Set HAPPIER_JS_RUNTIME_PATH'));
+    const hugePaths = Array.from({ length: 400 }, (_, i) => `/admitted/${'r'.repeat(120)}/file-${i}.jsonl`);
 
     const { run } = await import('./index');
 
-    await expect(run(['describe', 'needle'])).rejects.toThrow(/HAPPIER_JS_RUNTIME_PATH/);
+    await expect(run(['describe', 'needle'], { paths: hugePaths })).rejects.toThrow(/HAPPIER_JS_RUNTIME_PATH/);
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
