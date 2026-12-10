@@ -28,7 +28,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
     Promise<ActionExecutorContext['actionsSettings'] | null>;
   daemonWorkSignal: AbortSignal;
 }>): NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']> {
-  const prepareRequesterContext: NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']> = async ({ authorization, originalActionEnvelope, signal }) => {
+  const prepareRequesterContext: NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']> = async ({ authorization, approvedAction, originalActionEnvelope, signal }) => {
     if ('credentialId' in authorization.binding) {
       // Artifact decoding drops private ports. Rebuild the same signed
       // HTTP custody used at ingress without lending Account credentials.
@@ -45,6 +45,8 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         ...(signal ? { signal } : {}),
       });
       if (!projected) return null;
+      const plain = binding.accountEncryptionMode === 'plain' && !binding.sessionActionOrigin && !binding.workflowActionOrigin;
+      let actionInput: unknown;
       let access: ExternalActionApiTokenContentAccessV2 | undefined;
       if (binding.accountEncryptionMode === 'e2ee' && originalActionEnvelope?.v === 2) {
         const encryption = await input.resolveEncryption?.(signal, projected);
@@ -54,12 +56,15 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
             credentialId: binding.credentialId, actionId: binding.actionId,
             requestId: binding.requestId, target: binding.target } });
         if (!opened) return null;
-        if (opened.apiTokenContentAccess && doesExternalActionConsumeRequesterAccountContentV1({
-          actionId: binding.actionId, input: opened.input, target: binding.target,
-        })) access = opened.apiTokenContentAccess;
+        actionInput = opened.input;
+        access = opened.apiTokenContentAccess;
+      } else if (plain) {
+        if (originalActionEnvelope?.v === 1) actionInput = originalActionEnvelope.input;
+        else if (approvedAction?.actionId === binding.actionId) actionInput = approvedAction.actionArgs;
       }
-      const plain = binding.accountEncryptionMode === 'plain' && !binding.sessionActionOrigin && !binding.workflowActionOrigin;
-      if (!plain && !access) return { authorization: projected };
+      if ((!plain && !access) || !doesExternalActionConsumeRequesterAccountContentV1({
+        actionId: binding.actionId, input: actionInput, target: binding.target,
+      })) return { authorization: projected };
       // Plain Accounts can construct the same projection without a key. For
       // E2EE, transport keys open the envelope and the PAT supplies content access.
       projected = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));

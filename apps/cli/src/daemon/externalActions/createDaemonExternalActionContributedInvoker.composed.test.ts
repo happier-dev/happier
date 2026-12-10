@@ -213,6 +213,7 @@ import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plug
 import { admitConnection, connectionActionContext, databaseConnections, DatabaseConnectionV1Schema } from '../../../../../packages/plugins/database-workbench/src/databaseConnections';
 import { databaseAccountStorageAccess } from '../../../../../packages/plugins/database-workbench/src/storageAccess';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
+import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -3096,14 +3097,17 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       });
       const observed: Array<{ accountId: string | undefined; session: boolean | undefined }> = [];
       let replayInput: ReturnType<typeof DatabaseStatsEnableInputV1Schema.parse> | undefined;
+      let replayAuthorization: ActionExecutorContext['externalActionExecutionAuthorization'];
+      let hasLiveTokenAccess: boolean | undefined;
       const runtime = createExternalActionRuntime('global', action.pluginId, async context => {
         observed.push({ accountId: context.requesterAccount?.accountId, session: context.agentCaller });
+        hasLiveTokenAccess = replayAuthorization !== undefined && readApiTokenDeploymentContentAccess(replayAuthorization) !== null;
         // Use the Workbench's production admission up through its retained
         // connection row. The focused case has no Saved Secret or database effect.
         if (noRead) return;
         if (!replayInput) throw new Error('Expected Stats Enable operands');
         await admitConnection(replayInput.target, 'write', connectionActionContext(context));
-      }, undefined, undefined, undefined, services, 'writesRemote', undefined, {
+      }, undefined, undefined, seed => { replayAuthorization = seed.approvalContext?.externalActionExecutionAuthorization; }, services, 'writesRemote', undefined, {
         localId: action.localId, surfaces: ['cli', 'agent'], hostAccess: databaseAccountStorageAccess.required,
         onInput: input => { if (!noRead) replayInput = DatabaseStatsEnableInputV1Schema.parse(input); },
       });
@@ -3193,6 +3197,11 @@ describe('createDaemonExternalActionContributedInvoker', () => {
           expect(result, JSON.stringify({ result, observed, rowRequests })).toMatchObject({ ok: true, result: { status: 'executed' } });
         }
         expect(observed).toEqual([{ accountId: binding.accountId, session }]);
+        if (scenario === 'pat-e2ee') {
+          expect(hasLiveTokenAccess, 'Same-token content access is live during the approved effect').toBe(true);
+          expect(readApiTokenDeploymentContentAccess(replayAuthorization!) === null, 'Replay releases same-token content access at settlement').toBe(true);
+          await expect(replayAuthorization!.requesterAccountProjection!.isCurrent()).resolves.toBe(false);
+        }
         expect(await read()).toMatchObject({ status: foreign ? 'failed' : 'executed' });
         expect(accessReads).toBe(scenario === 'pat-e2ee' ? 1 : 0);
         expect(rowRequests).toEqual(noRead ? [] : [{

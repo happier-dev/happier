@@ -3291,6 +3291,8 @@ export type ActionExecutorDeps = Readonly<{
   /** Reacquires host-private requester ports for a verified exact-daemon replay. Never persisted. */
   prepareApprovalExecutionAuthorization?: (args: Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1;
+    /** Verified approval operands for Plain roots whose ingress did not retain an envelope. */
+    approvedAction?: Readonly<Pick<ApprovalRequest, 'actionId' | 'actionArgs'>>;
     /** Existing signed-bound private ciphertext, reopened by the original receiver. */
     originalActionEnvelope?: ActionExecutorContext['originalActionEnvelope'];
     signal?: AbortSignal;

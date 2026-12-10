@@ -226,6 +226,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             && input.prepareApprovalExecutionAuthorization) {
             preparedSource = await prepareExactRequester({
               authorization: originalAuthorization,
+              approvedAction: { actionId: approvalRequest.actionId, actionArgs: approvalRequest.actionArgs },
               ...(origin.originalActionEnvelope ? { originalActionEnvelope: origin.originalActionEnvelope } : {}),
               ...(signal ? { signal } : {}),
             });

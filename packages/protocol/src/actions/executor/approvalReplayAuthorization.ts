@@ -39,6 +39,7 @@ export async function prepareApprovalReplayAuthorization(input: Readonly<{
   // the incumbent ingress owner's private HTTP/requester custody restored.
   return authorization && input.prepare
     ? await input.prepare({ authorization,
+        ...(input.request.v === 2 ? { approvedAction: { actionId: input.request.actionId, actionArgs: input.request.actionArgs } } : {}),
         ...(input.context.originalActionEnvelope ? { originalActionEnvelope: input.context.originalActionEnvelope } : {}),
         ...(input.context.signal ? { signal: input.context.signal } : {}) })
     : undefined;

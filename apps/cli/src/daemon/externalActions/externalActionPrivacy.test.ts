@@ -47,11 +47,15 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { mintExternalActionExecutionAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { registerActionHttpBodyBoundary } from '@/session/actions/widgetApproval.testkit';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 
+import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
 import { registerDaemonExternalActionRoute } from './registerDaemonExternalActionRoute';
 import { executeExternalAction } from './executeExternalAction';
 import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
-import { createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { logger } from '@/ui/logger';
 
 const credentialId = '00000000-0000-4000-8000-000000000001';
@@ -105,6 +109,43 @@ function owner() {
 }
 
 describe('private external Action origins with the real CLI executor', () => {
+  it('restores signed Plain PAT replay without granting Account content to a spec lookup', () =>
+    withConfiguredDaemonTestHome({ prefix: 'plain-pat-replay-' }, async () => {
+      const installation = await readOrCreateInstallationIdentity();
+      const actionId = 'action.spec.get';
+      const actionArgs = { id: 'session.message.send' };
+      const envelope = { v: 1 as const, requestId: binding.requestId, target, input: actionArgs };
+      const root = executionAuthorization(actionId, envelope);
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
+        custodianAccountId: 'machine-owner', installationId: installation.installationId, accountEncryptionMode: 'plain',
+      } });
+      const app = fastify();
+      registerActionHttpBodyBoundary(app);
+      const home = 'https://plain-pat-replay.test';
+      app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async request => {
+        expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+        expect(request.body).toMatchObject({ binding: authorization.binding });
+        return { ok: true };
+      });
+      const restore = installAxiosFastifyAdapter({ app, origin: home });
+      const prepare = createDaemonApprovalExecutionAuthorizationPreparer({
+        machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
+        daemonWorkSignal: new AbortController().signal,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
+      });
+      let prepared: Awaited<ReturnType<typeof prepare>> = null;
+      try {
+        prepared = await prepare({ authorization, approvedAction: { actionId, actionArgs } });
+        expect(prepared?.authorization.requesterHttpProjection?.accountId).toBe(principal.accountId);
+        expect(prepared?.authorization.requesterAccountProjection !== undefined,
+          'A non-consuming Action receives no Account content projection in replay').toBe(false);
+      } finally {
+        await prepared?.dispose?.();
+        restore();
+        await app.close();
+      }
+    }));
+
   it('does not acquire Account content for a protected read carrying legacy content access', async () => {
     const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(3);
