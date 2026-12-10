@@ -6,12 +6,15 @@ import {
     HOSTED_SANDBOX_ARCHIVE_AFTER_MS,
     HOSTED_SANDBOX_DELETE_AFTER_MS,
 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { findAndClaimStoppedHostedPresetMachineInTx } from '@/app/machines/managed/hostedPresetController';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
+import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { readAccountPlanEntitlementInTx, readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
@@ -1556,6 +1559,470 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             await worker.settled();
             expect(destroySpy).not.toHaveBeenCalled();
             expect(onError).not.toHaveBeenCalled();
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('P1-1: replayed archived restore updates ManagedMachine.launch and falls back to native power stop on failure without overwriting recoveryRef', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-p1-1:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const resourceId = randomUUID();
+        const presetId = randomUUID();
+        const teamId = 'team-p1-1';
+        const projectId = 'project-p1-1';
+        await db.savedSecretResource.create({
+            data: {
+                id: resourceId,
+                ownerAccountId: account.id,
+                displayName: 'Vercel',
+                kind: 'token',
+                revision: 1,
+                encryptionMode: 'plain',
+                storedContent: encodeSensitiveContentForAtRestStorage({
+                    contentMode: 'plain',
+                    keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                    contentSchema: SavedSecretResourceStoredContentV1Schema,
+                    content: {
+                        t: 'plain',
+                        v: {
+                            v: 1,
+                            name: 'Vercel',
+                            kind: 'token',
+                            value: JSON.stringify({ token: 'tok-p1-1', teamId, projectId }),
+                            hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }],
+                        },
+                    },
+                }),
+            },
+        });
+
+        const app = createAuthenticatedTestApp();
+        machinesRoutes(app);
+        await app.ready();
+        try {
+            const saved = await app.inject({
+                method: 'POST',
+                url: '/v1/machines/presets/create',
+                headers: { 'x-test-user-id': account.id },
+                payload: {
+                    homeId,
+                    id: presetId,
+                    owner: { kind: 'account', accountId: account.id },
+                    contentEncryptionMode: 'plain',
+                    retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' },
+                    wakeOnAcceptedMessage: true,
+                    content: {
+                        t: 'plain',
+                        v: {
+                            v: 1,
+                            name: 'Credits Vercel Sandbox',
+                            funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+                            launch: {
+                                provider: { pluginId: 'happier.machine.vercel', localId: 'sandbox' },
+                                schemaVersion: 1,
+                                name: 'Credits Vercel Sandbox',
+                                choices: { image: 'node:22', region: 'iad1', vcpus: 1, timeoutMs: 300_000, snapshotExpirationMs: 0, size: 'small' },
+                            },
+                        },
+                    },
+                    recipients: [],
+                },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+        } finally {
+            await app.close();
+        }
+
+        const { run: run1 } = await admitRunForPreset(account.id, presetId);
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const setupWorker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { vercel: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { teamId, projectId, name: `happier-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            archiveHostedMachine: async ({ managedId }) => ({
+                recoveryRef: `snap-p1-1-${managedId}`,
+                releaseVm: async () => undefined,
+            }),
+            restoreHostedMachine: async () => undefined,
+            deleteHostedArchive: async () => true,
+        });
+        let managedId = '';
+        try {
+            await setupWorker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            managedId = managed.id;
+            // Persist a plain bound nativeResult on launch (as native provisioning does).
+            const storedLaunch = readStoredOpaquePresetLaunch(managed.launch);
+            const launchContent = storedLaunch.content as { t: 'plain'; v: Record<string, unknown> };
+            await db.managedMachine.update({
+                where: { id: managed.id },
+                data: {
+                    bootstrapCredentialRef: { kind: 'shared_resource', resourceId, resourceRevision: 1 },
+                    launch: storeOpaquePresetLaunch({
+                        ...storedLaunch,
+                        content: {
+                            t: 'plain',
+                            v: {
+                                ...launchContent.v,
+                                nativeResult: {
+                                    kind: 'bound',
+                                    resource: {
+                                        origin: 'created',
+                                        schemaVersion: 1,
+                                        contributionRef: { pluginId: 'happier.machine.vercel', localId: 'sandbox' },
+                                        value: { teamId, projectId, name: `happier-${managed.id}`, managedId: managed.id, createdAt: 1 },
+                                    },
+                                },
+                            },
+                        },
+                    }) as never,
+                },
+            });
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: run1.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            setupWorker.wake();
+            await setupWorker.settled();
+            clockMs += HOSTED_SANDBOX_ARCHIVE_AFTER_MS;
+            setupWorker.wake();
+            await setupWorker.settled();
+        } finally {
+            await setupWorker.stop();
+        }
+
+        // Part A: Replayed archived restore fails mid-commit (lease fence rotated) with NO stopHostedMachine injected ->
+        // MUST fall back to native power:stop with the restored overrideResource and preserve recoveryRef!
+        const { run: failedReplayRun } = await admitRunForPreset(account.id, presetId);
+        const reservedFail = await reserveHostedSandboxLease({
+            funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+            accountId: account.id,
+            managedMachineId: managedId,
+            provider: 'vercel',
+            resourceTier: 'standard_2vcpu_4gb',
+            now: new Date(clockMs),
+            maxLeaseSeconds: 3600,
+            globalDailyLimitUsd: 10,
+            providerRates: { vercel: 0.4 },
+            allowReopenHibernated: true,
+        });
+        await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, {
+            homeId,
+            requesterAccountId: account.id,
+            presetId,
+            runId: failedReplayRun.id,
+            managedId,
+            fundedLease: { leaseId: reservedFail.id, fenceToken: reservedFail.fenceToken },
+            now: new Date(clockMs),
+        }));
+
+        const vercelStopPaths: string[] = [];
+        const restoredFailName = `happier-restored-fail-${managedId}`;
+        let failSandboxStatus: 'running' | 'stopped' = 'running';
+        const fakeVercelFetch = vi.fn<typeof fetch>(async (url, init) => {
+            const location = new URL(String(url));
+            if (location.pathname === `/v2/sandboxes/${restoredFailName}` && init?.method === 'GET') {
+                return Response.json({
+                    sandbox: {
+                        name: restoredFailName,
+                        createdAt: 1,
+                        currentSessionId: 'sess-restored-fail',
+                        persistent: true,
+                        status: failSandboxStatus,
+                        ...(failSandboxStatus === 'stopped' ? { currentSnapshotId: 'snapshot-fail-1' } : {}),
+                        tags: { 'happier-managed-id': managedId },
+                    },
+                    session: { id: 'sess-restored-fail', sourceSandboxName: restoredFailName, projectId, createdAt: 1 },
+                });
+            }
+            if (location.pathname === '/v2/sandboxes/sessions/sess-restored-fail/stop' && init?.method === 'POST') {
+                failSandboxStatus = 'stopped';
+                vercelStopPaths.push(location.pathname);
+                return Response.json({});
+            }
+            if (location.pathname === '/v2/sandboxes/snapshots/snapshot-fail-1') {
+                return Response.json({ snapshot: { id: 'snapshot-fail-1', status: 'created', sourceSessionId: 'sess-restored-fail', createdAt: 1 } });
+            }
+            throw new Error(`Unexpected Vercel request: ${location.href}`);
+        });
+
+        const failReplayWorker = startHostedPresetWorker({
+            redisEnabled: false,
+            fetch: fakeVercelFetch,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { vercel: 0.4 }, now: () => new Date(clockMs) },
+            // Intentionally omit stopHostedMachine so rollback MUST use native power:stop fallback.
+            restoreHostedMachine: async () => {
+                await db.hostedSandboxLease.update({
+                    where: { managedMachineId: managedId },
+                    data: { fenceToken: 'rotated-mid-replay-restore' },
+                });
+                return { nativeResource: { teamId, projectId, name: restoredFailName, managedId, createdAt: 1 } };
+            },
+            onError: vi.fn(),
+        });
+        try {
+            await failReplayWorker.settled();
+            expect(vercelStopPaths).toEqual(['/v2/sandboxes/sessions/sess-restored-fail/stop']);
+            const afterFailedReplay = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+            expect(afterFailedReplay.desired).toBe('stop');
+            expect(projectManagedMachine(afterFailedReplay).hostedLifecycle).toMatchObject({
+                state: 'archived',
+                recoveryRef: `snap-p1-1-${managedId}`,
+            });
+        } finally {
+            await failReplayWorker.stop();
+        }
+
+        // Part B: Successful replayed archived restore updates BOTH ManagedMachine.resource AND ManagedMachine.launch!
+        await db.hostedSandboxLease.update({
+            where: { managedMachineId: managedId },
+            data: { status: 'hibernated', endedAt: new Date(clockMs), hibernatedAt: new Date(clockMs) },
+        });
+        const { run: successReplayRun } = await admitRunForPreset(account.id, presetId);
+        const reservedOk = await reserveHostedSandboxLease({
+            funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+            accountId: account.id,
+            managedMachineId: managedId,
+            provider: 'vercel',
+            resourceTier: 'standard_2vcpu_4gb',
+            now: new Date(clockMs),
+            maxLeaseSeconds: 3600,
+            globalDailyLimitUsd: 10,
+            providerRates: { vercel: 0.4 },
+            allowReopenHibernated: true,
+        });
+        await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, {
+            homeId,
+            requesterAccountId: account.id,
+            presetId,
+            runId: successReplayRun.id,
+            managedId,
+            fundedLease: { leaseId: reservedOk.id, fenceToken: reservedOk.fenceToken },
+            now: new Date(clockMs),
+        }));
+
+        const restoredOkResource = { teamId, projectId, name: `happier-restored-ok-${managedId}` };
+        const okReplayWorker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { vercel: 0.4 }, now: () => new Date(clockMs) },
+            restoreHostedMachine: async () => ({ nativeResource: restoredOkResource }),
+            deleteHostedArchive: async () => true,
+        });
+        try {
+            await okReplayWorker.settled();
+            const restoredRow = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+            expect(restoredRow.resource).toEqual(restoredOkResource);
+            expect(readStoredOpaquePresetLaunch(restoredRow.launch).content).toMatchObject({
+                t: 'plain',
+                v: {
+                    nativeResult: {
+                        kind: 'bound',
+                        resource: { value: restoredOkResource },
+                    },
+                },
+            });
+        } finally {
+            await okReplayWorker.stop();
+        }
+    });
+
+    it('P1-2: native provider power stop preserves lapsedAt, deleteAt, and archiveAt: null when !canArchive', async () => {
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-p1-2:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const resourceId = randomUUID();
+        const presetId = randomUUID();
+        const teamId = 'team-p1-2';
+        const projectId = 'project-p1-2';
+        await db.savedSecretResource.create({
+            data: {
+                id: resourceId,
+                ownerAccountId: account.id,
+                displayName: 'Vercel',
+                kind: 'token',
+                revision: 1,
+                encryptionMode: 'plain',
+                storedContent: encodeSensitiveContentForAtRestStorage({
+                    contentMode: 'plain',
+                    keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                    contentSchema: SavedSecretResourceStoredContentV1Schema,
+                    content: {
+                        t: 'plain',
+                        v: {
+                            v: 1,
+                            name: 'Vercel',
+                            kind: 'token',
+                            value: JSON.stringify({ token: 'tok-p1-2', teamId, projectId }),
+                            hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }],
+                        },
+                    },
+                }),
+            },
+        });
+
+        const app = createAuthenticatedTestApp();
+        machinesRoutes(app);
+        await app.ready();
+        try {
+            const saved = await app.inject({
+                method: 'POST',
+                url: '/v1/machines/presets/create',
+                headers: { 'x-test-user-id': account.id },
+                payload: {
+                    homeId,
+                    id: presetId,
+                    owner: { kind: 'account', accountId: account.id },
+                    contentEncryptionMode: 'plain',
+                    retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' },
+                    wakeOnAcceptedMessage: true,
+                    content: {
+                        t: 'plain',
+                        v: {
+                            v: 1,
+                            name: 'Credits Vercel Native Stop',
+                            funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+                            launch: {
+                                provider: { pluginId: 'happier.machine.vercel', localId: 'sandbox' },
+                                schemaVersion: 1,
+                                name: 'Credits Vercel Native Stop',
+                                choices: { image: 'node:22', region: 'iad1', vcpus: 1, timeoutMs: 300_000, snapshotExpirationMs: 0, size: 'small' },
+                            },
+                        },
+                    },
+                    recipients: [],
+                },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+        } finally {
+            await app.close();
+        }
+
+        const { run } = await admitRunForPreset(account.id, presetId);
+        const vercelStopPaths: string[] = [];
+        let managedName = '';
+        let managedIdForFetch = '';
+        let p12SandboxStatus: 'running' | 'stopped' = 'running';
+        const fakeVercelFetch = vi.fn<typeof fetch>(async (url, init) => {
+            const location = new URL(String(url));
+            if (location.pathname === `/v2/sandboxes/${managedName}` && init?.method === 'GET') {
+                return Response.json({
+                    sandbox: {
+                        name: managedName,
+                        createdAt: 1,
+                        currentSessionId: 'sess-p1-2',
+                        persistent: true,
+                        status: p12SandboxStatus,
+                        ...(p12SandboxStatus === 'stopped' ? { currentSnapshotId: 'snapshot-p1-2' } : {}),
+                        tags: { 'happier-managed-id': managedIdForFetch },
+                    },
+                    session: { id: 'sess-p1-2', sourceSandboxName: managedName, projectId, createdAt: 1 },
+                });
+            }
+            if (location.pathname === '/v2/sandboxes/sessions/sess-p1-2/stop' && init?.method === 'POST') {
+                p12SandboxStatus = 'stopped';
+                vercelStopPaths.push(location.pathname);
+                return Response.json({});
+            }
+            if (location.pathname === '/v2/sandboxes/snapshots/snapshot-p1-2') {
+                return Response.json({ snapshot: { id: 'snapshot-p1-2', status: 'created', sourceSessionId: 'sess-p1-2', createdAt: 1 } });
+            }
+            throw new Error(`Unexpected Vercel request: ${location.href}`);
+        });
+
+        const onError = vi.fn();
+        // Production default: NO stopHostedMachine and NO archive hooks (!canArchive).
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            fetch: fakeVercelFetch,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { vercel: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { teamId, projectId, name: `happier-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            onError,
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            managedIdForFetch = managed.id;
+            managedName = `happier-${managed.id}`;
+            const storedLaunch = readStoredOpaquePresetLaunch(managed.launch);
+            const launchContent = storedLaunch.content as { t: 'plain'; v: Record<string, unknown> };
+            await db.managedMachine.update({
+                where: { id: managed.id },
+                data: {
+                    bootstrapCredentialRef: { kind: 'shared_resource', resourceId, resourceRevision: 1 },
+                    launch: storeOpaquePresetLaunch({
+                        ...storedLaunch,
+                        content: {
+                            t: 'plain',
+                            v: {
+                                ...launchContent.v,
+                                nativeResult: {
+                                    kind: 'bound',
+                                    resource: {
+                                        origin: 'created',
+                                        schemaVersion: 1,
+                                        contributionRef: { pluginId: 'happier.machine.vercel', localId: 'sandbox' },
+                                        value: { teamId, projectId, name: managedName, managedId: managed.id, createdAt: 1 },
+                                    },
+                                },
+                            },
+                        },
+                    }) as never,
+                },
+            });
+
+            const teamExpiredAt = new Date(clockMs - 120 * 24 * 60 * 60 * 1000);
+            const pastGraceTeam = await db.team.create({
+                data: {
+                    name: 'Native Stop Lapsed Team',
+                    paidSeats: 3,
+                    planEndsAt: teamExpiredAt,
+                    planVoiceBillingBlocked: false,
+                },
+            });
+            await db.teamMembership.create({
+                data: { teamId: pastGraceTeam.id, accountId: account.id, role: 'member', status: 'active' },
+            });
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+
+            const lapseObservedAt = clockMs;
+            worker.wake();
+            await worker.settled();
+
+            expect(onError).not.toHaveBeenCalled();
+            expect(vercelStopPaths).toEqual(['/v2/sandboxes/sessions/sess-p1-2/stop']);
+            const afterNativeStop = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            expect(afterNativeStop.desired).toBe('stop');
+            expect(projectManagedMachine(afterNativeStop).hostedLifecycle).toMatchObject({
+                state: 'stopped',
+                archiveAt: null,
+                lapsedAt: teamExpiredAt.getTime(),
+                deleteAt: lapseObservedAt + HOSTED_SANDBOX_DELETE_AFTER_MS,
+            });
         } finally {
             await worker.stop();
         }

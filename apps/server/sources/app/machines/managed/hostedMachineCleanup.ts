@@ -21,7 +21,6 @@ import { createHostedMachineMaterializer } from '@/app/workers/hostedMachineProv
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { warn } from '@/utils/logging/log';
 
@@ -149,12 +148,13 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
 
 export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: CleanupIO): Promise<boolean> {
     const target = { homeId: row.homeId, managedId: row.id };
+    const endedAt = () => (io.now ?? (() => new Date()))();
     if (row.allocation === 'unsubmitted') {
         const { machine } = await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
             input: { ...target, expectedIntentRevision: row.intentRevision } }, { admittedCreationRecovery: true, onlyIfUnsubmitted: true });
         if (machine.allocation === 'confirmed-absent') {
             await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                managedMachineId: row.id, endedAt: new Date(), activeStatus: 'settled',
+                managedMachineId: row.id, endedAt: endedAt(), activeStatus: 'settled',
             }));
             return true;
         }
@@ -164,7 +164,6 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     if (!ref.data?.resourceRevision || row.archivedAt !== null) return false;
     const admitted = readManagedAdmissionState(row.admittedInput);
     const hostedLifecycle = admitted.hostedLifecycle;
-    const endedAt = () => (io.now ?? (() => new Date()))();
     const nowMs = endedAt().getTime();
     const deleteDeadlineMs = hostedLifecycle?.deleteAt
         ?? (row.desired === 'delete' ? row.createdAt.getTime() + HOSTED_SANDBOX_DELETE_AFTER_MS : null);
@@ -324,11 +323,9 @@ export async function eraseHostedMachinesForAccount(accountId: string, env: Node
         if (hostedCount > 0) return false;
         return await inTx(tx => settleErasedHostedSandboxLeasesInTx(tx, accountId, new Date()));
     }
-    const ids = await listHostedManagedMachineIdsForAccountInTx(db, accountId, env);
-    const rows: StoredManagedMachine[] = [];
-    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
-        rows.push(...await db.managedMachine.findMany({ where: { id: { in: [...chunk] } } }));
-    }
+    const rows: StoredManagedMachine[] = await db.managedMachine.findMany({
+        where: hostedManagedMachineWhere(accountId, homeId),
+    });
     const io = { signal: new AbortController().signal, fetch: globalThis.fetch };
     let pending = false;
     for (const row of rows) {
