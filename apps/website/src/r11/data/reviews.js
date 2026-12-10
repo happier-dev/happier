@@ -1414,7 +1414,7 @@ export default {
 
   close: {
     title: 'Catch bugs privately before the pull request opens.',
-    text: 'Join the 0.3 alpha by email or with Discord for early access and #0-3-alpha on Discord.',
+    text: 'Join the 0.3 alpha by email, or on Discord in #0-3-alpha.',
     gaTitle: 'Catch bugs privately before the pull request opens.',
     gaText: 'Open source, MIT-licensed, and running on the agents and machines you already use.',
   },

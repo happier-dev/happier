@@ -432,11 +432,11 @@ export function R11SecurityPage() {
                             <li className="ed-bn__item">
                                 <div className="ed-bn__head">
                                     <canvas data-dot-icon="cloud" data-size={22} aria-hidden="true" />
-                                    <h3>Nothing to turn on</h3>
+                                    <h3>On by default</h3>
                                 </div>
                                 <p>
-                                    It is how every new session is sealed, on Happier Cloud and on a Home you run yourself, with no setting
-                                    to change.
+                                    Every new session in an encrypted account is sealed this way, on Happier Cloud and on a Home you run
+                                    yourself.
                                 </p>
                             </li>
                         </ul>

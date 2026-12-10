@@ -1252,7 +1252,7 @@ export default {
 
   close: {
     title: 'Put your repeatable engineering work on&nbsp;rails.',
-    text: 'Join the 0.3 alpha by email or with Discord for early access and #0-3-alpha on Discord.',
+    text: 'Join the 0.3 alpha by email, or on Discord in #0-3-alpha.',
     gaTitle: 'Put your repeatable engineering work on&nbsp;rails.',
     gaText: 'Open source, MIT-licensed, and running repeatable agent workflows on the machines you already own.',
   },
