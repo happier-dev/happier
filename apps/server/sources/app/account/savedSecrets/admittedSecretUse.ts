@@ -386,7 +386,7 @@ type HostedChannelsDeliveryResult =
         connection: NonNullable<ReturnType<typeof import('@happier-dev/plugins-channels').projectHostedChannelsDeliveryConnection>>;
         destination: HostedChannelsDeliveryDestination;
         connectionRevision: number;
-        outboundTextLimit: number | undefined;
+        outboundTextLimit: import('@happier-dev/channels-protocol/v1').ConversationOutboundTextLimitV1 | undefined;
         store: ReturnType<typeof import('@happier-dev/plugins-channels').createConversationOutwardDeliveryCollectionStore>;
         authority: import('@happier-dev/plugins-channels').ConversationOutwardDeliveryAuthority;
         openCredential: () => Promise<string | null>;
