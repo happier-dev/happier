@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest';
 
-import type { RuntimeTranscriptProjectionSession } from './projectRuntimeTranscriptEvent';
+import { createCloudTranscriptObservation } from './cloudTranscriptObservation';
+import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from './projectRuntimeTranscriptEvent';
 
 it.each(['turn-complete', 'turn-failed'] as const)('holds the cursor and correlated %s until the whole replay is durable', async (kind) => {
-    const { createCloudTranscriptObservation } = await import('./cloudTranscriptObservation');
     const delivered: string[] = [];
     let deliveryReady = false;
     const session: RuntimeTranscriptProjectionSession = {
@@ -49,9 +49,6 @@ it.each(['turn-complete', 'turn-failed'] as const)('holds the cursor and correla
 });
 
 it('keeps the existing live tool rows when replay has the same vendor IDs without the host Turn', async () => {
-    const [{ createCloudTranscriptObservation }, { projectRuntimeTranscriptEvent }] = await Promise.all([
-        import('./cloudTranscriptObservation'), import('./projectRuntimeTranscriptEvent'),
-    ]);
     const delivered: string[] = [];
     const session: RuntimeTranscriptProjectionSession = {
         sessionId: 'host-session',
