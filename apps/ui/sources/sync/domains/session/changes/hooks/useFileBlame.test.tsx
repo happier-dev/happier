@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, createDeferred, createSessionFixture, createToolCallMessageFixture, renderHook } from '@/dev/testkit';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, createDeferred, createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storageStore';
 import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import type { ScmBlameFileResponse } from '@happier-dev/protocol/scm';
 import { useFileBlame, type UseFileBlameInput } from './useFileBlame';
@@ -12,14 +13,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 let session = createSessionFixture({ id: 's', serverId: 'home' });
-let messages: Message[] = [];
-vi.mock('@/sync/domains/state/storage', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({
-        useSession: () => session,
-        useSessionMessages: () => ({ messages }),
-    });
-});
+let previousState: ReturnType<typeof storage.getState>;
 const actor: TranscriptAccountActor = {
     v: 1, serverId: 'home', accountId: 'alice',
     profile: { name: 'Alice', firstName: 'Alice', lastName: null, username: 'alice', avatarUrl: null },
@@ -34,28 +28,44 @@ const input: UseFileBlameInput = {
 const uncommitted: ScmBlameFileResponse = { success: true, commits: [], ranges: [{ startLine: 1, lineCount: 2, commitIndex: null }] };
 
 beforeEach(() => {
+    previousState = storage.getState();
     blame.mockReset();
     blame.mockResolvedValue(uncommitted);
     session = createSessionFixture({ id: 's', serverId: 'home', hasOtherNamedCollaborator: true,
         sessionTurns: { v: 1, sessionId: 's', updatedAt: 1, turns: [{ turnId: 't', status: 'completed', startedAt: 1, updatedAt: 2,
             transcriptAnchors: { startUserMessageSeq: 1 } }] } });
-    messages = [
+    const messages: Message[] = [
         { kind: 'user-text', id: 'u', seq: 1, localId: null, createdAt: 1, text: 'Fix', accountActor: actor },
         createToolCallMessageFixture({ id: 'diff', seq: 3, tool: {
             name: 'Diff', state: 'completed', createdAt: 2, startedAt: 2, completedAt: 3, description: null,
-            input: { files: [{ file_path: '/repo/a.ts', change_kind: 'modified', unified_diff: '@@ -1 +1 @@\n-old\n+new\n' }],
-                _happier: { v: 2, protocol: 'agent', provider: 'agent', rawToolName: 'Diff', canonicalToolName: 'Diff',
+            result: { status: 'completed' },
+            input: { files: [{ file_path: '/repo/a.ts', change_kind: 'modified', oldText: 'old\n', newText: 'new\n',
+                unified_diff: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-old\n+new\n' }],
+                _happier: { v: 2, protocol: 'codex', provider: 'codex', rawToolName: 'CodexDiff', canonicalToolName: 'Diff',
                     sessionChangeScope: 'turn', turnId: 't', sessionId: 's', source: 'provider_native', confidence: 'exact',
                     turnStatus: 'completed', seqRange: { startSeqInclusive: 1, endSeqInclusive: 3 } } },
         } }),
     ];
+    storage.setState({
+        sessions: { ...previousState.sessions, [session.id]: session },
+        sessionMessages: { ...previousState.sessionMessages, [session.id]: createSessionMessagesFixture({
+            messageIdsOldestFirst: messages.map(message => message.id),
+            messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+            isLoaded: true,
+        }) },
+    });
+});
+
+afterEach(async () => {
+    await standardCleanup();
+    storage.setState(previousState);
 });
 
 describe('useFileBlame', () => {
     it('composes the Machine ranges, canonical turn evidence and exact initiating Account', async () => {
         // The transcript's canonical authorship projection owns this fact, including when the
         // full Session row has not caught up with its Home-qualified list projection.
-        session = { ...session, hasOtherNamedCollaborator: false };
+        storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: { ...session, hasOtherNamedCollaborator: false } } }));
         const hook = await renderHook(useFileBlame, { initialProps: input });
         expect(hook.getCurrent().runs).toMatchObject([
             { kind: 'session', startLine: 1, lineCount: 1, turn: { turnId: 't', requester: { actor, name: 'message.accountActorYou' } } },
