@@ -25,3 +25,16 @@ it('retains one process Home identity across isolated Workflow server fixtures',
     }
     expect(new Set(accountIds).size).toBe(2);
 });
+
+it('serves the action automation index route on the default fixture when automations are enabled', async () => {
+    const server = await startWorkflowApprovedOperationServer();
+    try {
+        const response = await fetch(`${server.baseUrl}/v1/automations/actions/index`, {
+            headers: { Authorization: `Bearer ${server.token}` },
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ v: 1, rows: [] });
+    } finally {
+        await server.close();
+    }
+});

@@ -24,6 +24,7 @@ import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
+import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -155,6 +156,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
             pluginDataRoutes(app);
             kvRoutes(app);
         } else {
+            registerAutomationActionIndexRoutes(app);
             registerWorkflowRunStorageRoutes(app);
             registerAccountEncryptionRoutes(app);
             registerAccountProfileRoute(app);
