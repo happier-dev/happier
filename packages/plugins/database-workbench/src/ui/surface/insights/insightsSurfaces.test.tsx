@@ -250,6 +250,25 @@ describe('Database Insights surfaces', () => {
     let head: readonly (typeof selected | typeof pushed | typeof transaction)[] = [selected];
     let refused = false;
     let detailRefused = true;
+    const recipient = { serverId: target.workspace.serverId, sessionId: 'running-session' };
+    const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { kind: 'composed', destination: { kind: 'existing', session: recipient } },
+    }));
+    const actionControl = createPluginUiActionControlTestHost(handoff);
+    const verification = {
+      observationKey: 'request',
+      readBefore: { action: DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+        input: { source, databaseTarget: target, traceId: selected.traceId, page: { limit: 500 } } },
+      findAfter: { action: DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input: { source, since: 9, page: { limit: 500 } } },
+    };
+    const finding = {
+      v: 1, sourceRef: { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: 'capture-findings' },
+      sourceScope: { serverId: source.serverId, machineId: source.machineId }, evidenceIdentity: 'exact-capture-finding',
+      kind: 'suspected_n_plus_one', title: 'Suspected N+1 queries', normalizedShape: LINES,
+      observedWindow: { fromMs: 1, toMs: 9 }, coverage: { status: 'complete' }, summary: { records: 1, calls: '3', totalTimeMs: 9 },
+      exercise: 'Different parameter values within one request',
+      verification,
+    };
     const content = () => {
       const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse({
         view: 'queries', coverage: { lostObservations: 2, reason: 'store_busy' },
@@ -287,6 +306,7 @@ describe('Database Insights surfaces', () => {
         case databaseActionLocalIdV1(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1):
           expect(request.input).toMatchObject({ traceId: selected.traceId });
           return { ok: true, source, traceId: selected.traceId, summaries: [selected], slowChildSpans: [], logCorrelations: [],
+            findings: [finding],
             repeatedQueries: [{ traceId: selected.traceId, requestSpanId: 'request', shape: LINES,
               kind: 'suspected_n_plus_one', repetitionCount: 3, totalDatabaseTimeMs: 9,
               observationIds: [selected.id], callsites: [], explanation: 'Different parameter values within one request' }],
@@ -306,6 +326,8 @@ describe('Database Insights surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
         ...resources,
+        actionControl: actionControl.handler,
+        selectActionInput: async () => ({ kind: 'sessionAddress', session: recipient }),
         async watchResource({ resource, signal }) {
           if (!isQueriesResource(resource)) return resources.watchResource();
           expect(resource).toMatchObject({ input: { input: { source, databaseTarget: target } } });
@@ -390,6 +412,13 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(await page.queryByText('Likely N+1')).toBeTruthy();
       expect(await page.queryByText('Different parameter values within one request')).toBeTruthy();
+      expect(handoff).not.toHaveBeenCalled();
+      await act(async () => { await actionControl.press('Send brief'); });
+      const composed = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
+      expect(composed).toMatchObject({ delivery: 'compose', sessionChoice: {
+        kind: 'existing', session: { selector: 'sessions', addresses: [recipient] },
+      } });
+      expect(JSON.parse(composed.input.forgeEvidence!.items[0]!.text)).toEqual({ currentDetail: finding, verification });
       expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
       expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(2);
       await page.press(await page.getByRole('button', { name: 'Queries' }));

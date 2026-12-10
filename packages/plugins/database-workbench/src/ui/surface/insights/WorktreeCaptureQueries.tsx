@@ -25,6 +25,7 @@ import { CaptureQueries, CaptureQueryDetail as CapturedQueryDetail, displayDatab
 import { projectPluginActionRejectionV1, useLivePluginResourceProjection, usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { WorkbenchOperationError } from '../../operationError.js';
+import { CaptureFindingBrief } from './FindingBrief.js';
 
 const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
 const emptyQueries: readonly DatabaseCaptureSummaryV1[] = [];
@@ -228,12 +229,30 @@ function CaptureRequestDetail({ selection, traceId }: Readonly<{ selection: Sele
   const input = React.useMemo(() => ({ ...selection, traceId, page: { limit } }), [selection, traceId]);
   const { state, retry } = useCaptureRead<Extract<DatabaseCaptureTraceGetResultV1, { ok: true }>>(
     DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, input, DatabaseCaptureTraceGetResultV1Schema.parse);
+  const [selectedFindingId, setSelectedFindingId] = React.useState<string>();
   if (state.kind !== 'ready') return <CaptureReadStatus state={state} retry={retry} />;
+  const title = t('plugins.database.capture.likelyNPlusOne', 'Likely N+1');
+  const detailed = state.value.findings?.filter(finding => finding.kind === 'suspected_n_plus_one') ?? [];
+  if (detailed.length) {
+    const selected = detailed.find(finding => finding.evidenceIdentity === selectedFindingId)
+      ?? (detailed.length === 1 ? detailed[0] : undefined);
+    return <Stack gap="small">
+      <ItemGroup title={title}>
+        {detailed.map(finding => <Item key={finding.evidenceIdentity}
+          title={finding.normalizedShape && finding.summary.calls !== undefined
+            ? `${displayDatabaseStatementShape(finding.normalizedShape)} × ${finding.summary.calls}` : finding.title}
+          identifier subtitle={finding.exercise}
+          selected={detailed.length > 1 ? finding.evidenceIdentity === selectedFindingId : undefined}
+          onPress={detailed.length > 1 ? () => setSelectedFindingId(finding.evidenceIdentity) : undefined} />)}
+      </ItemGroup>
+      {selected ? <ContentInset><CaptureFindingBrief key={selected.evidenceIdentity} finding={selected} /></ContentInset> : null}
+    </Stack>;
+  }
   const findings = state.value.repeatedQueries.filter(query => query.kind === 'suspected_n_plus_one');
   if (!findings.length) return <Text tone="secondary">
     {t('plugins.database.capture.noLikelyNPlusOne', 'No likely N+1 queries in this request')}
   </Text>;
-  return <ItemGroup title={t('plugins.database.capture.likelyNPlusOne', 'Likely N+1')}>
+  return <ItemGroup title={title}>
     {findings.map(query => <Item key={JSON.stringify([query.requestSpanId, query.shape])}
       title={`${displayDatabaseStatementShape(query.shape)} × ${query.repetitionCount}`} identifier subtitle={query.explanation} />)}
   </ItemGroup>;

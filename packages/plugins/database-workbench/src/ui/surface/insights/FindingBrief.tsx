@@ -10,6 +10,7 @@ import {
   DatabaseFindingBriefBuildResultV1Schema,
   DatabaseFindingReadResultV1Schema,
   DatabaseInsightBriefBuildInputV1ProtocolSchema,
+  type DatabaseCaptureFindingDetailV1,
   type DatabaseFindingBaselineV1,
   type DatabaseFindingV1,
   type DatabaseInsightBriefBuildInputV1,
@@ -23,7 +24,7 @@ import { TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1, TriageSessionHandoffResultV1Sc
 import { prepareTriageSessionHandoffV1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import { Action, Button, ErrorState, Row, Stack, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useExecutePluginAction, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
-import { databaseFindingBaseline } from '../../../insights/brief.js';
+import { buildDatabaseFindingBriefV1, databaseFindingBaseline } from '../../../insights/brief.js';
 import { buildDatabaseFindingWorkflowSeed } from '../../../insights/findingEventSource.js';
 import { createDatabaseBriefHandoffControl } from '../../../insights/migration.js';
 import { databaseBriefComposeError } from '../../actionSettlement.js';
@@ -32,6 +33,48 @@ import { statementByKey } from './statements.js';
 
 const buildAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
 const readAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+
+type BriefError = { title: string; details?: string } | PluginActionExecution | null;
+
+/** Use the same Session recipient selection and editable Composer for retained and prepared findings. */
+function useExistingSessionBriefCompose(prepare: Parameters<typeof createDatabaseBriefHandoffControl>[0],
+  setError: (error: BriefError) => void) {
+  const t = usePluginTranslation();
+  const host = usePluginHostApi();
+  const selectRecipient = async (signal: AbortSignal): Promise<Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'> | null> => {
+    setError(null);
+    const recipient = await host.selectActionInput({
+      hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' },
+      sessionCandidateQuery: { workspace: 'any' },
+    }, { signal });
+    if (recipient.kind !== 'sessionAddress') return null;
+    return { v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [recipient.session] } }, delivery: 'compose' };
+  };
+  return createDatabaseBriefHandoffControl(prepare, {
+    handoff: selectRecipient, idempotencyKey: () => globalThis.crypto.randomUUID(),
+    onSettled(execution) {
+      const error = databaseBriefComposeError(execution, t);
+      if (error !== undefined) setError(error);
+    },
+  });
+}
+
+function BriefFailure({ error }: Readonly<{ error: BriefError }>) {
+  if (!error) return null;
+  return 'status' in error ? <Action.Failure execution={error} /> : <ErrorState layout="line" {...error} />;
+}
+
+export function CaptureFindingBrief({ finding }: Readonly<{ finding: DatabaseCaptureFindingDetailV1 }>) {
+  const t = usePluginTranslation();
+  const [error, setError] = React.useState<BriefError>(null);
+  const control = useExistingSessionBriefCompose(() => buildDatabaseFindingBriefV1(finding), setError);
+  return <Stack gap="small">
+    <Row gap="small" align="center" wrap>
+      <Action.Control {...control} title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" />
+    </Row>
+    <BriefFailure error={error} />
+  </Stack>;
+}
 
 /**
  * The Session Composer reviews the prepared brief. The finding keeps the
@@ -47,7 +90,7 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
   const { client } = useWorkbenchInstance();
   const build = useExecutePluginAction(buildAction);
   const read = useExecutePluginAction(readAction);
-  const [error, setError] = React.useState<{ title: string; details?: string } | PluginActionExecution | null>(null);
+  const [error, setError] = React.useState<BriefError>(null);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
   const prepareInput = async (baseline?: DatabaseFindingBaselineV1, useMountedConnection = true) => {
     if (sourceSelection) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection,
@@ -138,22 +181,7 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
     }
     setError({ title: message });
   };
-  const selectRecipient = async (signal: AbortSignal): Promise<Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'> | null> => {
-    setError(null);
-    const recipient = await host.selectActionInput({
-      hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' },
-      sessionCandidateQuery: { workspace: 'any' },
-    }, { signal });
-    if (recipient.kind !== 'sessionAddress') return null;
-    return { v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [recipient.session] } }, delivery: 'compose' };
-  };
-  const directCompose = createDatabaseBriefHandoffControl(prepare, {
-    handoff: selectRecipient, idempotencyKey: () => globalThis.crypto.randomUUID(),
-    onSettled(execution) {
-      const error = databaseBriefComposeError(execution, t);
-      if (error !== undefined) setError(error);
-    },
-  });
+  const directCompose = useExistingSessionBriefCompose(prepare, setError);
   const prepareInvestigation = async ({ signal }: Readonly<{ signal: AbortSignal }>) => {
     setError(null);
     // The configured Action can outlive this pane and its Resource demand.
@@ -179,6 +207,6 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
           ? t('plugins.database.insights.createWorkflow', 'Create workflow from finding')
           : t('plugins.database.insights.automateStatement', 'Automate…')} onPress={createWorkflow} /> : null}
     </Row>
-    {error && ('status' in error ? <Action.Failure execution={error} /> : <ErrorState layout="line" {...error} />)}
+    <BriefFailure error={error} />
   </Stack>;
 }

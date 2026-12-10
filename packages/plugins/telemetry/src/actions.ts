@@ -253,10 +253,16 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             if (!trace.retained) {
                 return { ok: false, status: 'unavailable', code: 'capture_read_expired', reason: 'trace_expired' };
             }
-            const findings = machineId === undefined || selected.databaseMember !== undefined ? undefined : [...projectCaptureFindings({
-                source, sourceScope: { serverId: source.serverId, machineId }, pageSize: input.page.limit,
-                coverage: await runtime.ingest.readCoverage(partition),
-            }, trace.summaries, trace.worktreeRepetitions ?? trace.repeatedQueries)];
+            const { databaseMember } = selected;
+            const repetitions = databaseMember
+                ? trace.repeatedQueries.map(repetition => ({ ...repetition, databaseTarget: databaseMember }))
+                : trace.worktreeRepetitions ?? trace.repeatedQueries;
+            const findings = machineId === undefined || (databaseMember && repetitions.length === 0)
+                ? undefined
+                : [...projectCaptureFindings({
+                    source, sourceScope: { serverId: source.serverId, machineId }, pageSize: input.page.limit,
+                    coverage: await runtime.ingest.readCoverage(partition),
+                }, databaseMember ? trace.scopedSpans ?? [] : trace.summaries, repetitions)];
             return { ok: true as const, source, traceId: input.traceId, summaries: [...trace.summaries],
                 repeatedQueries: trace.repeatedQueries.map(query => ({ ...query, observationIds: [...query.observationIds], callsites: [...query.callsites] })),
                 slowChildSpans: trace.slowChildSpans, logCorrelations: trace.logCorrelations,

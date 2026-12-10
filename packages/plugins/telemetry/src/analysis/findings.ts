@@ -28,6 +28,8 @@ type CaptureFinding = Omit<CaptureFindingDetail, 'kind' | 'exercise'> & Readonly
     kind: RepeatedQueryEvidence['kind'] | 'failing_endpoint' | 'endpoint_latency';
     exercise: string;
 }>;
+type FindingRequest = Pick<CaptureSummary,
+    'kind' | 'traceId' | 'spanId' | 'spanKind' | 'id' | 'at' | 'durationMs' | 'outcome' | 'httpStatusCode' | 'serviceName' | 'endpointMethod' | 'endpointRoute'>;
 
 /** Summarize the exact endpoint and observation window selected by the person. */
 export function projectCaptureEndpointFinding(selection: CaptureFindingSelection, input: DatabaseCaptureEndpointsListInputV1,
@@ -70,11 +72,11 @@ const repeatTitles: Record<RepeatedQueryEvidence['kind'], string> = {
 
 /** Interpret the selected retained summaries. The capture reader already owns
  * correlation and repetition counts. Free-form exporter strings stay in Capture. */
-export function projectCaptureFindings(selection: CaptureFindingSelection, summaries: readonly CaptureSummary[],
+export function projectCaptureFindings(selection: CaptureFindingSelection, summaries: readonly FindingRequest[],
     repetitions: readonly (RepeatedQueryEvidence & { databaseTarget?: DatabaseWorktreeTargetV1 })[],
     onRepeatedFinding?: (finding: CaptureFinding, repetition: RepeatedQueryEvidence) => void): readonly CaptureFinding[] {
     const requestKey = (traceId: string, spanId: string) => JSON.stringify([traceId, spanId]);
-    const requests = new Map<string, CaptureSummary & { traceId: string }>();
+    const requests = new Map<string, FindingRequest & { traceId: string }>();
     for (const row of summaries) {
         if (row.kind === 'span' && row.spanKind === 2 && row.traceId && row.spanId) {
             requests.set(requestKey(row.traceId, row.spanId), { ...row, traceId: row.traceId });
@@ -82,10 +84,10 @@ export function projectCaptureFindings(selection: CaptureFindingSelection, summa
     }
     const { source, sourceScope, pageSize, coverage } = selection;
     const page = { limit: pageSize };
-    function finding(request: Pick<CaptureSummary & { traceId: string },
+    function finding(request: Pick<FindingRequest & { traceId: string },
         'traceId' | 'at' | 'durationMs' | 'id' | 'httpStatusCode' | 'serviceName' | 'endpointMethod' | 'endpointRoute'>,
         detail: Pick<CaptureFinding, 'kind' | 'title' | 'summary' | 'normalizedShape'>,
-        members: readonly string[], databaseTarget?: DatabaseWorktreeTargetV1): CaptureFinding {
+        members: readonly string[], databaseTarget?: DatabaseWorktreeTargetV1, explanation?: string): CaptureFinding {
         const { traceId } = request;
         const observedWindow = { fromMs: request.at, toMs: request.at + Math.ceil(request.durationMs ?? 0) };
         return {
@@ -105,7 +107,7 @@ export function projectCaptureFindings(selection: CaptureFindingSelection, summa
             observedWindow,
             coverage: coverage.lostObservations > 0 ? { status: 'partial', reasons: ['partial_observation'] } : { status: 'complete' },
             ...detail,
-            exercise: 'Repeat the application request shown in the captured trace and select the resulting trace in the same capture scope.',
+            exercise: `${explanation ? `${explanation} ` : ''}Repeat the application request shown in the captured trace and select the resulting trace in the same capture scope.`,
             verification: {
                 observationKey: request.id,
                 ...(request.httpStatusCode == null ? {} : { httpStatusCode: request.httpStatusCode }),
@@ -122,7 +124,7 @@ export function projectCaptureFindings(selection: CaptureFindingSelection, summa
         if (!request) continue;
         const repeatedFinding = finding(request, { kind: repetition.kind, title: repeatTitles[repetition.kind],
             normalizedShape: repetition.shape, summary: { records: 1, calls: String(repetition.repetitionCount),
-                totalTimeMs: repetition.totalDatabaseTimeMs } }, repetition.observationIds, repetition.databaseTarget);
+                totalTimeMs: repetition.totalDatabaseTimeMs } }, repetition.observationIds, repetition.databaseTarget, repetition.explanation);
         findings.push(repeatedFinding);
         onRepeatedFinding?.(repeatedFinding, repetition);
     }

@@ -212,7 +212,7 @@ describe('R2-A3 local capture Source/project admission through the real manifest
       async transaction(run) { return run(storage); },
     };
     const workbench = await createPluginTestkit({ manifest: workbenchManifest, module: workbenchPlugin,
-      services: { storage: {
+      services: { logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} }, storage: {
         daemon: { ...storage, async database() { throw new Error('No Workbench database requested'); } },
         daemonSession: storage, ephemeral: storage,
       } } });
@@ -242,7 +242,8 @@ describe('R2-A3 local capture Source/project admission through the real manifest
       const neighborKey = createCanonicalJsonSigningInput(neighbor);
       const otherDatabaseTrace = 'other-database-trace';
       await f.lease.runtime.store.write([
-        { id: 'request', worktree, traceId, kind: 'span', source: 'otlp', at: 1, spanId: 'request', spanKind: 2 },
+        { id: 'request', worktree, traceId, kind: 'span', source: 'otlp', at: 1, durationMs: 8,
+          spanId: 'request', spanKind: 2, serviceName: 'private-workload', endpointMethod: 'GET', endpointRoute: '/private-route' },
         { id: 'other-request', worktree, traceId: otherDatabaseTrace, kind: 'span', source: 'otlp', at: 1,
           spanId: 'other-request', spanKind: 2 },
         { id: 'other-query', worktree, traceId: otherDatabaseTrace, kind: 'query', source: 'wire', at: 2,
@@ -325,6 +326,9 @@ describe('R2-A3 local capture Source/project admission through the real manifest
       expect(traceResult).toMatchObject({ ok: true, repeatedQueries: [
         { kind: 'suspected_n_plus_one', repetitionCount: 3, observationIds: expect.arrayContaining(selectedIds) },
       ] });
+      expect(traceResult.ok && traceResult.findings).toEqual([finding]);
+      expect(finding.observedWindow).toEqual({ fromMs: 1, toMs: 9 });
+      expect(JSON.stringify(traceResult)).not.toMatch(/private-workload|private-route/);
       await expect(invoke(list, { ...scoped, page }, { ...person, ...other }))
         .rejects.toMatchObject({ code: 'database_target_unavailable' });
       await expect(invoke(list, { ...scoped, source: { ...source, workspaceId: 'different' }, page }, person))

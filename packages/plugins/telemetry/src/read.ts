@@ -10,14 +10,18 @@ export function observedEndpointErrorRate(input: Pick<StoredEndpointSummary, 're
     return input.requestCount === 0 ? null : input.errorCount / input.requestCount;
 }
 
+function readSpanEvidence(summary: Pick<CaptureSummary, 'traceId' | 'spanId' | 'spanKind' | 'parentSpanId'>): RequestSpanEvidence | undefined {
+    if (!summary.traceId || !summary.spanId || summary.spanKind == null) return undefined;
+    return { traceId: summary.traceId, spanId: summary.spanId, kind: summary.spanKind,
+        ...(summary.parentSpanId ? { parentSpanId: summary.parentSpanId } : {}) };
+}
+
 function evidence(summaries: readonly CaptureSummary[]): { spans: RequestSpanEvidence[]; queries: DatabaseExecutionEvidence[] } {
     const spans: RequestSpanEvidence[] = [];
     const queries: DatabaseExecutionEvidence[] = [];
     for (const summary of summaries) {
-        if (summary.traceId && summary.spanId && summary.spanKind !== null && summary.spanKind !== undefined) spans.push({
-            traceId: summary.traceId, spanId: summary.spanId, kind: summary.spanKind,
-            ...(summary.parentSpanId ? { parentSpanId: summary.parentSpanId } : {}),
-        });
+        const span = readSpanEvidence(summary);
+        if (span) spans.push(span);
         const query = captureDatabaseExecutionEvidence(summary);
         if (query) queries.push(query);
     }
@@ -73,13 +77,14 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
             // Database scope restricts visible SQL. Retention belongs to the whole trace in this source partition.
             const retained = summaries.length > 0 || (databaseMember !== undefined && await store.hasRetainedTrace(worktree, traceId));
             const { spans: visibleSpans, queries } = evidence(summaries);
-            // Unattributed request ancestry can correlate the selected queries. It never enters the result.
+            // Scoped SQL can use the retained request identity and time. Its application fields stay outside the scope.
             const needRequestSpans = Boolean(databaseMember && queries.length);
             const needWireKeys = Boolean(input.includeWorktreeRepetitions && queries.some(query => query.source === 'wire'));
-            const [spans, wireMemberKeys] = await Promise.all([
-                needRequestSpans ? store.requestSpans(worktree, traceId, pageSize) : Promise.resolve(visibleSpans),
+            const [scopedSpans, wireMemberKeys] = await Promise.all([
+                needRequestSpans ? store.requestSpans(worktree, traceId, pageSize) : Promise.resolve(undefined),
                 needWireKeys ? store.traceDatabaseMemberKeys(worktree, traceId, 'wire') : Promise.resolve(undefined),
             ]);
+            const spans = scopedSpans ? scopedSpans.flatMap(summary => readSpanEvidence(summary) ?? []) : visibleSpans;
             const spanObservations = new Map<string, string>();
             const slowChildSpans: CaptureSummary[] = [];
             for (const summary of summaries) {
@@ -100,7 +105,7 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
                     : []
                 : undefined;
             return { worktree: input.worktree, traceId: input.traceId, retained, summaries, repeatedQueries: analyzeRequestQueries(spans, queries),
-                slowChildSpans, logCorrelations, worktreeRepetitions };
+                slowChildSpans, logCorrelations, worktreeRepetitions, scopedSpans };
         },
         async endpoints(input: CaptureEndpointListInput & { pageSize: number }): Promise<readonly CaptureEndpointSummary[]> {
             return (await store.endpoints(input)).map(endpoint => ({ ...endpoint, errorRate: observedEndpointErrorRate(endpoint) }));

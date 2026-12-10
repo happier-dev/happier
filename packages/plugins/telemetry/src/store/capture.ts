@@ -12,7 +12,7 @@ import { worktreeMigration, createCaptureWorktrees, writeCaptureWorktree } from 
 import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import type { ExceptionApplicationOrigin } from '../exceptions/contracts.js';
-import { REQUEST_DATABASE_TIME_SQL_CTES, REQUEST_SPANS_SQL_CTES, REQUEST_ANCESTRY_SQL_CTE, type RequestSpanEvidence } from '../analysis/requests.js';
+import { REQUEST_DATABASE_TIME_SQL_CTES, REQUEST_SPANS_SQL_CTES, REQUEST_ANCESTRY_SQL_CTE } from '../analysis/requests.js';
 import type { TELEMETRY_PARTITION_PREFIX } from '../telemetry/assignments.js';
 
 export const captureMigrations: readonly DaemonDatabaseMigration[] = [{ version: 1, id: 'capture', async up(tx) {
@@ -662,19 +662,22 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
    const last = items.at(-1);
    return { items, ...(last && rows[0]?.hasOlder === 1 ? { nextCursor: { at: last.at, id: last.id } } : {}) };
   },
-  async requestSpans(worktree: string, traceId: string, limit: number): Promise<RequestSpanEvidence[]> {
-   const spans: RequestSpanEvidence[] = [];
+  async requestSpans(worktree: string, traceId: string, limit: number) {
+   const spans: Array<Pick<CaptureSummary, 'id' | 'at' | 'traceId' | 'spanId' | 'parentSpanId' | 'spanKind' | 'durationMs' | 'kind'>> = [];
    let after = '';
    for (;;) {
-    const { rows, pageSize } = await queryPage<{ spanId: string; parentSpanId: string | null; spanKind: number }>(
+    const { rows, pageSize } = await queryPage<{
+     id: string; at: number; spanId: string; parentSpanId: string | null; spanKind: number; durationMs: number | null;
+    }>(
      `WITH captureEvidence AS (
        SELECT id,at,traceId,spanId,parentSpanId,spanKind FROM captureSummaries
        WHERE worktree = ? AND traceId = ? AND spanId > ?
       ), ${REQUEST_SPANS_SQL_CTES} selected AS (SELECT * FROM requestSpans ORDER BY spanId LIMIT ?)
-      SELECT spanId,parentSpanId,spanKind FROM selected ORDER BY spanId`,
+      SELECT selected.id,summary.at,selected.spanId,selected.parentSpanId,selected.spanKind,summary.durationMs
+      FROM selected JOIN captureSummaries summary ON summary.worktree = ?1 AND summary.id = selected.id
+      ORDER BY selected.spanId`,
      [worktree, traceId, after], Math.min(limit, limits.maximumResultRows));
-    for (const row of rows) spans.push({ traceId, spanId: row.spanId, kind: row.spanKind,
-     ...(row.parentSpanId ? { parentSpanId: row.parentSpanId } : {}) });
+    for (const row of rows) spans.push({ ...row, traceId, kind: 'span' });
     if (rows.length < pageSize) return spans;
     after = rows[rows.length - 1]!.spanId;
    }

@@ -132,8 +132,10 @@ Performance Schema is off. Statement statistics and I/O counters require it.
 For a worktree with capture enabled, **Queries** shows captured statements and
 PostgreSQL transactions for the selected database. Open a statement to inspect
 masked parameters and errors when available, or open a transaction to see its
-outcome. Open the associated request to inspect suspected N+1 queries. Queries
-shows a worktree-wide gap count when Capture misses observations. PostgreSQL
+outcome. Open the associated request to inspect suspected N+1 queries. Select
+a finding and choose **Send brief** to review its evidence in the composer for
+an existing Session. Queries shows a worktree-wide gap count when Capture
+misses observations. PostgreSQL
 keeps serving queries while Capture saves a batch. New observations fill a
 bounded follow-up buffer.
 Capture reports gaps when the buffer fills or a save fails, then attempts to save
