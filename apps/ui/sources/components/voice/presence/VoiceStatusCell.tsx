@@ -64,24 +64,62 @@ export const VoiceStatusCell = React.memo(function VoiceStatusCell(props: Readon
     const base = poses[0];
     const opacities = React.useMemo(() => poses.map((pose) => pose.map((dot) => dot.opacity)), [poses]);
 
+    const rootStyle = React.useMemo(() => ({ width: size / 2, height: size }), [size]);
+
+    if (!animated || cycle === null) {
+        return (
+            <View
+                testID={props.testID}
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                style={rootStyle}
+            >
+                {base.map((dot) => (
+                    <StaticVoiceStatusCellDot
+                        key={dot.id}
+                        x={dot.x}
+                        y={dot.y}
+                        radius={dot.radius}
+                        color={`rgb(${dot.rgb[0]},${dot.rgb[1]},${dot.rgb[2]})`}
+                        opacity={dot.opacity}
+                    />
+                ))}
+            </View>
+        );
+    }
+
+    return (
+        <AnimatedVoiceStatusCell
+            testID={props.testID}
+            rootStyle={rootStyle}
+            base={base}
+            opacities={opacities}
+            cycle={cycle}
+        />
+    );
+});
+
+const AnimatedVoiceStatusCell = React.memo(function AnimatedVoiceStatusCell(props: Readonly<{
+    testID?: string;
+    rootStyle: Readonly<{ width: number; height: number }>;
+    base: ReturnType<typeof createPlanetStatusCell>;
+    opacities: readonly (readonly number[])[];
+    cycle: number;
+}>): React.ReactElement {
+    const { base, cycle, opacities, rootStyle, testID } = props;
     const progress = useSharedValue(0);
     React.useEffect(() => {
-        if (!animated || cycle === null) {
-            cancelAnimation(progress);
-            progress.value = 0;
-            return;
-        }
         progress.value = 0;
         progress.value = withRepeat(withTiming(1, { duration: cycle, easing: Easing.linear }), -1, false);
         return () => cancelAnimation(progress);
-    }, [animated, cycle, progress]);
+    }, [cycle, progress]);
 
     return (
         <View
-            testID={props.testID}
+            testID={testID}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={{ width: size / 2, height: size }}
+            style={rootStyle}
         >
             {base.map((dot) => (
                 <VoiceStatusCellDot
@@ -99,6 +137,29 @@ export const VoiceStatusCell = React.memo(function VoiceStatusCell(props: Readon
     );
 });
 
+const StaticVoiceStatusCellDot = React.memo(function StaticVoiceStatusCellDot(props: Readonly<{
+    x: number;
+    y: number;
+    radius: number;
+    color: string;
+    opacity: number;
+}>) {
+    const style = React.useMemo(() => {
+        const diameter = props.radius * 2;
+        return {
+            position: 'absolute' as const,
+            left: props.x - props.radius,
+            top: props.y - props.radius,
+            width: diameter,
+            height: diameter,
+            borderRadius: props.radius,
+            backgroundColor: props.color,
+            opacity: props.opacity,
+        };
+    }, [props.color, props.opacity, props.radius, props.x, props.y]);
+    return <View style={style} />;
+});
+
 const VoiceStatusCellDot = React.memo(function VoiceStatusCellDot(props: Readonly<{
     index: number;
     x: number;
@@ -113,22 +174,19 @@ const VoiceStatusCellDot = React.memo(function VoiceStatusCellDot(props: Readonl
         const raw = Math.floor(progress.value * opacities.length);
         const step = Number.isFinite(raw) ? Math.max(0, Math.min(opacities.length - 1, raw)) : 0;
         return { opacity: opacities[step]?.[index] ?? 0 };
-    }, [index, opacities]);
-    const diameter = props.radius * 2;
-    return (
-        <Animated.View
-            style={[
-                {
-                    position: 'absolute',
-                    left: props.x - props.radius,
-                    top: props.y - props.radius,
-                    width: diameter,
-                    height: diameter,
-                    borderRadius: props.radius,
-                    backgroundColor: props.color,
-                },
-                style,
-            ]}
-        />
-    );
+    }, [index, opacities, progress]);
+    const staticStyle = React.useMemo(() => {
+        const diameter = props.radius * 2;
+        return {
+            position: 'absolute' as const,
+            left: props.x - props.radius,
+            top: props.y - props.radius,
+            width: diameter,
+            height: diameter,
+            borderRadius: props.radius,
+            backgroundColor: props.color,
+        };
+    }, [props.color, props.radius, props.x, props.y]);
+    const combinedStyle = React.useMemo(() => [staticStyle, style], [staticStyle, style]);
+    return <Animated.View style={combinedStyle} />;
 });

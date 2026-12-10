@@ -60,26 +60,15 @@ function readNativeErrorCode(event: NativeWebViewCallbackEvent | undefined, fall
     return fallback;
 }
 
+const INLINE_ORIGIN_WHITELIST = ['*'];
+const MemoizedWebView = React.memo(WebView);
+
 function buildNativeBridgeResponseScript(response: unknown): string {
     const data = JSON.stringify(JSON.stringify(response));
-    return [
-        '(function(){',
-        `var data=${data};`,
-        'var event;',
-        'try {',
-        'event = new MessageEvent("message", { data: data });',
-        '} catch (error) {',
-        'event = document.createEvent("MessageEvent");',
-        'event.initMessageEvent("message", false, false, data, "*", "", null, null);',
-        '}',
-        'window.dispatchEvent(event);',
-        'document.dispatchEvent(event);',
-        '})();',
-        'true;',
-    ].join('');
+    return `(function(){var data=${data};var event;try {event = new MessageEvent("message", { data: data });} catch (error) {event = document.createEvent("MessageEvent");event.initMessageEvent("message", false, false, data, "*", "", null, null);}window.dispatchEvent(event);document.dispatchEvent(event);})();true;`;
 }
 
-export function NativeWebViewEngine(props: Readonly<{
+export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props: Readonly<{
     title: string;
     testID: string;
     navigationCommand?: BrowserFrameNavigationCommand;
@@ -113,7 +102,9 @@ export function NativeWebViewEngine(props: Readonly<{
     const webViewRef = React.useRef<NativeWebViewInstance | null>(null);
     const webViewFocusedRef = React.useRef(false);
     const transientActivationTokenRef = React.useRef<object | null>(null);
-    const automationMessageListenersRef = React.useRef(new Set<(raw: string) => void>());
+    const automationMessageListenersRef = React.useRef<Set<(raw: string) => void> | null>(null);
+    const onBlockedNavigationRef = React.useRef(props.onBlockedNavigation);
+    onBlockedNavigationRef.current = props.onBlockedNavigation;
     const setWebViewRef = React.useCallback((instance: NativeWebViewInstance | null) => {
         webViewRef.current = instance;
     }, []);
@@ -243,7 +234,8 @@ export function NativeWebViewEngine(props: Readonly<{
     // native ref and the delivery primitive is returned.
     const automationRef = React.useRef(props.automation);
     automationRef.current = props.automation;
-    const automationActionsKey = JSON.stringify(props.automation?.supportedActions ?? []);
+    const supportedActions = props.automation?.supportedActions;
+    const automationActionsKey = supportedActions && supportedActions.length > 0 ? supportedActions.join('\u0000') : '';
     React.useLayoutEffect(() => {
         const automation = automationRef.current;
         if (!automation || props.javaScriptEnabled === false) return;
@@ -270,9 +262,10 @@ export function NativeWebViewEngine(props: Readonly<{
                 webViewRef.current?.injectJavaScript?.(script);
             },
             subscribeToMessages(listener) {
-                automationMessageListenersRef.current.add(listener);
+                const listeners = (automationMessageListenersRef.current ??= new Set());
+                listeners.add(listener);
                 return () => {
-                    automationMessageListenersRef.current.delete(listener);
+                    listeners.delete(listener);
                 };
             },
             nowMs: automation.nowMs ?? Date.now,
@@ -316,8 +309,11 @@ export function NativeWebViewEngine(props: Readonly<{
         const diagnostics = props.diagnostics;
         const data = event.nativeEvent?.data;
         if (typeof data === 'string') {
-            for (const listener of automationMessageListenersRef.current) {
-                listener(data);
+            const listeners = automationMessageListenersRef.current;
+            if (listeners) {
+                for (const listener of listeners) {
+                    listener(data);
+                }
             }
         } else if (props.automation) {
             props.automation.onRejectedMessage?.('schema_invalid');
@@ -455,24 +451,47 @@ export function NativeWebViewEngine(props: Readonly<{
         }
     }, [props.navigationCommand?.commandId, props.navigationCommand?.kind]);
 
+    const handleOpenWindow = React.useCallback((event: { nativeEvent: { targetUrl: string } }) => {
+        onBlockedNavigationRef.current?.(event.nativeEvent.targetUrl);
+    }, []);
+    const handleFocus = React.useCallback(() => {
+        webViewFocusedRef.current = true;
+    }, []);
+    const handleBlur = React.useCallback(() => {
+        webViewFocusedRef.current = false;
+        transientActivationTokenRef.current = null;
+    }, []);
+    const handleTouchStart = React.useCallback(() => {
+        // Native owns this callback; authored DOM cannot mint a token.
+        webViewFocusedRef.current = true;
+        transientActivationTokenRef.current = {};
+    }, []);
+    const webViewOriginWhitelist = React.useMemo(
+        () => (inlineDocument ? INLINE_ORIGIN_WHITELIST : [...props.originWhitelist]),
+        [inlineDocument, props.originWhitelist],
+    );
+    const webViewSource = React.useMemo(
+        () => (props.html !== undefined ? { html: props.html, baseUrl: 'about:blank' } : { uri: props.url }),
+        [props.html, props.url],
+    );
+    const inlineDocumentProps = React.useMemo(() => (inlineDocument ? {
+        // Android's incognito setter clears the global cookie jar.
+        // about:blank plus disabled DOM storage/cache has no origin to persist.
+        incognito: Platform.OS === 'ios',
+        cacheEnabled: false,
+        domStorageEnabled: false,
+        sharedCookiesEnabled: false,
+        thirdPartyCookiesEnabled: false,
+        allowFileAccess: false,
+        allowFileAccessFromFileURLs: false,
+        allowUniversalAccessFromFileURLs: false,
+        javaScriptCanOpenWindowsAutomatically: false,
+        onOpenWindow: handleOpenWindow,
+    } : undefined), [handleOpenWindow, inlineDocument]);
+
     return (
-        <WebView
-            {...(inlineDocument ? {
-                // Android's incognito setter clears the global cookie jar.
-                // about:blank plus disabled DOM storage/cache has no origin to persist.
-                incognito: Platform.OS === 'ios',
-                cacheEnabled: false,
-                domStorageEnabled: false,
-                sharedCookiesEnabled: false,
-                thirdPartyCookiesEnabled: false,
-                allowFileAccess: false,
-                allowFileAccessFromFileURLs: false,
-                allowUniversalAccessFromFileURLs: false,
-                javaScriptCanOpenWindowsAutomatically: false,
-                onOpenWindow: (event: { nativeEvent: { targetUrl: string } }) => {
-                    props.onBlockedNavigation?.(event.nativeEvent.targetUrl);
-                },
-            } : {})}
+        <MemoizedWebView
+            {...inlineDocumentProps}
             accessibilityLabel={props.title}
             injectedJavaScript={injectedJavaScript}
             javaScriptEnabled={props.javaScriptEnabled ?? true}
@@ -483,25 +502,18 @@ export function NativeWebViewEngine(props: Readonly<{
             onLoadEnd={handleLoadEnd}
             onLoadStart={handleLoadStart}
             onMessage={injectedJavaScript || props.nativeMessageBridge ? handleWebViewMessage : undefined}
-            onFocus={() => { webViewFocusedRef.current = true; }}
-            onBlur={() => {
-                webViewFocusedRef.current = false;
-                transientActivationTokenRef.current = null;
-            }}
-            onTouchStart={() => {
-                // Native owns this callback; authored DOM cannot mint a token.
-                webViewFocusedRef.current = true;
-                transientActivationTokenRef.current = {};
-            }}
+            onFocus={handleFocus}
+            onBlur={handleBlur}
+            onTouchStart={handleTouchStart}
             onNavigationStateChange={onNavigationStateChangeProp ? handleNavigationStateChange : undefined}
             onRenderProcessGone={handleProcessCrash}
             onShouldStartLoadWithRequest={shouldStartLoad}
             // A whitelist miss launches Linking.openURL before RNWebView asks
             // our guard. Inline documents send every URL to the rejecting guard.
-            originWhitelist={inlineDocument ? ['*'] : [...props.originWhitelist]}
+            originWhitelist={webViewOriginWhitelist}
             ref={setWebViewRef}
-            source={props.html !== undefined ? { html: props.html, baseUrl: 'about:blank' } : { uri: props.url }}
+            source={webViewSource}
             testID={props.testID}
         />
     );
-}
+});

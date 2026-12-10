@@ -14,17 +14,26 @@ export const TranscriptEnterWrapper = React.memo(function TranscriptEnterWrapper
     const runtime = useTranscriptMotion();
     const paintedIds = props.paintedIds ?? null;
 
-    const shouldPrepareEnterRef = React.useRef(
-        runtime != null &&
-        runtime.config.preset !== 'off' &&
-        runtime.config.animateNewItemsEnabled === true &&
-        runtime.gate.isFresh({ id: props.id, createdAt: props.createdAt, paintedIds }),
-    );
+    const shouldPrepareEnterRef = React.useRef<boolean | null>(null);
+    if (shouldPrepareEnterRef.current === null) {
+        shouldPrepareEnterRef.current =
+            runtime != null &&
+            runtime.config.preset !== 'off' &&
+            runtime.config.animateNewItemsEnabled === true &&
+            runtime.gate.isFresh({ id: props.id, createdAt: props.createdAt, paintedIds });
+    }
 
     const gate = runtime?.gate;
     const paintedIdsRef = React.useRef(paintedIds);
+    const paintedIdsKeyCacheRef = React.useRef<{ ids: readonly string[] | null; key: string }>({ ids: null, key: '' });
     paintedIdsRef.current = paintedIds;
-    const paintedIdsKey = paintedIds ? paintedIds.join('\u0000') : '';
+    let paintedIdsKey: string;
+    if (paintedIds === paintedIdsKeyCacheRef.current.ids) {
+        paintedIdsKey = paintedIdsKeyCacheRef.current.key;
+    } else {
+        paintedIdsKey = paintedIds ? paintedIds.join('\u0000') : '';
+        paintedIdsKeyCacheRef.current = { ids: paintedIds, key: paintedIdsKey };
+    }
     React.useEffect(() => {
         if (paintedIdsKey.length === 0) return;
         gate?.markPainted(paintedIdsRef.current);
@@ -68,8 +77,9 @@ const AnimatedTranscriptEnterWrapper = React.memo(function AnimatedTranscriptEnt
     children: React.ReactNode;
 }) {
     const runtime = props.runtime;
-    const opacity = React.useRef(new Animated.Value(0)).current;
+    const [opacity] = React.useState(() => new Animated.Value(0));
     const animationStartedRef = React.useRef(false);
+    const activeAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
     const shouldAnimateRef = React.useRef<boolean | null>(null);
 
     const startEnterAnimation = React.useCallback(() => {
@@ -81,12 +91,14 @@ const AnimatedTranscriptEnterWrapper = React.memo(function AnimatedTranscriptEnt
                 ? motionTokens.durationMs.base
                 : motionTokens.durationMs.fast;
         const useNativeDriver = Platform.OS !== 'web';
-        Animated.timing(opacity, {
+        const anim = Animated.timing(opacity, {
             toValue: 1,
             duration,
             easing: motionTokens.easing.standard,
             useNativeDriver,
-        }).start();
+        });
+        activeAnimationRef.current = anim;
+        anim.start();
     }, [opacity, runtime?.config.preset]);
 
     React.useLayoutEffect(() => {
@@ -106,8 +118,15 @@ const AnimatedTranscriptEnterWrapper = React.memo(function AnimatedTranscriptEnt
         startEnterAnimation();
     }, [opacity, props.createdAt, props.id, props.paintedIds, runtime.gate, startEnterAnimation]);
 
+    React.useEffect(() => () => {
+        activeAnimationRef.current?.stop?.();
+        activeAnimationRef.current = null;
+    }, []);
+
+    const animatedStyle = React.useMemo(() => ({ opacity }), [opacity]);
+
     return (
-        <Animated.View style={{ opacity }}>
+        <Animated.View style={animatedStyle}>
             {props.children}
         </Animated.View>
     );

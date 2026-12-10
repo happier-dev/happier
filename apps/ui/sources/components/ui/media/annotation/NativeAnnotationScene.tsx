@@ -14,9 +14,15 @@ type BlurMark = Extract<ImageMarkV1, { kind: 'blur' }>;
 const SourcePicture = React.memo(function SourcePicture(props: Readonly<{ image: SkImage; source: ImageAnnotationSource }>) {
   const { image, source } = props;
   const picture = React.useMemo(() => createPicture(canvas => {
-    canvas.drawImageRect(image, Skia.XYWHRect(0, 0, image.width(), image.height()),
-      Skia.XYWHRect(0, 0, source.width, source.height), Skia.Paint());
+    const paint = Skia.Paint();
+    try {
+      canvas.drawImageRect(image, Skia.XYWHRect(0, 0, image.width(), image.height()),
+        Skia.XYWHRect(0, 0, source.width, source.height), paint);
+    } finally {
+      paint.dispose?.();
+    }
   }, source), [image, source]);
+  React.useEffect(() => () => { picture.dispose?.(); }, [picture]);
   return <Picture picture={picture} />;
 });
 
@@ -29,17 +35,36 @@ const BlurPicture = React.memo(function BlurPicture(props: Readonly<{
   React.useEffect(() => {
     let alive = true;
     void rasterizeBlurPreview(source, mark.rect, mark.size).then(result => {
-      if (!alive) return;
-      const image = result.ok ? Skia.Image.MakeImageFromEncoded(Skia.Data.fromBytes(result.png)) : null;
-      setRaster({ mark, source, image });
+      let decoded: SkImage | null = null;
+      if (result.ok) {
+        const data = Skia.Data.fromBytes(result.png);
+        try {
+          decoded = Skia.Image.MakeImageFromEncoded(data);
+        } finally {
+          data.dispose?.();
+        }
+      }
+      if (!alive) {
+        decoded?.dispose?.();
+        return;
+      }
+      setRaster({ mark, source, image: decoded });
     });
     return () => { alive = false; };
   }, [mark, source]);
+  const rasterImage = raster?.image ?? null;
+  React.useEffect(() => () => { rasterImage?.dispose?.(); }, [rasterImage]);
   const image = raster?.mark === mark && raster.source === source ? raster.image : null;
   const picture = React.useMemo(() => image ? createPicture(canvas => {
-    canvas.drawImageRect(image, Skia.XYWHRect(0, 0, image.width(), image.height()),
-      Skia.XYWHRect(mark.rect.x, mark.rect.y, mark.rect.width, mark.rect.height), Skia.Paint());
+    const paint = Skia.Paint();
+    try {
+      canvas.drawImageRect(image, Skia.XYWHRect(0, 0, image.width(), image.height()),
+        Skia.XYWHRect(mark.rect.x, mark.rect.y, mark.rect.width, mark.rect.height), paint);
+    } finally {
+      paint.dispose?.();
+    }
   }, source) : null, [image, mark, source]);
+  React.useEffect(() => () => { picture?.dispose?.(); }, [picture]);
   return picture ? <Group transform={props.movingTransform}><Picture picture={picture} /></Group> : null;
 });
 
@@ -50,6 +75,7 @@ const VectorPicture = React.memo(function VectorPicture(props: Readonly<{
   const picture = React.useMemo(() => createPicture(canvas => {
     drawMarkGeometry(canvas, getMarkGeometry(mark, source.scale, stepNumber, measureMarkText));
   }, source), [mark, source, stepNumber]);
+  React.useEffect(() => () => { picture.dispose?.(); }, [picture]);
   return <Group transform={props.movingTransform}><Picture picture={picture} /></Group>;
 });
 
@@ -65,15 +91,20 @@ const CropCover = React.memo(function CropCover(props: Readonly<{ crop: ImageRec
     outsideBuilder.dispose();
     rawOutside.dispose?.();
     const paint = Skia.Paint();
-    paint.setColor(Skia.Color(color));
-    canvas.drawPath(outside, paint);
-    outside.dispose?.();
+    try {
+      paint.setColor(Skia.Color(color));
+      canvas.drawPath(outside, paint);
+    } finally {
+      paint.dispose?.();
+      outside.dispose?.();
+    }
   }, source), [color, crop, source]);
+  React.useEffect(() => () => { picture.dispose?.(); }, [picture]);
   return <Picture picture={picture} />;
 });
 
 /** One native scene: source, all blur rasters (including moved ones), then document-ordered vectors. */
-export function NativeAnnotationScene(props: Readonly<{
+export const NativeAnnotationScene = React.memo(function NativeAnnotationScene(props: Readonly<{
   image: SkImage; source: ImageAnnotationSource; marks: readonly ImageMarkV1[];
   fit: number; fontReady: boolean; numbers: Readonly<Record<string, number>>;
   movingId: string | null; movingTransform: MovingTransform; textEditId?: string;
@@ -89,4 +120,4 @@ export function NativeAnnotationScene(props: Readonly<{
         movingTransform={mark.id === props.movingId ? props.movingTransform : undefined} /> : null) : null}
     {props.crop ? <CropCover crop={props.crop} source={props.source} color={props.backgroundColor} /> : null}
   </Group>;
-}
+});

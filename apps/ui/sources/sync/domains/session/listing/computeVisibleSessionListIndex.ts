@@ -44,6 +44,7 @@ import {
     type SessionWorkspaceOrderV1,
 } from './sessionWorkspaceOrderStateV1';
 import { normalizeTrimmedStringArrayWithSharedEmpty } from './normalizeTrimmedStringArrayWithSharedEmpty';
+import { encodeSessionPairKey } from '../sessionAddress';
 import { normalizeSessionListKeyParts } from './sessionListKeyNormalization';
 import { normalizeTrimmedString } from './normalizeTrimmedString';
 import { isSessionListFolderOrderItemKey } from './sessionListOrderingStateV1';
@@ -391,7 +392,7 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
             addedCount: 0,
         };
         const visitChanged = (item: Extract<SessionListIndexItem, { type: 'session' }>, ordinary: boolean) => {
-            const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
+            const key = encodeSessionPairKey(item.serverId ?? '', item.sessionId);
             if (seenChangedKeys.has(key)) return;
             seenChangedKeys.add(key);
             const nextEntry = evaluateSessionEntry(item, key, ordinary, resolveIncrementalPredicate);
@@ -450,7 +451,7 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
     const sessions = new Map<string, SessionMembership>();
     const admit = (item: SessionListIndexItem, ordinary: boolean): void => {
         if (item.type !== 'session') return;
-        const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
+        const key = encodeSessionPairKey(item.serverId ?? '', item.sessionId);
         if (sessions.has(key)) return;
         const entry = evaluateSessionEntry(item, key, ordinary, resolveFullPredicate);
         if (entry) sessions.set(key, entry);
@@ -476,7 +477,7 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
     const runs = new Map<string, RunMembership>();
     let runFactsUnavailable = false;
     for (const run of params.workflowRuns ?? []) {
-        const key = JSON.stringify([run.serverId, run.summary.id]);
+        const key = encodeSessionPairKey(run.serverId, run.summary.id);
         if (runs.has(key)) continue;
         const viewerAccountId = params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(run.serverId) || run.serverId);
         const old = previous?.runs.get(key);
@@ -1522,20 +1523,20 @@ function projectWorkflowRunRows(
     const filter = membership.filter;
     const runs = params.corpusStorage === 'archived' || storageFilter === 'direct' || !canSessionListFilterIncludeRunsV1(filter)
         ? [] : (params.workflowRuns ?? [])
-            .filter((run) => membership.runs.get(JSON.stringify([run.serverId, run.summary.id]))?.match === 'match');
+            .filter((run) => membership.runs.get(encodeSessionPairKey(run.serverId, run.summary.id))?.match === 'match');
     const resolveRunProject = membership.projectKeyResolver;
     // Only a Run row reads Project titles; a Session-only list never builds them.
     let projectDisplayIndex: ReturnType<typeof buildProjectGroupDisplayIndex> | undefined;
     const projectDisplay = { get: (key: string) => (projectDisplayIndex ??= buildProjectGroupDisplayIndex(params.workspaceRefs ?? [])).get(key) };
     const sessionItems = visible.filter((item) => {
         if (item.type !== 'session') return item.type === 'header';
-        const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+        const entry = membership.sessions.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
         if (!matchesSessionListStorageFilter(entry, storageFilter)) return false;
         const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
         return Boolean(key && params.supplementalNeedsYouSessionKeys?.has(key))
             || sessionListItemMatchesWorkFilter(entry, filter);
     });
-    const summaryByKey = new Map(runs.map((run) => [JSON.stringify([run.serverId, run.summary.id]), run.summary]));
+    const summaryByKey = new Map(runs.map((run) => [encodeSessionPairKey(run.serverId, run.summary.id), run.summary]));
     const runGroups = new Map<string, WorkflowRunGroup>();
     // Header titles also read these localized fallbacks; a language change re-projects every Run.
     const fallbackTitles = `${t('common.loading')}\u0000${t('workflows.title')}\u0000${describeWorkStatusBucket('needs_you')}`;
@@ -1607,11 +1608,11 @@ function projectWorkflowRunRows(
     if (attentionRuns) {
         // A step belongs to its Run: once the Run is in Needs you, the step is shown under it there, never also as a
         // Needs-you row of its own (fix 5, ruling 2026-11-19). Its count stays: the nested row replaces the dropped one.
-        const runKeys = new Set(attentionRuns.rows.map(row => JSON.stringify([row.serverId, row.runId])));
+        const runKeys = new Set(attentionRuns.rows.map(row => encodeSessionPairKey(row.serverId, row.runId)));
         const unpromotedItems = sessionItems.filter(item => {
             if (item.type !== 'session' || item.occurrenceRole !== 'needsYou') return true;
             const origin = params.resolveSessionRow(item.serverId ?? null, item.sessionId)?.origin;
-            return origin?.kind !== 'run_step' || !runKeys.has(JSON.stringify([item.serverId, origin.runId]));
+            return origin?.kind !== 'run_step' || !origin.runId || !runKeys.has(encodeSessionPairKey(item.serverId ?? '', origin.runId));
         });
         const headerIndex = unpromotedItems.findIndex(item => item.type === 'header' && item.headerKind === 'attention');
         if (headerIndex < 0) mergeItems = [{ ...attentionRuns.header, eligibleCount: attentionRuns.rows.length }, ...unpromotedItems];
@@ -1638,7 +1639,7 @@ function projectWorkflowRunRows(
             if (value === undefined) {
                 value = item.type === 'session'
                     ? readSessionListMeaningfulActivityAt(params.resolveSessionRow(item.serverId, item.sessionId))
-                    : Date.parse(summaryByKey.get(JSON.stringify([item.serverId, item.runId]))?.updatedAt ?? '') || 0;
+                    : Date.parse(summaryByKey.get(encodeSessionPairKey(item.serverId, item.runId))?.updatedAt ?? '') || 0;
                 activityByItem.set(item, value);
             }
             return value;
@@ -1652,7 +1653,7 @@ function projectWorkflowRunRows(
                 ...group.items.map((item) => ({ ...item, groupKey: `recent:day:${group.dateKey}`, groupKind: 'date' as const }))]), ...loading];
     }
     const nested = nestSessionListReports(arranged, params.resolveSessionRow, (serverId, runId) => {
-        const summary = summaryByKey.get(JSON.stringify([serverId, runId]));
+        const summary = summaryByKey.get(encodeSessionPairKey(serverId, runId));
         return resolveWorkflowRunParentSessionId(summary);
     });
     return pruneOrphanHeaders(nested, { keepEmptyFolders: filter.show !== 'runs' });
@@ -1677,7 +1678,7 @@ function admitSupplementalAttention(params: ComputeVisibleSessionListIndexParams
     const sourceKeys = new Set<string>();
     for (const item of params.source ?? []) {
         if (item.type !== 'session') continue;
-        const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+        const entry = membership.sessions.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
         if (!entry?.row || !matchesSessionListStorageFilter(entry, params.storageFilter)) continue;
         const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
         if (!key) continue;
@@ -1715,7 +1716,7 @@ function admitSupplementalAttention(params: ComputeVisibleSessionListIndexParams
 /** Project group headers ranked by their first Run in the served window order. */
 function seedRunsOnlyProjectGroups(items: readonly SessionListIndexItem[],
     runs: NonNullable<ComputeVisibleSessionListIndexParams['workflowRuns']>): SessionListIndexItem[] {
-    const rankByRun = new Map(runs.map((run, index) => [JSON.stringify([run.serverId, run.summary.id]), index]));
+    const rankByRun = new Map(runs.map((run, index) => [encodeSessionPairKey(run.serverId, run.summary.id), index]));
     const groups: { header: SessionListIndexItem; rank: number }[] = [];
     let current: { header: SessionListIndexItem; rank: number } | null = null;
     for (const item of items) {
@@ -1724,7 +1725,7 @@ function seedRunsOnlyProjectGroups(items: readonly SessionListIndexItem[],
             current = item.headerKind === 'project' ? { header: item, rank: Number.POSITIVE_INFINITY } : null;
             if (current) groups.push(current);
         } else if (current && item.type === 'workflow_run') {
-            current.rank = Math.min(current.rank, rankByRun.get(JSON.stringify([item.serverId, item.runId])) ?? Number.POSITIVE_INFINITY);
+            current.rank = Math.min(current.rank, rankByRun.get(encodeSessionPairKey(item.serverId, item.runId)) ?? Number.POSITIVE_INFINITY);
         }
     }
     return groups.sort((left, right) => left.rank - right.rank).map(group => group.header);
@@ -1842,7 +1843,8 @@ function isSameSessionMembershipEntry(left: SessionMembership | undefined, right
     if (left === right) return true;
     if (!left || !right) return false;
     return left.match === right.match && left.sourceKind === right.sourceKind && left.ordinary === right.ordinary
-        && left.storageKind === right.storageKind && JSON.stringify(left.status ?? null) === JSON.stringify(right.status ?? null);
+        && left.storageKind === right.storageKind
+        && (left.status === right.status || JSON.stringify(left.status ?? null) === JSON.stringify(right.status ?? null));
 }
 
 /**
@@ -1866,7 +1868,7 @@ export function keepVisibleSessionListProjectionForRowChanges(input: Readonly<{
         rowOnlyChangeSinceMembership: changedSessionIds });
     const seen = new Set<string>();
     const checkItem = (item: Extract<SessionListIndexItem, { type: 'session' }>): boolean => {
-        const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
+        const key = encodeSessionPairKey(item.serverId ?? '', item.sessionId);
         if (seen.has(key)) return true;
         seen.add(key);
         if (!isSameSessionMembershipEntry(previous.membership.sessions.get(key), membership.sessions.get(key))) return false;
@@ -1930,7 +1932,7 @@ export function computeVisibleSessionListProjection(inputParams: ComputeVisibleS
             const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
             if (!key || seen.has(key)) continue;
             seen.add(key);
-            const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+            const entry = membership.sessions.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
             const attention = entry?.status?.attentionType;
             const needsYou = Boolean(attention && inboxItemViewV1(attention) === 'needs_you');
             if (!entry?.row || entry.match === 'match' || (!needsYou && !retained?.has(key))
@@ -1956,7 +1958,7 @@ export function computeVisibleSessionListProjection(inputParams: ComputeVisibleS
         if (membership.filter.show === 'runs') return;
         for (const item of eligibleItems) {
             if (item.type !== 'session') continue;
-            const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+            const entry = membership.sessions.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
             if (entry?.ordinary && entry.match === 'match' && entry.row?.origin?.kind !== 'run_step'
                 && matchesSessionListStorageFilter(entry, params.storageFilter)) matchedEntityIds.add(buildSessionListIndexEntityId(item));
         }
@@ -1968,7 +1970,7 @@ export function computeVisibleSessionListProjection(inputParams: ComputeVisibleS
             const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
             if (!key || !params.supplementalNeedsYouSessionKeys.has(key)) continue;
             if (liveSupplementKeys && !liveSupplementKeys.has(key)) continue;
-            const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+            const entry = membership.sessions.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
             if (entry?.row && entry.match !== 'match' && matchesSessionListStorageFilter(entry, params.storageFilter)) {
                 attentionSupplementEntityIds.add(buildSessionListIndexEntityId(item));
             }
@@ -1997,28 +1999,37 @@ export function computeVisibleSessionListProjection(inputParams: ComputeVisibleS
             const key = buildSessionListIndexEntityId(item);
             const derived = derivedSubjects.get(key);
             if (derived) return derived;
-            const membershipKey = JSON.stringify([item.serverId ?? '', item.type === 'session' ? item.sessionId : item.runId]);
-            const entry = item.type === 'session' ? membership.sessions.get(membershipKey) : membership.runs.get(membershipKey);
-            const oldEntry = item.type === 'session' ? previous?.sessions.get(membershipKey) : previous?.runs.get(membershipKey);
+            const membershipKey = encodeSessionPairKey(item.serverId ?? '', item.type === 'session' ? item.sessionId : item.runId);
             const oldSubject = previous?.groupSubjects?.get(key);
-            const unchanged = oldEntry?.viewerAccountId === entry?.viewerAccountId && previous?.nowMs === membership.nowMs
-                && (item.type === 'session'
-                    ? previous?.sessions.get(membershipKey)?.row === membership.sessions.get(membershipKey)?.row
-                    : previous?.runs.get(membershipKey)?.summary === membership.runs.get(membershipKey)?.summary);
             let subject: SessionListGroupSubject;
-            if (unchanged && oldSubject) subject = oldSubject;
-            else if (item.type === 'session') {
-                const row = membership.sessions.get(membershipKey)?.row;
-                if (!row) subject = { status: null, coverage: 'unavailable' };
+            if (item.type === 'session') {
+                const sessionEntry = membership.sessions.get(membershipKey);
+                const oldSessionEntry = previous?.sessions.get(membershipKey);
+                const unchanged = oldSessionEntry?.viewerAccountId === sessionEntry?.viewerAccountId
+                    && previous?.nowMs === membership.nowMs
+                    && oldSessionEntry?.row === sessionEntry?.row;
+                if (unchanged && oldSubject) subject = oldSubject;
                 else {
-                    const { facts, status } = readSessionListRowWorkStatus(row, membership.nowMs);
-                    subject = { status: membership.sessions.get(membershipKey)?.status ?? status,
-                        coverage: isSessionAwarenessContentReadableV1(facts.awareness.encryption ?? 'unknown') ? 'complete' : 'unavailable' };
+                    const row = sessionEntry?.row;
+                    if (!row) subject = { status: null, coverage: 'unavailable' };
+                    else {
+                        const { facts, status } = readSessionListRowWorkStatus(row, membership.nowMs);
+                        subject = { status: sessionEntry?.status ?? status,
+                            coverage: isSessionAwarenessContentReadableV1(facts.awareness.encryption ?? 'unknown') ? 'complete' : 'unavailable' };
+                    }
                 }
             } else {
-                const summary = membership.runs.get(membershipKey)?.summary;
-                subject = summary ? { status: resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }), coverage: 'complete' }
-                    : { status: null, coverage: 'unavailable' };
+                const runEntry = membership.runs.get(membershipKey);
+                const oldRunEntry = previous?.runs.get(membershipKey);
+                const unchanged = oldRunEntry?.viewerAccountId === runEntry?.viewerAccountId
+                    && previous?.nowMs === membership.nowMs
+                    && oldRunEntry?.summary === runEntry?.summary;
+                if (unchanged && oldSubject) subject = oldSubject;
+                else {
+                    const summary = runEntry?.summary;
+                    subject = summary ? { status: resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }), coverage: 'complete' }
+                        : { status: null, coverage: 'unavailable' };
+                }
             }
             derivedSubjects.set(key, subject);
             if (subject !== oldSubject) changedSubjectKeys.add(key);

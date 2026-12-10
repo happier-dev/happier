@@ -18,16 +18,20 @@ export const VoiceMarkCanvas = React.memo(function VoiceMarkCanvas(props: VoiceM
     const offsetY = to.minY;
     const picture = useDerivedValue(() => createPicture((canvas) => {
         const paint = Skia.Paint();
-        paint.setAntiAlias(true);
-        const colour = new Float32Array(4);
-        drawPlanetMarkFrame(to, from, morph.value, pose.value, energy.value, flow.value, (x, y, radius, r, g, b, a) => {
-            colour[0] = r;
-            colour[1] = g;
-            colour[2] = b;
-            colour[3] = a;
-            paint.setColor(colour);
-            canvas.drawCircle(x - offsetX, y - offsetY, radius, paint);
-        }, gather.value, leave.value);
+        try {
+            paint.setAntiAlias(true);
+            const colour = new Float32Array(4);
+            drawPlanetMarkFrame(to, from, morph.value, pose.value, energy.value, flow.value, (x, y, radius, r, g, b, a) => {
+                colour[0] = r;
+                colour[1] = g;
+                colour[2] = b;
+                colour[3] = a;
+                paint.setColor(colour);
+                canvas.drawCircle(x - offsetX, y - offsetY, radius, paint);
+            }, gather.value, leave.value);
+        } finally {
+            paint.dispose?.();
+        }
     }, { width, height }), [energy, flow, from, gather, height, leave, morph, offsetX, offsetY, pose, to, width]);
     const canvasStyle = React.useMemo(
         () => ({ position: 'absolute' as const, left: offsetX, top: offsetY, width, height }),

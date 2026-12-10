@@ -192,7 +192,7 @@ export function useOverlayMotionAnimation(params: Readonly<{
     style: StyleProp<ViewStyle>;
 }> {
     const reducedMotion = useReducedMotionPreference();
-    const progress = React.useRef(new Animated.Value(0)).current;
+    const [progress] = React.useState(() => new Animated.Value(0));
     const reducedMs = params.preset.reducedMotionFadeMs;
     const webElementMotion = Platform.OS === 'web' && params.elementRef !== undefined;
     useWebOverlayContentMotion(params, reducedMotion);
@@ -204,14 +204,18 @@ export function useOverlayMotionAnimation(params: Readonly<{
             return;
         }
         if (webElementMotion) return;
-        Animated.timing(progress, {
+        const animation = Animated.timing(progress, {
             toValue: params.visible ? 1 : 0,
             duration: reducedMotion
                 ? reducedMs
                 : (params.visible ? params.preset.enterMs : params.preset.exitMs),
             easing: motionTokens.easing.standard,
             useNativeDriver: Platform.OS !== 'web',
-        }).start();
+        });
+        animation.start();
+        return () => {
+            animation.stop?.();
+        };
     }, [params.disabled, params.preset.enterMs, params.preset.exitMs, params.visible, progress, reducedMotion, reducedMs, webElementMotion]);
 
     const fadeOnly = reducedMotion && reducedMs > 0;
@@ -346,14 +350,16 @@ function useWebOverlayContentMotion(params: Readonly<{
     preset: OverlayMotionPreset;
     elementRef?: React.RefObject<unknown>;
 }>, reducedMotion: boolean): void {
-    const targetsRef = React.useRef(new Map<HTMLElement, WebContentMotionTarget>());
-    const fadesRef = React.useRef(new Map<Element, MaterialFade>());
+    const targetsRef = React.useRef<Map<HTMLElement, WebContentMotionTarget> | null>(null);
+    const fadesRef = React.useRef<Map<Element, MaterialFade> | null>(null);
     const presetRef = React.useRef(params.preset);
     presetRef.current = params.preset;
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || params.disabled) return;
         const element = params.elementRef?.current;
         if (!element || typeof HTMLElement === 'undefined' || !(element instanceof HTMLElement)) return;
+        const targetsMap = (targetsRef.current ??= new Map<HTMLElement, WebContentMotionTarget>());
+        const fadesMap = (fadesRef.current ??= new Map<Element, MaterialFade>());
         const preset = presetRef.current;
         const fadeOnly = reducedMotion;
         const duration = reducedMotion ? preset.reducedMotionFadeMs : params.visible ? preset.enterMs : preset.exitMs;
@@ -364,14 +370,14 @@ function useWebOverlayContentMotion(params: Readonly<{
         // Reduced motion cross-fades; over material paint that would show an empty card, so it changes at once.
         if (hasMaterial && fadeOnly) return;
         for (const { element: target, paint } of targets) {
-            let state = targetsRef.current.get(target);
+            let state = targetsMap.get(target);
             if (!state) {
                 const authored = getComputedStyle(target);
                 state = {
                     animation: null, opacity: target.style.opacity, transform: target.style.transform,
                     shownOpacity: authored.opacity || '1', shownTransform: authored.transform || 'none',
                 };
-                targetsRef.current.set(target, state);
+                targetsMap.set(target, state);
             }
             const shown = { opacity: state.shownOpacity, transform: state.shownTransform };
             const hidden = {
@@ -394,17 +400,21 @@ function useWebOverlayContentMotion(params: Readonly<{
                 });
             }
         }
-        if (hasMaterial) fadeMaterialLayers(element, fadesRef.current, params.visible, duration);
+        if (hasMaterial) fadeMaterialLayers(element, fadesMap, params.visible, duration);
     }, [params.disabled, params.elementRef, params.visible, reducedMotion]);
     React.useEffect(() => () => {
-        for (const fade of fadesRef.current.values()) fade.animation.cancel();
-        fadesRef.current.clear();
-        for (const [target, state] of targetsRef.current) {
-            state.animation?.cancel();
-            target.style.opacity = state.opacity;
-            target.style.transform = state.transform;
+        if (fadesRef.current) {
+            for (const fade of fadesRef.current.values()) fade.animation.cancel();
+            fadesRef.current.clear();
         }
-        targetsRef.current.clear();
+        if (targetsRef.current) {
+            for (const [target, state] of targetsRef.current) {
+                state.animation?.cancel();
+                target.style.opacity = state.opacity;
+                target.style.transform = state.transform;
+            }
+            targetsRef.current.clear();
+        }
     }, []);
 }
 
@@ -557,12 +567,17 @@ export function OverlayMotionFrame(props: Readonly<{
         props.pointerEvents ?? (props.visible ? 'auto' : 'none'),
     );
 
+    const frameStyle = React.useMemo(
+        () => [props.style, motion.style, pointerEvents.webStyle],
+        [motion.style, pointerEvents.webStyle, props.style],
+    );
+
     return (
         <Animated.View
             ref={elementRef}
             pointerEvents={pointerEvents.nativePointerEvents}
             // The final style retains the old prop's precedence over caller/motion styles.
-            style={[props.style, motion.style, pointerEvents.webStyle]}
+            style={frameStyle}
         >
             {props.children}
         </Animated.View>

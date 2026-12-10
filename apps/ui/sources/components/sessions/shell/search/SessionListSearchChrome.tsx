@@ -121,7 +121,8 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
     // The filter's existing controlled open state reveals this search in the same render.
     const foldedSearch = React.useMemo(() => ({ listRef: anchorRef }), [anchorRef]);
     const retainSearchAction = Platform.OS === 'web' && props.filterButton != null;
-    const fieldOpacity = React.useRef(new Animated.Value(searchIsOpen ? 1 : 0)).current;
+    const [fieldOpacity] = React.useState(() => new Animated.Value(searchIsOpen ? 1 : 0));
+    const settledSearchOpenRef = React.useRef(searchIsOpen);
     const toggleRef = React.useRef<Focusable | null>(null);
     // The header's icon buttons keep the lab's compact squares under every pointer; a finger reaches
     // them through the shared hit area, never a larger drawn square.
@@ -153,13 +154,24 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
     const iconColor = theme.colors.text.secondary;
 
     React.useEffect(() => {
-        Animated.timing(fieldOpacity, {
+        if (settledSearchOpenRef.current === searchIsOpen) return;
+        settledSearchOpenRef.current = searchIsOpen;
+        const animation = Animated.timing(fieldOpacity, {
             toValue: searchIsOpen ? 1 : 0,
             duration: reducedMotion ? 0 : SEARCH_FIELD_FADE_MS,
             easing: Easing.out(Easing.cubic),
             useNativeDriver: Platform.OS !== 'web',
-        }).start();
+        });
+        animation.start();
+        return () => {
+            animation.stop?.();
+        };
     }, [fieldOpacity, reducedMotion, searchIsOpen]);
+
+    const searchFieldContainerStyle = React.useMemo(
+        () => ({ opacity: fieldOpacity, display: (searchIsOpen ? 'flex' : 'none') as 'flex' | 'none' }),
+        [fieldOpacity, searchIsOpen],
+    );
 
     const handleToggleRef = React.useCallback((instance: Focusable | null) => {
         toggleRef.current = instance;
@@ -318,7 +330,7 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
             ) : null}
             {searchIsOpen || retainSearchAction ? (
                 <CollectionFoldedSearchContext.Provider value={searchIsOpen ? null : foldedSearch}>
-                <Animated.View style={{ opacity: fieldOpacity, display: searchIsOpen ? 'flex' : 'none' }}>
+                <Animated.View style={searchFieldContainerStyle}>
                     <CompactSearchField
                         testID="session-list-search-input"
                         accessibilityLabel={t(sessionListSubjectCopyKey('sessionsList.searchSessions', props.subject))}

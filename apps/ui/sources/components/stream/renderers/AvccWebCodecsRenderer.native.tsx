@@ -11,25 +11,32 @@ import { addedAvccChunks } from './avccBatches';
 
 export type { AvccWebCodecsRendererProps };
 
+const STREAM_ORIGIN_WHITELIST = ['*'];
+const STREAM_WEBVIEW_STYLE = Object.freeze({ flex: 1, backgroundColor: 'transparent' });
+const MemoizedWebView = React.memo(WebView);
+
 function Decoder(props: AvccWebCodecsRendererProps & { onProcessLost: () => void }): React.ReactElement {
-    const pending = React.useRef<readonly Uint8Array[][]>([]);
+    const pending = React.useRef<Array<readonly Uint8Array[]>>([]);
     const previous = React.useRef<readonly Uint8Array[]>([]);
+    const propsRef = React.useRef(props);
+    propsRef.current = props;
     const messenger = useWebViewBridgeMessenger({
         onReady: () => {
             for (const chunks of pending.current) sendFrames(chunks);
-            pending.current = [];
+            pending.current.length = 0;
         },
         onEnvelope: (event) => {
-            if (event.type === 'decoded') props.onDecoded?.();
+            const latest = propsRef.current;
+            if (event.type === 'decoded') latest.onDecoded?.();
             if (event.type === 'diagnostic') {
                 const payload = event.payload as { reasonCode?: unknown } | null;
                 if (typeof payload?.reasonCode === 'string') {
                     const diagnostic = createLiveStreamPlayerDiagnostic({ reasonCode: payload.reasonCode });
-                    props.onDiagnostic?.(diagnostic);
-                    props.onFailure?.(diagnostic);
+                    latest.onDiagnostic?.(diagnostic);
+                    latest.onFailure?.(diagnostic);
                 }
             }
-            if (event.type === 'reconfigured') props.onReconfigured?.(event.payload as LiveStreamPlayerRenderEvent);
+            if (event.type === 'reconfigured') latest.onReconfigured?.(event.payload as LiveStreamPlayerRenderEvent);
         },
     });
     function sendFrames(chunks: readonly Uint8Array[]) {
@@ -40,35 +47,40 @@ function Decoder(props: AvccWebCodecsRendererProps & { onProcessLost: () => void
         previous.current = props.chunks;
         if (!added.length) return;
         if (messenger.isReady()) sendFrames(added);
-        else pending.current = [...pending.current, [...added]];
+        else pending.current.push(added);
     }, [props.chunks, messenger]);
     const attach = React.useCallback((node: WebView | null) => {
         // Ref detachment precedes passive cleanup; close while the bridge still exists.
         if (!node) messenger.postEnvelope({ v: 1, type: 'stop', payload: {} });
         messenger.webViewRef.current = node;
     }, [messenger]);
+    const handleWebViewError = React.useCallback(() => {
+        const diagnostic = createLiveStreamPlayerDiagnostic({ reasonCode: 'webcodecs_webview_load_failed' });
+        propsRef.current.onDiagnostic?.(diagnostic);
+        propsRef.current.onFailure?.(diagnostic);
+    }, []);
     return <View style={props.style} testID={`${props.testID}-webcodecs-surface`} pointerEvents="none">
-        <WebView ref={attach} source={STREAM_WEBVIEW_SOURCE} originWhitelist={['*']}
-            style={{ flex: 1, backgroundColor: 'transparent' }} scrollEnabled={false}
+        <MemoizedWebView ref={attach} source={STREAM_WEBVIEW_SOURCE} originWhitelist={STREAM_ORIGIN_WHITELIST}
+            style={STREAM_WEBVIEW_STYLE} scrollEnabled={false}
             onMessage={messenger.onMessage}
             onContentProcessDidTerminate={props.onProcessLost}
             onRenderProcessGone={props.onProcessLost}
-            onError={() => {
-                const diagnostic = createLiveStreamPlayerDiagnostic({ reasonCode: 'webcodecs_webview_load_failed' });
-                props.onDiagnostic?.(diagnostic);
-                props.onFailure?.(diagnostic);
-            }}
+            onError={handleWebViewError}
             testID={`${props.testID}-webview`} />
     </View>;
 }
 
 /** Pixels use the web decoder; the native input overlay retains lease-scoped gestures. */
-export function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.ReactElement {
+export const AvccWebCodecsRenderer = React.memo(function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.ReactElement {
     const [revision, restart] = React.useReducer((value: number) => value + 1, 0);
+    const onDiagnosticRef = React.useRef(props.onDiagnostic);
+    const onRecoveryRequiredRef = React.useRef(props.onRecoveryRequired);
+    onDiagnosticRef.current = props.onDiagnostic;
+    onRecoveryRequiredRef.current = props.onRecoveryRequired;
     const onProcessLost = React.useCallback(() => {
-        props.onDiagnostic?.(createLiveStreamPlayerDiagnostic({ reasonCode: 'webcodecs_process_terminated' }));
+        onDiagnosticRef.current?.(createLiveStreamPlayerDiagnostic({ reasonCode: 'webcodecs_process_terminated' }));
         restart();
-        props.onRecoveryRequired?.();
-    }, [props.onDiagnostic, props.onRecoveryRequired]);
+        onRecoveryRequiredRef.current?.();
+    }, []);
     return <Decoder key={revision} {...props} onProcessLost={onProcessLost} />;
-}
+});

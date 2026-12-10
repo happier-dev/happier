@@ -403,13 +403,38 @@ function groupByDay(
   return groups;
 }
 
+let cachedWeekdayFormatterCtor: typeof Intl.DateTimeFormat | null = null;
+let cachedWeekdayFormatterLocale: string | undefined = undefined;
+let cachedWeekdayFormatter: Intl.DateTimeFormat | null = null;
+
+function formatActivityWeekday(dayStart: number, locale: string | undefined): string {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor === 'function') {
+    if (
+      cachedWeekdayFormatterCtor !== Ctor
+      || cachedWeekdayFormatterLocale !== locale
+      || cachedWeekdayFormatter === null
+    ) {
+      cachedWeekdayFormatterCtor = Ctor;
+      cachedWeekdayFormatterLocale = locale;
+      try {
+        cachedWeekdayFormatter = new Ctor(locale, { weekday: 'long' });
+      } catch {
+        cachedWeekdayFormatter = null;
+      }
+    }
+    if (cachedWeekdayFormatter !== null) {
+      return cachedWeekdayFormatter.format(dayStart);
+    }
+  }
+  return new Date(dayStart).toDateString();
+}
+
 function describeDay(dayStart: number, today: number): string {
   if (dayStart === today) return t('machines.widgets.body.activity.todayGroup');
   if (dayStart === startOfDay(today - 1))
     return t('machines.widgets.body.activity.yesterdayGroup');
-  return new Intl.DateTimeFormat(getPreferredLanguage(), {
-    weekday: 'long',
-  }).format(dayStart);
+  return formatActivityWeekday(dayStart, getPreferredLanguage());
 }
 
 /** One receipt through the one Activity row; its way back runs on its own machine (Resume, Start again, Undo). */

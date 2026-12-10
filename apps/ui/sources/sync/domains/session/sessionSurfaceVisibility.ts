@@ -121,6 +121,15 @@ function addVisibleScopedSessionKey(sessionId: string, sessionKey: string, serve
     visibleScopedSessionServerIdBySessionKey.set(sessionKey, serverId);
 }
 
+function compareSessionAddressStrings(left: string, right: string): number {
+    return left === right ? 0 : left.localeCompare(right);
+}
+
+function compareSessionAddresses(a: SessionAddress, b: SessionAddress): number {
+    return compareSessionAddressStrings(a.serverId, b.serverId)
+        || compareSessionAddressStrings(a.sessionId, b.sessionId);
+}
+
 function removeVisibleScopedSessionKey(sessionId: string, sessionKey: string): void {
     const current = visibleScopedSessionKeysBySessionId.get(sessionId);
     const serverId = visibleScopedSessionServerIdBySessionKey.get(sessionKey) ?? null;
@@ -137,9 +146,17 @@ function removeVisibleScopedSessionKey(sessionId: string, sessionKey: string): v
     if (!serverId) return;
     const serverIds = visibleScopedSessionServerIdsBySessionId.get(sessionId);
     if (!serverIds) return;
-    if (![...visibleScopedSessionServerIdBySessionKey.entries()].some(([key, value]) => (
-        value === serverId && (visibleScopedSessionKeysBySessionId.get(sessionId)?.has(key) ?? false)
-    ))) {
+    const remainingKeys = visibleScopedSessionKeysBySessionId.get(sessionId);
+    let stillHasServer = false;
+    if (remainingKeys) {
+        for (const key of remainingKeys) {
+            if (visibleScopedSessionServerIdBySessionKey.get(key) === serverId) {
+                stillHasServer = true;
+                break;
+            }
+        }
+    }
+    if (!stillHasServer) {
         serverIds.delete(serverId);
     }
     if (serverIds.size === 0) {
@@ -149,13 +166,9 @@ function removeVisibleScopedSessionKey(sessionId: string, sessionKey: string): v
     visibleScopedSessionServerIdsBySessionId.set(sessionId, serverIds);
 }
 
-function readVisibleScopedServerIds(sessionId: string): Set<string> {
-    return new Set(visibleScopedSessionServerIdsBySessionId.get(sessionId) ?? []);
-}
-
 function hasEquivalentVisibleScopedServer(sessionId: string, serverId: string): boolean {
-    const serverIds = readVisibleScopedServerIds(sessionId);
-    if (serverIds.size === 0) return false;
+    const serverIds = visibleScopedSessionServerIdsBySessionId.get(sessionId);
+    if (!serverIds || serverIds.size === 0) return false;
     for (const visibleServerId of serverIds) {
         if (areServerProfileIdentifiersEquivalent(visibleServerId, serverId)) {
             return true;
@@ -185,7 +198,7 @@ function refreshSnapshot(addressChanged = false): void {
             if (serverId) surfaces.push({ serverId, sessionId });
         }
     }
-    surfaces.sort((a, b) => a.serverId.localeCompare(b.serverId) || a.sessionId.localeCompare(b.sessionId));
+    surfaces.sort(compareSessionAddresses);
     const previous = sessionSurfaceVisibilityState.visibleSurfaces;
     const surfacesChanged = !previous || previous.length !== surfaces.length || surfaces.some((value, index) => (
         value.serverId !== previous[index].serverId || value.sessionId !== previous[index].sessionId
@@ -214,15 +227,22 @@ export function getVisibleSessionSurfaces(): readonly SessionAddress[] {
 
 /** Visible list rows demand metadata hydration, never transcript consumption or human presence. */
 export function getVisibleSessionListSurfaces(contentDemand?: 'session'): readonly SessionAddress[] {
-    if (contentDemand === 'session') return Array.from(sessionSurfaceVisibilityState.visibleListRows.values())
-        .filter(row => (row.sessionCount ?? row.count) > 0).map(row => row.address)
-        .sort((a, b) => a.serverId.localeCompare(b.serverId) || a.sessionId.localeCompare(b.sessionId));
+    if (contentDemand === 'session') {
+        const result: SessionAddress[] = [];
+        for (const row of sessionSurfaceVisibilityState.visibleListRows.values()) {
+            if ((row.sessionCount ?? row.count) > 0) result.push(row.address);
+        }
+        return result.sort(compareSessionAddresses);
+    }
     return sessionSurfaceVisibilityState.visibleListSurfaces;
 }
 
 function refreshVisibleSessionListSurfaces(sessionDemandChanged = false): void {
-    const next = Array.from(sessionSurfaceVisibilityState.visibleListRows.values(), value => value.address)
-        .sort((a, b) => a.serverId.localeCompare(b.serverId) || a.sessionId.localeCompare(b.sessionId));
+    const next: SessionAddress[] = [];
+    for (const value of sessionSurfaceVisibilityState.visibleListRows.values()) {
+        next.push(value.address);
+    }
+    next.sort(compareSessionAddresses);
     const previous = sessionSurfaceVisibilityState.visibleListSurfaces;
     if (next.length === previous.length && next.every((address, index) => (
         address.serverId === previous[index].serverId && address.sessionId === previous[index].sessionId
@@ -327,7 +347,11 @@ export function useIsSessionSurfaceVisible(address: SessionAddress | null | unde
 }
 
 export function useFocusedSessionId(): string | null {
-    return useSessionSurfaceVisibilitySnapshot().focusedSessionId;
+    return React.useSyncExternalStore(
+        subscribeSessionSurfaceVisibility,
+        getFocusedSessionId,
+        getFocusedSessionId,
+    );
 }
 
 export function getFocusedSessionAddress(): SessionAddress | null {
@@ -335,8 +359,11 @@ export function getFocusedSessionAddress(): SessionAddress | null {
 }
 
 export function useFocusedSessionAddress(): SessionAddress | null {
-    useSessionSurfaceVisibilitySnapshot();
-    return sessionSurfaceVisibilityState.focusedSessionAddress;
+    return React.useSyncExternalStore(
+        subscribeSessionSurfaceVisibility,
+        getFocusedSessionAddress,
+        getFocusedSessionAddress,
+    );
 }
 
 export function markSessionSurfaceVisible(sessionId: string, serverId?: string | null): void {

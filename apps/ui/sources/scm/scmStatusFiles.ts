@@ -56,14 +56,15 @@ const snapshotChangedFilesCache = new WeakMap<ScmWorkingSnapshot, {
 const snapshotLineTotalsCache = new WeakMap<ScmWorkingSnapshot, ScmSnapshotLineTotals>();
 
 function toFileStatus(entry: ScmWorkingEntry, isIncluded: boolean): ScmFileStatus {
-    const segments = entry.path.split('/');
-    const fileName = segments[segments.length - 1] || entry.path;
-    const filePath = segments.slice(0, -1).join('/');
+    const path = entry.path;
+    const lastSlash = path.lastIndexOf('/');
+    const fileName = lastSlash >= 0 ? (path.slice(lastSlash + 1) || path) : path;
+    const filePath = lastSlash >= 0 ? path.slice(0, lastSlash) : '';
 
     return {
         fileName,
         filePath,
-        fullPath: entry.path,
+        fullPath: path,
         status: entry.kind,
         isIncluded,
         hasIncludedDelta: entry.hasIncludedDelta,
@@ -79,13 +80,18 @@ export function snapshotToScmStatusFiles(snapshot: ScmWorkingSnapshot): ScmStatu
     const cached = snapshotStatusFilesCache.get(snapshot);
     if (cached) return cached;
 
-    const includedFiles = snapshot.entries
-        .filter((entry) => entry.hasIncludedDelta)
-        .map((entry) => toFileStatus(entry, true));
-
-    const pendingFiles = snapshot.entries
-        .filter((entry) => entry.hasPendingDelta)
-        .map((entry) => toFileStatus(entry, false));
+    const includedFiles: ScmFileStatus[] = [];
+    const pendingFiles: ScmFileStatus[] = [];
+    const entries = snapshot.entries;
+    for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        if (entry.hasIncludedDelta) {
+            includedFiles.push(toFileStatus(entry, true));
+        }
+        if (entry.hasPendingDelta) {
+            pendingFiles.push(toFileStatus(entry, false));
+        }
+    }
 
     const result: ScmStatusFiles = {
         includedFiles,
@@ -104,8 +110,46 @@ export function snapshotToScmStatusFiles(snapshot: ScmWorkingSnapshot): ScmStatu
     return result;
 }
 
-const SCM_PATH_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const SCM_PATH_TIEBREAK = new Intl.Collator(undefined, { numeric: true });
+let cachedScmCollatorCtor: typeof Intl.Collator | null = null;
+let cachedScmPathOrder: Intl.Collator | null = null;
+let cachedScmPathTiebreak: Intl.Collator | null = null;
+
+function resolveScmCollatorCtor(): typeof Intl.Collator | null {
+    const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.Collator : undefined;
+    if (typeof Ctor !== 'function') return null;
+    if (cachedScmCollatorCtor !== Ctor) {
+        cachedScmCollatorCtor = Ctor;
+        cachedScmPathOrder = null;
+        cachedScmPathTiebreak = null;
+    }
+    return Ctor;
+}
+
+function getScmPathOrderCollator(): Intl.Collator | null {
+    const Ctor = resolveScmCollatorCtor();
+    if (!Ctor) return null;
+    if (cachedScmPathOrder === null) {
+        try {
+            cachedScmPathOrder = new Ctor(undefined, { numeric: true, sensitivity: 'base' });
+        } catch {
+            return null;
+        }
+    }
+    return cachedScmPathOrder;
+}
+
+function getScmPathTiebreakCollator(): Intl.Collator | null {
+    const Ctor = resolveScmCollatorCtor();
+    if (!Ctor) return null;
+    if (cachedScmPathTiebreak === null) {
+        try {
+            cachedScmPathTiebreak = new Ctor(undefined, { numeric: true });
+        } catch {
+            return null;
+        }
+    }
+    return cachedScmPathTiebreak;
+}
 
 /**
  * The one order for changed paths and path segments: natural (`group-2` before `group-10`) and
@@ -113,7 +157,18 @@ const SCM_PATH_TIEBREAK = new Intl.Collator(undefined, { numeric: true });
  * code map all read it.
  */
 export function compareScmPaths(left: string, right: string): number {
-    return SCM_PATH_ORDER.compare(left, right) || SCM_PATH_TIEBREAK.compare(left, right);
+    if (left === right) return 0;
+    const order = getScmPathOrderCollator();
+    if (order !== null) {
+        const primary = order.compare(left, right);
+        if (primary !== 0) return primary;
+        const tiebreak = getScmPathTiebreakCollator();
+        if (tiebreak !== null) return tiebreak.compare(left, right);
+    }
+    const leftLower = left.toLowerCase();
+    const rightLower = right.toLowerCase();
+    if (leftLower !== rightLower) return leftLower < rightLower ? -1 : 1;
+    return left < right ? -1 : 1;
 }
 
 /**
@@ -131,14 +186,28 @@ export function selectScmChangedFiles(snapshot: ScmWorkingSnapshot): readonly Sc
     const statusFiles = snapshotToScmStatusFiles(snapshot);
     const mergedByPath = new Map<string, ScmFileStatus>();
     // The pending row wins for a file in both areas: it carries the edit the person sees last.
-    for (const file of [...statusFiles.pendingFiles, ...statusFiles.includedFiles]) {
+    for (let i = 0; i < statusFiles.pendingFiles.length; i += 1) {
+        const file = statusFiles.pendingFiles[i]!;
+        if (isDirectoryLikeScmFileStatus(file) || mergedByPath.has(file.fullPath)) continue;
+        mergedByPath.set(file.fullPath, file);
+    }
+    for (let i = 0; i < statusFiles.includedFiles.length; i += 1) {
+        const file = statusFiles.includedFiles[i]!;
         if (isDirectoryLikeScmFileStatus(file) || mergedByPath.has(file.fullPath)) continue;
         mergedByPath.set(file.fullPath, file);
     }
     const result = Array.from(mergedByPath.values()).sort((a, b) => compareScmPaths(a.fullPath, b.fullPath));
-    snapshotChangedFilesCache.set(snapshot, { files: result,
-        byPath: new Map(result.map((file, index) => [file.fullPath, { file, index }])),
-        deletedPaths: new Set(snapshot.entries.filter(entry => entry.kind === 'deleted').map(entry => entry.path)) });
+    const byPath = new Map<string, Readonly<{ file: ScmFileStatus; index: number }>>();
+    for (let i = 0; i < result.length; i += 1) {
+        const file = result[i]!;
+        byPath.set(file.fullPath, { file, index: i });
+    }
+    const deletedPaths = new Set<string>();
+    for (let i = 0; i < snapshot.entries.length; i += 1) {
+        const entry = snapshot.entries[i]!;
+        if (entry.kind === 'deleted') deletedPaths.add(entry.path);
+    }
+    snapshotChangedFilesCache.set(snapshot, { files: result, byPath, deletedPaths });
     return result;
 }
 

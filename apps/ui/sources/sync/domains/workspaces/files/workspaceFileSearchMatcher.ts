@@ -5,7 +5,8 @@ export function normalizeFileSearchText(value: string): string {
 }
 
 function normalizeFileSearchSeparators(value: string): string {
-    return value.replace(/\\/g, '/').replace(/[-_ ]+/g, ' ');
+    const slashed = value.includes('\\') ? value.replace(/\\/g, '/') : value;
+    return slashed.replace(/[-_ ]+/g, ' ');
 }
 
 function isFileSearchSeparatorCode(code: number): boolean {
@@ -48,7 +49,28 @@ function fileSearchRelevance(
     return 8;
 }
 
-const FILE_SEARCH_NAME_ORDER = new Intl.Collator('en', { numeric: true });
+let cachedFileSearchCollatorCtor: typeof Intl.Collator | null = null;
+let cachedFileSearchNameOrder: Intl.Collator | null = null;
+
+function compareFileSearchNames(left: string, right: string): number {
+    if (left === right) return 0;
+    const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.Collator : undefined;
+    if (typeof Ctor === 'function') {
+        if (cachedFileSearchCollatorCtor !== Ctor || cachedFileSearchNameOrder === null) {
+            try {
+                cachedFileSearchNameOrder = new Ctor('en', { numeric: true });
+                cachedFileSearchCollatorCtor = Ctor;
+            } catch {
+                cachedFileSearchNameOrder = null;
+                cachedFileSearchCollatorCtor = Ctor;
+            }
+        }
+        if (cachedFileSearchNameOrder !== null) {
+            return cachedFileSearchNameOrder.compare(left, right);
+        }
+    }
+    return left < right ? -1 : 1;
+}
 
 export type WorkspaceFileSearchMatch = Readonly<{
     item: FileSearchItem;
@@ -85,8 +107,8 @@ function compareMatchesWithRelevance(
         const boundaryOrder = (b.basenameBonus ?? b.boundaryBonus) - (a.basenameBonus ?? a.boundaryBonus);
         if (boundaryOrder) return boundaryOrder;
     }
-    return FILE_SEARCH_NAME_ORDER.compare(a.item.fileName, b.item.fileName)
-        || FILE_SEARCH_NAME_ORDER.compare(a.item.fullPath, b.item.fullPath);
+    return compareFileSearchNames(a.item.fileName, b.item.fileName)
+        || compareFileSearchNames(a.item.fullPath, b.item.fullPath);
 }
 
 function compareRankedEntries(a: RankedFileSearchEntry, b: RankedFileSearchEntry): number {

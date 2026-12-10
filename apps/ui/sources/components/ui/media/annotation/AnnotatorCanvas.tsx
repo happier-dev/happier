@@ -86,13 +86,32 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
   const movingTransform = useDerivedValue(() => [{ translateX: moved.value.x }, { translateY: moved.value.y }]);
 
   // The stroke being drawn: a worklet appends to this path, in image space, per touch sample.
-  const strokeBuilder = useSharedValue(Skia.PathBuilder.Make());
-  const stroke = useSharedValue(Skia.PathBuilder.Make().detach());
+  // Lazily allocate Skia PathBuilder/Paths once per mount instead of 3x per render.
+  const initialSkiaRef = React.useRef<{
+    strokeBuilder: ReturnType<typeof Skia.PathBuilder.Make>;
+    stroke: ReturnType<ReturnType<typeof Skia.PathBuilder.Make>['build']>;
+    shapePath: ReturnType<ReturnType<typeof Skia.PathBuilder.Make>['build']>;
+  } | null>(null);
+  if (initialSkiaRef.current === null) {
+    const builder = Skia.PathBuilder.Make();
+    initialSkiaRef.current = {
+      strokeBuilder: builder,
+      stroke: builder.build(),
+      shapePath: builder.build(),
+    };
+  }
+  const strokeBuilder = useSharedValue(initialSkiaRef.current.strokeBuilder);
+  const stroke = useSharedValue(initialSkiaRef.current.stroke);
   const strokePoints = useSharedValue<number[]>([]);
   const strokeCancelled = useSharedValue(false);
   const pencilSeen = useSharedValue(false);
   // Shapes, crop and resize are short recomputed paths: one written per sample from the JS gesture.
-  const shapePath = useSharedValue(Skia.PathBuilder.Make().detach());
+  const shapePath = useSharedValue(initialSkiaRef.current.shapePath);
+  React.useEffect(() => () => {
+    strokeBuilder.value?.dispose?.();
+    stroke.value?.dispose?.();
+    shapePath.value?.dispose?.();
+  }, [shapePath, stroke, strokeBuilder]);
   const touch = React.useRef<TouchDrag | null>(null);
 
   const toImage = React.useCallback(
@@ -153,7 +172,11 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
 
   const writeShape = React.useCallback((d: string) => {
     const path = Skia.Path.MakeFromSVGString(d);
-    if (path) shapePath.value = path;
+    if (path) {
+      const previous = shapePath.value;
+      shapePath.value = path;
+      if (previous && previous !== path) previous.dispose?.();
+    }
   }, [shapePath]);
 
   const onDragMove = React.useCallback((x: number, y: number) => {
@@ -352,21 +375,28 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
       // Two-tone, as on web: the halo fills the gap between the mark and its ring, so a blue mark keeps it.
       const halo = ring(Skia.Color(SELECTION_HALO), selectionStroke + selectionGap * 2);
       const line = ring(focus, selectionStroke);
-      if (selected.kind !== 'arrow') {
-        const frame = selectionFrame(selected, scale, unit, measureMarkText);
-        const rect = Skia.XYWHRect(frame.x, frame.y, frame.width, frame.height);
-        canvas.drawRect(rect, halo);
-        canvas.drawRect(rect, line);
-      }
       const face = Skia.Paint();
-      face.setAntiAlias(true);
-      face.setColor(Skia.Color(SELECTION_HALO));
-      for (const { at } of framedSelectionHandles(selected, scale, unit, measureMarkText)) {
-        canvas.drawCircle(at.x, at.y, arrowHandleRadius * unit, face);
-        canvas.drawCircle(at.x, at.y, arrowHandleRadius * unit, line);
+      try {
+        if (selected.kind !== 'arrow') {
+          const frame = selectionFrame(selected, scale, unit, measureMarkText);
+          const rect = Skia.XYWHRect(frame.x, frame.y, frame.width, frame.height);
+          canvas.drawRect(rect, halo);
+          canvas.drawRect(rect, line);
+        }
+        face.setAntiAlias(true);
+        face.setColor(Skia.Color(SELECTION_HALO));
+        for (const { at } of framedSelectionHandles(selected, scale, unit, measureMarkText)) {
+          canvas.drawCircle(at.x, at.y, arrowHandleRadius * unit, face);
+          canvas.drawCircle(at.x, at.y, arrowHandleRadius * unit, line);
+        }
+      } finally {
+        halo.dispose?.();
+        line.dispose?.();
+        face.dispose?.();
       }
     }, { width: box.width, height: box.height });
   }, [box, fit, movingId, scale, selected, theme.colors.border.focus, unit]);
+  React.useEffect(() => () => { selectionPicture?.dispose?.(); }, [selectionPicture]);
 
   // Only the Element tool asks the page, and it stops the moment the tool is put down (MIS §8b).
   React.useEffect(() => {
@@ -382,20 +412,33 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
   }, [annotator, tool]);
   const elementHoverPicture = React.useMemo(() => {
     const shape = elementHover ? Skia.Path.MakeFromSVGString(rectanglePath(elementHover.rect)) : null;
-    if (!shape || box.width === 0) return null;
-    return createPicture((canvas) => {
-      canvas.scale(fit, fit);
-      const fill = Skia.Paint();
-      fill.setColor(Skia.Color(theme.colors.border.focus));
-      fill.setAlphaf(ANNOTATOR_GEOMETRY.elementHoverFill);
-      canvas.drawPath(shape, fill);
-      const line = Skia.Paint();
-      line.setColor(Skia.Color(theme.colors.border.focus));
-      line.setStyle(1);
-      line.setStrokeWidth(ANNOTATOR_GEOMETRY.elementHoverStroke * unit);
-      canvas.drawPath(shape, line);
-    }, { width: box.width, height: box.height });
+    if (!shape || box.width === 0) {
+      shape?.dispose?.();
+      return null;
+    }
+    try {
+      return createPicture((canvas) => {
+        canvas.scale(fit, fit);
+        const fill = Skia.Paint();
+        const line = Skia.Paint();
+        try {
+          fill.setColor(Skia.Color(theme.colors.border.focus));
+          fill.setAlphaf(ANNOTATOR_GEOMETRY.elementHoverFill);
+          canvas.drawPath(shape, fill);
+          line.setColor(Skia.Color(theme.colors.border.focus));
+          line.setStyle(1);
+          line.setStrokeWidth(ANNOTATOR_GEOMETRY.elementHoverStroke * unit);
+          canvas.drawPath(shape, line);
+        } finally {
+          fill.dispose?.();
+          line.dispose?.();
+        }
+      }, { width: box.width, height: box.height });
+    } finally {
+      shape.dispose?.();
+    }
   }, [box, elementHover, fit, theme.colors.border.focus, unit]);
+  React.useEffect(() => () => { elementHoverPicture?.dispose?.(); }, [elementHoverPicture]);
 
   const cropPicture = React.useMemo(() => {
     if (!cropDraft || box.width === 0) return null;
@@ -412,26 +455,44 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
         })()
       : null;
     const corners = Skia.Path.MakeFromSVGString(paths.corners);
-    return createPicture((canvas) => {
-      canvas.scale(fit, fit);
-      const shade = Skia.Paint();
-      shade.setColor(Skia.Color(theme.colors.overlay.scrim));
-      if (scrim) {
-        canvas.drawPath(scrim, shade);
-      }
-      const line = Skia.Paint();
-      line.setColor(Skia.Color('#FFFFFF'));
-      line.setStyle(1);
-      line.setStrokeWidth(ANNOTATOR_GEOMETRY.cropCornerWidth * unit);
-      if (corners) canvas.drawPath(corners, line);
-    }, { width: box.width, height: box.height });
+    try {
+      return createPicture((canvas) => {
+        canvas.scale(fit, fit);
+        const shade = Skia.Paint();
+        const line = Skia.Paint();
+        try {
+          shade.setColor(Skia.Color(theme.colors.overlay.scrim));
+          if (scrim) {
+            canvas.drawPath(scrim, shade);
+          }
+          line.setColor(Skia.Color('#FFFFFF'));
+          line.setStyle(1);
+          line.setStrokeWidth(ANNOTATOR_GEOMETRY.cropCornerWidth * unit);
+          if (corners) canvas.drawPath(corners, line);
+        } finally {
+          shade.dispose?.();
+          line.dispose?.();
+        }
+      }, { width: box.width, height: box.height });
+    } finally {
+      scrim?.dispose?.();
+      corners?.dispose?.();
+    }
   }, [box, cropDraft, fit, height, theme.colors.overlay.scrim, unit, width]);
+  React.useEffect(() => () => { cropPicture?.dispose?.(); }, [cropPicture]);
 
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
     const { width: wide, height: tall } = event.nativeEvent.layout;
     setBox((current) => (current.width === wide && current.height === tall ? current : { width: wide, height: tall }));
   }, []);
   const groupTransform = React.useMemo(() => [{ scale: fit }], [fit]);
+
+  const handleTextEditChange = React.useCallback((text: string) => {
+    setTextEdit((current) => (current ? { ...current, text } : current));
+  }, []);
+  const handleMenuClose = React.useCallback(() => {
+    setMenuAt(null);
+  }, []);
 
   return (
     <GestureDetector gesture={gesture}>
@@ -456,11 +517,11 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
             color={MARK_COLORS[style.color]}
             size={style.size}
             focusRing={theme.colors.border.focus}
-            onChange={(text) => setTextEdit((current) => (current ? { ...current, text } : current))}
+            onChange={handleTextEditChange}
             onCommit={commitText}
           />
         ) : null}
-        <AnnotatorMarkMenu annotator={annotator} at={menuAt} onClose={() => setMenuAt(null)} />
+        <AnnotatorMarkMenu annotator={annotator} at={menuAt} onClose={handleMenuClose} />
       </View>
     </GestureDetector>
   );

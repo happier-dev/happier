@@ -3,18 +3,13 @@ import { Animated, Easing, Platform } from 'react-native';
 
 import { Text } from '@/components/ui/text/Text';
 
-export const ThinkingPulseLabel = React.memo(function ThinkingPulseLabel(props: {
+const AnimatedThinkingPulseLabel = React.memo(function AnimatedThinkingPulseLabel(props: {
     label: string;
-    enabled: boolean;
     style?: any;
 }) {
-    const opacity = React.useRef(new Animated.Value(1)).current;
+    const [opacity] = React.useState(() => new Animated.Value(1));
 
     React.useEffect(() => {
-        if (!props.enabled) {
-            opacity.setValue?.(1);
-            return;
-        }
         if (typeof (Animated as any).loop !== 'function') return;
 
         const durationMs = 1800;
@@ -38,16 +33,27 @@ export const ThinkingPulseLabel = React.memo(function ThinkingPulseLabel(props: 
         animation.start();
         return () => {
             animation.stop?.();
+            opacity.setValue?.(1);
         };
-    }, [opacity, props.enabled]);
+    }, [opacity]);
 
+    const animatedStyle = React.useMemo(() => ({ opacity }), [opacity]);
+
+    return (
+        <Animated.View style={animatedStyle}>
+            <Text style={props.style}>{props.label}</Text>
+        </Animated.View>
+    );
+});
+
+export const ThinkingPulseLabel = React.memo(function ThinkingPulseLabel(props: {
+    label: string;
+    enabled: boolean;
+    style?: any;
+}) {
     if (!props.enabled) {
         return <Text style={props.style}>{props.label}</Text>;
     }
 
-    return (
-        <Animated.View style={{ opacity }}>
-            <Text style={props.style}>{props.label}</Text>
-        </Animated.View>
-    );
+    return <AnimatedThinkingPulseLabel label={props.label} style={props.style} />;
 });

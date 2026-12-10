@@ -28,6 +28,70 @@ interface ShimmerViewProps {
     animationEnabled?: boolean;
 }
 
+const AnimatedShimmerGradient = React.memo(function AnimatedShimmerGradient(props: Readonly<{
+    colors: readonly [string, string, ...string[]];
+    shimmerWidthPercent: number;
+    duration: number;
+    containerWidthRef: React.RefObject<number>;
+    onRegisterWidthSink: (sink: ((width: number) => void) | null) => void;
+}>) {
+    const { colors, duration, shimmerWidthPercent, containerWidthRef, onRegisterWidthSink } = props;
+    const shimmerTranslate = useSharedValue(0);
+    const containerWidth = useSharedValue(containerWidthRef.current ?? 0);
+
+    React.useLayoutEffect(() => {
+        containerWidth.value = containerWidthRef.current ?? 0;
+        onRegisterWidthSink((nextWidth: number) => {
+            if (containerWidth.value !== nextWidth) {
+                containerWidth.value = nextWidth;
+            }
+        });
+        return () => onRegisterWidthSink(null);
+    }, [containerWidth, containerWidthRef, onRegisterWidthSink]);
+
+    React.useEffect(() => {
+        shimmerTranslate.value = withRepeat(
+            withTiming(1, {
+                duration,
+                easing: Easing.linear,
+            }),
+            -1,
+            false,
+        );
+        return () => {
+            cancelAnimation(shimmerTranslate);
+            shimmerTranslate.value = 0;
+        };
+    }, [duration, shimmerTranslate]);
+
+    const animatedStyle = useAnimatedStyle(() => {
+        const width = containerWidth.value;
+        const shimmerWidth = width * (shimmerWidthPercent / 100);
+        const translateX = interpolate(
+            shimmerTranslate.value,
+            [0, 1],
+            [-shimmerWidth, width],
+        );
+        return {
+            transform: [{ translateX }],
+        };
+    }, [containerWidth, shimmerTranslate, shimmerWidthPercent]);
+
+    const gradientStyle = React.useMemo(
+        () => [StyleSheet.absoluteFill, animatedStyle],
+        [animatedStyle],
+    );
+
+    return (
+        <AnimatedLinearGradient
+            colors={colors}
+            start={SHIMMER_GRADIENT_START}
+            end={SHIMMER_GRADIENT_END}
+            style={gradientStyle}
+        />
+    );
+});
+
 export const ShimmerView = React.memo<ShimmerViewProps>(({
     children,
     shimmerColors,
@@ -37,16 +101,20 @@ export const ShimmerView = React.memo<ShimmerViewProps>(({
     animationEnabled,
 }) => {
     const { theme } = useUnistyles();
-    const shimmerTranslate = useSharedValue(0);
-    const containerWidth = useSharedValue(0);
     const reducedMotion = useReducedMotionPreference();
     const animate = resolveShimmerAnimationEnabled({ reducedMotion, animationEnabled });
+    const containerWidthRef = React.useRef(0);
+    const widthSinkRef = React.useRef<((width: number) => void) | null>(null);
+    const registerWidthSink = React.useCallback((sink: ((width: number) => void) | null) => {
+        widthSinkRef.current = sink;
+    }, []);
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
         const nextWidth = event.nativeEvent.layout.width;
-        if (containerWidth.value !== nextWidth) {
-            containerWidth.value = nextWidth;
+        if (containerWidthRef.current !== nextWidth) {
+            containerWidthRef.current = nextWidth;
+            widthSinkRef.current?.(nextWidth);
         }
-    }, [containerWidth]);
+    }, []);
 
     const resolvedShimmerColors = React.useMemo<readonly [string, string, ...string[]]>(() => {
         if (shimmerColors && shimmerColors.length >= 2) return shimmerColors as readonly [string, string, ...string[]];
@@ -63,36 +131,6 @@ export const ShimmerView = React.memo<ShimmerViewProps>(({
         theme.colors.surface.inset,
         theme.colors.surface.elevated,
     ]);
-
-    React.useEffect(() => {
-        if (!animate) {
-            cancelAnimation(shimmerTranslate);
-            shimmerTranslate.value = 0;
-            return;
-        }
-        shimmerTranslate.value = withRepeat(
-            withTiming(1, {
-                duration,
-                easing: Easing.linear,
-            }),
-            -1,
-            false
-        );
-        return () => cancelAnimation(shimmerTranslate);
-    }, [animate, duration, shimmerTranslate]);
-
-    const animatedStyle = useAnimatedStyle(() => {
-        const width = containerWidth.value;
-        const shimmerWidth = width * (shimmerWidthPercent / 100);
-        const translateX = interpolate(
-            shimmerTranslate.value,
-            [0, 1],
-            [-shimmerWidth, width]
-        );
-        return {
-            transform: [{ translateX }],
-        };
-    }, [containerWidth, shimmerTranslate, shimmerWidthPercent]);
 
     const baseBackgroundStyle = React.useMemo(
         () => [StyleSheet.absoluteFill, { backgroundColor: resolvedShimmerColors[0] }],
@@ -120,14 +158,12 @@ export const ShimmerView = React.memo<ShimmerViewProps>(({
 
                 {/* Animated shimmer */}
                 {animate ? (
-                    <AnimatedLinearGradient
+                    <AnimatedShimmerGradient
                         colors={resolvedShimmerColors}
-                        start={SHIMMER_GRADIENT_START}
-                        end={SHIMMER_GRADIENT_END}
-                        style={[
-                            StyleSheet.absoluteFill,
-                            animatedStyle,
-                        ]}
+                        shimmerWidthPercent={shimmerWidthPercent}
+                        duration={duration}
+                        containerWidthRef={containerWidthRef}
+                        onRegisterWidthSink={registerWidthSink}
                     />
                 ) : null}
             </MaskedView>

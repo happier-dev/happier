@@ -296,26 +296,55 @@ export function sanitizeTestIdPart(input: string): string {
     return input.replace(/[^A-Za-z0-9_-]+/g, '_');
 }
 
-const NUMBER_FORMAT_INT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
-const NUMBER_FORMAT_1 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
-const NUMBER_FORMAT_2 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const NUMBER_FORMAT_3 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+let cachedDiagnosticsNumberFormatCtor: typeof Intl.NumberFormat | null = null;
+let cachedNumberFormats: [
+    Intl.NumberFormat | null,
+    Intl.NumberFormat | null,
+    Intl.NumberFormat | null,
+    Intl.NumberFormat | null,
+] = [null, null, null, null];
+
+function formatWithFractionDigits(value: number, maxFractionDigits: 0 | 1 | 2 | 3): string {
+    const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
+    if (typeof Ctor === 'function') {
+        if (cachedDiagnosticsNumberFormatCtor !== Ctor) {
+            cachedDiagnosticsNumberFormatCtor = Ctor;
+            cachedNumberFormats = [null, null, null, null];
+        }
+        let formatter = cachedNumberFormats[maxFractionDigits];
+        if (formatter === null) {
+            try {
+                formatter = new Ctor(undefined, { maximumFractionDigits: maxFractionDigits });
+                cachedNumberFormats[maxFractionDigits] = formatter;
+            } catch {
+                formatter = null;
+            }
+        }
+        if (formatter !== null) {
+            return formatter.format(value);
+        }
+    }
+    if (!Number.isFinite(value)) return String(value);
+    if (maxFractionDigits === 0) return String(Math.round(value));
+    const fixed = value.toFixed(maxFractionDigits);
+    return fixed.replace(/\.?0+$/, '');
+}
 
 export function formatNumber(value: number): string {
-    return NUMBER_FORMAT_INT.format(value);
+    return formatWithFractionDigits(value, 0);
 }
 
 export function formatDurationMs(value: number): string {
     if (value >= 1000) {
-        return `${NUMBER_FORMAT_2.format(value / 1000)} s`;
+        return `${formatWithFractionDigits(value / 1000, 2)} s`;
     }
-    return `${(value < 10 ? NUMBER_FORMAT_1 : NUMBER_FORMAT_INT).format(value)} ms`;
+    return `${formatWithFractionDigits(value, value < 10 ? 1 : 0)} ms`;
 }
 
 export function formatBytes(value: number): string {
     if (value < 1024) return `${formatNumber(value)} B`;
-    if (value < 1024 * 1024) return `${NUMBER_FORMAT_1.format(value / 1024)} kB`;
-    return `${NUMBER_FORMAT_1.format(value / (1024 * 1024))} MB`;
+    if (value < 1024 * 1024) return `${formatWithFractionDigits(value / 1024, 1)} kB`;
+    return `${formatWithFractionDigits(value / (1024 * 1024), 1)} MB`;
 }
 
 export function formatClockTime(epochMs: number): string {
@@ -398,7 +427,7 @@ function familyStatusTestIdPart(status: BrowserDiagnosticsStatus): string {
 
 export function formatBrowserDiagnosticFieldValue(value: string | number | boolean): string {
     if (typeof value === 'number') {
-        return NUMBER_FORMAT_3.format(value);
+        return formatWithFractionDigits(value, 3);
     }
     if (typeof value === 'boolean') {
         return value ? t('common.yes') : t('common.no');

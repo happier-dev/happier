@@ -64,13 +64,13 @@ export const TerminalArrowPad = React.memo(function TerminalArrowPad(props: Read
         writeTerminalArrowPadPlacement(orientation, next);
     }, [orientation]);
 
-    const translateX = React.useRef(new Animated.Value(0)).current;
-    const translateY = React.useRef(new Animated.Value(0)).current;
+    const [translateX] = React.useState(() => new Animated.Value(0));
+    const [translateY] = React.useState(() => new Animated.Value(0));
     const setTranslate = React.useCallback((x: number, y: number) => {
         translateX.setValue(x);
         translateY.setValue(y);
     }, [translateX, translateY]);
-    const appear = React.useRef(new Animated.Value(1)).current;
+    const [appear] = React.useState(() => new Animated.Value(1));
     const dimmedAppear = React.useMemo(() => Animated.multiply(appear, 0.3), [appear]);
     const [lifted, setLifted] = React.useState(false);
     const press = React.useRef<Press | null>(null);
@@ -156,8 +156,24 @@ export const TerminalArrowPad = React.memo(function TerminalArrowPad(props: Read
         fadeIn();
     }, [fadeIn, placement, savePlacement]);
 
+    const keyFill = React.useMemo(
+        () => resolveThemeColor(theme.dark ? theme.colors.surface.elevated : theme.colors.surface.base)
+            .alpha(theme.dark ? 0.6 : 0.56)
+            .rgb()
+            .string(),
+        [theme.colors.surface.base, theme.colors.surface.elevated, theme.dark],
+    );
+    const shouldSetStartResponder = React.useCallback(() => true, []);
+    const shouldSetMoveResponder = React.useCallback(() => press.current !== null, []);
+    const shouldTerminateResponder = React.useCallback(() => !press.current?.lifted, []);
+    const arrowPressHandlers = React.useMemo(() => ({
+        up: () => latest.current.props.onArrow('up'),
+        down: () => latest.current.props.onArrow('down'),
+        left: () => latest.current.props.onArrow('left'),
+        right: () => latest.current.props.onArrow('right'),
+    }), []);
+
     if (props.area.width <= 0 || props.area.height <= 0) return null;
-    const keyFill = resolveThemeColor(theme.dark ? theme.colors.surface.elevated : theme.colors.surface.base).alpha(theme.dark ? 0.6 : 0.56).rgb().string();
     const testId = (suffix: string) => (props.testIdPrefix ? `${props.testIdPrefix}-${suffix}` : undefined);
 
     if (placement?.tucked) {
@@ -185,13 +201,13 @@ export const TerminalArrowPad = React.memo(function TerminalArrowPad(props: Read
             testID={testId('arrow-pad')}
             accessibilityRole="none"
             accessibilityLabel={t('terminalWorkspace.keys.dpadA11y')}
-            onStartShouldSetResponderCapture={() => true}
-            onMoveShouldSetResponderCapture={() => press.current !== null}
+            onStartShouldSetResponderCapture={shouldSetStartResponder}
+            onMoveShouldSetResponderCapture={shouldSetMoveResponder}
             onResponderGrant={onGrant}
             onResponderMove={onMove}
             onResponderRelease={onRelease}
             onResponderTerminate={onTerminate}
-            onResponderTerminationRequest={() => !press.current?.lifted}
+            onResponderTerminationRequest={shouldTerminateResponder}
             style={[
                 styles.touch,
                 {
@@ -209,7 +225,7 @@ export const TerminalArrowPad = React.memo(function TerminalArrowPad(props: Read
                         testID={testId(`arrow-pad-${key.direction}`)}
                         accessibilityRole="button"
                         accessibilityLabel={arrowLabel(key.direction)}
-                        onPress={() => props.onArrow(key.direction)}
+                        onPress={arrowPressHandlers[key.direction]}
                         style={[styles.key, lifted ? styles.keyLifted : null, { left: key.left, top: key.top, backgroundColor: keyFill }]}
                     >
                         <Icon name={key.icon} size={ICON_SIZE.xs} color={theme.colors.text.primary} weight="bold" />

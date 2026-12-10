@@ -67,6 +67,42 @@ function roundToLabelBucket(pct: number): number {
     return Math.round(pct / 5) * 5;
 }
 
+const GaugeRingWithTone = React.memo(function GaugeRingWithTone(props: Readonly<{
+    fillPct: SharedValue<number>;
+    size: ContextGaugeSize;
+    toneOverride: UsageTone | null;
+    okColor: string;
+    warnColor: string;
+    dangerColor: string;
+    trackColor: string;
+    stale: boolean;
+    staleDotColor: string;
+    testID?: string;
+}>) {
+    const { fillPct, toneOverride, okColor, warnColor, dangerColor } = props;
+    const strokeColor = useDerivedValue(() => {
+        const tone = toneOverride ?? resolveUsageTone(fillPct.value);
+        return resolveTokenUsageToneColor({
+            tone: usageToneToTokenUsageTone(tone),
+            neutralColor: okColor,
+            warningColor: warnColor,
+            criticalColor: dangerColor,
+        });
+    }, [dangerColor, fillPct, okColor, toneOverride, warnColor]);
+
+    return (
+        <GaugeRing
+            fillPct={fillPct}
+            strokeColor={strokeColor}
+            size={props.size}
+            trackColor={props.trackColor}
+            stale={props.stale}
+            staleDotColor={props.staleDotColor}
+            testID={props.testID}
+        />
+    );
+});
+
 export const ContextGauge = React.memo(function ContextGauge(props: ContextGaugeProps) {
     const { theme } = useUnistyles();
     const motion = useMotionPreferences();
@@ -75,23 +111,22 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
     const isStreaming = props.isStreaming === true;
     const animateFill = motion.level !== 'minimal';
 
-    // Normalize the number | SharedValue input into one target shared value.
+    // Normalize the number | SharedValue input into one target shared value without an extra derived worklet.
     const isSharedInput = typeof props.usedPct === 'object';
-    const numericTarget = typeof props.usedPct === 'number' ? props.usedPct : 0;
+    const numericTarget = typeof props.usedPct === 'number' ? clampUsedPct(props.usedPct) : 0;
     const numericTargetSV = useSharedValue(numericTarget);
     React.useEffect(() => {
-        numericTargetSV.value = numericTarget;
-    }, [numericTarget, numericTargetSV]);
+        if (!isSharedInput) {
+            numericTargetSV.value = numericTarget;
+        }
+    }, [isSharedInput, numericTarget, numericTargetSV]);
     const externalSV = isSharedInput ? (props.usedPct as SharedValue<number>) : null;
-    const target = useDerivedValue(
-        () => clampUsedPct(externalSV ? externalSV.value : numericTargetSV.value),
-        [externalSV],
-    );
 
     // Spring-smoothed fill + one-shot threshold effects.
-    const fillPct = useSharedValue(clampUsedPct(
+    const initialClamped = clampUsedPct(
         typeof props.usedPct === 'number' ? props.usedPct : props.usedPct.value,
-    ));
+    );
+    const fillPct = useSharedValue(initialClamped);
     const pulseScale = useSharedValue(1);
     const hapticsEnabled = motion.hapticsEnabled;
 
@@ -99,8 +134,18 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
         instrumentThresholdImpact(hapticsEnabled);
     }, [hapticsEnabled]);
 
+    // A11y label follows the live value in coarse 5% buckets: SharedValue-driven
+    // updates refresh the announced percentage without a per-frame re-render.
+    const [labelPct, setLabelPct] = React.useState(() => roundToLabelBucket(initialClamped));
+    const labelPctRef = React.useRef(labelPct);
+    const updateLabelBucket = React.useCallback((bucket: number) => {
+        if (labelPctRef.current === bucket) return;
+        labelPctRef.current = bucket;
+        setLabelPct(bucket);
+    }, []);
+
     useAnimatedReaction(
-        () => target.value,
+        () => clampUsedPct(externalSV ? externalSV.value : numericTargetSV.value),
         (current, previous) => {
             if (previous == null) {
                 fillPct.value = current;
@@ -110,6 +155,11 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
             fillPct.value = animateFill
                 ? withSpring(current, INSTRUMENT_SPRINGS.standard)
                 : current;
+            const nextBucket = Math.round(current / 5) * 5;
+            const prevBucket = Math.round(previous / 5) * 5;
+            if (nextBucket !== prevBucket) {
+                runOnJS(updateLabelBucket)(nextBucket);
+            }
             if (crossedHapticThreshold(previous, current) !== null) {
                 runOnJS(fireThresholdFeedback)();
                 if (animateFill) {
@@ -120,24 +170,14 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
                 }
             }
         },
-        [animateFill, fireThresholdFeedback],
+        [animateFill, externalSV, fireThresholdFeedback, numericTargetSV, updateLabelBucket],
     );
 
-    // Tone → theme color, resolved on the UI thread so shared-value updates recolor
-    // without a React render. The calm resting accent is the signature teal `text.link`.
+    // Tone → theme color, resolved on the UI thread inside GaugeRingWithTone when ring tier renders.
     const okColor = theme.colors.text.link;
     const warnColor = theme.colors.state.warning.foreground;
     const dangerColor = theme.colors.state.danger.foreground;
     const toneOverride = props.tone ?? null;
-    const strokeColor = useDerivedValue(() => {
-        const tone = toneOverride ?? resolveUsageTone(fillPct.value);
-        return resolveTokenUsageToneColor({
-            tone: usageToneToTokenUsageTone(tone),
-            neutralColor: okColor,
-            warningColor: warnColor,
-            criticalColor: dangerColor,
-        });
-    }, [dangerColor, okColor, toneOverride, warnColor]);
 
     const pulseStyle = useAnimatedStyle(() => ({
         transform: [{ scale: pulseScale.value }],
@@ -146,29 +186,6 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
     // Tier selection: liquid only at `full` level, non-stale, and where Skia runs.
     const useLiquid = motion.effectsEnabled && !stale && isLiquidFillSupported();
 
-    // A11y label follows the live value in coarse 5% buckets: SharedValue-driven
-    // updates refresh the announced percentage without a per-frame re-render.
-    const [labelPct, setLabelPct] = React.useState(() => roundToLabelBucket(clampUsedPct(
-        typeof props.usedPct === 'number' ? props.usedPct : props.usedPct.value,
-    )));
-    const labelPctRef = React.useRef(labelPct);
-    const updateLabelBucket = React.useCallback((bucket: number) => {
-        if (labelPctRef.current === bucket) return;
-        labelPctRef.current = bucket;
-        setLabelPct(bucket);
-    }, []);
-    useAnimatedReaction(
-        () => {
-            const raw = clampUsedPct(externalSV ? externalSV.value : numericTargetSV.value);
-            return Math.round(raw / 5) * 5;
-        },
-        (bucket, previous) => {
-            if (previous != null && bucket !== previous) {
-                runOnJS(updateLabelBucket)(bucket);
-            }
-        },
-        [externalSV, updateLabelBucket],
-    );
     const accessibilityLabel = stale
         ? t('instrument.contextGauge.staleLabel')
         : t('instrument.contextGauge.usedLabel', { percent: labelPct });
@@ -187,9 +204,12 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
                     testID={props.testID ? `${props.testID}-liquid` : undefined}
                 />
             ) : (
-                <GaugeRing
+                <GaugeRingWithTone
                     fillPct={fillPct}
-                    strokeColor={strokeColor}
+                    toneOverride={toneOverride}
+                    okColor={okColor}
+                    warnColor={warnColor}
+                    dangerColor={dangerColor}
                     size={size}
                     trackColor={theme.colors.border.default}
                     stale={stale}
