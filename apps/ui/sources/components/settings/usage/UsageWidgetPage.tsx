@@ -44,6 +44,7 @@ import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
 import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePageCardRef, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
+import { useUsagePlansNowMs } from './widgets/plans/useUsagePlans';
 import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
@@ -329,11 +330,14 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   // instead of standing as title-only cards (82 follow-up). Only a settled fact skips them, and only beside a Limits that
   // keeps reading the quota the fact comes from. A settled answer holds while the batch re-plans without the left cards.
   // With plans but no paced window, Projections folds into Limits the same way (82B B3).
-  const plansReading = useUsageWidgetBatchSelection(readUsagePagePlansFold, Object.is);
-  const [plansFold, setPlansFold] = React.useState<'noPlans' | 'noProjection' | 'keep'>('keep');
-  if (plansReading !== 'unknown' && plansReading !== plansFold) setPlansFold(plansReading);
   const holdsLimits = rows.some(row => row.instance.definition.kind === 'builtin' && row.instance.definition.id === 'usage_capacity');
   const costsView = ready?.preset?.id === 'costs';
+  const plansNowMs = useUsagePlansNowMs(holdsLimits || costsView);
+  const selectPlansFold = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
+    holdsLimits ? readUsagePagePlansFold(slices, plansNowMs) : 'unknown', [holdsLimits, plansNowMs]);
+  const plansReading = useUsageWidgetBatchSelection(selectPlansFold, Object.is);
+  const [plansFold, setPlansFold] = React.useState<'noPlans' | 'noProjection' | 'keep'>('keep');
+  if (plansReading !== 'unknown' && plansReading !== plansFold) setPlansFold(plansReading);
   const selectPlacementDetails = React.useCallback((read: UsageWidgetPlacementRead) => {
     const absent: UsagePagePlacementAbsence[] = [];
     const allocations = new Map<UsageWorkUnallocatedReason, UsagePageDetailReason>();
@@ -349,11 +353,11 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       const reason = instance.definition.id === 'usage_outcomes'
         ? readUsageOutcomesPlacementAbsence(admitted.slice, admitted.style === 'shipped')
         : instance.definition.id === 'usage_plan_fit' && costsView && admitted.slice
-          ? readUsagePlanFitPlacementAbsence(admitted.slice) : null;
+          ? readUsagePlanFitPlacementAbsence(admitted.slice, plansNowMs) : null;
       if (reason) absent.push({ card: instance, reason });
     }
     return { absent, allocationDetails: [...allocations.values()] };
-  }, [rows, costsView]);
+  }, [rows, costsView, plansNowMs]);
   const { absent, allocationDetails } = useUsageWidgetPlacementSelection(selectPlacementDetails, sameStrictJsonValue);
   const shownLayout = React.useMemo(() => {
     if (layout.state.status !== 'ready' || (absent.length === 0 && (plansFold === 'keep' || !holdsLimits))) return layout;

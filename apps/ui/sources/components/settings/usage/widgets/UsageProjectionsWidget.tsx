@@ -191,7 +191,8 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
   // band its burn-up, quota history and past cycles ran ~880 px of near-empty charts (acceptance 11-13 #1), and its
   // focus headline disagreed with Limits; a view of its own (Large, Tall) keeps the chart.
   const list = presentation?.size === 'medium' || presentation?.size === 'wide' || presentation?.size === 'full';
-  const { projection, nameOf, projectionNowMs } = useUsagePlans(props.slice, props.model.refresh);
+  // ProjectionsBody owns expiry wakes and updates only the affected rows.
+  const { projection, nameOf, projectionNowMs } = useUsagePlans(props.slice, props.model.refresh, false);
   useWidgetFrameBodyCaption(t('usage.board.plans.projectionsCaption'));
   // The viewer's pick, kept by window identity; a window that stops having a pace falls back to the default.
   const [pickedKey, setPickedKey] = React.useState<string | null>(null);

@@ -4,7 +4,7 @@ import { isUsageCoachGlance } from './usageWidgetFirstRead';
 export { isUsageCoachGlance, useUsageWidgetPageHasCoverageDetail };
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { useWidgetPresentation, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext, type WidgetFrameDemand } from '@/components/widgets/frame/widgetFrameDemand';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readBuiltinWidgetDescriptorV1, proposeWidgetInputDefaultBindingsV1 } from '@happier-dev/protocol/widgets';
@@ -519,17 +519,18 @@ function useDecodedUsageWidgetBatchSelection<T>(select: (slices: readonly UsageQ
     const subscribe = useUsageWidgetResourceSubscription(entry);
     const lifetime = batch?.resource.lifetime;
     const getSnapshot = React.useMemo(() => {
-        let previous: { value: T } | undefined;
+        let previous: { value: PluginUiResourceSnapshot['value']; slices: readonly UsageQueryResultSlice[]; selected: T } | undefined;
         return () => {
-            const value = entry?.getSnapshot().value;
+            const value = lifetime?.isCurrent() === true ? entry?.getSnapshot().value : undefined;
+            if (previous && previous.value === value) return previous.selected;
             let slices = EMPTY_RESULTS;
-            if (value && lifetime?.isCurrent() === true) {
+            if (value) {
                 try { slices = decodeUsageQueryResource(value).results; } catch { /* No decoded facts yet. */ }
             }
-            const selected = select(slices);
-            if (previous && equal(previous.value, selected)) return previous.value;
-            previous = { value: selected };
-            return selected;
+            const selected = previous?.slices === slices ? previous.selected : select(slices);
+            const retained = previous && (previous.slices === slices || equal(previous.selected, selected)) ? previous.selected : selected;
+            previous = { value, slices, selected: retained };
+            return retained;
         };
     }, [entry, lifetime, select, equal]);
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

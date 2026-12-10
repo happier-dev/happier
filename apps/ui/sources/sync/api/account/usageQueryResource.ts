@@ -1556,15 +1556,25 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                     request.signal, retained, request.publish, admitted, async () => row) });
             } catch (error) { completed.set(id, { error }); }
         };
+        const readPhase = async (phaseQuery: UsageQuery, ids: readonly string[]) => {
+            if (ids.length === 0) return;
+            try {
+                await readProjected(phaseQuery, ids, ownerSignal, row => open(row.sessionId, row));
+            } catch (error) {
+                requireCurrent(context, ownerSignal);
+                const streamFailure = sessionEvidenceBatchReadError(error);
+                for (const id of ids) {
+                    const result = completed.get(id);
+                    if (result && 'value' in result) continue;
+                    const failure = result && 'error' in result ? result.error : streamFailure;
+                    completed.set(id, { error: readUsageHistoryFailure(failure).retryable
+                        ? sessionInputs.detailRefusal(id) ?? failure : failure });
+                }
+            }
+        };
         try {
-            // The stream owns bounded Session opening. Only the projected facts
-            // survive after each row finishes.
-            if (messageIds.length) await readProjected(transcriptQuery, messageIds, ownerSignal, async row => {
-                await open(row.sessionId, row);
-            });
-            if (contextIds.length) await readProjected(summaryQuery, contextIds, ownerSignal, async row => {
-                await open(row.sessionId, row);
-            });
+            // Both streams open disjoint Sessions through the same bounded reader.
+            await Promise.all([readPhase(transcriptQuery, messageIds), readPhase(summaryQuery, contextIds)]);
             await runTasksWithLimit(requests.filter(request => !completed.has(request.sessionId)).map(request => () => open(request.sessionId)),
                 sessionOpeningConcurrency);
             for (const request of requests) {

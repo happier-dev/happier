@@ -24,6 +24,7 @@ import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActio
 import {
   UsageWidgetBatchProvider,
   useUsageWidgetBatchSlices,
+  useUsageWidgetBatchSelection,
   useUsageWidgetBatchInventorySlice,
   useUsageAgentRecordingBuckets,
   useUsageWidgetBatchCostBasis,
@@ -1227,10 +1228,18 @@ describe('Usage page batch', () => {
       return null;
     }
     function CostBasisOptions() { costBasisOptions = useUsageWidgetBatchCostBasis().options; return null; }
+    const selectChrome = vi.fn((slices: readonly import('@happier-dev/protocol/usage/resolveUsagePageAggregation').UsageQueryResultSlice[]) =>
+      slices.find(slice => slice.accounting)?.accounting?.totals.tokens.total ?? null);
+    let shownTokens: number | null;
+    function Chrome() {
+      shownTokens = useUsageWidgetBatchSelection(selectChrome, Object.is);
+      return null;
+    }
     const page = (phase: 'shell' | 'visible' | 'contracted' | 'scrolled') => <InjectedAuthProvider credentials={credentials}>
       <UsageWidgetBatchProvider clauses={clauses} inventoryQuery={inventoryQuery}>
         <Inventory />
         <CostBasisOptions />
+        <Chrome />
         {(phase === 'visible' || phase === 'contracted') && <VisibleDaily />}
         {phase === 'visible' && <Body name="leaving" metric="tokens" agent="leaving-agent" seen={seen} />}
         {phase === 'scrolled' && <Body name="deferred" metric="cost" agent="new-agent" seen={seen} />}
@@ -1262,6 +1271,12 @@ describe('Usage page batch', () => {
       expect(requests[0]!.queries.find(query => query.scopeKeyDimensions?.length)).toMatchObject({ includeSeries: true });
       await flushHookEffects({ cycles: 10 });
       expect(requests).toHaveLength(2);
+      expect(shownTokens!).toBe(15);
+      selectChrome.mockClear();
+      await screen.update(page('scrolled'));
+      await flushHookEffects({ cycles: 10 });
+      expect(shownTokens!).toBe(15);
+      expect(selectChrome, 'one unchanged parent rerender runs zero page-chrome selections').toHaveBeenCalledTimes(0);
       await seen.get('deferred')!.refresh();
       expect(requests, 'explicit Refresh still replaces accounting through its Account owner').toHaveLength(3);
       expect(requests[2]!.queries).toHaveLength(2);

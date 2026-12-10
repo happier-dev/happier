@@ -1,6 +1,7 @@
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { WidgetInstanceV1, WidgetLayoutItemV1 } from '@happier-dev/protocol/widgets';
 import { t } from '@/text';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readUsageWorkOutcomesPresentation, readUsageWorkUnreachableCause, usageWorkCauseLabel, usageWorkPageEmptyLine } from '../usageWorkPresentation';
 import { readUsageSourceNeedsNewerServer } from '../usageBodyKit';
 import { projectUsageShippedModel } from '../usageChartModels';
@@ -28,10 +29,32 @@ export function usagePagePlacementAbsenceReason(reason: UsagePagePlacementAbsenc
   return reason === 'planPricesMissing' ? t('usage.board.plans.planNoPriceShort') : usageWorkPageEmptyLine(false);
 }
 
-export function readUsagePlanFitPlacementAbsence(slice: UsageQueryResultSlice): UsagePagePlacementAbsence['reason'] | null {
+const placementProjections = new WeakMap<UsageQueryResultSlice['requestedQuery'], Readonly<{
+  nowMs: number;
+  inputs: Pick<UsageQueryResultSlice, 'quota' | 'pools' | 'sharedQuota'>;
+  quotaSources: UsageQueryResultSlice['sources'];
+  projection: ReturnType<typeof projectUsagePlans>;
+}>>();
+
+/** Unrelated source progress can replace the result without changing any Plans input. */
+function readUsagePlacementPlans(slice: UsageQueryResultSlice, nowMs: number) {
+  const prior = placementProjections.get(slice.requestedQuery);
+  const quotaSources = retainDeep(prior?.quotaSources, slice.sources.filter(
+    source => source.source === 'quota' || source.source.startsWith('quota:'),
+  ));
+  const { quota, pools, sharedQuota } = slice;
+  const samePlans = prior && prior.nowMs === nowMs && prior.inputs.quota === quota
+    && prior.inputs.pools === pools && prior.inputs.sharedQuota === sharedQuota && prior.quotaSources === quotaSources;
+  if (samePlans) return prior.projection;
+  const projection = projectUsagePlans(quota, nowMs, pools, quotaSources, sharedQuota);
+  placementProjections.set(slice.requestedQuery, { nowMs, inputs: { quota, pools, sharedQuota }, quotaSources, projection });
+  return projection;
+}
+
+export function readUsagePlanFitPlacementAbsence(slice: UsageQueryResultSlice, nowMs: number): UsagePagePlacementAbsence['reason'] | null {
   if (slice.planInsights?.recordedWeek.status === 'available' || slice.sources.some(source => source.source === 'quota'
     && (source.status === 'pending' || source.status === 'not_loaded'))) return null;
-  const { accounts } = projectUsagePlans(slice.quota, Date.now(), slice.pools, slice.sources, slice.sharedQuota);
+  const { accounts } = readUsagePlacementPlans(slice, nowMs);
   return !accounts.some(isUsagePlanAccountFirstReading)
     && usagePlanFitHasOnlyPriceDisclosure(accounts.filter(isUsagePlanAccountDrawn), slice.planInsights)
     ? 'planPricesMissing' : null;
@@ -57,10 +80,10 @@ export function readUsageOutcomesPlacementAbsence(slice: UsageQueryResultSlice |
  * connected but no settled read paces any window (`projectionReading.status === 'unavailable'`), `keep` otherwise, and
  * `unknown` while no quota read is displayed or one is still pending. Unknown never skips a card.
  */
-export function readUsagePagePlansFold(slices: readonly UsageQueryResultSlice[]): UsagePagePlansFold {
+export function readUsagePagePlansFold(slices: readonly UsageQueryResultSlice[], nowMs: number): UsagePagePlansFold {
   const quotaReads = slices.filter((slice) => slice.sources?.some((state) => state.source === 'quota'));
   if (quotaReads.length === 0) return 'unknown';
-  const projections = quotaReads.map((slice) => projectUsagePlans(slice.quota, Date.now(), slice.pools, slice.sources, slice.sharedQuota));
+  const projections = quotaReads.map((slice) => readUsagePlacementPlans(slice, nowMs));
   if (projections.every((projection) => projection.noPlansConnected)) return 'noPlans';
   if (quotaReads.some((slice) => slice.sources?.some((state) => state.source === 'quota' && state.status === 'pending'))) return 'unknown';
   if (projections.some((projection) => projection.projectionReading.status === 'reading')) return 'unknown';

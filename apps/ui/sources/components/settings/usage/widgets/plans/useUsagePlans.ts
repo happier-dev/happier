@@ -17,7 +17,7 @@ import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS, useSessionListRuntimeDeadlineNowMs, useSessionListRuntimeNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -56,13 +56,27 @@ export const accountKeyOf = (
 
 const NO_GROUPS: readonly QualifiedConnectedAccountGroupV4[] = [];
 
+const usageMinute = (nowMs: number) => Math.floor(nowMs / SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS)
+  * SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS;
+const noPlansClockDeadline = () => null;
+
+/** Use the shared clock's instant without scheduling work for idle Plans. */
+export function useUsagePlansNowMs(enabled = true): number {
+  const presented = useLayoutPresentationActive();
+  const viewed = useHostActivelyViewed();
+  // Another surface can hold the clock at an earlier tick while this view opens.
+  const openedAtMs = useSessionListRuntimeDeadlineNowMs(noPlansClockDeadline, false);
+  const nowMs = useSessionListRuntimeNowMs(enabled && presented && viewed);
+  return Math.max(openedAtMs, nowMs);
+}
+
 /**
  * The Plans bodies' shared read of one slice. B facts come from the slice only; the incumbent
  * connected-account summaries owner supplies identity labels only. Quota, pool evidence and refresh
  * belong to the displayed Usage Resource; no mounted body creates another quota demand.
  * Nothing here ranks or weights accounts.
  */
-export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidgetBodyModel['refresh']): Readonly<{
+export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidgetBodyModel['refresh'], observeClock = true): Readonly<{
   projection: UsagePlansProjection & Readonly<{ pooledHeadline: UsageQueryResultSlice['pooledHeadline'] }>;
   selectionPools: UsagePlansProjection['pools'];
   nameOf(account: UsagePlanAccount): UsagePlanAccountName;
@@ -71,11 +85,9 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   nowMs: number;
   projectionNowMs: number;
 }> {
-  const nowMs = Date.now();
+  const nowMs = useUsagePlansNowMs(observeClock);
   const quota = slice.quota;
-  // A fresh `now` per render would rebuild the projection on every parent render; minute precision
-  // is what the reset/stale wording shows.
-  const projectionNowMs = Math.floor(nowMs / 60_000) * 60_000;
+  const projectionNowMs = usageMinute(nowMs);
   const accountIdentities = useConnectedServiceAccountIdentities();
   const registry = useProjectedConnectedServicesRegistry();
   const baseProjection = React.useMemo(

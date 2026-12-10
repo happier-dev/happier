@@ -834,16 +834,16 @@ function PoolComparison(props: WhyProps) {
   const { credentials } = useAuth();
   const lifetime = captureActiveServerAccountScopeLifetime();
   const [strategy, setStrategy] = React.useState(props.selection.decisionTrace.strategy);
-  const [atMs, setAtMs] = React.useState<number | null>(null);
-  const [asked, setAsked] = React.useState(false);
+  const [question, setQuestion] = React.useState<Readonly<{ kind: 'now' | 'scheduled'; atMs: number }> | null>(null);
+  const asked = question !== null;
   const [strategyOpen, setStrategyOpen] = React.useState(false);
   const [momentOpen, setMomentOpen] = React.useState(false);
   const context = React.useMemo(() => asked && credentials && lifetime?.isCurrent()
     && lifetime.scope.serverId === props.serverId ? captureUiUsageQueryAccountContext(credentials) : null,
   [asked, credentials, lifetime, props.serverId]);
-  const moment = atMs ?? props.nowMs;
+  const moment = question?.atMs;
   const machineId = props.pool.selectorMachineId;
-  const entry = React.useMemo(() => context && machineId ? getUsageQueryResourceStore(context).getEntry({
+  const entry = React.useMemo(() => context && machineId && moment !== undefined ? getUsageQueryResourceStore(context).getEntry({
     hostRead: 'connectedServices.pools.selection.get', input: { machineId,
       group: { service: props.pool.service, groupId: props.pool.groupId }, hypothetical: { strategy, atMs: moment } },
   }) : null, [context, machineId, props.pool.service, props.pool.groupId, strategy, moment]);
@@ -876,15 +876,19 @@ function PoolComparison(props: WhyProps) {
       setStrategyOpen(typeof value === 'boolean' ? value : !strategyOpen);
     } },
     ...COMPARISON_STRATEGIES.map(value => ({ key: `strategy:${value}`, title: getPoolStrategyPresentation(value).label,
-      invoke: () => { setStrategy(value); setAsked(true); setStrategyOpen(false); } })),
+      invoke: () => {
+        setStrategy(value);
+        if (!question) setQuestion({ kind: 'now', atMs: Date.now() });
+        setStrategyOpen(false);
+      } })),
     { key: 'momentMenu', title: t('usage.board.plans.comparisonMoment'), invoke: value => {
       setMomentOpen(typeof value === 'boolean' ? value : !momentOpen);
     } },
     { key: 'moment:now', title: t('usage.board.plans.stepNow'), invoke: () => {
-      setAtMs(null); setAsked(true); setMomentOpen(false);
+      setQuestion({ kind: 'now', atMs: Date.now() }); setMomentOpen(false);
     } },
     ...moments.map(time => ({ key: `moment:${time}`, title: formatMoment(time, props.nowMs),
-      invoke: () => { setAtMs(time); setAsked(true); setMomentOpen(false); } })),
+      invoke: () => { setQuestion({ kind: 'scheduled', atMs: time }); setMomentOpen(false); } })),
     ...(asked && snapshot.error ? [{ key: 'retry', title: t('common.retry'), invoke: retry }] : []),
   ]);
   return <View style={styles.pool} testID={id}>
@@ -894,7 +898,7 @@ function PoolComparison(props: WhyProps) {
       itemTrigger={{ title: t('usage.board.plans.whyRule') }}
       onSelect={value => { void controls.invoke(`strategy:${value}`); }} />
     <DropdownMenu testID={`${id}.moment`} open={momentOpen} onOpenChange={value => { void controls.invoke('momentMenu', value); }}
-      selectedId={atMs === null ? 'now' : String(atMs)}
+      selectedId={question?.kind === 'scheduled' ? String(question.atMs) : 'now'}
       items={[{ id: 'now', title: t('usage.board.plans.stepNow') }, ...moments.map(time => ({ id: String(time), title: formatMoment(time, props.nowMs) }))]}
       itemTrigger={{ title: t('usage.board.plans.comparisonMoment') }}
       onSelect={value => { void controls.invoke(`moment:${value}`); }} />
@@ -904,7 +908,7 @@ function PoolComparison(props: WhyProps) {
       action={{ label: t('common.retry'), onPress: async () => { await controls.invoke('retry'); } }} /> : null}
     {asked ? !entry ? <Text style={[styles.quiet, text.detail]}>{t('usage.board.plans.usedFirstNoMachine')}</Text>
       : response && 'status' in response ? <Text style={[styles.quiet, text.detail]}>{t('usage.board.plans.usedFirstReadFailed')}</Text>
-      : response && 'group' in response ? <View accessibilityRole="list">{readUsagePoolMembers(props.pool, props.accounts, response.selection, response.activeAccountRef).map((member, index) =>
+      : response && 'group' in response && moment !== undefined ? <View accessibilityRole="list">{readUsagePoolMembers(props.pool, props.accounts, response.selection, response.activeAccountRef).map((member, index) =>
         <WhyRow key={member.accountId} member={member} first={index === 0} nameOf={props.nameOf} nowMs={moment} testID={`${id}.candidate.${member.accountId}`} />)}</View>
       : snapshot.error ? null : <Text style={[styles.quiet, text.detail]}>{t('usage.board.plans.hintLoading')}</Text> : null}
   </View>;

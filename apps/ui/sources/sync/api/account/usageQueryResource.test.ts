@@ -1269,6 +1269,68 @@ describe('usage query captured Resource adapter', () => {
       'fact scope changes do not repeat the same Session transcript conversion').toHaveLength(1);
   });
 
+  it('starts both disjoint evidence streams before either response completes', async () => {
+    const saved = 'retained-context';
+    const fresh = 'fresh-transcript';
+    const heldMessages = createDeferred<void>();
+    const phaseReads: { ids: readonly string[]; transcript: boolean }[] = [];
+    let secondRead = false;
+    const captured = await context(async request => {
+      if (request.path === '/v2/usage/query') return Response.json(value);
+      if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
+      const input = UsageSessionEvidenceRequestSchema.parse(request.body);
+      const demand = input.requests[0]!;
+      const ids = demand.sessionIds ?? (secondRead ? [saved, fresh] : [saved]);
+      if (secondRead && !input.readWorkFacts) {
+        phaseReads.push({ ids, transcript: demand.query.includeTranscriptEvidence });
+        if (demand.query.includeTranscriptEvidence) await heldMessages.promise;
+      }
+      return Response.json({ requests: [{ query: demand.query, sessionIds: ids }],
+        results: ids.map(id => {
+          if (!secondRead && id === fresh) return { sessionId: id,
+            detail: { status: 404 as const, body: { error: 'Session not found' } } };
+          const metadataVersion = secondRead && id === saved ? 2 : 1;
+          const session = createPlainSessionCurrentProjectionRecordFixture({
+            id, seq: 1, createdAt: 0, updatedAt: 900, active: false, metadataVersion,
+          });
+          const turns = { status: 200 as const, body: { v: 1 as const, sessionId: id, updatedAt: 900,
+            turns: [{ turnId: 'turn', agentId: 'codex', status: 'completed' as const, startedAt: 100, terminalAt: 400, updatedAt: 900 }] } };
+          if (secondRead && id === saved && input.readWorkFacts) return { sessionId: id, turns,
+            workFacts: { session: { id, seq: 1, createdAt: 0, updatedAt: 900, metadataVersion, active: false,
+              agentStateVersion: session.agentStateVersion!, metadataLayoutVersion: 1, dataEncryptionKey: null,
+              encryptionMode: 'plain' as const, viewerRole: 'owner' as const, access: ownerSessionAccess.effectiveAccess },
+              records: (input.workFactKinds ?? []).map(kind => ({ kind, content: null })) } };
+          return { sessionId: id, turns, detail: { status: 200 as const, body: { session } },
+            ...(demand.query.includeTranscriptEvidence ? { messageEvidence: { acceptedInputs: [{ inputId: 'steer',
+              workId: JSON.stringify([id, 'turn']), acceptedAtMs: 200, deliveryKind: 'steer' as const, turnId: 'turn' }] },
+              messagesComplete: true } : {}) };
+        }),
+      } satisfies UsageSessionEvidenceResponse);
+    });
+    const query = normalizeUsageQuery({ session: [saved, fresh], period: { startMs: 0, endMs: 1000 },
+      includeQuota: false, includeWorkEvidence: false, includeTranscriptEvidence: true });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const stop = entry.subscribe(() => {}, false);
+    try {
+      await entry.refresh();
+      expect(decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.howYouWork?.inputs?.acceptedCount).toBe(1);
+      secondRead = true;
+      storage.getState().applySessions([
+        createSessionFixture({ id: saved, seq: 1, metadataVersion: 2, serverId: captured.accountLifetime.scope.serverId }),
+        createSessionFixture({ id: fresh, seq: 1, serverId: captured.accountLifetime.scope.serverId }),
+      ]);
+      const replacement = entry.refresh();
+      try {
+        await expect.poll(() => phaseReads).toEqual(expect.arrayContaining([
+          { ids: [fresh], transcript: true }, { ids: [saved], transcript: false },
+        ]));
+        expect(phaseReads.filter(read => read.transcript)).toHaveLength(1);
+      } finally { heldMessages.resolve(); await replacement; }
+      expect(decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.howYouWork?.inputs?.acceptedCount).toBe(2);
+    } finally { heldMessages.resolve(); stop(); }
+  });
+
   it.each(['current', 'stale', 'malformed'] as const)('uses saved compact facts without turns and falls back to summary for $0 facts', async status => {
     const id = 'compact-without-turns';
     const record = createPlainSessionCurrentProjectionRecordFixture({

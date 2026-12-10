@@ -138,11 +138,8 @@ it('does no Plans render work for quota-cache publications when its displayed sl
       clock.mockReturnValue(minute + 2_000);
       await hook.rerender();
       expect(hook.getCurrent().projection).toBe(first.projection);
-      expect(hook.getCurrent().nowMs - first.nowMs).toBe(1_000);
+      expect(hook.getCurrent().nowMs).toBe(first.nowMs);
       expect(hook.getCurrent().projectionNowMs).toBe(first.projectionNowMs);
-      clock.mockReturnValue(minute + 61_000);
-      await hook.rerender();
-      expect(hook.getCurrent().projectionNowMs - first.projectionNowMs).toBe(60_000);
     } finally { clock.mockRestore(); }
     const before = renders;
     const basis = getActiveServerSnapshot();

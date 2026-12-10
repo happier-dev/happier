@@ -3,7 +3,7 @@ import * as React from 'react';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { collectNodeText, renderScreen as renderScreenAtHost, standardCleanup } from '@/dev/testkit';
+import { collectNodeText, flushHookEffects, renderScreen as renderScreenAtHost, standardCleanup } from '@/dev/testkit';
 import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { flattenTestStyle, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { OverlayPortalProvider, OverlayPortalHost } from '@/components/ui/popover/OverlayPortal';
@@ -1812,6 +1812,15 @@ it("lists a pool in the selector's own order and builds the why detail from its 
   expect(strategyControl.props.items.map(({ id }: { id: string }) => id)).toEqual([...ConnectedServiceAuthGroupStrategyV1Schema.options]);
   await invokePlanCommand(getPoolStrategyPresentation('priority').label);
   await expect.poll(() => screen.findHostByTestId(`${comparison}.candidate.work`) !== null).toBe(true);
+  const firstComparison = selectionTransport.mock.calls.length;
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now + HOUR);
+  try {
+    await screen.update(<InjectedAuthProvider credentials={credentials}>
+      <UsageCapacityWidget {...props} serverId={home.id} id="usage_capacity" testID="cap" />
+    </InjectedAuthProvider>);
+    await flushHookEffects({ cycles: 12 });
+    expect(selectionTransport.mock.calls, 'one Now question issues zero more RPCs on a rerender').toHaveLength(firstComparison);
+  } finally { clock.mockRestore(); }
   const momentControl = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${comparison}.moment`)!;
   await act(async () => momentControl.props.onOpenChange(true));
   await invokePlanCommand(formatMoment(now + 3 * HOUR, now));

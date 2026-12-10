@@ -2,14 +2,16 @@ import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import type { WidgetLayoutItemV1 } from '@happier-dev/protocol/widgets';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 
 import { omitUsagePlanDependentPlacements, readUsageOutcomesPlacementAbsence, readUsagePagePlansFold } from './usagePlansPagePlacements';
 
 const query = normalizeUsageQuery({});
+const readFold = (slices: Parameters<typeof readUsagePagePlansFold>[0], nowMs = Date.now()) => readUsagePagePlansFold(slices, nowMs);
 const sliceWithQuota = (quota: Parameters<typeof resolveUsagePageAggregation>[0]['quota']) =>
   resolveUsagePageAggregation({ queries: [query], nowMs: Date.now(), quota }, bundledUsageModelPriceCatalog).results[0]!;
 const widget = (id: string, definitionId: string): Extract<WidgetLayoutItemV1, { kind: 'widget' }> =>
@@ -17,9 +19,32 @@ const widget = (id: string, definitionId: string): Extract<WidgetLayoutItemV1, {
 
 describe('Plans placements on the Usage page (82 follow-up: one connect scene, no title-only dependents)', () => {
   it('reads the settled no-plans fact from the plans owner, never from an unread or loading quota', () => {
-    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [] })])).toBe('noPlans');
-    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'pending' })])).toBe('unknown');
-    expect(readUsagePagePlansFold([])).toBe('unknown');
+    expect(readFold([sliceWithQuota({ status: 'available', value: [] })])).toBe('noPlans');
+    expect(readFold([sliceWithQuota({ status: 'pending' })])).toBe('unknown');
+    expect(readFold([])).toBe('unknown');
+  });
+
+  it('reuses the Plans projection across non-quota progress and consumes a real quota change', () => {
+    const slice = sliceWithQuota({ status: 'pending' });
+    const quotaSource = { source: 'quota:' + JSON.stringify({
+      ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' },
+      bindingKind: 'account',
+    }), status: 'pending' } as const;
+    const now = Date.now();
+    const pending = { ...slice, sources: [...slice.sources, quotaSource] };
+    const decode = vi.spyOn(QualifiedConnectedServiceUsageSourceV4Schema, 'safeParse');
+    try {
+      expect(readFold([pending], now)).toBe('unknown');
+      expect(decode).toHaveBeenCalledTimes(1);
+      decode.mockClear();
+      for (const status of ['pending', 'available'] as const) {
+        expect(readFold([{ ...pending, sources: [...pending.sources, { source: 'work', status }] }], now)).toBe('unknown');
+      }
+      expect(decode, 'two non-quota progress events rebuild zero Plans projections').toHaveBeenCalledTimes(0);
+      expect(readFold([{ ...slice, sources: [{ source: 'quota', status: 'error' },
+        { ...quotaSource, status: 'error' }] }], now)).toBe('noProjection');
+      expect(decode).toHaveBeenCalledTimes(1);
+    } finally { decode.mockRestore(); }
   });
 
   it('folds Projections into Limits when plans are read but no window has a pace, and keeps it once one does (82B B3)', () => {
@@ -40,10 +65,10 @@ describe('Plans placements on the Usage page (82 follow-up: one connect scene, n
         targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
       });
     };
-    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [read('stale')] })])).toBe('noProjection');
-    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [read('available')] })])).toBe('keep');
+    expect(readFold([sliceWithQuota({ status: 'available', value: [read('stale')] })])).toBe('noProjection');
+    expect(readFold([sliceWithQuota({ status: 'available', value: [read('available')] })])).toBe('keep');
     // A cached read can still carry a pace after the window itself has ended.
-    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [read('available', now - 1)] })]))
+    expect(readFold([sliceWithQuota({ status: 'available', value: [read('available', now - 1)] })]))
       .toBe('noProjection');
     const items: WidgetLayoutItemV1[] = [widget('limits', 'usage_capacity'), widget('projections', 'usage_projections'), widget('fit', 'usage_plan_fit')];
     expect(omitUsagePlanDependentPlacements(items, 'noProjection').map((item) => item.kind === 'widget' ? item.instance.id : item.id))
