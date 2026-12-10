@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
-import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { LocalPetSourceMetadata } from '@/sync/domains/pets/localPetSourceTypes';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -374,6 +374,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 
 vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => createPassThroughModule(['DropdownMenu']));
 
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
 // Compile the full screen graph during collection; request-lifetime tests measure the running screen.
 await import('./PetsSettingsScreen');
 const realMachineRpc = await vi.importActual<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(
@@ -449,14 +451,35 @@ async function pressRowAction(screen: RenderScreenResult, rowTestID: string, act
 const importHomes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(importHomes);
 
+async function renderAccountPetImport() {
+    const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
+        await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+    const serverId = 'server-pets';
+    let binding: ReturnType<typeof useServerCredentialAccountScopeBinding>['binding'] = null;
+    function Wrapper({ children }: React.PropsWithChildren) {
+        const state = useServerCredentialAccountScopeBinding(serverId);
+        binding = state.binding;
+        return <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={state}>
+            {children}
+        </ServerCredentialAccountScopeBindingProvider>;
+    }
+    const screen = await renderScreen(<PetsSettingsScreen />, { wrapper: Wrapper });
+    await vi.waitFor(() => {
+        expect(binding?.isCurrent()).toBe(true);
+        expect(binding?.scope.accountId).toBe(petPreviewCredentials.accountId);
+    });
+    return { screen, PetsSettingsScreen };
+}
+
 describe('PetsSettingsScreen', () => {
     beforeEach(async ({ task }) => {
         // Each test owns a separate credential scope, including completed preview assets.
         petPreviewCredentials.accountId = `pet-settings-${task.id}`;
-        petPreviewCredentials.token = createAccountTokenForTests(petPreviewCredentials.accountId);
+        petPreviewCredentials.token = createAccountTokenForTests(petPreviewCredentials.accountId, { currentAccount: true });
         await importHomes.reset();
         await importHomes.addHome({ name: 'Pets', serverUrl: 'https://server-pets',
-            accountId: petPreviewCredentials.accountId, active: false });
+            accountId: petPreviewCredentials.accountId, credentials: { token: petPreviewCredentials.token }, active: false });
     });
 
     afterEach(async () => {
@@ -471,6 +494,7 @@ describe('PetsSettingsScreen', () => {
         applyLocalSettingsSpy.mockClear();
         machineRpcWithServerScopeMock.mockReset();
         upsertAccountPetSpy.mockClear();
+        vi.mocked((await import('@/modal')).Modal.alert).mockClear();
         upsertLocalPetSourcesSpy.mockClear();
         removeLocalPetSourceSpy.mockClear();
         accountPetsState.current = {};
@@ -1263,8 +1287,7 @@ describe('PetsSettingsScreen', () => {
             if (signal) signals.set(method, [...(signals.get(method) ?? []), signal]);
             return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('Cancelled')), { once: true }));
         });
-        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
-        const screen = await renderScreen(<PetsSettingsScreen />);
+        const { screen, PetsSettingsScreen } = await renderAccountPetImport();
         await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
         await flushHookEffects();
         await act(async () => {
@@ -1276,6 +1299,7 @@ describe('PetsSettingsScreen', () => {
         expect(localSignals).toHaveLength(2);
         expect(localSignals?.[0]?.aborted).toBe(true);
         expect(localSignals?.[1]?.aborted).toBe(false);
+        await waitForHomeGovernance(() => expect(signals.get(PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE)).toHaveLength(1));
         administrationTargetState.current = null;
         await act(async () => { screen.update(<PetsSettingsScreen />); });
         expect(localSignals?.[1]?.aborted).toBe(true);
@@ -1590,6 +1614,26 @@ describe('PetsSettingsScreen', () => {
         });
     });
 
+    it('explains a full Account library when importing a detected pet', async () => {
+        featureState.syncEnabled = true;
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) return { ok: true, pets: [detectedPet] };
+            if (method === PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE) return {
+                ok: true, target: 'account',
+                account: { ok: false, errorCode: 'quota_exceeded', error: 'quota_exceeded' },
+            };
+            return null;
+        });
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const { screen } = await renderAccountPetImport();
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('settings-pets-import-to-account-blink-e2e-fixture');
+        await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledWith(t('settingsPets.importToAccountTitle'), t('petShare.offerLibraryFull')));
+        expect(upsertAccountPetSpy).not.toHaveBeenCalled();
+    });
+
     it('uses only the scoped account import action test id for one detected pet', async () => {
         featureState.syncEnabled = true;
         machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
@@ -1605,8 +1649,7 @@ describe('PetsSettingsScreen', () => {
             return null;
         });
 
-        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
-        const screen = await renderScreen(<PetsSettingsScreen />);
+        const { screen } = await renderAccountPetImport();
 
         await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
         expect(screen.findByTestId('settings-pets-import-to-account')).toBeNull();
@@ -1615,6 +1658,7 @@ describe('PetsSettingsScreen', () => {
         await flushHookEffects();
         await screen.pressByTestIdAsync('settings-pets-import-to-account-blink-e2e-fixture');
 
+        await waitForHomeGovernance(() => expect(upsertAccountPetSpy).toHaveBeenCalledWith(accountPet));
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
             machineId: 'machine-pets',
             serverId: 'server-pets',
@@ -1622,7 +1666,8 @@ describe('PetsSettingsScreen', () => {
             signal: expect.any(AbortSignal),
             payload: { sourceKey: detectedPet.sourceKey },
         });
-        expect(upsertAccountPetSpy).toHaveBeenCalledWith(accountPet);
+        const { Modal } = await import('@/modal');
+        expect(vi.mocked(Modal.alert).mock.lastCall).toBeUndefined();
     });
 
     it('persists explicit account enablement and local device override actions', async () => {
