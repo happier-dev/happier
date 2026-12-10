@@ -11,7 +11,10 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionR
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
+import { peekObservedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { logger } from '@/ui/logger';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -201,61 +204,89 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   }
   if (pendingEligibility === 'ineligible') return await rejectTerminal('ineligible');
 
-  const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({
-    credentials: params.credentials, token: params.credentials.token,
-  });
+  const accountModeRead = { token: params.credentials.token, credentials: params.credentials };
+  // This read opens stored owner metadata. Only a scoped, admitted observation
+  // can avoid Home. Writes that consume an Account cursor keep their own fresh fence.
+  let observedMode = peekObservedAccountEncryptionCurrentness({
+    token: params.credentials.token, serverBaseUrl: resolveServerHttpBaseUrl(),
+  })?.mode;
+  if (observedMode) {
+    try {
+      await admitCliReportedAccountMode(observedMode, params.credentials);
+    } catch (error) {
+      if (!(error instanceof CliAccountModeDowngradeUnverifiedError)) throw error;
+      // The in-hand credential can advance before the matching Account update.
+      observedMode = undefined;
+    }
+  }
+  const accountEncryptionMode = observedMode ?? (await fetchAccountEncryptionCurrentness(accountModeRead)).mode;
   if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
 
-  // Linearize against Pending mutation transactions without introducing a
-  // second claim owner: read the exact row first, then the Session authorization
-  // and state last. Everything after this point until spawn is daemon-local.
-  const finalPendingEligibility = await readPendingQueueV2ActivationEligibilityFromServer({
-    token: params.credentials.token,
-    sessionId: params.sessionId,
-    requestId: params.requestId,
-  });
-  if (finalPendingEligibility !== 'eligible') {
-    return { status: 'not-needed', reason: 'pending-resolved' };
-  }
-  const finalRawSession = await fetchSessionByIdCompat({
-    token: params.credentials.token,
-    sessionId: params.sessionId,
-    reason: 'manual-recovery',
-  });
-  const finalAuthorization = finalRawSession?.pendingActivationAuthorization;
-  if (
-    !finalRawSession
-    || finalRawSession.id !== params.sessionId
-    || !finalAuthorization
-    || finalAuthorization.requestId !== params.requestId
-    || finalAuthorization.requestedAt !== authorization.requestedAt
-    || finalAuthorization.status !== 'waiting'
-    || !matchesMachine(finalAuthorization)
-    || !matchesTarget(finalAuthorization.admittedTarget)
-    || !bindOwnSelfTarget(finalRawSession.dataEncryptionKey, finalAuthorization.admittedTarget)
-    || !await isCurrent()
-    || params.requester && readSessionAccessProjectionRoleV1(finalRawSession) !== 'owner'
-  ) {
-    return { status: 'not-needed', reason: 'authorization-stale' };
-  }
-  if (finalRawSession.archivedAt !== null && finalRawSession.archivedAt !== undefined) {
-    return { status: 'not-needed', reason: 'authorization-stale' };
-  }
-  if ((finalRawSession.pendingCount ?? 0) < 1) {
-    return { status: 'not-needed', reason: 'pending-resolved' };
-  }
+  const readAuthorizedActivationSnapshot = async (mode: 'plain' | 'e2ee') => {
+    // Linearize against Pending mutation transactions without introducing a
+    // second claim owner: read the exact row first, then the Session authorization
+    // and state last. Everything after this point until spawn is daemon-local.
+    const finalPendingEligibility = await readPendingQueueV2ActivationEligibilityFromServer({
+      token: params.credentials.token,
+      sessionId: params.sessionId,
+      requestId: params.requestId,
+    });
+    if (finalPendingEligibility !== 'eligible') {
+      return { ok: false as const, reason: 'pending-resolved' as const };
+    }
+    const finalRawSession = await fetchSessionByIdCompat({
+      token: params.credentials.token,
+      sessionId: params.sessionId,
+      reason: 'manual-recovery',
+    });
+    const finalAuthorization = finalRawSession?.pendingActivationAuthorization;
+    if (
+      !finalRawSession
+      || finalRawSession.id !== params.sessionId
+      || !finalAuthorization
+      || finalAuthorization.requestId !== params.requestId
+      || finalAuthorization.requestedAt !== authorization.requestedAt
+      || finalAuthorization.status !== 'waiting'
+      || !matchesMachine(finalAuthorization)
+      || !matchesTarget(finalAuthorization.admittedTarget)
+      || !bindOwnSelfTarget(finalRawSession.dataEncryptionKey, finalAuthorization.admittedTarget)
+      || !await isCurrent()
+      || params.requester && readSessionAccessProjectionRoleV1(finalRawSession) !== 'owner'
+    ) {
+      return { ok: false as const, reason: 'authorization-stale' as const };
+    }
+    if (finalRawSession.archivedAt !== null && finalRawSession.archivedAt !== undefined) {
+      return { ok: false as const, reason: 'authorization-stale' as const };
+    }
+    if ((finalRawSession.pendingCount ?? 0) < 1) {
+      return { ok: false as const, reason: 'pending-resolved' as const };
+    }
 
-  const credentials = ownSelfTarget && params.ownServerId
-    ? await readCurrentMachineContentRootCredential(params.ownServerId, params.credentials)
-    : params.credentials;
-  if (ownSelfTarget && credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot) {
-    return { status: 'not-needed', reason: 'snapshot-stale' };
+    const credentials = ownSelfTarget && params.ownServerId
+      ? await readCurrentMachineContentRootCredential(params.ownServerId, params.credentials)
+      : params.credentials;
+    if (ownSelfTarget && credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot) {
+      return { ok: false as const, reason: 'snapshot-stale' as const };
+    }
+    return {
+      ok: true as const,
+      finalRawSession,
+      finalAuthorization,
+      metadata: tryDecryptSessionOwnerMetadataView({ credentials, rawSession: finalRawSession, accountEncryptionMode: mode }),
+    };
+  };
+
+  let finalSnapshot = await readAuthorizedActivationSnapshot(accountEncryptionMode);
+  if (finalSnapshot.ok && !finalSnapshot.metadata && observedMode) {
+    logger.infoFile('[pendingQueue] refreshing Account encryption mode to open activation metadata', { sessionId: params.sessionId });
+    const refreshedMode = (await fetchAccountEncryptionCurrentness(accountModeRead)).mode;
+    if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
+    // The fallback crossed Home after the preceding fence. Revalidate exact Pending
+    // and Session authority before allowing the refreshed metadata to authorize spawn.
+    finalSnapshot = await readAuthorizedActivationSnapshot(refreshedMode);
   }
-  const metadata = tryDecryptSessionOwnerMetadataView({
-    credentials,
-    rawSession: finalRawSession,
-    accountEncryptionMode: accountEncryptionCurrentness.mode,
-  });
+  if (!finalSnapshot.ok) return { status: 'not-needed', reason: finalSnapshot.reason };
+  const { finalRawSession, finalAuthorization, metadata } = finalSnapshot;
   if (!metadata) {
     return await rejectTerminal('identity-unavailable');
   }

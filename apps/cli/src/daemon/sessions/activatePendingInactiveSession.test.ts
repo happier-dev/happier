@@ -18,6 +18,8 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId, removeStoredCredentialsForServerId,
   writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 
 import { activatePendingInactiveSession, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
@@ -429,6 +431,63 @@ describe('activatePendingInactiveSession', () => {
     vi.mocked(fetchSessionByIdCompat).mockReset();
     vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockReset();
     vi.mocked(reportPendingSessionActivationFailure).mockClear();
+  });
+
+  it('borrows an admitted Account mode and refreshes once if Home converts the owner metadata', async () => {
+    const accountId = 'pending-mode-conversion';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const serverBaseUrl = 'http://pending-mode-conversion.test';
+    const historicalCredentials = { ...credentials, token, accountE2eeCustody: 'historical' as const };
+    const held = createCredentialAccountEncryptionCurrentness({ accountId, serverBaseUrl, readToken: () => token });
+    held.connected({ refresh: false });
+    held.receiveWitness({ mode: 'e2ee', version: 1, updatedAt: 1,
+      signingKeyFingerprint: 'signing-key', contentKeyFingerprint: 'content-key' });
+    const unregister = registerConnectedAccountEncryptionCurrentness({ accountId, token, serverBaseUrl }, held);
+    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
+      v: 1, workspace: { machineId: 'machine-1', path: '/repo', flavor: 'codex' },
+      nativeSession: { codexSessionId: 'vendor-1' },
+    });
+    let homeSession: ReturnType<typeof createSession> & {
+      metadataLayoutVersion: 1;
+      ownerMetadata: ReturnType<typeof sealSessionOwnerMetadataEnvelopeV1> | ReturnType<typeof createPlainSessionOwnerMetadataEnvelopeV1>;
+    } = {
+      ...createSession(false),
+      metadataLayoutVersion: 1,
+      metadata: JSON.stringify({ v: 1, agentPresentation: { agentId: 'codex' } }),
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        material: historicalCredentials.encryption,
+        ownerMetadata,
+        randomBytes: length => new Uint8Array(length).fill(9),
+      }),
+    };
+    vi.mocked(fetchSessionByIdCompat).mockImplementation(async () => homeSession);
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const readFresh = vi.mocked(fetchAccountEncryptionCurrentness);
+    const priorFreshRead = readFresh.getMockImplementation();
+    let converted = false;
+    readFresh.mockClear().mockImplementation(async () => converted
+      ? { mode: 'plain', version: 2, updatedAt: 2, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: 'signing-key', contentKeyFingerprint: 'content-key' });
+    const spawnSessionForInternalResume = vi.fn(async (_options: ResumeOptions) => ({ type: 'success' as const, sessionId: homeSession.id }));
+    const activate = () => runWithServerHttpBaseUrl(serverBaseUrl, () => activatePendingInactiveSession({
+      credentials: historicalCredentials, machineId: homeSession.machineId, sessionId: homeSession.id,
+      requestId: homeSession.pendingActivationAuthorization.requestId, pendingVersion: homeSession.pendingVersion, spawnSessionForInternalResume,
+    }));
+
+    try {
+      await expect(activate()).resolves.toEqual({ status: 'activated' });
+      const stableReads = readFresh.mock.calls.length;
+      // Home converts the stored owner metadata before the matching Account update arrives.
+      converted = true;
+      homeSession = { ...homeSession, ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata) };
+      await expect(activate()).resolves.toEqual({ status: 'activated' });
+      expect(spawnSessionForInternalResume.mock.calls[1]?.[0]).toMatchObject({ directory: '/repo', existingSessionId: homeSession.id });
+      expect({ stableReads, conversionReads: readFresh.mock.calls.length - stableReads }).toEqual({ stableReads: 0, conversionReads: 1 });
+    } finally {
+      if (priorFreshRead) readFresh.mockImplementation(priorFreshRead);
+      unregister();
+      held.dispose();
+    }
   });
 
   it('starts the exact inactive session from durable Pending custody without any UI process', async () => {

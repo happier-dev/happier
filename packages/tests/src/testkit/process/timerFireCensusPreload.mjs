@@ -70,6 +70,8 @@ if (witnessDir && axiosUrl) {
     ['daemon/sessions/activatePendingInactiveSession.ts', [
       ['activation-session-detail:first', 'const rawSession = await fetchSessionByIdCompat({'],
       ['activation-session-detail:final', 'const finalRawSession = await fetchSessionByIdCompat({'],
+      ['activation-mode-gap:cold', 'const accountEncryptionMode = observedMode ?? (await fetchAccountEncryptionCurrentness(accountModeRead)).mode;'],
+      ['activation-mode-gap:conversion', 'const refreshedMode = (await fetchAccountEncryptionCurrentness(accountModeRead)).mode;'],
     ]],
     ['session/external/followHostOperation.ts', [
       ['external-follow:bind', ': await loadLinkedExternalSession({'],

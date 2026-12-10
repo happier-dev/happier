@@ -583,19 +583,38 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 }),
             });
 
+            const initialActivationWitness = (request: Candidate, turn: TurnRequests) => {
+                if (request.caller !== 'daemon' || request.method !== 'GET' || request.recorded.statusCode !== 200
+                    || request.recorded.path.split('?')[0] !== `/v2/sessions/${encodeURIComponent(turn.sessionId)}`) return undefined;
+                const get = witnessForTurn(request, turn);
+                if (get?.owner !== 'activation-session-detail:first') return undefined;
+                const snapshot = waitingActivationSessionSchema.safeParse(readCapturedJson(request.recorded.responseBody));
+                return snapshot.success && snapshot.data.session.id === turn.sessionId
+                    && snapshot.data.session.pendingActivationAuthorization.requestId === turn.pendingLocalId ? get : undefined;
+            };
+
             // Each exception needs an exact witness and a stable identity across Turns.
             const ruledReads = [
                 {
                     name: 'first activation Session authority (09:05)',
                     max: 1,
                     key(request: Candidate, turn: TurnRequests) {
+                        return initialActivationWitness(request, turn) ? `${turn.sessionId}:${turn.pendingLocalId}` : undefined;
+                    },
+                },
+                {
+                    name: 'activation Account mode gap (09:14)',
+                    max: 1,
+                    key(request: Candidate, turn: TurnRequests) {
                         if (request.caller !== 'daemon' || request.method !== 'GET' || request.recorded.statusCode !== 200
-                            || request.recorded.path.split('?')[0] !== `/v2/sessions/${encodeURIComponent(turn.sessionId)}`
-                            || witnessForTurn(request, turn)?.owner !== 'activation-session-detail:first') return undefined;
-                        const snapshot = waitingActivationSessionSchema.safeParse(readCapturedJson(request.recorded.responseBody));
-                        if (!snapshot.success || snapshot.data.session.id !== turn.sessionId
-                            || snapshot.data.session.pendingActivationAuthorization.requestId !== turn.pendingLocalId) return undefined;
-                        return `${turn.sessionId}:${turn.pendingLocalId}`;
+                            || request.recorded.path !== '/v1/account/encryption/currentness') return undefined;
+                        const get = witnessForTurn(request, turn);
+                        if (!get?.owner.startsWith('activation-mode-gap:')) return undefined;
+                        const activationStarted = turn.requests.some(candidate => {
+                            const initial = initialActivationWitness(candidate, turn);
+                            return initial?.pid === get.pid && BigInt(initial.at) < BigInt(get.at);
+                        });
+                        return activationStarted ? `${turn.sessionId}:${turn.pendingLocalId}` : undefined;
                     },
                 },
                 {
