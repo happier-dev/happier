@@ -13,6 +13,7 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 
 it('correlates only opaque Session input ids and drops all private admission carrier fields', () => {
   const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
@@ -30,24 +31,26 @@ it('correlates only opaque Session input ids and drops all private admission car
   } finally { log.mockRestore(); }
 });
 
-it('records Steer target resolution and effect currentness only in the opt-in UUID trace', () => {
-  const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
-  const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
-  try {
-    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '0');
-    traceExternalActionStage('session.message.send', requestId, 'target_resolution.begin');
-    expect(log).not.toHaveBeenCalled();
+it.each(['session.message.send', REPORTS_BOARD_DIGEST_ACTION_ID_V1])(
+  'records %s target resolution and effect currentness only in the opt-in UUID trace', actionId => {
+    const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
+    const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
+    try {
+      vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '0');
+      traceExternalActionStage(actionId, requestId, 'target_resolution.begin');
+      expect(log).not.toHaveBeenCalled();
 
-    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-    traceExternalActionStage('session.message.send', 'PRIVATE_AUTHORED_INPUT', 'target_resolution.begin');
-    traceExternalActionStage('session.message.send', requestId, 'target_resolution.begin', 'PRIVATE_TRANSPORT_ID');
-    traceExternalActionStage('session.message.send', requestId, 'effect_root_currentness.end');
-    expect(log.mock.calls).toEqual([
-      ['[external-action-stage]', { actionId: 'session.message.send', rootRequestId: requestId, stage: 'target_resolution.begin' }],
-      ['[external-action-stage]', { actionId: 'session.message.send', rootRequestId: requestId, stage: 'effect_root_currentness.end' }],
-    ]);
-  } finally { log.mockRestore(); vi.unstubAllEnvs(); }
-});
+      vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+      traceExternalActionStage(actionId, 'PRIVATE_AUTHORED_INPUT', 'target_resolution.begin');
+      traceExternalActionStage(actionId, requestId, 'target_resolution.begin', 'PRIVATE_TRANSPORT_ID');
+      traceExternalActionStage(actionId, requestId, 'effect_root_currentness.end');
+      expect(log.mock.calls).toEqual([
+        ['[external-action-stage]', { actionId, rootRequestId: requestId, stage: 'target_resolution.begin' }],
+        ['[external-action-stage]', { actionId, rootRequestId: requestId, stage: 'effect_root_currentness.end' }],
+      ]);
+    } finally { log.mockRestore(); vi.unstubAllEnvs(); }
+  },
+);
 
 it.each(['session_detail_invalid_response', 'session_detail_projection_unavailable', 'not_authenticated', 'client-upgrade-required'])(
   'keeps the known Session diagnostic %s without private exception content', code => {
@@ -64,7 +67,7 @@ it.each(['session_detail_invalid_response', 'session_detail_projection_unavailab
   },
 );
 
-it.each(['session.stop', 'session.archive', 'session.unarchive', 'session.status.get', 'projects.script.run', 'projects.compute.exec', 'projects.inspect', 'localServices.launcher.start', 'approval.request.decide', 'plugins.list'])('traces %s admission and real executor phases without caller content', async actionId => {
+it.each(['session.stop', 'session.archive', 'session.unarchive', 'session.status.get', 'projects.script.run', 'projects.compute.exec', 'projects.inspect', 'localServices.launcher.start', 'approval.request.decide', 'plugins.list', REPORTS_BOARD_DIGEST_ACTION_ID_V1])('traces %s admission and real executor phases without caller content', async actionId => {
   vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', actionId === 'plugins.list' || actionId === 'session.archive' || actionId === 'session.unarchive' ? '0' : '1');
   const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
   const rootRequestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';

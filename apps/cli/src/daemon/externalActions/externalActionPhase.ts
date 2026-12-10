@@ -7,6 +7,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ActionStartDiagnosticV1 } from '@happier-dev/protocol/actions/executor/actionStartDiagnostics';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -93,6 +94,7 @@ function isTracedRequest(actionId: unknown, rootRequestId: unknown): boolean {
       || isWebLatencyTraceEnabled()
         && (actionId === 'session.message.send' || actionId === 'approval.request.decide' || actionId === 'projects.script.run' || actionId === 'projects.compute.exec'
           || actionId === 'projects.inspect' || actionId === 'localServices.launcher.start'
+          || actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
           || actionId === 'projects.worker.status' || actionId === 'projects.service.relocate'
           || actionId === 'machines.provisioners.list' || actionId === 'machines.provisioners.check' || actionId === 'machines.provisioners.options'))
       && isUuidDiagnosticRequestId(rootRequestId));
