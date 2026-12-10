@@ -151,7 +151,7 @@
     "@types/react-test-renderer": "^19.1.0",
     "react-test-renderer": "19.2.0",
     "react": "19.2.0",
-    "@types/react": "19.2.0",
+    "@types/react": "~19.3.0",
     "react-native": "0.83.5"
   }
 }

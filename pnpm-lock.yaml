@@ -1044,11 +1044,11 @@ importers:
         specifier: ^25.0.10
         version: 25.0.10
       '@types/react':
-        specifier: ^19.2.9
-        version: 19.2.14
+        specifier: ~19.3.0
+        version: 19.3.3
       '@types/react-dom':
-        specifier: ^19.2.3
-        version: 19.2.3(@types/react@19.2.14)
+        specifier: ~19.3.0
+        version: 19.3.0(@types/react@19.3.3)
       postcss:
         specifier: ^8.5.34
         version: 8.5.34
@@ -1402,11 +1402,11 @@ importers:
         specifier: ^1.5.5
         version: 1.5.6
       '@types/react':
-        specifier: ~19.2.10
-        version: 19.2.14
+        specifier: ~19.3.0
+        version: 19.3.3
       '@types/react-dom':
-        specifier: ~19.1.7
-        version: 19.1.11(@types/react@19.2.14)
+        specifier: ~19.3.0
+        version: 19.3.0(@types/react@19.3.3)
       '@types/tmp':
         specifier: ^0.2.6
         version: 0.2.6
@@ -2325,11 +2325,11 @@ importers:
         version: 19.3.0(react@19.3.0)
     devDependencies:
       '@types/react':
-        specifier: ^19.0.2
-        version: 19.2.14
+        specifier: ~19.3.0
+        version: 19.3.3
       '@types/react-dom':
-        specifier: ^19.0.2
-        version: 19.2.3(@types/react@19.2.14)
+        specifier: ~19.3.0
+        version: 19.3.0(@types/react@19.3.3)
       '@vitejs/plugin-react':
         specifier: ^4.3.4
         version: 4.7.0(supports-color@8.1.1)(vite@6.4.3(@types/node@25.0.10)(jiti@2.7.0(patch_hash=f482083d3e7992457b4e4ccbc3299aacad91124063456e4403af46c5ba8f3214))(lightningcss@1.33.0)(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
@@ -2562,11 +2562,11 @@ importers:
         version: link:../protocol
     devDependencies:
       '@types/react':
-        specifier: ~19.2.10
-        version: 19.2.14
+        specifier: ~19.3.0
+        version: 19.3.3
       '@types/react-dom':
-        specifier: ~19.1.7
-        version: 19.1.11(@types/react@19.2.14)
+        specifier: ~19.3.0
+        version: 19.3.0(@types/react@19.3.3)
       jsdom:
         specifier: ^26.1.0
         version: 26.1.0(supports-color@8.1.1)
@@ -2599,8 +2599,8 @@ importers:
         version: link:../triage-sources
     devDependencies:
       '@types/react':
-        specifier: ~19.2.10
-        version: 19.2.14
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -2789,8 +2789,8 @@ importers:
         specifier: 0.0.0
         version: link:../../protocol
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -2830,8 +2830,8 @@ importers:
         specifier: 0.0.0
         version: link:../../protocol
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -3033,8 +3033,8 @@ importers:
         specifier: '>=20'
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       esbuild:
         specifier: 0.27.2
         version: 0.27.2
@@ -3079,8 +3079,8 @@ importers:
         specifier: 0.0.0
         version: link:../../protocol
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       '@types/react-test-renderer':
         specifier: ^19.1.0
         version: 19.1.0
@@ -3255,8 +3255,8 @@ importers:
         specifier: ^8.23.1
         version: 8.23.1
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -3336,8 +3336,8 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -3458,11 +3458,11 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       '@types/react-dom':
-        specifier: ~19.1.7
-        version: 19.1.11(@types/react@19.2.0)
+        specifier: ~19.3.0
+        version: 19.3.0(@types/react@19.3.3)
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -3524,8 +3524,8 @@ importers:
         specifier: 0.0.0
         version: link:../../protocol
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -3654,8 +3654,8 @@ importers:
         version: link:../../plugin-ui
     devDependencies:
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -3688,8 +3688,8 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -3803,8 +3803,8 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -3962,8 +3962,8 @@ importers:
         specifier: ^22.0.0
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4156,8 +4156,8 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4500,8 +4500,8 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4614,8 +4614,8 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4648,8 +4648,8 @@ importers:
         specifier: 0.0.0
         version: link:../../protocol
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4710,8 +4710,8 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4747,8 +4747,8 @@ importers:
         specifier: 0.0.0
         version: link:../../protocol
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4797,8 +4797,8 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4831,8 +4831,8 @@ importers:
         specifier: ^22.19.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4884,8 +4884,8 @@ importers:
         specifier: ^22.19.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4930,8 +4930,8 @@ importers:
         specifier: ^22.19.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4976,8 +4976,8 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/react':
-        specifier: 19.2.0
-        version: 19.2.0
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -5456,8 +5456,8 @@ importers:
         version: link:../triage-protocol
     devDependencies:
       '@types/react':
-        specifier: ~19.2.10
-        version: 19.2.14
+        specifier: ~19.3.0
+        version: 19.3.3
       react:
         specifier: 19.3.0
         version: 19.3.0

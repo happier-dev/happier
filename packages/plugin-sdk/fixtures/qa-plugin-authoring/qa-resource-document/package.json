@@ -22,5 +22,5 @@
     "react-native": "0.83.5",
     "react-native-web": "0.21.2"
   },
-  "devDependencies": { "@types/node": "25.0.10", "@types/react": "19.2.0", "@typescript/native": "npm:typescript@7.0.2" }
+  "devDependencies": { "@types/node": "25.0.10", "@types/react": "~19.3.0", "@typescript/native": "npm:typescript@7.0.2" }
 }

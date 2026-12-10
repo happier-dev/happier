@@ -42,7 +42,7 @@
     "@happier-dev/plugin-ui": "0.0.0"
   },
   "devDependencies": {
-    "@types/react": "19.2.0",
+    "@types/react": "~19.3.0",
     "react": "19.2.0",
     "react-native": "0.83.5",
     "typescript": "^5.9.2",

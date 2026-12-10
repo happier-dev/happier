@@ -37,7 +37,7 @@
     "@types/node": "25.0.10",
     "@typescript/native": "npm:typescript@7.0.2",
     "typescript": "5.9.3",
-    "@types/react": "19.2.0"
+    "@types/react": "~19.3.0"
   },
   "private": true
 }
