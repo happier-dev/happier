@@ -1367,7 +1367,7 @@ describe('current UI context Voice tool port', () => {
         const { createAccountNoticeInvestigation } = await import('@/hooks/inbox/accountNoticeInvestigation');
         const { useBoundFailureInvestigation } = await import('@/hooks/inbox/useInvestigateFailure');
         const { InvestigationAgentActionButtons } = await import('@/components/inbox/detail/InvestigationAgentActionButtons');
-        const { AgentActionButton, Button } = await import('@happier-dev/plugin-ui/components');
+        const { AgentActionButton } = await import('@happier-dev/plugin-ui/components');
         const { waitForTestEvent } = await import('@/dev/testkit');
         // Retry settles through a lazy Account declaration, which reads the Home's plugin availability census.
         // This Home has no intent for any plugin, but answers each exact intent read the client names.
@@ -1411,9 +1411,13 @@ describe('current UI context Voice tool port', () => {
         });
         const subject = { kind: 'deploymentReceipt', serverId: lifetime.scope.serverId,
             environmentId: 'environment', deploymentId: 'failed-receipt' } as const;
+        // A Machine's client Action is addressed by its Machine, as `useInvestigateFailure` binds the failing Environment's.
+        const externalActionTarget = { kind: 'machine', machineId: CLIENT_ACTION_HOST_ORIGIN.machineId } as const;
         const investigation = {
-            readAgentActions: owner.readAgentActions.bind(null, subject),
-            launch: owner.launch.bind(null, subject),
+            readAgentActions: (includeDefault: boolean, options?: Parameters<typeof owner.readAgentActions>[2]) =>
+                owner.readAgentActions(subject, includeDefault, { ...options, externalActionTarget }),
+            launch: (intent: Parameters<typeof owner.launch>[1], options?: Parameters<typeof owner.launch>[2]) =>
+                owner.launch(subject, intent, { ...options, externalActionTarget }),
         };
         const reader = { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} };
         let fixture = retired;
@@ -1454,10 +1458,12 @@ describe('current UI context Voice tool port', () => {
             expect(screen.findAllByType(AgentActionButton)).toHaveLength(0);
             await act(async () => { await composition.reconcile([successor.activation]); });
             await waitForTestEvent(screen.subscribe, () => status?.actions, Array.isArray);
-            const faces = screen.findAllByType(Button).filter(button =>
-                choices.some(choice => choice.label === button.props.title));
-            expect(faces.map(button => [button.props.title, button.props.disabled, button.props.busy]))
-                .toEqual([['Investigate', false, false], ['Fix this deploy', false, false]]);
+            // One agent control per failure (f2a5d902721): the first record is its face, the others are rows in its menu.
+            const [control, ...extra] = screen.findAllByType(AgentActionButton);
+            expect(extra).toEqual([]);
+            expect([control?.props.title, control?.props.pending]).toEqual(['Investigate', false]);
+            expect(control?.props.groups?.flatMap((group: { items: readonly { label: string }[] }) => group.items.map(item => item.label)))
+                .toEqual(['Fix this deploy']);
         } finally {
             await screen.unmount();
             await composition.unload();
