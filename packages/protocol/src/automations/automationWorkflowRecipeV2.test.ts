@@ -12,6 +12,7 @@ import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachi
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { signMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { resolveVerifiedResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import * as armMaterial from './automationArmedWorkflowMaterialV1.js';
 import {
   openTeamControllerArmedWorkflowGrantV1,
   prepareAutomationArmingGrantV1,
@@ -103,6 +104,35 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
         copyDataKey: encodeBase64(new Uint8Array(32).fill(5)),
         content: { v: 1 as const, name: 'Hosted job preset', setup: { scripts: [{ body: 'echo setup', affects: 'none' as const }] } } },
     };
+    const projectionInput = {
+      accountId: scope.accountId,
+      armingGrantId: scope.armingGrantId,
+      definition: {
+        automationId: scope.automationId, templateVersion: scope.templateVersion,
+        presetTarget: { homeId: scope.homeId, presetId: scope.presetId }, content: recipe.workflow.v,
+      },
+      preset: { homeId: scope.homeId, id: scope.presetId, revision: 3, setupRevision: 1 },
+      settings: AccountSettingsSchema.parse({}),
+      runKeyCensus: { ...material.runKeyCensus, runId: 'prospective-run', visibleTeamId: null },
+      scopedPreset: material.scopedPreset,
+    };
+    expect(typeof armMaterial.projectArmedWorkflowRunMaterialV1).toBe('function');
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1(projectionInput)).toEqual(material);
+    const { scopedPreset: _hostedOnly, ...deviceInput } = projectionInput;
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1(deviceInput)).not.toHaveProperty('scopedPreset');
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...projectionInput,
+      preset: { ...projectionInput.preset, homeId: 'srv_other' },
+    })).toBeNull();
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...projectionInput,
+      scopedPreset: { ...material.scopedPreset, setupRevision: 0 },
+    })).toBeNull();
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...deviceInput,
+      preset: { ...deviceInput.preset, archivedAt: 1 },
+    })).toBeNull();
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...deviceInput,
+      runKeyCensus: { ...deviceInput.runKeyCensus, ownerAccountId: 'other-account' },
+    })).toBeNull();
+
     const bytes = serializeArmedWorkflowRunMaterialV1(material);
     expect(readArmedWorkflowRunMaterialV1(bytes, scope, recipient)).toEqual(material);
     const rawKeyFingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);

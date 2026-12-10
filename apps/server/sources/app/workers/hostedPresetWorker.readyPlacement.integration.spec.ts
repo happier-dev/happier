@@ -11,6 +11,7 @@ import { backfillPluginCollectionUsageTotalsInTx } from '@/app/plugins/data/coll
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openPluginCollectionPrivatePayloadV1, PluginCollectionContentEnvelopeV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { prismaRuntime } from '@/storage/prisma';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -49,8 +50,9 @@ import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccoun
 import { setTeamCredentialAudienceInTx } from '@/app/teams/credentials/resourceAudience';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { claimNextCloudAutomationRun, readHostedDataViewAlertForClaim, settleCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
-import { acquireHostedChannelsDelivery } from '@/app/account/savedSecrets/admittedSecretUse';
-import { runArmedHostedDataViewAlert, runHostedDataViewAlertDelivery } from './hostedWorkerExecution';
+import { acquireHostedChannelsDelivery, mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { readRuntimeWorkerWakeSecretInTx, runArmedHostedDataViewAlert, runHostedDataViewAlertDelivery } from './hostedWorkerExecution';
+import { openHostedProvider } from './hostedMachineProviderEffectHost';
 import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalidationService';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
@@ -552,7 +554,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const presetId = randomUUID();
         await createHostedPreset(plainAccount.id, presetId);
         const connectFixtureLogin = async (accountId: string) => {
-            const ref = { service: { pluginId: 'example.connected-accounts', localId: 'hosted-fixture' }, accountId };
+            const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId };
             const connected = await mutateQualifiedConnectedServiceCredential({
                 accountId: plainAccount.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
                 content: { t: 'plain', v: { token: 'test-only-provider-login' } }, metadata: { scopes: [] },
@@ -599,7 +601,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const scope = { homeId, accountId: account.accountId, automationId, templateVersion: 1, armingGrantId: randomUUID() };
         const scopedPresetContent = {
             v: 1 as const, name: 'Private armed preset copy',
-            launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+            launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
                 schemaVersion: 1, name: 'Private armed preset copy', choices: {} },
             hostedProviderSecretRef: { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
         };
@@ -640,6 +642,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                             bindingFingerprint: accountRecipient.bindingFingerprint },
                     },
                     scopedPreset: { homeId, id: presetId, revision: 0, setupRevision: 0, copyDataKey, content: scopedPresetContent },
+                    ...(selected.includes(namedLogin) ? { hostedWakeCredential: {
+                        ref: namedLogin.ref, credentialRevision: namedLogin.credentialRevision, token: 'test-only-held-wake-token',
+                    } } : {}),
                 };
                 return { copyDataKey, envelope: {
                     v: 1, homeId, automationId, templateVersion: target.templateVersion, armingGrantId: target.armingGrantId,
@@ -683,7 +688,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(arm).toMatchObject({ issuerMode: 'hosted_escrow', armingDelegation: initialArm.armingDelegation, sealedContent: expect.any(String) });
             expect(typeof arm === 'object' && arm && 'sealedContent' in arm && typeof arm.sealedContent === 'string'
                 ? readSealedKeyId(decodeBase64(arm.sealedContent)) : undefined).toBe('home-escrow-fixture');
-            for (const secret of [initialArm.delegateSigningSeed, copyDataKey]) {
+            for (const secret of [initialArm.delegateSigningSeed, copyDataKey, 'test-only-held-wake-token']) {
                 expect(saved.body).not.toContain(secret);
                 expect(JSON.stringify(arm)).not.toContain(secret);
             }
@@ -719,6 +724,35 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(job.hostedEscrowArmingGrantId).toBe(scope.armingGrantId);
             const admission = await admitHostedPresetSandbox({ job });
             const allocated = await db.managedMachine.findUniqueOrThrow({ where: { id: admission.machine.id } });
+            const readWake = () => inTx(async tx => {
+                const minted = await mintManagedMachineSecretUseInTx(tx, {
+                    managedMachineId: allocated.id, requesterAccountId: account.accountId,
+                    resourceId: pin.resourceId, expectedRevision: pin.resourceRevision, jobId: queued.run.id,
+                    workerIdentity: 'runtime_worker', expiresAt: new Date(Date.now() + 60_000), hostedPreset: true,
+                });
+                if (!minted.ok) throw new Error(`Expected admitted wake use, got ${minted.error}`);
+                return await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
+            });
+            const openWake = () => openHostedProvider({
+                managedId: allocated.id, requesterAccountId: account.accountId, requestId: queued.run.id,
+                ...scopedPresetContent.launch.provider, resourceId: pin.resourceId, resourceRevision: pin.resourceRevision,
+            });
+            expect(await readWake()).toMatchObject({ ok: true, value: {
+                resourceId: pin.resourceId, revision: pin.resourceRevision, secretValue: 'test-only-held-wake-token',
+            } });
+            await expect(openWake()).resolves.toMatchObject({ credential: 'test-only-held-wake-token' });
+            expect(JSON.stringify(allocated)).not.toContain('test-only-held-wake-token');
+            await db.savedSecretResource.update({ where: { id: pin.resourceId },
+                data: { revision: pin.resourceRevision + 1 } });
+            expect(await readWake()).toEqual({ ok: false, error: 'automation_rearm_required' });
+            await expect(openWake()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            await db.savedSecretResource.update({ where: { id: pin.resourceId },
+                data: { revision: pin.resourceRevision } });
+            await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
+            expect(await readWake()).toEqual({ ok: false, error: 'automation_rearm_required' });
+            await expect(openWake()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            if (arm === null) throw new Error('Expected the retained arm');
+            await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: arm } });
             expect(admission).toMatchObject({ replayed: false,
                 presetContentOverride: { content: { t: 'encrypted' } } });
             expect(allocated.admittedInput).toMatchObject({ hostedTeardownCopyDataKeySealed: expect.any(String) });

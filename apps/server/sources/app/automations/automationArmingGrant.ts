@@ -14,8 +14,8 @@ import {
     verifyRestrictedArmingDelegationV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { readArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { readArmedWorkflowRunMaterialV1, type ArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
@@ -31,7 +31,7 @@ import type { TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployme
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { allowHostedArmedWorkflowResourcesInTx, allowSavedSecretAutomationUsesInTx, readOwnedHostedCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { readQualifiedConnectedAccountSourceIdentitiesInTx, readQualifiedConnectedServiceCredentialMutationBasisInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -41,6 +41,7 @@ import { TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, resolveTeamCredentialEntit
 import { resolveTeamCredentialResourceSourceInTx } from '@/app/teams/credentials/resourceSourceResolver';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
 import { isHostedMachinePresetTargetInTx } from '@/app/machines/managed/machinePresetService';
+import { readManagedAcquisitionDigest, readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import type { HostedPlacementPinV1, HostedPresetControllerJobCapability } from '@/app/machines/managed/hostedPresetController';
 import { decryptBytes, encryptBytes, hasActiveServerSealingKey } from '@/modules/encrypt';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
@@ -256,9 +257,18 @@ async function prepareHostedEscrowContent(tx: Tx, grant: HostedEscrowRequest, ac
                 throw new AutomationValidationError('automation_rearm_required');
             }
             const recipient = await readAccountSealRecipientInTx(tx, accountId);
-            if (recipient.kind !== 'other' || !readArmedWorkflowRunMaterialV1(plaintext,
-                { ...fields, presetId: armingDelegation.presetId }, recipient.recipient)?.scopedPreset?.copyDataKey) {
-                throw new AutomationValidationError('automation_rearm_required');
+            const material = recipient.kind === 'other'
+                ? readArmedWorkflowRunMaterialV1(plaintext, { ...fields, presetId: armingDelegation.presetId }, recipient.recipient)
+                : null;
+            if (!material?.scopedPreset?.copyDataKey) throw new AutomationValidationError('automation_rearm_required');
+            if (material.hostedWakeCredential) {
+                const pins = readHostedWakeCredentialPins(material, fields);
+                if (!pins || !await allowHostedArmedWorkflowResourcesInTx(tx, pins, [
+                    { service: 'always_on', purpose: 'cloud_machine_wake' },
+                ])) throw new AutomationValidationError('automation_resource_consent_required');
+                if (!await isCurrentHostedWakeCredentialInTx(tx, accountId, material.hostedWakeCredential)) {
+                    throw new AutomationValidationError('automation_rearm_required');
+                }
             }
         }
         const retained = AccountArmedWorkflowGrantV1Schema.safeParse(retainedGrant);
@@ -817,13 +827,16 @@ export async function issueHostedRestrictedInstallationBindingInTx(tx: Tx, input
     });
 }
 
-/** Opens only the preset copy carried by the arm pinned in this hosted job. */
-export async function openHostedArmedWorkflowPresetCopyInTx(
+type HostedWorkflowArmTarget = Readonly<{ accountId: string; runId: string; homeId: string; presetId: string }>;
+
+async function useCurrentHostedWorkflowMaterialInTx<T>(
     tx: Tx,
-    job: Readonly<{ accountId: string; runId: string; homeId: string; presetId: string; armingGrantId: string }>,
-) {
+    job: HostedWorkflowArmTarget,
+    admitGrant: (grant: HostedColdArm) => boolean,
+    use: (material: ArmedWorkflowRunMaterialV1, grant: HostedColdArm) => T | Promise<T>,
+): Promise<T | null> {
     const grant = await readCurrentHostedArmedWorkflowGrantInTx(tx, job);
-    if (!grant || grant.armingGrantId !== job.armingGrantId) return null;
+    if (!grant || !admitGrant(grant)) return null;
     const recipient = await readAccountSealRecipientInTx(tx, job.accountId);
     if (recipient.kind !== 'other') return null;
 
@@ -831,7 +844,17 @@ export async function openHostedArmedWorkflowPresetCopyInTx(
         const material = readArmedWorkflowRunMaterialV1(plaintext, { homeId: job.homeId, accountId: job.accountId,
             automationId: grant.automationId, templateVersion: grant.templateVersion,
             armingGrantId: grant.armingGrantId, presetId: job.presetId }, recipient.recipient);
-        const copy = material?.scopedPreset;
+        return material ? use(material, grant) : null;
+    });
+}
+
+/** Opens only the preset copy carried by the arm pinned in this hosted job. */
+export async function openHostedArmedWorkflowPresetCopyInTx(
+    tx: Tx,
+    job: HostedWorkflowArmTarget & Readonly<{ armingGrantId: string }>,
+) {
+    return await useCurrentHostedWorkflowMaterialInTx(tx, job, grant => grant.armingGrantId === job.armingGrantId, (material, grant) => {
+        const copy = material.scopedPreset;
         if (!copy?.copyDataKey) return null;
 
         const provider = copy.content.hostedProviderSecretRef;
@@ -840,6 +863,61 @@ export async function openHostedArmedWorkflowPresetCopyInTx(
             && resource.resourceRevision === provider.resourceRevision)) return null;
         return { ...copy, copyDataKey: copy.copyDataKey };
     });
+}
+
+function readHostedWakeCredentialPins(
+    material: ArmedWorkflowRunMaterialV1,
+    grant: Pick<HostedColdArm, 'accountId' | 'resources'>,
+) {
+    const wake = material.hostedWakeCredential;
+    const ref = material.scopedPreset?.content.hostedProviderSecretRef;
+    if (!wake || !ref) return null;
+    const saved = grant.resources.find(resource => resource.kind === 'savedSecret'
+        && resource.ownerAccountId === grant.accountId && resource.resourceId === ref.resourceId
+        && resource.resourceRevision === ref.resourceRevision);
+    const connected = grant.resources.find(resource => resource.kind === 'connectedService' && !resource.teamCredentialResource
+        && resource.ownerAccountId === grant.accountId && resource.credentialRevision === wake.credentialRevision
+        && sameQualifiedConnectedAccountRef(resource.ref, wake.ref));
+    return saved && connected ? [saved, connected] : null;
+}
+
+async function isCurrentHostedWakeCredentialInTx(tx: Tx, accountId: string,
+    wake: NonNullable<ArmedWorkflowRunMaterialV1['hostedWakeCredential']>,
+): Promise<boolean> {
+    const basis = await readQualifiedConnectedServiceCredentialMutationBasisInTx(tx, { accountId, ref: wake.ref });
+    if (!basis || basis.credentialRevision !== wake.credentialRevision
+        || basis.configurationRevision !== (wake.configuration?.revision ?? null)) return false;
+    if (!wake.sourceSecret) return basis.savedSecretResourceIds.length === 0;
+    return basis.savedSecretResourceIds.length === 1 && basis.savedSecretResourceIds[0] === wake.sourceSecret.resourceId
+        && await areSavedSecretRevisionsCurrentInTx(tx, accountId, [wake.sourceSecret]);
+}
+
+/** Project a credential only for the exact consented linked read and arm-bound allocation. */
+export async function openHostedArmedWorkflowWakeCredentialInTx(tx: Tx, input: Readonly<{
+    accountId: string; runId: string; managedId: string; resourceId: string; revision: number; ref: QualifiedConnectedAccountRef;
+}>) {
+    const managed = await tx.managedMachine.findFirst({ where: {
+        id: input.managedId, custodianAccountId: input.accountId, admittedActionRequestId: input.runId,
+        controllerMachineId: null, controllerInstallationId: null, archivedAt: null,
+    }, select: { homeId: true, presetId: true, admittedInput: true } });
+    if (!managed?.presetId) return null;
+    const digest = readManagedAcquisitionDigest(readManagedAdmissionState(managed.admittedInput));
+    if (!digest) return null;
+
+    const { computeHostedPresetAcquireRequestEnvelopeDigest } = await import('@/app/machines/managed/hostedPresetController');
+    const { accountId, runId } = input;
+    const { homeId, presetId } = managed;
+    return await useCurrentHostedWorkflowMaterialInTx(tx, { accountId, runId, homeId, presetId },
+        grant => digest === computeHostedPresetAcquireRequestEnvelopeDigest({
+            homeId, presetId, requesterAccountId: accountId, requestId: runId, hostedEscrowArmingGrantId: grant.armingGrantId,
+        }), async (material, grant) => {
+            const wake = material.hostedWakeCredential;
+            const pin = material.scopedPreset?.content.hostedProviderSecretRef;
+            if (!wake || !pin || !readHostedWakeCredentialPins(material, grant) || pin.resourceId !== input.resourceId
+                || pin.resourceRevision !== input.revision || !sameQualifiedConnectedAccountRef(wake.ref, input.ref)) return null;
+            if (!await isCurrentHostedWakeCredentialInTx(tx, accountId, wake)) return null;
+            return { token: wake.token, ...(wake.configuration ? { configuration: wake.configuration.values } : {}) };
+        });
 }
 
 export async function readCurrentArmedWorkflowGrantForRunInTx(

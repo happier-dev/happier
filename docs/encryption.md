@@ -4569,8 +4569,19 @@ bind the exact guest keys for verification by the guest and other clients.
 Happier Cloud uses `hosted_secret_delegation` Terms acceptance. A self-hosted
 Home skips that legal confirmation. Both check the selected resources'
 `hostedWorkerConsents`. Account opt-out and retirement withdraw the arm through
-the queued-start owner. Hosted teardown may use its own key for the encrypted
-preset copy. The cleanup owner erases that key with the terminal record.
+the queued-start owner. On the arming device, managed preset custody opens the
+exact selected revision with the current Account key. The source preset data
+key stays on the device. The device generates a fresh key for the arm's
+encrypted preset copy. The Home uses that copy key to verify opaque placement
+and to open the retained snapshot for teardown. The cleanup owner erases it with
+the terminal record.
+
+For a linked cloud wake credential, the owning device opens the selected
+Connected Account and includes the provider token in the TLS-held arm.
+Home checks the Saved Secret's cloud wake consent and exact revision,
+the linked login's revision, and the allocation's current arm before
+handing the token to the provider worker. Replacing or withdrawing those
+inputs requires a new arm. The original E2EE preset and login stay encrypted.
 
 For planned scheduled Telegram delivery, the hosted View publication records
 consent for the exact View revision, destination and owned Saved Secret revision.

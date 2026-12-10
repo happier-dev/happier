@@ -1,0 +1,184 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import {
+    projectManagedMachinePresetForRecipientV1,
+    sealManagedMachinePresetContentV1,
+} from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+
+const harness = createHomeGovernanceHarness();
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+installHomeGovernanceBoundaries(harness);
+
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+const custody = await import('./managedMachinePresetCustody');
+
+afterEach(async () => {
+    standardCleanup();
+    await harness.reset();
+});
+
+describe('Hosted Workflow arming through managed preset custody', () => {
+    it('opens the exact owned preset and sends only a fresh scoped copy key', async () => {
+        expect(typeof custody.prepareHostedWorkflowAutomationArmV1).toBe('function');
+
+        const accountId = 'arm-owner';
+        const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+        const presetId = 'hosted-preset';
+        const recoverySecret = new Uint8Array(32).fill(17);
+        const credentials = {
+            token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(recoverySecret, 'base64url'),
+        };
+        const serverId = await harness.addHome({
+            name: 'Hosted preset Home', serverUrl: 'https://hosted-preset-arm.example',
+            accountId, serverIdentityId: homeId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials,
+        });
+        const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: currentness });
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+        const requesterXWingPublicKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret));
+        const binding = {
+            v: 2 as const, homeId, accountId,
+            ed25519Pk: encodeBase64(deriveEd25519KeyPair(recoverySecret).publicKey, 'base64url'),
+            mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+            xWingDraft11Pk: encodeBase64(requesterXWingPublicKey, 'base64url'),
+            previousBindingDigest: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
+            historyDigest: encodeBase64(new Uint8Array(32).fill(4), 'base64url'),
+            expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+        };
+        const requesterBinding = { binding, possessionSignature: encodeBase64(await signAccountMlDsa65(
+            createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, getRandomBytes,
+        ), 'base64url') };
+        const verified = await resolveVerifiedResourceRecipientV1({
+            homeId, accountId, recipientEd25519Pk: binding.ed25519Pk, signedXWingRecipient: requesterBinding,
+        });
+        if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
+
+        const sourceKey = new Uint8Array(32).fill(21);
+        const copyKey = new Uint8Array(32).fill(22);
+        const resourceId = 'c123456789abcdefghijklmn';
+        const resourceRevision = 3;
+        const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId: 'selected-login' };
+        const credentialRevision = 'csr_123456789ABCDEFGHJKMNPQRST';
+        const token = 'test-only-held-wake-credential';
+        const consent = { service: 'always_on', purpose: 'cloud_machine_wake' };
+        const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' }] },
+            launch: { provider: { pluginId: ref.service.pluginId, localId: 'e2b' }, schemaVersion: 1, name: 'Scoped hosted sandbox', choices: {} },
+            hostedProviderSecretRef: { resourceId, resourceRevision } };
+        const sealed = await sealManagedMachinePresetContentV1({
+            homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,
+            recipientCensus: [{
+                account: { kind: 'account', accountId, firstName: 'Owner', lastName: null, username: accountId, avatarUrl: null },
+                readiness: {
+                    status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
+                },
+                envelopeStatus: 'prepared',
+                recipientEd25519Pk: binding.ed25519Pk,
+                signedXWingRecipient: requesterBinding,
+            }],
+        });
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const credentialContent = await createUiConnectedAccountContent(account).seal('credential', 'e2ee', {
+                v: 1, values: { token },
+            });
+            expect(credentialContent.t).toBe('encrypted');
+            harness.answer(serverId, '/v4/connect/qualified/credential', { body: {
+                ref, credentialRevision, revisionSemantics: 'revisioned', configurationRevision: null,
+                authenticationModeId: 'token', content: credentialContent, metadata: { scopes: [] },
+                health: { v: 1, status: 'connected', reconnectRequired: false },
+            } });
+            const answerConsent = (consents: readonly typeof consent[]) => harness.answer(serverId, '/v1/account/saved-secrets/resources/materials', {
+                body: { resources: [{
+                    resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                    entry: { source: 'shared_resource', ref: formatSharedSavedSecretRefV1(resourceId), revision: resourceRevision,
+                        relationship: 'owner', name: 'Selected login', kind: 'token', materialStatus: 'ready',
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                    storedContent: { t: 'plain', v: { v: 3, name: 'Selected login', kind: 'token',
+                        source: { kind: 'qualified-connected-account', ref }, hostedWorkerConsents: consents } },
+                }] },
+            });
+            const input = {
+                account,
+                preset: {
+                    homeId, id: presetId, revision: 4, setupRevision: 2,
+                    owner: { kind: 'account' as const, accountId }, contentEncryptionMode: 'e2ee' as const,
+                    recipientProjection: projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: accountId }),
+                },
+                material: {
+                    accountId, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae',
+                    definition: {
+                        automationId: 'auto_00000000000000000000000000', templateVersion: 3,
+                        presetTarget: { homeId, presetId },
+                        content: {
+                            inlineDefinition: {
+                                version: 1 as const, inputs: [],
+                                blocks: [{ kind: 'step' as const, id: 'check',
+                                    document: { text: 'Review the repository', references: [], attachments: [] },
+                                    input: [], result: { kind: 'text' as const } }],
+                                defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+                            },
+                            workspace: { directory: '/workspace/project' },
+                            executionTarget: { kind: 'session' as const },
+                        },
+                    },
+                    settings: AccountSettingsSchema.parse({}),
+                    runKeyCensus: {
+                        ownerAccountId: accountId,
+                        ownerAccountCurrentness: { mode: 'e2ee' as const, version: currentness.version, contentKeyFingerprint: currentness.contentKeyFingerprint },
+                        ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(verified.publicKey), bindingFingerprint: verified.bindingFingerprint },
+                    },
+                },
+                authoring: {
+                    requesterBinding, requesterXWingPublicKey, nowMs: 1000, expiresAtMs: 2000, resources: [],
+                    randomBytes: vi.fn(getRandomBytes).mockReturnValueOnce(copyKey),
+                    signDelegation: (scope: Parameters<typeof signRestrictedArmingDelegationV1>[0]['scope']) =>
+                        signRestrictedArmingDelegationV1({ scope, accountMlDsa65Pk: binding.mlDsa65Pk, recoverySecret, randomBytes: getRandomBytes }),
+                },
+            };
+            await expect(custody.prepareHostedWorkflowAutomationArmV1({ ...input,
+                preset: { ...input.preset, controllerPoolId: '70111ae5-2285-4afe-b100-1521de365aaf' },
+            })).resolves.toBeNull();
+
+            answerConsent([{ ...consent, purpose: 'api_deploy' }]);
+            await expect(custody.prepareHostedWorkflowAutomationArmV1(input)).resolves.toBeNull();
+            answerConsent([consent]);
+            const grant = await custody.prepareHostedWorkflowAutomationArmV1(input);
+            if (!grant || grant.issuerMode !== 'hosted_escrow') throw new Error('Expected the hosted Workflow arm');
+            const { scopedPreset, hostedWakeCredential } = ArmedWorkflowRunMaterialV1Schema.parse(grant.hostedMaterial);
+            expect(scopedPreset).toEqual({ homeId, id: presetId, revision: 4, setupRevision: 2,
+                copyDataKey: encodeBase64(new Uint8Array(32).fill(22)), content });
+            expect(hostedWakeCredential).toEqual({ ref, credentialRevision, token });
+            expect(grant.resources).toEqual([
+                { kind: 'savedSecret', ownerAccountId: accountId, resourceId, resourceRevision },
+                { kind: 'connectedService', ownerAccountId: accountId, ref, credentialRevision },
+            ]);
+            expect(JSON.stringify(grant)).not.toContain(encodeBase64(sourceKey));
+            expect(copyKey).toEqual(new Uint8Array(32));
+        } finally {
+            account.dispose();
+            encryption.retireAccountMaterial();
+        }
+    });
+});

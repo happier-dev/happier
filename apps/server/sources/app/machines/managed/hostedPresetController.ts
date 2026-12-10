@@ -200,7 +200,7 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
     return { jobs, next: last && { dueAt: last.dueAt, id: last.id } };
 }
 
-function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<{
+export function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<{
     homeId: string;
     requesterAccountId: string;
     requestId: string;

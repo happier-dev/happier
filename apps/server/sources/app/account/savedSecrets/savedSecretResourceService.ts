@@ -1288,6 +1288,8 @@ type HostedWorkerSavedSecretError =
     | 'resource_changed'
     | 'secret_requires_home_managed_storage'
     | 'hosted_worker_use_not_allowed'
+    | 'automation_resource_consent_required'
+    | 'automation_rearm_required'
     | 'external_secret_unsupported'
     | 'cloud_credential_missing';
 
@@ -1297,6 +1299,7 @@ type HostedWorkerSavedSecretValue = Readonly<{
     revision: number;
     kind: string;
     secretValue: string;
+    hostedWakeConfiguration?: Readonly<Record<string, import('@happier-dev/protocol/json/strictJsonValue').JsonValue>>;
 }>;
 
 export type HostedWorkerSavedSecretResult =
@@ -1344,7 +1347,7 @@ function emitHostedWorkerSecretAudit(
  * - non-empty `workerIdentity` and unexpired `expiresAt`
  * - requester's current `use` capability (`retainQualifiedSavedSecretRowsInTx`)
  * - exact revision match (`row.revision === admitted.expectedRevision`)
- * - Home-managed (`plain`) v1 inline storage
+ * - consented Home-managed inline storage or an exact qualified login link
  * - explicit service/purpose-scoped consent (`hostedWorkerConsents`)
  * - structured, plaintext-free audit event on every attempt
  */
@@ -1394,9 +1397,34 @@ export async function readHostedWorkerSavedSecretInTx(
     options?: Readonly<{ authentication?: TeamOperationAuthenticationContext; now?: Date }>,
 ): Promise<HostedWorkerSavedSecretResult> {
     const result = await readHostedWorkerMaterialInTx(tx, admitted, options);
-    if (!result.ok) return result;
-    return 'secretValue' in result.value ? result as HostedWorkerSavedSecretResult
-        : { ok: false, error: 'external_secret_unsupported' };
+    if (result.ok && 'secretValue' in result.value) return { ok: true, value: result.value };
+    if (!isAdmittedSecretUse(admitted) || admitted.domainOwner !== 'managed_machine'
+        || admitted.service !== 'always_on' || admitted.purpose !== 'cloud_machine_wake') {
+        return result.ok ? { ok: false, error: 'external_secret_unsupported' } : result;
+    }
+    const account = await tx.account.findUnique({ where: { id: admitted.requesterAccountId }, select: { encryptionMode: true } });
+    if (account?.encryptionMode !== 'e2ee') return result.ok ? { ok: false, error: 'external_secret_unsupported' } : result;
+    if (!result.ok) {
+        if (result.error === 'resource_changed') return { ok: false, error: 'automation_rearm_required' };
+        if (result.error === 'resource_not_found' || result.error === 'hosted_worker_use_not_allowed'
+            || result.error === 'secret_requires_home_managed_storage' || result.error === 'external_secret_unsupported') {
+            return { ok: false, error: 'automation_resource_consent_required' };
+        }
+        return result;
+    }
+    if (!('ref' in result.value)) return { ok: false, error: 'invalid_usage_context' };
+    const { resourceId, revision, ownerAccountId, ref } = result.value;
+    if (ownerAccountId !== admitted.requesterAccountId) return { ok: false, error: 'automation_resource_consent_required' };
+
+    const { openHostedArmedWorkflowWakeCredentialInTx } = await import('@/app/automations/automationArmingGrant');
+    const held = await openHostedArmedWorkflowWakeCredentialInTx(tx, {
+        accountId: ownerAccountId, runId: admitted.jobId, managedId: admitted.bindingId, resourceId, revision, ref,
+    });
+    if (!held) return { ok: false, error: 'automation_rearm_required' };
+    return { ok: true, value: {
+        resourceId, revision, ownerAccountId, kind: 'token', secretValue: held.token,
+        hostedWakeConfiguration: held.configuration ?? {},
+    } };
 }
 
 /** Prove a present user's prospective Telegram binding before the endpoint exists. */
@@ -1430,7 +1458,11 @@ const hostedArmedWorkflowSecretUses = [
 ] as const satisfies readonly Pick<AdmittedSecretUse, 'service' | 'purpose'>[];
 
 /** Confirm the hosted consent on each exact resource revision and qualified login. */
-export async function allowHostedArmedWorkflowResourcesInTx(tx: Tx, resources: Readonly<AutomationArmingGrantV1['resources']>): Promise<boolean> {
+export async function allowHostedArmedWorkflowResourcesInTx(
+    tx: Tx,
+    resources: Readonly<AutomationArmingGrantV1['resources']>,
+    uses: readonly Pick<AdmittedSecretUse, 'service' | 'purpose'>[] = hostedArmedWorkflowSecretUses,
+): Promise<boolean> {
     const saved = resources.filter(resource => resource.kind === 'savedSecret');
     const connected = resources.filter(resource => resource.kind === 'connectedService');
     const links: Array<{ ownerAccountId: string; ref: QualifiedConnectedAccountRef }> = [];
@@ -1440,7 +1472,7 @@ export async function allowHostedArmedWorkflowResourcesInTx(tx: Tx, resources: R
             select: { id: true, encryptionMode: true, storedContent: true },
         });
         if (!row) return false;
-        const admitted = readHostedWorkerConsentedContent(row, hostedArmedWorkflowSecretUses);
+        const admitted = readHostedWorkerConsentedContent(row, uses);
         if (!admitted.ok || (admitted.value.v === 1 && !isAutomationArmingSecretAllowedV1(admitted.value.value))) return false;
         if (admitted.value.v === 3) links.push({ ownerAccountId: resource.ownerAccountId, ref: admitted.value.source.ref });
     }

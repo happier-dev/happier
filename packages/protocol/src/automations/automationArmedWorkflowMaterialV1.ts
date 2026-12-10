@@ -1,7 +1,12 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { QualifiedConnectedAccountConfigurationRevisionV4Schema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { computeAccountPqBindingDigestV1 } from '../auth/accountRecoveryRotation.js';
 import type { AccountSettings } from '../account/settings/accountSettings.js';
+import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionAgentStartAllowListsV1StrictSchema } from '../account/settings/sessionAgentStartAllowListsV1.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
@@ -22,7 +27,7 @@ import { projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonVal
 import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
   type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
-import { ManagedMachinePresetRevisionV1Schema } from '../machines/managed/managedMachinePresetV1.js';
+import { ManagedMachinePresetRevisionV1Schema, type ManagedMachinePresetRevisionV1 } from '../machines/managed/managedMachinePresetV1.js';
 import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1,
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
@@ -64,6 +69,17 @@ const runKeyCensusProjectionSchema = lazyZodSchema(() => z.pick(WorkflowRunRecip
 
 const dataKeySchema = z.string().check(z.refine(value => readCanonicalPaddedBase64DecodedLength(value) === 32));
 
+const hostedWakeCredentialSchema = lazyZodSchema(() => z.strictObject({
+  ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+  token: z.string().check(z.refine(value => value.trim().length > 0 && isAutomationArmingSecretAllowedV1(value))),
+  sourceSecret: z.optional(HostedWorkerSecretPinV1Schema),
+  configuration: z.optional(z.strictObject({
+    revision: QualifiedConnectedAccountConfigurationRevisionV4Schema,
+    values: z.record(z.string(), StrictJsonValueSchema),
+  })),
+}));
+
 /** Private material sealed for the arm executor. The Run key is generated at start. */
 export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -75,16 +91,56 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
     content: ManagedMachinePresetContentV1Schema,
     copyDataKey: z.optional(dataKeySchema),
   })),
-}).check(z.refine(({ scope, runKeyCensus, scopedPreset }) => {
+  hostedWakeCredential: z.optional(hostedWakeCredentialSchema),
+}).check(z.refine(({ scope, runKeyCensus, scopedPreset, hostedWakeCredential }) => {
   const { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } = runKeyCensus;
   return ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee'
     && ownerWriteRecipient?.kind === 'other'
     && (!scopedPreset || (scopedPreset.homeId === scope.homeId && scopedPreset.id === scope.presetId
-      && scopedPreset.archivedAt === undefined));
+      && scopedPreset.archivedAt === undefined))
+    && (!hostedWakeCredential || (!!scopedPreset?.content.hostedProviderSecretRef
+      && scopedPreset.content.launch?.provider.pluginId === hostedWakeCredential.ref.service.pluginId));
 })));
 
 export type ArmedWorkflowRunMaterialV1 = z.infer<typeof ArmedWorkflowRunMaterialV1Schema>;
 export type ArmedWorkflowRunMaterialScopeV1 = ArmedWorkflowRunMaterialV1['scope'];
+
+export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{
+  accountId: string;
+  armingGrantId: string;
+  definition: Readonly<{
+    automationId: string;
+    templateVersion: number;
+    presetTarget: Readonly<{ homeId: string; presetId: string }>;
+    content: ArmedWorkflowRunMaterialV1['definition'];
+  }>;
+  preset: ManagedMachinePresetRevisionV1;
+  settings: LaunchSettings;
+  runKeyCensus: ArmedWorkflowRunMaterialV1['runKeyCensus'];
+  scopedPreset?: ArmedWorkflowRunMaterialV1['scopedPreset'];
+  hostedWakeCredential?: ArmedWorkflowRunMaterialV1['hostedWakeCredential'];
+}>;
+
+/** Project the exact Workflow definition and Home census admitted for the selected preset. */
+export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRunMaterialV1Input): ArmedWorkflowRunMaterialV1 | null {
+  const { preset, definition, scopedPreset, runKeyCensus, hostedWakeCredential } = input;
+  const { homeId, presetId } = definition.presetTarget;
+  if (preset.homeId !== homeId || preset.id !== presetId || preset.archivedAt !== undefined) return null;
+  if (scopedPreset && (scopedPreset.revision !== preset.revision || scopedPreset.setupRevision !== preset.setupRevision)) return null;
+
+  const material = ArmedWorkflowRunMaterialV1Schema.safeParse({
+    v: 1,
+    scope: { homeId, presetId, accountId: input.accountId, armingGrantId: input.armingGrantId,
+      automationId: definition.automationId, templateVersion: definition.templateVersion },
+    definition: definition.content,
+    launchFacts: projectWorkflowMaterializationLaunchFacts(input.settings),
+    runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId,
+      ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness, ownerWriteRecipient: runKeyCensus.ownerWriteRecipient },
+    ...(scopedPreset ? { scopedPreset } : {}),
+    ...(hostedWakeCredential ? { hostedWakeCredential } : {}),
+  });
+  return material.success ? material.data : null;
+}
 
 function readJsonPlaintext(plaintext: Uint8Array): unknown {
   try {

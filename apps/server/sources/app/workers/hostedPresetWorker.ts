@@ -1834,7 +1834,8 @@ export function startHostedPresetWorker(options: Readonly<{
                 : error instanceof SandboxCreditError ? error.code
                 : error instanceof ManagedMachineNativeRefusal
                     || (error instanceof ManagedMachineError
-                        && (error.code === 'preset_not_found' || error.code === HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET)) ? error.code : undefined;
+                        && (error.code === 'preset_not_found' || error.code === HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET
+                            || error.code === 'automation_rearm_required' || error.code === 'automation_resource_consent_required')) ? error.code : undefined;
             if (errorCode) {
                 try {
                     const failed = await inTx(tx => failAutomationRunWithoutContentInTx({

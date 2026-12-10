@@ -1,9 +1,22 @@
+import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    prepareAutomationArmingGrantV1,
+    projectArmedWorkflowRunMaterialV1,
+    type PrepareAutomationArmingGrantV1Input,
+    type ProjectArmedWorkflowRunMaterialV1Input,
+} from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { parseConnectedAccountConfigurationRecordContent, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import {
     openAdmittedManagedMachinePresetRecipientProjectionV1,
     openManagedMachinePresetRecipientProjectionWithDataKeyV1,
     type ManagedMachinePresetContentV1,
     type ManagedMachinePresetRecipientProjectionV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ManagedMachinePresetRevisionV1, ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type {
     MachineSetupPlanResultV1,
     MachineSetupSourceApplyV1,
@@ -21,6 +34,10 @@ import {
     type LazyActionAccountContext,
 } from '@/sync/ops/actions/actionAccountContext';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageContext';
+import {
+    captureSavedSecretReferenceRevisionsInContext, readSavedSecretContentsInContext, readSavedSecretReferenceInContext,
+} from '@/sync/api/account/apiSavedSecretCatalog';
+import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
 
 type ProjectionOpenParams = Readonly<{
     presetId: string;
@@ -205,6 +222,144 @@ export async function captureManagedMachinePresetE2eeCustodyV1(params: Readonly<
     if (custody?.mode === 'e2ee') return custody;
     custody?.dispose();
     return null;
+}
+
+export type PrepareHostedWorkflowAutomationArmV1Input = Readonly<{
+    account: LazyActionAccountContext;
+    preset: ManagedMachinePresetRevisionV1
+        & Pick<ManagedMachinePresetV1, 'owner' | 'controller' | 'controllerPoolId' | 'contentEncryptionMode'>
+        & Readonly<{ recipientProjection: ManagedMachinePresetRecipientProjectionV1 }>;
+    material: Omit<ProjectArmedWorkflowRunMaterialV1Input, 'preset' | 'scopedPreset' | 'hostedWakeCredential'>;
+    authoring: Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>, 'kind' | 'material'>;
+    signal?: AbortSignal;
+}>;
+
+async function prepareHostedWorkflowWakeCredential(input: Readonly<{
+    account: LazyActionAccountContext;
+    content: ManagedMachinePresetContentV1;
+    resources: AutomationArmingGrantV1['resources'];
+    signal?: AbortSignal;
+}>): Promise<Readonly<{
+    resources: AutomationArmingGrantV1['resources'];
+    hostedWakeCredential?: ProjectArmedWorkflowRunMaterialV1Input['hostedWakeCredential'];
+}> | null> {
+    const { account, content, signal } = input;
+    const pin = content.hostedProviderSecretRef;
+    if (!pin) return { resources: input.resources };
+    const reference = formatSharedSavedSecretRefV1(pin.resourceId);
+    const catalog = await readSavedSecretContentsInContext(account, [reference], signal, { expectedRevision: pin.resourceRevision });
+    const selected = catalog.ok ? catalog.contents.get(reference) : undefined;
+    if (!selected || selected.entry.relationship !== 'owner' || selected.content.v === 2
+        || !selected.content.hostedWorkerConsents?.some(consent =>
+            consent.service === 'always_on' && consent.purpose === 'cloud_machine_wake')) return null;
+
+    const ownerAccountId = account.accountId;
+    const savedPin = input.resources.find(resource => resource.kind === 'savedSecret' && resource.resourceId === pin.resourceId);
+    if (savedPin?.kind === 'savedSecret' && (savedPin.ownerAccountId !== ownerAccountId || savedPin.resourceRevision !== pin.resourceRevision)) {
+        return null;
+    }
+    const resources = savedPin ? [...input.resources] : [...input.resources, { kind: 'savedSecret' as const, ownerAccountId, ...pin }];
+    if (selected.content.v === 1) return { resources };
+
+    const { ref } = selected.content.source;
+    if (ref.service.pluginId !== content.launch?.provider.pluginId) return null;
+    const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
+    let sourceSecret: HostedWorkerSecretPinV1 | undefined;
+    const held = await readQualifiedConnectedAccountCredentialMaterial({
+        account: ref, getAccountEncryptionMode: () => persistence.content.resolveAccountMode(),
+        readCredential: ({ ref }) => persistence.readCredential(ref),
+        openCredentialContent: (mode, envelope) => persistence.content.open('credential', mode, envelope),
+        secrets: {
+            async admit(references) {
+                if (references.length !== 1) throw new Error('hosted_wake_credential_unavailable');
+                const { savedSecretRevisions: [current] } = await captureSavedSecretReferenceRevisionsInContext(account, { references, signal });
+                if (!current) throw new Error('hosted_wake_credential_unavailable');
+                sourceSecret = { resourceId: current.resourceId, resourceRevision: current.expectedRevision };
+                return { async read(requested) {
+                    if (requested !== references[0]) return null;
+                    const opened = await readSavedSecretReferenceInContext(account, requested, signal, {
+                        expectedRevision: current.expectedRevision, requireManage: true,
+                    });
+                    return opened.ok ? opened.value : null;
+                } };
+            },
+            async read() { return null; },
+        },
+        signal,
+    });
+    const token = held?.credential.values.token;
+    if (!held || held.storageMode !== 'e2ee' || typeof token !== 'string' || !token.trim()) return null;
+    const { credentialRevision, configurationRevision } = held.snapshot;
+    const connected = resources.find(resource => resource.kind === 'connectedService' && sameQualifiedConnectedAccountRef(resource.ref, ref));
+    if (connected?.kind === 'connectedService' && (connected.ownerAccountId !== ownerAccountId
+        || connected.credentialRevision !== credentialRevision || connected.teamCredentialResource)) return null;
+    if (!connected) resources.push({ kind: 'connectedService', ownerAccountId, ref, credentialRevision });
+
+    let configuration: NonNullable<ProjectArmedWorkflowRunMaterialV1Input['hostedWakeCredential']>['configuration'];
+    if (configurationRevision !== null) {
+        const row = await persistence.readConfiguration(ref);
+        if (!row || row.revisionSemantics !== 'revisioned' || row.configurationRevision !== configurationRevision) return null;
+        const opened = await persistence.content.open('configuration', 'e2ee', row.configurationContent);
+        const parsed = parseConnectedAccountConfigurationRecordContent(opened, configurationRevision, 'account');
+        configuration = { revision: configurationRevision, values: { ...parsed.values } };
+    }
+    return { resources, hostedWakeCredential: {
+        ref, credentialRevision, token, ...(sourceSecret ? { sourceSecret } : {}), ...(configuration ? { configuration } : {}),
+    } };
+}
+
+/** Open the selected source inside Account custody and prepare only its arm-scoped copy. */
+export async function prepareHostedWorkflowAutomationArmV1(
+    input: PrepareHostedWorkflowAutomationArmV1Input,
+): Promise<AutomationArmingGrantV1 | null> {
+    const { account, preset, material, authoring, signal } = input;
+    const assertCurrent = () => {
+        signal?.throwIfAborted();
+        account.assertCurrent();
+    };
+    assertCurrent();
+    if (account.serverIdentityId !== preset.homeId || account.accountId !== material.accountId
+        || preset.owner.kind !== 'account' || preset.owner.accountId !== account.accountId
+        || preset.archivedAt !== undefined || preset.controller || preset.controllerPoolId
+        || preset.contentEncryptionMode !== 'e2ee') return null;
+
+    const custody = await captureManagedMachinePresetE2eeCustodyV1({ account, expectedAccountId: material.accountId, signal });
+    if (!custody) return null;
+    let content: ManagedMachinePresetContentV1 | null;
+    try {
+        content = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+            presetId: preset.id, projection: preset.recipientProjection, openDataKey: custody.openCurrentDataKey,
+        });
+    } finally {
+        custody.dispose();
+    }
+    assertCurrent();
+    if (!content) return null;
+    const wake = await prepareHostedWorkflowWakeCredential({ account, content, resources: authoring.resources, signal }).catch(() => {
+        assertCurrent();
+        return null;
+    });
+    assertCurrent();
+    if (!wake) return null;
+
+    const copyDataKey = authoring.randomBytes(32);
+    try {
+        if (copyDataKey.length !== 32) return null;
+        const { homeId, id, revision, setupRevision } = preset;
+        const projected = projectArmedWorkflowRunMaterialV1({
+            ...material, preset,
+            scopedPreset: { homeId, id, revision, setupRevision, content, copyDataKey: encodeBase64(copyDataKey) },
+            hostedWakeCredential: wake.hostedWakeCredential,
+        });
+        if (!projected) return null;
+        const grant = await prepareAutomationArmingGrantV1({
+            ...authoring, resources: wake.resources, kind: 'hosted-workflow', material: projected,
+        });
+        assertCurrent();
+        return grant;
+    } finally {
+        copyDataKey.fill(0);
+    }
 }
 
 /**

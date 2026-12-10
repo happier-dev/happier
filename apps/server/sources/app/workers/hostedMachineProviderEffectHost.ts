@@ -99,6 +99,7 @@ export async function openHostedProvider(input: Readonly<{
 }>) {
     const targetKey = readHostedMachineProvisionerTargetKey(input.pluginId, input.localId);
     if (!targetKey) throw new ManagedMachineError('provider_unavailable');
+    const target = hostedMachineProvisionerTargets[targetKey];
     const credential = await inTx(async tx => {
         const minted = await mintManagedMachineSecretUseInTx(tx, {
             managedMachineId: input.managedId, requesterAccountId: input.requesterAccountId,
@@ -109,10 +110,18 @@ export async function openHostedProvider(input: Readonly<{
         });
         if (!minted.ok) return null;
         const grant = await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
-        return grant.ok ? grant.value.secretValue : null;
+        if (!grant.ok) {
+            if (grant.error === 'automation_rearm_required' || grant.error === 'automation_resource_consent_required') {
+                throw new ManagedMachineError(grant.error);
+            }
+            return null;
+        }
+        const { hostedWakeConfiguration, secretValue } = grant.value;
+        return hostedWakeConfiguration && target.credential.kind === 'json'
+            ? JSON.stringify({ ...hostedWakeConfiguration, token: secretValue })
+            : secretValue;
     });
     if (credential === null) throw new ManagedMachineError('provider_unavailable');
-    const target = hostedMachineProvisionerTargets[targetKey];
     const provider = await target.load();
     const policy = readHostedMachineNetworkPolicy(target, provider.PLUGIN);
     return { target, provider, policy, credential,

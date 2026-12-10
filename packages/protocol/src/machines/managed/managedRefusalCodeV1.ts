@@ -2,7 +2,6 @@ import { lazyDefinition } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 export const MANAGED_POWER_REQUIRED = 'managed_power_required';
-
 export const HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET = 'hosted_launch_requires_plain_preset';
 
 export function readHostedPresetLaunchRefusalV1(mode: 'plain' | 'e2ee' | null) {
@@ -11,8 +10,9 @@ export function readHostedPresetLaunchRefusalV1(mode: 'plain' | 'e2ee' | null) {
 
 export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'invalid_request', 'permission_denied', 'team_seat_required', 'account_mode_mismatch', MANAGED_POWER_REQUIRED, 'admission_unavailable', 'acquisition_disabled',
-  'controller_unavailable', 'controller_retired', 'automation_rearm_required', 'no_trusted_machine_online', 'credential_unavailable', 'provider_unavailable',
+  'controller_unavailable', 'controller_retired', 'automation_rearm_required', 'automation_resource_consent_required',
+  'no_trusted_machine_online', 'credential_unavailable', 'provider_unavailable',
   'request_conflict', 'intent_changed', 'managed_not_found', 'enrollment_retired', 'resource_mismatch',
   'preset_not_found', 'preset_archived', 'preset_limit_reached', 'pool_no_available_machine', HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET,
-  'enrollment_identity_review_required', 'enrollment_attendance_required',
+  'enrollment_identity_review_required', 'enrollment_attendance_required', 'terms_acceptance_required',
 ]));
