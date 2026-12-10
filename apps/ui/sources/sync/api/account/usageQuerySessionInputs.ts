@@ -365,9 +365,14 @@ export function createUsageQuerySessionInputs(input: Readonly<{
         entry.shared = started.shared;
         entry.read = started.read.then(value => {
             input.assertCurrent();
-            // Selection can precede per-Session admission. A wake during that
-            // finite read must leave its replacement requiring fresh evidence.
-            entry.needsAdmission ||= !areSnapshotProjectionsEquivalent(readBasis(sessionId), basis.storage);
+            // Local hydration during a read can deliver the very revision
+            // that Home opened. Reuse that admission across the queued wake.
+            const state = readRegisteredStorageState();
+            const storage = readBasis(sessionId, state);
+            if (!areSnapshotProjectionsEquivalent(storage, basis.storage)) {
+                if (value && matchesOpenedInput(sessionId, value, state)) entry.basis = { ...entry.basis, storage };
+                else entry.needsAdmission = true;
+            }
             // Ineligible live Sessions remain unchecked, but their complete
             // in-memory transcript needs no readmission. Failed writes do.
             entry.needsAdmission ||= value?.workFactsPersisted === false && value.workFactsWriteErrorCode !== undefined;
@@ -578,10 +583,12 @@ export function createUsageQuerySessionInputs(input: Readonly<{
                     entry.basis = { ...entry.basis, storage };
                     continue;
                 }
-                // Remember the observed revision while keeping its facts dirty.
-                // Repeated admission of this same change must not invalidate an ongoing replacement.
-                entry.basis = { ...entry.basis, storage };
-                entry.needsAdmission = true;
+                // A pending admission compares its answer with the new local
+                // basis at settlement. A settled admission is already stale.
+                if (!(entry.read instanceof Promise)) {
+                    entry.basis = { ...entry.basis, storage };
+                    entry.needsAdmission = true;
+                }
                 changed = true;
                 contentChangedIds.push(entry.sessionId);
             }

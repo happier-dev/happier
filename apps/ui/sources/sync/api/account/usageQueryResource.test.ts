@@ -9783,6 +9783,74 @@ describe('usage query captured Resource adapter', () => {
     expect((await reading).results[0]?.accounting?.totals).toEqual(value.totals);
   });
 
+  it('coalesces cold Session hydration into the mounted evidence demand', async () => {
+    const nowMs = 1_710_000_000_000;
+    vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+    const ids = Array.from({ length: 48 }, (_, index) => `cold-view-${index}`);
+    const first = createDeferred<void>();
+    const releaseFirst = createDeferred<void>();
+    let revision = 1;
+    const record = (id: string, seq: number) => createPlainSessionCurrentProjectionRecordFixture({
+      id, seq, createdAt: nowMs - 2000, updatedAt: nowMs - 100, metadataVersion: 1, agentStateVersion: 1,
+    });
+    const turns = (id: string, seq: number) => ({ v: 1 as const, sessionId: id, updatedAt: nowMs - 100,
+      turns: [{ turnId: 'turn', agentId: 'codex', status: 'completed' as const,
+        startedAt: nowMs - 900, terminalAt: nowMs - 900 + 300 * seq, updatedAt: nowMs - 100 }] });
+    const acquisitions: (readonly string[] | undefined)[] = [];
+    const captured = await context(async request => {
+      if (request.path === '/v2/usage/query') return Response.json(value);
+      if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
+      const { requests: [demand] } = UsageSessionEvidenceRequestSchema.parse(request.body);
+      const demandIds = demand!.sessionIds ?? demand!.candidateSessionIds;
+      acquisitions.push(demandIds);
+      if (acquisitions.length === 1) {
+        first.resolve();
+        await releaseFirst.promise;
+      }
+      const selected = demandIds ?? ids;
+      return Response.json({ requests: [{ query: demand!.query, sessionIds: selected }], results: selected.map(id => {
+        const seq = id === ids[0] ? revision : 1;
+        return { sessionId: id, detail: { status: 200, body: { session: record(id, seq) } },
+          turns: { status: 200, body: turns(id, seq) } };
+      }) } satisfies UsageSessionEvidenceResponse);
+    });
+    const scope = captured.accountLifetime.scope;
+    const { normalizeSessionAccessProjection } = await import('@/sync/engine/sessions/normalizeSessionAccessProjection');
+    const hydrate = (id: string, seq = 1) => {
+      const row = record(id, seq);
+      return createSessionFixture({ id, seq, serverId: scope.serverId, encryptionMode: 'plain', updatedAt: row.updatedAt,
+        createdAt: row.createdAt, metadataVersion: row.metadataVersion, agentStateVersion: row.agentStateVersion,
+        metadataLayoutVersion: row.metadataLayoutVersion, access: normalizeSessionAccessProjection(row) ?? undefined,
+        sessionTurns: turns(id, seq) });
+    };
+    storage.setState({ profileScope: scope, sessions: {} });
+    const query = normalizeUsageQuery({ period: { relative: '30days' }, session: ids, includeQuota: false, includeComparison: false,
+      includeSessionEvidence: true, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false,
+      deferUnconvertedTranscripts: true });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const time = () => entry.getSnapshot().value && decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.howYouWork?.intervals?.agentTimeMs;
+    const release = entry.subscribe(() => {}, true);
+    try {
+      await first.promise;
+      for (let index = 0; index < ids.length; index += 8) {
+        storage.getState().applySessions(ids.slice(index, index + 8).map(id => hydrate(id)));
+        await flushHookEffects({ cycles: 5 });
+      }
+      releaseFirst.resolve();
+      await expect.poll(time).toBe(ids.length * 300);
+      await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
+      expect(acquisitions.map(demandIds => demandIds?.length),
+        'paged hydration of the same captured revisions adds no physical evidence request').toEqual([ids.length]);
+
+      revision = 2;
+      storage.getState().applySessions([hydrate(ids[0]!, revision)]);
+      await expect.poll(time).toBe((ids.length + 1) * 300);
+      await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
+      expect(acquisitions.slice(1), 'a newer consumed Session admits only that Session').toEqual([[ids[0]]]);
+    } finally { releaseFirst.resolve(); release(); }
+  });
+
   it('keeps one seven-day discovery cohort across member wakes and asks only about a changed Session outside it', async () => {
     const nowMs = 1_710_000_000_000;
     vi.spyOn(Date, 'now').mockReturnValue(nowMs);
