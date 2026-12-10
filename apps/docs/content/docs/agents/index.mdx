@@ -91,10 +91,9 @@ size. If a step fails, it is marked in the list with the reason and **Try again*
 If automatic installation is unavailable, follow the installation instructions on
 that agent's page.
 
-Agent updates on the Updates page use the same job. Built-in agents that Happier
-installs from npm or GitHub pick up the vendor's current stable release on
-installation or update. The Updates page shows the installed version and the
-latest version when Happier can identify it for your machine.
+Agent updates on the Updates page use the same job. Happier can check the latest
+version only where the agent declares an npm or managed GitHub release source;
+an unknown latest version does not mean the installed version is current.
 
 Starting a Session also checks the chosen Agent on the selected machine, including
 one just created from a preset. A missing CLI installs through the same job before

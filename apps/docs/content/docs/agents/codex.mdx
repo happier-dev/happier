@@ -62,10 +62,6 @@ Notes:
 
 Codex connected-service selection can also affect **session browsing** and the **Resume ID** picker. See [Browse and import Agent sessions](/sessions/browse-and-import-sessions) and [Resume an Agent session](/sessions/resume-provider-sessions).
 
-In Happier 0.3 development, use **Codex workspace access token** in Connected Accounts to add a token from an eligible ChatGPT Enterprise workspace. Your workspace administrator must grant permission to create the token. Select the connected account when opening a local Codex Session on a Machine with a current Codex CLI. Selecting a different workspace token requires a fresh Codex launch. Revoke the token in ChatGPT and reconnect in Happier when it expires or you rotate it. [OpenAI workspace access tokens](https://learn.chatgpt.com/docs/enterprise/access-tokens)
-
-In Happier 0.3 development builds, Connected Services shows monthly spend when Codex App Server includes it in an account usage response. The monthly cap and the purchased credit balance appear as separate meters. An unlimited spending cap shows usage without a remaining percentage. [Codex App Server usage responses](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server/README.md#provider-spend-in-account-usage-reads)
-
 ## Backends and local control
 
 Happier can run Codex using different runtimes depending on what is available and what you configure:
@@ -83,31 +79,11 @@ Important Codex behavior:
 
 Codex model availability depends on the active Codex runtime, installed version, and account state. The new-session agent and model picker shows currently available Codex models, model-specific options such as reasoning effort, and favorite Codex model shortcuts when those models are available.
 
-In 0.3 development, change the model in an open Codex App Server Session to use it on the next prompt in the same thread. Switching to a different Provider connection follows that connection's [model selection policy](/agents/model-and-engine-selection).
-
 In 0.3 development, a new Codex session using the CLI default can show a warning if the model configured for the selected folder is missing from the live model picker. The warning uses discovery that completed while the setup screen was open. Choose **Back** to select a listed model or **Continue** to launch with the CLI settings.
 
 In unreleased 0.3 development, an explicitly selected custom upstream, including Muse through a Provider gateway, disables inherited ChatGPT Apps for that Codex Session. This keeps unrelated App tool definitions out of its context and can reduce input-token usage. Your native OpenAI route keeps its existing Apps behavior, and configured Session MCP tools follow their normal policy. This does not establish vendor prompt-cache behavior or a fixed token saving.
 
 For models and MCP configuration, see [Agent and model selection](/agents/model-and-engine-selection) and [MCP servers](/extending/mcp-servers).
-
-## Codex Cloud in 0.3 development
-
-Start a Session in a saved Codex Cloud environment to run the work on OpenAI's
-infrastructure. Choose a Happier Machine to relay messages and live progress.
-That Machine needs a Codex CLI supporting `exec --cloud` and `--env`, with a
-native ChatGPT sign-in eligible for Codex Cloud.
-
-Send text in Happier to start the Cloud thread or follow up in the same thread.
-Use Codex for approvals, requested input and remote cancellation. If the Happier
-controller disconnects, check Codex for the current turn state before sending
-the prompt again. Happier keeps the transcript it received before disconnecting.
-
-The Session header opens Codex Cloud and shows the thread ID after Codex
-allocates it. Copy the CLI continuation command to open that exact thread in
-Codex on a Machine signed in to the same ChatGPT account.
-
-See [Start a new session](/sessions/start-a-session) for the placement workflow.
 
 ## Start in Happier, continue in the terminal
 

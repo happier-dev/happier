@@ -98,15 +98,13 @@ test('the bundled Machine and language families are categorized without dropping
   }
 });
 
-test('source-admitted plugins are included without requiring packed plugin artifacts', async () => {
+// CodeBuddy is admitted by ordinary source publication without a packed plugin.json.
+test('source-admitted CodeBuddy and Email are included without requiring packed plugin artifacts', async () => {
   const markdown = await renderBundledPluginReferenceMarkdown();
-  for (const id of ['happier.agent.codebuddy', 'happier.channel.email', 'happier.analytics-views']) {
-    assert.ok(markdown.includes(`\`${id}\``), `${id} is missing from the bundled reference`);
-  }
+  assert.ok(markdown.includes('`happier.agent.codebuddy`'));
+  assert.ok(markdown.includes('`happier.channel.email`'));
   // Localized `{ key, fallback }` manifest descriptions publish their authored fallback.
-  const vercel = readIndexedBundledDeclarationManifest(fileURLToPath(new URL('../../cli/assets/bundled-plugin-manifests/machine-vercel.json', import.meta.url)));
-  assert.ok(vercel.description.fallback);
-  assert.ok(markdown.includes(`\`${vercel.id}\` | ${vercel.description.fallback} |`));
+  assert.ok(markdown.includes('Sandboxes that keep their files between runs.'));
 });
 
 test('the normal docs renderer reads source projections without caller-provided TypeScript preloads', () => {

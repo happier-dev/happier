@@ -59,21 +59,12 @@ model listing, streaming, a tool result and reasoning effort. Cloudflare tenant
 acceptance and model quality remain unverified. Supported effort choices come
 from the model metadata you declare, rather than guessed catalog facts.
 
-To use a non-default OpenAI key stored in Cloudflare, set
-`cf-aig-byok-alias` in the native Responses endpoint's public headers. Enter
-the public alias from Cloudflare. Leaving it blank keeps
-Cloudflare's default key selection. [Cloudflare stored key aliases](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/)
-
-For a gateway with response caching enabled, set `cf-aig-skip-cache` to `false`
-and optionally set `cf-aig-cache-ttl` in seconds. The TTL follows Cloudflare's
-response-cache limits. [Cloudflare response caching](https://developers.cloudflare.com/ai-gateway/features/caching/#cache-ttl-cf-aig-cache-ttl)
-
 ## Connect OpenCode with account Chat
 
 1. Set the Chat endpoint to `https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1`.
 2. Set the public `cf-aig-gateway-id` header to your gateway id. Missing routing information leaves this endpoint unready.
 3. Bind a Cloudflare API token with Workers AI Read permission as the connection's API key. A token used for both native endpoints and account Chat needs both endpoint permissions.
-4. Refresh the catalog and select a text model, or enter the exact prefixed wire model id, such as `openai/gpt-4.1`. Confirm the experimental pairing.
+4. Enter the exact prefixed wire model id, such as `openai/gpt-4.1`, and confirm the experimental pairing.
 5. Run a streaming test turn with a tool and inspect its continuation.
 
 An isolated OpenCode 1.19.0/Linux check completed a real Read and streamed
@@ -90,80 +81,15 @@ Unified Billing. Account Chat does not inherit the native endpoints' stored-BYOK
 contract. The default prepaid-billing restriction stays on until you explicitly
 review a different policy; a vendor refusal never triggers a billing fallback.
 
-Happier reads the language model pages from the Cloudflare account catalog
-using your bound token. If catalog access is refused, check the token and
-account ID. You can still add a supported model ID manually. [Cloudflare catalog](https://developers.cloudflare.com/ai/models/)
-
-For account Chat, Responses and Messages, use the public header editor to set
-`cf-aig-allowed-providers`, `cf-aig-provider-order` or `cf-aig-provider-sort: price`.
-The allowlist restricts which providers can serve a model. Order and price
-change the preference among eligible providers. [Cloudflare multi-provider routing](https://developers.cloudflare.com/ai-gateway/features/routing/multi-provider-routing/)
-
-Set `cf-aig-metadata` in the public header editor to send non-secret JSON
-labels such as `{"tier":"trial"}` with requests on the connection. Cloudflare
-can use these labels in gateway policies and in conditions on account Chat
-dynamic routes. [Cloudflare custom metadata](https://developers.cloudflare.com/ai-gateway/observability/custom-metadata/)
-
-To configure how the gateway handles a request, set `cf-aig-request-timeout`,
-`cf-aig-max-attempts`, `cf-aig-retry-delay`, or `cf-aig-backoff` in the public
-header editor. These options are available on account routes and on the native
-Anthropic, OpenAI Responses and OpenRouter routes. [Cloudflare request handling](https://developers.cloudflare.com/ai-gateway/configuration/request-handling/)
-
-## Configure account Responses and Messages
-
-The **Cloudflare AI Gateway (Account)** connection uses the same account base
-URL, explicit `cf-aig-gateway-id` and Workers AI Read bearer token. Select
-**OpenAI Responses** or **Anthropic**, then enter the exact model identifier
-documented by Cloudflare for that protocol. For example, third-party model
-identifiers use the `provider/model` prefix. Workers AI models require an
-endpoint that lists support for that model. Try a streaming turn through your
-selected Agent to verify its compatibility with your tenant and model.
-
-Enter a published `dynamic/<route>` as a manual model on the account Chat
-endpoint. A `custom/<alias>` can also use Responses or Messages when the alias
-has a target that supports the selected protocol. Set `cf-aig-gateway-id` to
-the gateway that owns the route or alias. [Dynamic routes](https://developers.cloudflare.com/ai-gateway/features/routing/dynamic-routing/) ·
-[Model aliases](https://developers.cloudflare.com/ai-gateway/features/routing/model-aliases/)
-
-## Use Cloudflare Auto Router with OpenCode
-
-1. Choose **Cloudflare AI Gateway (Auto Router)** in **Settings → Providers**.
-2. Set the Chat base URL to `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/compat`.
-3. Bind a Cloudflare token with AI Gateway Run permission as the connection key.
-4. Choose **Cloudflare Auto Router** (`cloudflare/auto`) and confirm the experimental pairing.
-
-Set `cf-aig-allowed-models` or `cf-aig-allowed-providers` to constrain the
-eligible routes. Use `cf-aig-no-session-affinity` to disable affinity for
-this connection. Check the gateway's provider credentials and Unified
-Billing settings before a test turn. Happier applies the existing default
-prepaid-billing restriction to this connection. The gateway decides which
-underlying model runs. [Cloudflare Auto Router](https://developers.cloudflare.com/ai-gateway/features/routing/auto-router/)
-
-On an account connection, you can also enter `cloudflare/auto` as a manual
-model for Chat Completions, Responses, or Messages. Set `cf-aig-gateway-id`
-and use the account token with Workers AI Read permission. These routes
-offer the same optional model, provider, and affinity controls in their
-connection headers. [Cloudflare account REST API](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)
-
-## Connect Kilo through OpenRouter
-
-1. In **Settings → Providers**, choose **Cloudflare AI Gateway (OpenRouter)** and add a connection.
-2. Set its Chat endpoint to `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/openrouter`.
-3. Bind your OpenRouter API key as the connection key and your Cloudflare AI Gateway Run token in the separate **Cloudflare AI Gateway Run token** Saved Secret slot.
-4. Add the exact OpenRouter model ID manually. Keep the `author/` prefix and the `:free` suffix when present. Enable **Show in model picker** and confirm the experimental pairing.
-
-The Cloudflare token authenticates the gateway and the OpenRouter key authenticates the upstream request. [Cloudflare’s OpenRouter endpoint](https://developers.cloudflare.com/ai-gateway/usage/providers/openrouter/)
-
 ## Request policy and other protocols
 
 Addresses stay within their selected endpoint family. Changing an address cannot
 switch its authentication method or model spelling. Development source declares
 Messages for Claude Code, Responses for Codex and account Chat characterized
-with OpenCode, plus Auto Router Chat for OpenCode and native OpenRouter Chat
-for Kilo. Auto Router has one declared model. The other connections retain
-manual model entry. These pairings require experimental capability consent.
-OpenCode's Responses driver cannot preserve gateway-only authentication for
-that endpoint. Copilot cannot preserve the required custom request policy; its
+with OpenCode. All retain manual model entry and experimental capability
+consent. OpenCode's Responses driver
+cannot preserve gateway-only authentication and is incompatible with that
+endpoint. Copilot cannot preserve the required custom request policy; its
 Responses candidate is not offered. FX and Gemini are not direct pairings for
 these endpoint contracts.
 
@@ -186,10 +112,10 @@ credential facts make that endpoint unready without affecting an unused family.
 
 ## If setup fails
 
-The gateway catalogs use manual model entry or the fixed Auto Router ID. Test
-and Refresh do not perform a remote model or authentication probe. Use the
-connection's local readiness and then run a test turn to check your token.
-For a manual catalog, enter a model ID to populate an empty list.
+The initial catalog is manual: Test and Refresh do not perform a remote model
+or authentication probe. Use local binding readiness and an ordinary test turn;
+an unavailable probe is not a failed login or proof of a working token. An empty
+model list needs manual model entry, not a guessed catalog URL.
 
 For an unready endpoint, check its exact family address, required routing header,
 Saved Secret bindings and machine authority. For a vendor authentication or

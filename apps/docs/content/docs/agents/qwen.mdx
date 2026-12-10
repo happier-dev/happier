@@ -64,33 +64,11 @@ through a private system-settings file for the Qwen process. This file takes the
 machine's usual Qwen system-settings file for that launch. Qwen's native home
 continues to hold its history and sign-in state.
 
-## Native token usage
-
-In 0.3 development builds, Happier can import the token records that Qwen
-uses for `/stats`. Open **Usage → Sources** and consent to capturing Qwen
-usage on that Machine. The import includes input, output, cached input, and
-reasoning token counts that Qwen records. For Qwen subscriptions, these
-records describe tokens already used. When Qwen reports a quota reset time,
-Happier displays it with the usage-limit error.
-
 ## Notes
 
 - Resume availability is session-specific in Happier and depends on valid resume metadata plus the current backend/settings.
 - Model, mode, and permission behavior can still vary by installed Qwen runtime.
 - Tool calls are normalized to canonical Happier tool renderers.
-
-## Rewind a session
-
-In 0.3 development builds with stable Qwen Code 0.27.4 or newer, the
-`session.rollback` Action can rewind a Qwen conversation to a recorded user turn.
-Pass `conversation_and_workspace` to also restore files from the Qwen checkpoint.
-The result reports which scopes were restored, including when the conversation
-rewound and some files could not be restored. Qwen publishes the exact rewind
-point through its ACP extension. [Qwen Code serve protocol](https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/)
-
-## Inspect session hooks
-
-In 0.3 development, the `session.hooks.manage` Action lists the hooks Qwen Code 0.29.7 reports for the managed Session. This Session inventory is read-only. General workspace and system hook settings are configured directly in Qwen Code. [Qwen Code serve protocol](https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/)
 
 ## Troubleshooting
 

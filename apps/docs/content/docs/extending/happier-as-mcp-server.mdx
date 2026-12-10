@@ -1,6 +1,6 @@
 ---
 title: Happier MCP (external)
-description: Connect external MCP clients to Happier over local stdio (`happier mcp serve`) or the 0.3 development Remote Home `/mcp` endpoint.
+description: Run Happier as an external stdio MCP server so editors and agents can start/manage sessions and execute Happier actions.
 ---
 
 Happier can run its own **external MCP server** so other MCP hosts (editors, agents, automations) can control Happier:
@@ -33,41 +33,6 @@ Exposure does not change permissions or approvals. The MCP process reads Account
 settings at startup; restart it after changing these preferences.
 
 This direct/discoverable exposure model is for Happier action-backed tools. It does not make tools from MCP servers managed inside Happier discoverable-only; those custom tools remain controlled from **Settings → MCP servers**.
-
-## Remote Home `/mcp` endpoint (0.3 development)
-
-In **unreleased 0.3 development**, a Happier Home server also mounts a remote HTTP MCP endpoint at `/mcp` alongside its local `happier mcp serve` stdio server.
-
-### Discovery and protocol versions
-
-- **Endpoint**: `POST <home-url>/mcp`
-- **Server card**: `GET <home-url>/.well-known/mcp/server-card.json`
-- **Protocol versions**: negotiates `2025-11-25` and `2026-07-28`.
-
-The remote endpoint exposes the same canonical Happier Action catalog with read-only and destructive safety annotations. Home-domain reads run directly on Home; Machine-scoped Actions dispatch through your connected daemon. On end-to-end encrypted Accounts, operations that require Machine-held keys return a typed refusal when no authorized Machine is online.
-
-### Authenticate with an Account API token
-
-Pass a scoped Account API token in the `Authorization` header:
-
-```bash
-curl -X POST https://api.your-home.example/mcp \
-  -H "Authorization: Bearer <your-api-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'
-```
-
-Revoking the API token in Account settings immediately refuses subsequent `/mcp` requests.
-
-### OAuth 2.1 + PKCE metadata (0.3 development)
-
-The Home server advertises standard OAuth 2.1 discovery metadata for remote MCP connectors:
-
-- `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp`
-- `GET /.well-known/oauth-authorization-server`
-- `POST /oauth/mcp/token` (PKCE S256 verification and Client ID Metadata Document validation, issuing revocable Account API token grants)
-
-**Current development status:** The OAuth metadata, CIMD validation, PKCE token exchange, and token revocation APIs are implemented on Home, while the interactive browser consent screen for `/oauth/mcp/authorize` and public cloud connector validation remain in progress. Use an Account API token for direct remote `/mcp` connections until the browser consent flow is complete.
 
 ## Run the server
 
@@ -141,73 +106,6 @@ Saved Home selection is the normal form. Ad-hoc URL flags remain available for a
 
 Deep reference (host setup and security): [MCP host setup](/extending/mcp-hosts).
 
-### Use two accounts on the same Home
-
-To run two MCP connections for different Happier accounts on the same Home,
-use a separate terminal and set `HAPPIER_HOME_DIR` to an alternate CLI state
-directory. For Happier Cloud, use a fresh directory or confirm that Cloud is
-the active profile in the directory you reuse. For a self-hosted Home, set the
-directory first, then add and select the Home using
-[Server profiles](/apps/cli#server-profiles) before signing in.
-
-If your shell already sets any of `HAPPIER_SERVER_URL`,
-`HAPPIER_LOCAL_SERVER_URL`, `HAPPIER_PUBLIC_SERVER_URL`, `HAPPIER_WEBAPP_URL`,
-or `HAPPIER_ACTIVE_SERVER_ID`, unset those variables in the terminal you use for sign-in and daemon startup.
-That makes both commands use the same saved profile as the MCP entry below.
-Unset any inherited `HAPPIER_TOKEN` in that terminal as well.
-
-<Tabs items={['macOS / Linux', 'Windows']}>
-<Tab value="macOS / Linux">
-
-```bash
-export HAPPIER_HOME_DIR="$HOME/.happier-work"
-happier auth login --no-open --method web
-```
-
-</Tab>
-<Tab value="Windows">
-
-```powershell
-$env:HAPPIER_HOME_DIR = Join-Path $HOME '.happier-work'
-happier auth login --no-open --method web
-```
-
-</Tab>
-</Tabs>
-
-Run sign-in in your own terminal and open its approval link in a browser
-profile signed in to the second account. If an agent is helping, ask it to
-share the command. Keep the one-time approval link in your own terminal and
-browser.
-If the alternate directory is already signed in to the wrong account, repeat
-the login command with `--force` from that directory. To use MCP actions that
-start or manage local sessions, run `happier daemon start` in the same terminal
-after sign-in.
-
-Add a second entry in your MCP host. Set `HAPPIER_HOME_DIR` to the same absolute
-directory you used at sign-in. Give the second entry an environment without
-`HAPPIER_TOKEN` so it uses the stored credentials in that directory. If the
-first entry uses a token, configure it in the first entry’s own environment.
-For example, on macOS:
-
-```json
-{
-  "mcpServers": {
-    "happier-work": {
-      "command": "happier",
-      "args": ["mcp", "serve"],
-      "env": {
-        "HAPPIER_HOME_DIR": "/Users/you/.happier-work"
-      }
-    }
-  }
-}
-```
-
-The directory keeps CLI credentials, settings, and daemon state separate.
-Both MCP processes still run with the operating-system permissions of the
-user who launches them.
-
 ### Filesystem authority on a shared machine
 
 The external server's startup credentials identify its Account. Selecting a
@@ -258,14 +156,6 @@ the initial tool advertisement includes only input schemas.
 For a discoverable-only Action, use `action_execute` with the Action id returned
 by discovery and put the same arguments in `input`. The manual `change_title`
 tool keeps its existing direct default.
-
-To run an Action on another of your Machines, add `machineId` beside `actionId`,
-for example `{"actionId":"session.list","input":{},"machineId":"<machine id>"}`.
-This works like the SDK's and the CLI's `--machine-id` target: your server decides
-whether you can reach that Machine, and a refusal comes back with its own error
-code, such as `target_not_local`. Without `machineId`, the Action runs where it did
-before. Only `happier mcp serve` accepts this field; an agent's in-Session
-`action_execute` refuses it.
 
 If you’re unsure about a tool’s fields, use the discovery tools first:
 
@@ -572,11 +462,7 @@ If you’re targeting a self-hosted server, ensure the MCP host launches Happier
 
 Starting and managing local Agent processes (creating sessions, sending messages, attaching, etc.) generally requires a running Happier daemon on that machine.
 
-If a tool call fails with an error like `No daemon running`, use the same
-`HAPPIER_HOME_DIR` and Home as the MCP process. If its command uses a Home
-selection prefix, pass the same prefix before `daemon start`. If it uses a
-saved profile, select that profile and clear any
-[server-selection overrides](#use-two-accounts-on-the-same-home) in that terminal:
+If a tool call fails with an error like `No daemon running` (or similar), run:
 
 ```bash
 happier daemon start
@@ -596,11 +482,3 @@ Tool visibility is driven by the action spec catalog and your account settings. 
 - **Settings → MCP servers** (if you expected a *custom MCP server* tool, not a Happier action tool)
 
 If an action is discoverable-only on the MCP surface, it will not appear as a named direct tool. Use `action_spec_search`, `action_spec_get`, and `action_execute`, or change the action’s MCP exposure setting to **Direct tool**.
-
-
-## Related
-
-- [Grok Bot integration](/extending/grok-bot-integration) — install and manage Happier sessions through a shareable Grok Bot.
-- [MCP servers](/extending/mcp-servers) — MCP servers you manage inside Happier.
-- [Happier tools and actions](/extending/happier-tools) — the action catalog that powers MCP tools.
-- [Inbox and approvals](/sessions/inbox-and-approvals) — approve permission requests from MCP hosts.

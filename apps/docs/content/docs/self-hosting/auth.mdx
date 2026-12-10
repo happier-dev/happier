@@ -58,7 +58,7 @@ Happier's active default is a **device-key** account model where each E2EE accou
 
 - By default, users create accounts via device-key signup (`POST /v1/auth`).
 - You can optionally require external identity providers (GitHub and/or OIDC) for signup and/or ongoing access.
-- External providers prove who someone is; they do not unlock an encrypted account's keys. On a new device or browser, users sign in with [email and password](/accounts/account-security) when your Home offers it, approve the new device from one that is already signed in, or restore with the recovery key, then connect providers from settings.
+- External providers are not password login: when signing in to an existing Happier account from a new device or browser, users still restore the account (for example via **Add your phone** or **Restore account**), then connect providers from settings.
 
 ### Keyed vs keyless in the UI
 
@@ -246,8 +246,6 @@ Mail-dependent actions (account creation by email, **Forgot password?**, sign-in
 ### CLI email and password commands
 
 Trusted interactive CLI hosts expose the same journeys with direct user confirmation. Password and recovery-key operations stay local to the host and are unavailable to agents, MCP, generic API callers, and plugins. The read-only `happier auth security get` command also works with an authenticated API token; password and sign-in-email mutations reject API tokens.
-
-In 0.3 development, change your password or sign-in email from the app or an interactive CLI sign-in. A credential bound to a Machine cannot make those changes.
 
 ```bash
 # Plain account sign-in and creation on the selected Home (--server/--server-url select the Home)

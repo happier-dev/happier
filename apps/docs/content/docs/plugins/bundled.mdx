@@ -3,7 +3,7 @@ title: What ships in the box
 description: Every plugin Happier bundles — agents, model providers, voice engines, source control and channels — generated from their projected manifests.
 ---
 
-The 0.3 development source bundles 104 plugins. Each declares
+The 0.3 development source bundles 103 plugins. Each declares
 its contributions in a manifest that Happier can read for catalogs before
 loading plugin code.
 
@@ -64,9 +64,9 @@ Model sources that compatible agents can draw from, configured under **Settings 
 | **DeepSeek** | `happier.provider.deepseek` | Use DeepSeek models through Anthropic- or OpenAI-compatible agents. |
 | **LM Studio** | `happier.provider.lmstudio` | Use models served locally by LM Studio 0.4.1 or newer. |
 | **MiniMax** | `happier.provider.minimax` | Use MiniMax models through compatible agents on the global or China endpoint. |
-| **Ollama** | `happier.provider.ollama` | Connect to local Ollama and Ollama Cloud models. |
+| **Ollama** | `happier.provider.ollama` | Use models served locally by Ollama. |
 | **OpenAI** | `happier.provider.openai` | Use OpenAI API models through a SavedSecret-backed provider connection. |
-| **OpenRouter** | `happier.provider.openrouter` | Use OpenRouter models with a Provider connection or a managed gateway. |
+| **OpenRouter** | `happier.provider.openrouter` | Use OpenRouter models through one provider connection. |
 | **Vercel AI Gateway** | `happier.provider.vercel-ai-gateway` | Use Vercel AI Gateway models through one provider connection. |
 | **Z.AI** | `happier.provider.zai` | Use Z.AI Coding Plan models through compatible agents. |
 
@@ -119,16 +119,16 @@ Machine provisioning plugins in the 0.3 development source.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
-| **Agent37 Machines** | `happier.machine.agent37` | Persistent Linux machines |
+| **Agent37 Machines** | `happier.machine.agent37` | Persistent Linux machines on Agent37. |
 | **Boat Machines** | `happier.machine.boat` | Create and manage Boat sandboxes as ordinary Happier Machines. |
-| **Coder Machines** | `happier.machine.coder` | Workspaces on your Coder deployment |
+| **Coder Machines** | `happier.machine.coder` | A workspace on your Coder deployment, enrolled as an ordinary Happier Machine. |
 | **Crabbox Machines** | `happier.machine.crabbox` | Native Crabbox leases with exact resource custody and host-owned SSH enrollment. |
 | **Cua Machines** | `happier.machine.cua` | Exact Cua local and BYOC resources with private native bootstrap IO. |
 | **Daytona Machines** | `happier.machine.daytona` | Create and manage Daytona sandboxes as ordinary Happier Machines. |
 | **DigitalOcean Machines** | `happier.machine.digitalocean` | Manage exact reviewed DigitalOcean resources through captured cloud credentials. |
 | **Docker container Machines** | `happier.devcontainer` | Ordinary managed children on their physical Docker controller. |
 | **Docker Sandbox Machines** | `happier.machine.docker-sandboxes` | Local and remote Docker sandboxes with retained identities and private bootstrap IO. |
-| **E2B Machines** | `happier.machine.e2b` | Linux sandboxes |
+| **E2B Machines** | `happier.machine.e2b` | A Linux sandbox on E2B, connected as an ordinary Happier Machine. |
 | **Fly Machines** | `happier.machine.fly` | Native Fly Machine control and private buffered bootstrap IO. |
 | **Freestyle Machines** | `happier.machine.freestyle` | Create and manage Freestyle VMs as ordinary Happier Machines. |
 | **Hetzner Machines** | `happier.machine.hetzner` | Manage exact reviewed Hetzner resources through captured cloud credentials. |
@@ -136,13 +136,13 @@ Machine provisioning plugins in the 0.3 development source.
 | **Lume Machines** | `happier.machine.lume` | Managed Lume guests on the selected Apple silicon Mac. |
 | **Machine recipes** | `happier.machine.recipes` | Declarative software choices for machine setup. |
 | **Machine services** | `happier.machine.services` | Observe and control existing native services on the selected Machine. |
-| **Maritime Machines** | `happier.machine.maritime` | Persistent Linux machines |
+| **Maritime Machines** | `happier.machine.maritime` | A persistent Linux machine. Idle machines may sleep; Happier resumes them before work. |
 | **Modal Machines** | `happier.machine.modal` | Finite Modal Sandboxes with private native bootstrap IO. |
 | **Railway Machines** | `happier.machine.railway` | Create and manage Railway sandboxes as ordinary Happier Machines. |
-| **SSH workspaces** | `happier.machine.ssh` | Folders on an existing SSH host |
+| **SSH workspaces** | `happier.machine.ssh` | Use folders on an existing SSH host. |
 | **Superserve Machines** | `happier.machine.superserve` | Create and manage Superserve sandboxes as ordinary Happier Machines. |
 | **Upstash Box Machines** | `happier.machine.upstash-box` | Create and manage Upstash Box sandboxes as ordinary Happier Machines. |
-| **Vercel Machines** | `happier.machine.vercel` | Sandboxes that retain files |
+| **Vercel Machines** | `happier.machine.vercel` | Sandboxes that keep their files between runs. |
 
 ### Language intelligence
 
@@ -196,12 +196,12 @@ Office documents, EPUB books and ZIP archives in Files in the 0.3 development so
 
 Site crawling, technical SEO and Search Console reporting, plus optional keyword research.
 
-For a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission; Home can use that credential for the scheduled run.
-
 | Plugin | Id | What it does |
 | --- | --- | --- |
 | **DataForSEO** | `happier.seo.dataforseo` | Read keyword metrics, search results and backlinks with your DataForSEO credentials. |
 | **SEO & Growth** | `happier.seo` | Crawl sites, audit technical SEO and measure Search Console performance. |
+
+For a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission; Home can use that credential for the scheduled run.
 
 ### Social
 
@@ -233,7 +233,6 @@ Single-purpose plugins that do not belong to a family.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
-| **Analytics Views** | `happier.analytics-views` | Read saved queries and place results on existing work boards. |
 | **App context** | `happier.app-context` | Attach captured app context and transcript annotations to an Agent message. |
 | **Bot templates** | `happier.bot.templates` | Ready-made Bots from Happier. |
 | **Conversation Channels** | `happier.channels` | Connects external conversations to Happier sessions and workflows. |
@@ -254,11 +253,11 @@ useful to know before you build on it.
 
 | Family | Plugins |
 | --- | --- |
-| `mcp` | 104 |
-| `ui` | 104 |
-| `resources` | 85 |
-| `actions` | 53 |
-| `connectedAccountDescriptors` | 51 |
+| `mcp` | 103 |
+| `ui` | 103 |
+| `resources` | 77 |
+| `actions` | 52 |
+| `connectedAccountDescriptors` | 47 |
 | `systemTools` | 33 |
 | `agents` | 25 |
 | `machineProvisioners` | 22 |
@@ -266,11 +265,11 @@ useful to know before you build on it.
 | `events` | 15 |
 | `managedDependencies` | 15 |
 | `targetedPluginContributions` | 15 |
-| `inputTypes` | 12 |
-| `providers` | 12 |
+| `inputTypes` | 11 |
+| `providers` | 11 |
 | `webhooks` | 11 |
-| `accountCollections` | 10 |
 | `backgroundServices` | 9 |
+| `accountCollections` | 8 |
 | `notifications` | 7 |
 | `pluginContributionPoints` | 7 |
 | `deploymentTargets` | 6 |
@@ -284,7 +283,6 @@ useful to know before you build on it.
 | `promptAssets` | 4 |
 | `scmHostingProviders` | 4 |
 | `languageServers` | 3 |
-| `openableContentViewers` | 3 |
 | `registrySources` | 3 |
 | `skills` | 3 |
 | `subjectKinds` | 3 |
@@ -293,6 +291,7 @@ useful to know before you build on it.
 | `daemonDatabases` | 2 |
 | `healthCheckKinds` | 2 |
 | `machineRecipes` | 2 |
+| `openableContentViewers` | 2 |
 | `scmBackends` | 2 |
 | `serviceLaunchEnvironments` | 2 |
 | `backupDestinations` | 1 |

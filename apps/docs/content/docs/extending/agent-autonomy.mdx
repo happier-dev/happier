@@ -33,13 +33,13 @@ The pattern is that anything which spends your money, answers on your behalf, or
 
 This is not a setting. There is no toggle that grants a spawned session more freedom than its parent, which means the blast radius of an autonomous agent is bounded by the permissions you gave the session you are actually looking at.
 
-In unreleased 0.3, the same holds for changing permissions. When an agent asks to change something that decides what agents may do — the spawn policy or approval rules — you always decide it, even if you allowed that Action for agents. Machine reach can only be changed from the Happier app.
+In unreleased 0.3, the same holds for changing permissions. When an agent asks to change something that decides what agents may do — Machine reach, the spawn policy, or approval rules — you always decide it, even if you allowed that Action for agents.
 
 External MCP clients ask you for the same changes by default. Unlike agents, you can let an MCP client make them without asking: open the Action in **Settings → Actions** and set its **MCP** row to **Allowed**. That choice applies to MCP only; agents in your sessions still ask.
 
 ## Narrowing it
 
-Open **Settings → Actions → Create session** to find **When an agent starts a session**. It controls only what an assistant inside a session may do when it creates another one — your own session creation from the Happier app is unaffected.
+Open **Settings → Actions → Create session** to find **When an agent starts a session**. It controls only what an assistant inside a session may do when it creates another one — your own session creation is unaffected.
 
 These controls decide which parts of a new session the agent may choose. By default, Machine reach is unrestricted and every override switch is on:
 
@@ -58,7 +58,7 @@ These controls decide which parts of a new session the agent may choose. By defa
 | MCP selection | a different set of MCP servers than the parent's |
 | Transcript storage | a compatible transcript storage mode |
 
-In unreleased 0.3, you can also set a different Machine reach rule for each caller machine on its **Security** tab. That rule takes precedence over the account default. Your Home enforces reach from the caller machine's sign-in, so it also limits the Happier CLI on that machine; from the Happier app you are never limited, and only the app can change these rules. Reach applies to the resolved target, including an inherited machine, and permission mode cannot widen it.
+In unreleased 0.3, you can also set a different Machine reach rule for each caller machine. That rule takes precedence over the account default. Reach applies to the resolved target, including an inherited machine, and permission mode cannot widen it.
 
 Turning an override switch off does not break inheritance: the child still gets the parent's value. What changes is that an explicit override is rejected with a clear error instead of being honoured.
 

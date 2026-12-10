@@ -46,8 +46,6 @@ OpenCode supports machine-local auth management in **Settings → Agents → Ope
 
 Happier reads OpenCode’s local auth state through the CLI’s own auth listing flow when available. For the shared user guide, see [Agent authentication](/agents/provider-authentication).
 
-In 0.3 development, you can start a session with a free OpenCode model or a Provider you configured directly in OpenCode even when **Check now** reports an empty local credential inventory. The selected model's Provider determines which credentials the session needs.
-
 ## How Happier runs OpenCode
 
 OpenCode has two runtime paths in Happier:
@@ -110,10 +108,6 @@ OAuth profiles use per-request authorization without exposing access or refresh 
 
 See [Connected services](/accounts/connected-services).
 
-### OpenCode Go allowance
-
-In 0.3 development, add an **OpenCode Go** account in [Connected services](/accounts/connected-services#opencode-go-allowance) with an API key from your Go subscription. Happier shows the percentage used and the next reset for the five-hour, weekly, and monthly allowances. OpenCode continues to use its own configured credentials for model requests.
-
 ## Session handoff
 
 OpenCode supports Happier session handoff between machines, letting you move a live OpenCode session to another machine while keeping the same Happier session id and continuity. Connected services help here by letting the target machine reuse account-managed credentials instead of relying only on a machine-local login.
@@ -166,8 +160,6 @@ In 0.3 development source, V2 model, reasoning, and agent-mode changes apply imm
 
 OpenCode V2's event stream is live rather than replayable. After a disconnect, Happier reconnects and resynchronizes the transcript, session status, and pending permission or form requests from the server rather than replaying missed intermediate frames.
 
-In 0.3 development source with OpenCode 2.5.1, a model, reasoning variant, or agent-mode change in another OpenCode client appears in the Happier controls for the same Session. After a disconnect, Happier reads the saved selections when it reconnects. A Session with a managed model binding keeps its prescribed model route.
-
 For fields Happier can represent, forms keep the order, choices, and defaults OpenCode supplies.
 
 ### Server credentials and attachment
@@ -186,16 +178,12 @@ When registering MCP servers on OpenCode V2, the server can report a connected s
 
 These are current development gaps rather than settings you can turn on:
 
+- **Fork from a particular message.** Forking the conversation at its current point works, but forking from an earlier message checkpoint is not yet supported.
 - **Native to-do work state.** OpenCode V2 does not yet expose a read endpoint for its to-do list, so the to-do panel stays empty.
-- **Same-turn steering from Happier.** OpenCode V2 accepts follow-up prompts into a session inbox. Happier queues ordinary follow-ups for the next turn.
 - **Per-prompt configuration overrides** and global default-model discovery. Model and variant selection work directly on the session before each prompt.
 - **V2-only config keys on V1 installs.** V1 installations reject V2-only configuration blocks (such as V2 permissions); keep V2-only config on machines running V2.
 
 Browsing external OpenCode sessions works with both Happier-started and user-started V2 servers using the same authenticated version negotiation.
-
-In unreleased 0.3 development, both OpenCode server versions can [fork through a saved, completed turn](/sessions/session-forking#branch-and-edit-semantics). Older saved checkpoints identify the following OpenCode user message. New checkpoints identify the selected turn directly.
-
-OpenCode V2 can rewind a session to before a saved turn and continue in that session. The `session.rollback` action defaults to conversation only. Choose `conversation_and_workspace` to ask OpenCode to restore its tracked file changes as well. If OpenCode lacks a workspace snapshot, Happier reports the conversation rewind and the failed workspace restore. OpenCode V1 and ACP sessions do not expose this action.
 
 ## Provider model readback (unreleased 0.3 development)
 

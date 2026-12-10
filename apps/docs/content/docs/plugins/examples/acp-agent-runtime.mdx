@@ -3,7 +3,7 @@ title: ACP Agent runtime example
 description: A native AgentRuntime that composes an ACP session.
 ---
 
-Use declarative ACP for host-owned launch or custom ACP when the Agent leaf needs to adapt it.
+Use ACP in one of two modes; they must not be blended.
 
 ## Declarative ACP
 
@@ -11,8 +11,8 @@ Declare `runtime.kind: 'acp'` with the cold transport, optional strict
 data-only `definition`, Session primary, and capabilities. The definition can
 contain only `modelConfigOptionId`, bounded `stderrRules`, and an MCP policy of
 `pass_through` or `drop`; the host normalizes it once and constructs the
-runtime. Kiro is the current source example. See the [Cloud contribution guide](/plugins/agent-runtimes/acp#vendor-cloud-sessions)
-if the same Agent also opens vendor-hosted Sessions.
+runtime. Kiro is the current source example. Do not add a plugin factory,
+activation registration, runner locator, or runner module.
 
 Authentication detection stays host-owned. A declarative Agent may set
 `stderrRules.authenticationErrorDetail` to customize the message produced by

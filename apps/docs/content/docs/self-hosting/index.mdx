@@ -32,27 +32,6 @@ If you are unsure: **Docker** if you already run a supervisor, the
 **self-host runtime** if you want a managed service on a plain host, and
 **repo-local** if you are changing the server itself.
 
-## Connect your devices
-
-Once your Home is running, every phone, browser and computer must use **that
-Home** and **the same Account**. A computer approved from a phone signed in to
-another Home or another Account will not appear where you are looking.
-
-1. Pick an address every device can reach — not `localhost`, unless everything
-   runs on that one computer.
-2. On the first phone or browser, choose your Home on the Welcome screen and
-   create your Account there. On each further device, [sign in](/getting-started/sign-in)
-   to that same Account instead of creating a new one.
-3. On each computer that should run sessions, either:
-   - install the [desktop app](/getting-started/get-the-apps), choose your Home,
-     sign in, and let setup install the background service — no terminal needed; or
-   - install the CLI and run `happier setup --home-url https://your-home.example`.
-     Run `setup` rather than `happier auth login` on its own: `auth login` signs
-     in but does not install the background service.
-
-On organization-managed desktops, an [organization policy](/self-hosting/organization-policy)
-can preset and lock the Home so people only have to open the app and sign in.
-
 ## Configure it
 
 - [Environment variables](/self-hosting/env) — the complete server runtime surface. The canonical template is `apps/server/.env.example`.
@@ -85,7 +64,6 @@ so it has a page per provider rather than one long one.
 
 ## Understand what you are running
 
-- [Scaling your server](/self-hosting/scaling) — start with one process, then add API replicas or a PostgreSQL connection pooler when you need them.
 - [How Happier fits together](/self-hosting/how-it-works) — the three moving parts, and what that means for a proxy in front of them.
 - [Protocol](/self-hosting/protocol) — the contracts shared between the server, the CLI and the app.
 
@@ -94,10 +72,9 @@ so it has a page per provider rather than one long one.
 Both flavors run the same API and the same logic. The difference is only which
 storage backends they use.
 
-- **Full** — external Postgres (default) or MySQL 8.0.17+, with local
-  disk for files in the single-process Compose setup. Set
-  `HAPPIER_FILES_BACKEND=s3` to use an external S3-compatible store.
-  A single `all` process can use the in-memory socket adapter.
+- **Full** — external Postgres (default) or MySQL 8.0.17+, with S3 or a
+  compatible store (default; `HAPPIER_FILES_BACKEND=local` switches to disk).
+  Redis is optional and only needed for multi-replica realtime.
 - **Light** — SQLite (default) or embedded Postgres (PGlite) on disk, with local
   file storage served by the server at `GET /files/*`.
 
@@ -107,6 +84,120 @@ Use **full** for a shared server; use **light** for the easiest single node.
   With SQLite and no `DATABASE_URL`, the server requires
   `HAPPIER_SERVER_LIGHT_DATA_DIR` and refuses to start without it.
 </Callout>
+
+## Roles and scaling
+
+One process is the simple case. To split it, set `SERVER_ROLE`:
+
+| `SERVER_ROLE` | What the process does |
+| --- | --- |
+| unset (default `all`) | API, realtime and background work together |
+| `api` | API and realtime only — this is what clients connect to |
+| `worker` | background work only, no HTTP listener |
+
+Two things about that table are worth knowing before you rely on it:
+
+- **An unrecognized value is not an error.** Anything other than `api` or
+  `worker` — including a typo — silently resolves to `all`. A misspelled
+  `SERVER_ROLE=wroker` gives you a second full server, not a worker.
+- **`worker` requires the Redis adapter.** The process throws at startup unless
+  `REDIS_URL` is set and `HAPPIER_SOCKET_ADAPTER=redis-streams`, because a
+  worker publishes to rooms it has no direct sockets for.
+
+The converse also holds: once the Redis adapter is on, durable presence writes
+are consumed by a worker. An all-`api` deployment with Redis enabled will log
+that it needs one, and presence will not be written durably until you run one.
+
+For multi-replica API deployments, enable Redis fanout and configure sticky
+sessions at your load balancer. [Docker](/self-hosting/docker) has a working
+example, plus a [Kubernetes recipe](/self-hosting/docker#kubernetes).
+
+## Redis cluster transport
+
+The following applies to development builds using Redis Streams adapter `0.3.1`;
+it does not establish availability in a stable or preview release. With `REDIS_URL`
+and `HAPPIER_SOCKET_ADAPTER=redis-streams`, API replicas join one Socket.IO cluster.
+
+**Each API process opens four Redis connections, not one.** A root client for
+publishing and commands, one blocking stream reader, one Pub/Sub subscriber,
+and one dedicated client for exact peer-tunnel relay admission. The adapter's
+three connections are named for diagnostics, so `CLIENT LIST` shows
+`happier-socket-cluster:root`, `happier-socket-cluster:adapter-1`, and
+`happier-socket-cluster:adapter-2` per replica; the fourth is
+`happier-socket-cluster:relay-admission`. Size managed-Redis connection limits
+for all four transport connections plus ordinary application and worker connections.
+
+**Two backplanes carry different traffic.** Ordinary room broadcasts go through
+Redis Streams. Cross-node socket lookups (`fetchSockets`) and server-to-server
+emission go through Redis Pub/Sub. The Pub/Sub path is transient by design: a
+request issued while Redis is unavailable fails with its normal timeout rather
+than being replayed later. Retry once the adapter connections have recovered.
+
+### Redis ACL
+
+For Redis 6.2+ ACL users, the adapter requires these permissions:
+
+```text
+~socket.io &socket.io#*
++auth +info +client|setname
++xadd +xread
++publish +subscribe +pubsub|numsub
+```
+
+These are Redis ACL rule tokens, not a shell command or a complete API-user ACL.
+Preserve the existing permissions for application, worker and tunnel operations
+using the same `REDIS_URL`; do not reset that user's ACL to this list. The channel
+pattern covers both common requests and node-private replies. Socket.IO
+connection-state recovery is disabled, so its session-key permissions are not
+needed. Keep Redis authenticated and on private networking, with TLS where
+appropriate: adapter messages have no separate authentication or encryption.
+
+`SPUBLISH`, `SSUBSCRIBE`, and `PUBSUB SHARDNUMSUB` are not needed — Happier does
+not use sharded Pub/Sub. Verify the ACL *before* rolling a new pool: a missing
+Pub/Sub permission may leave startup healthy while cross-node discovery fails.
+Check Redis command failure metrics and Redis ACL denial logs as well as a real
+cross-node lookup; a successful local connection or ordinary broadcast is insufficient.
+
+Peer-tunnel relay admission is deliberately separate from the adapter. When
+server-routed peer tunnels are enabled, the API Redis credential also needs
+`SET`, `GET`, `DEL`, and `EVAL` on
+`peer-tunnel-relay-grant:v1:*` so it can reserve and commit one-time relay claims.
+Do not broaden the adapter-only rule above or treat relay claim commands as
+Socket.IO adapter requirements.
+
+### Upgrading API replicas
+
+Adapter `0.3.x` routes cross-node lookups over Pub/Sub; adapter `0.2.x` routes
+them over the Stream. Check the adapter version in the server build you deploy. **Mixing
+the two in one serving pool is not supported** — replicas would broadcast to each
+other while failing to discover each other's sockets, which is worse than a
+visible outage.
+
+- One API replica: restart normally.
+- Several API replicas: drain and stop the old pool, confirm it is out of
+  rotation, then start the new pool as a unit. Roll back the same way: stop all
+  `0.3` API replicas before starting `0.2` replicas.
+
+Watch Redis connection count (four transport connections per API replica),
+`redis-socket-cluster` error logs, and socket
+reconnect health during the transition.
+
+### Validate recovery before rollout
+
+Use an isolated two-API-node environment with the intended Redis version and ACL.
+Connect clients to different nodes and verify room updates, remote socket discovery,
+RPC calls and a binary tunnel/transfer operation. Stop and restart Redis while both
+API processes stay running. An in-outage transient request must fail or time out;
+after all eight transport connections recover, repeat those operations and verify
+server-to-server acknowledgements. Disconnect the remote client and confirm it no
+longer appears in discovery.
+
+Shut down the API nodes normally. With a separate operator credential, use
+`CLIENT LIST` to verify that no `happier-socket-cluster:*` connection remains or
+reappears after more than five seconds. Repeat the full recovery and shutdown
+sequence twice. Also test a silently dropped connection and a deliberately missing
+Pub/Sub permission in this isolated environment. Do not restart a production Redis
+instance merely to follow this validation recipe.
 
 ## Reverse proxy basics
 

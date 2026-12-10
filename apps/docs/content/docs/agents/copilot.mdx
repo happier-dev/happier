@@ -43,10 +43,7 @@ Happier currently detects Copilot auth from:
 - `COPILOT_GITHUB_TOKEN`
 - `GH_TOKEN`
 - `GITHUB_TOKEN`
-- a native account recorded by `copilot login`, including an alternate `COPILOT_HOME`
-- an authenticated GitHub CLI on the selected machine, using `gh` from `PATH` when available or Happier's managed installation otherwise
-
-A native Copilot account can appear signed in even when GitHub CLI is absent. The status shows local credential availability. Copilot still checks access to the selected account when starting a session.
+- the local GitHub CLI auth state when available
 
 For the shared user guide, see [Agent authentication](/agents/provider-authentication).
 
@@ -54,8 +51,8 @@ For the shared user guide, see [Agent authentication](/agents/provider-authentic
 
 Copilot can use a selected account from Happier's existing GitHub service. Save a
 compatible token or import a compatible GitHub CLI login, then select it for the
-Copilot Session. Happier uses `COPILOT_GITHUB_TOKEN` for the Session and leaves
-your machine's saved login unchanged.
+Copilot Session. Happier supplies it only to that process through
+`COPILOT_GITHUB_TOKEN`; it leaves your machine's saved login unchanged.
 
 [GitHub supports](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
 fine-grained personal tokens with Copilot Requests permission, OAuth tokens and
@@ -63,14 +60,6 @@ GitHub App user tokens. Classic personal access tokens are unsupported for
 Copilot. GitHub identity confirmation does not prove Copilot access: the native
 CLI can still refuse a token because of its subscription or organization policy,
 while the account remains usable for repository operations.
-
-If you enable account status for the selected GitHub account, Happier reads
-Copilot's allowance when the Session starts, after each turn, and when you
-choose **Check now** in the running Session. The quota process uses the selected
-GitHub account and an isolated Copilot profile. This requires a Copilot CLI
-version that supports [SDK account quotas](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing).
-The allowance describes the GitHub account even when the Session uses a separate
-model Provider.
 
 Device sign-in requires the Home operator to configure Happier's own registered
 OAuth client through the public OAuth-client configuration. Until configured,
@@ -82,16 +71,10 @@ new-Session recovery. Actual vendor acceptance remains a release check.
 
 In 0.3 development, a Copilot Session can use a [Provider connection](/agents/provider-integrations) with an OpenAI Chat Completions or Anthropic endpoint. The model must support streaming and tool calling. Local endpoints can omit authentication; remote endpoints use a matching API key or bearer token. Happier applies the endpoint, model and credentials to the Session process without writing them to your shared Copilot configuration. Changing the Provider binding requires a new Session process.
 
-You can select a GitHub Connected Account in the same Session. Copilot uses the selected Provider for model requests and the selected GitHub account for GitHub features such as code search and the GitHub MCP server.
-
 This requires a Copilot CLI version with the [documented BYOK environment controls](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-byok-models). Custom public headers and Azure-specific deployment configuration are not supported by this integration. Real-provider authentication and model execution remain release checks for this development feature.
 
 - Native-default Copilot login is machine-local. A selected Connected Account supplies its credential to the chosen machine at launch.
 - If you prefer token-based auth, Happier can detect that and show it as an environment-backed method.
-
-## Manage repository hooks
-
-In 0.3 development, the `session.hooks.manage` Action lists repository hook files in the managed Copilot Session's Git worktree. A row controls every hook in its file through Copilot's `disableAllHooks` setting. Start or restart Copilot to apply the change. Organization policy and repository-wide settings still determine whether Copilot runs those hooks. [Copilot CLI hook configuration](https://docs.github.com/en/copilot/reference/hooks-reference#disable-all-hooks)
 
 ## Troubleshooting
 

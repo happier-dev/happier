@@ -193,12 +193,6 @@ nullable limits and optional explicit `currency`. The host owns HTTP,
 credentials, admission and `providers.usage.refresh`; a decoder never fetches
 or chooses credentials. A source's optional `billingCredential` requests a
 separately bound Saved Secret, without replacing the inference key.
-When a vendor hosts billing on a separate HTTPS origin, declare that exact
-origin on `billingCredential`. The host sends the billing credential to that
-origin without following redirects. Use `forwardPublicHeaders` to name any
-public connection headers the billing API needs, such as an organization selector.
-The host fills unreported amounts and reset information with `null` and derives
-the display currency from the USD meter unit.
 
 For endpoints whose actual terminal usage includes an account charge, declare
 `requestCost.endpointTemplateIds` and provide one `requestCostParser` on that

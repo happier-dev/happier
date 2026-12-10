@@ -935,7 +935,6 @@ happier auth pair-remote --ssh user@host --json
 Notes:
 
 - This opens one authenticated SSH session and performs one short-lived streaming enrollment. The local CLI verifies the selected Home identity before approving the remote request; the remote CLI writes its profile and credentials only after enrollment completes.
-- In Happier 0.3 development builds, if the Home requires approval from your phone, `pair-remote` prints the pending request link to stderr and waits. Open the link in your signed-in Happier app and approve the remote Machine. Keep the link private until the request expires.
 - The current selected Home is the default. Use the global saved-Home form `happier --server <saved-home> auth pair-remote --ssh user@host --json` when you need another saved Home.
 - `--server-url-for-remote <https-url>` (and its released URL aliases) remains an advanced HTTPS compatibility form. Strict descriptor/Iroh targets are carried from the selected Home without inventing a public URL.
 
@@ -950,7 +949,6 @@ happier auth approve '<device-code-link>'
 ```
 
 Review the joining device, Home, and selected Account, then confirm at the prompt.
-If the Home requires approval from your phone, the CLI prints the same device code on stderr. Open it in your signed-in Happier app and check for completion on the device you are adding.
 You can also approve in a signed-in Happier app. For an encrypted Account, the
 approving device needs the current Account encryption keys and releases them to
 the joining device. The device approval Action is unavailable to Agents and MCP.
@@ -982,12 +980,6 @@ happier server use company
 ```
 
 `--use` (and `happier server use ...`) sets the **default server** for future commands, so you can usually omit `--server ...` once it’s selected.
-
-In the 0.3 development CLI, add `--yes` with `--name` and `--server-url` to save a relay profile without prompts or the pre-save reachability check. Pass `--use` to select it at the same time. The CLI can still discover the relay’s advertised addresses and adopt its canonical URL.
-
-When no active relay is selected, the 0.3 CLI reports `data.active: null` in JSON
-from `server current` and from `server add` without `--use`. In the same state,
-`server list --json` reports `data.activeServerId: null`.
 
 The selected Home/server hosts the Account and synchronized session state;
 coding Agents still run on the machine that owns the session. Changing the
@@ -1054,8 +1046,8 @@ Important notes:
 
 Attach strategy depends on the Agent and terminal host:
 
-- Terminal-hosted sessions reconnect to their existing `tmux`, zellij, or Herdr terminal. In 0.3 development builds this also includes Agent Manager and Herdr Core.
-- OpenCode uses an Agent-native attach flow for server-backed sessions without an existing terminal presentation.
+- Terminal-hosted sessions reconnect to their existing `tmux`, zellij, or Herdr terminal.
+- OpenCode uses an Agent-native attach flow for server-backed sessions.
 
 For OpenCode, the supported reattach command is still `happier attach <session-id-or-prefix-or-tag>`. Do not rely on a raw vendor `opencode attach ...` command as your normal Happier workflow.
 
@@ -1063,7 +1055,6 @@ Supported attach styles include:
 
 - **tmux-backed sessions** on machines where tmux is enabled
 - **zellij- and Herdr-hosted sessions** on supported macOS and Linux machines
-- **Agent Manager-hosted sessions** and **[Herdr Core-hosted Claude sessions](/sessions/claude-unified-terminal#herdr-core)** in 0.3 development builds on macOS, Linux, or WSL2
 - **Windows Terminal** or **Console** hosted sessions on Windows
 - **Agent-native attach** for supported Agent sessions such as OpenCode
 
@@ -1192,7 +1183,7 @@ hdev send <session-id-or-prefix-or-tag> "ping" --wait --timeout 60
 ```bash
 happier session status <session-id-or-prefix-or-tag>
 hdev history <session-id-or-prefix-or-tag>
-hdev session wait <session-id-or-prefix-or-tag> --timeout 60
+hdev wait <session-id-or-prefix-or-tag> --timeout 60
 hdev stop <session-id-or-prefix-or-tag>
 happier session archive <session-id-or-prefix-or-tag>
 happier session unarchive <session-id-or-prefix-or-tag>

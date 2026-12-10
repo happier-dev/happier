@@ -54,7 +54,7 @@ docker compose up -d --force-recreate
   If your Home runs more than one Redis-backed API replica, do not roll the
   replicas one at a time across the Socket.IO Redis adapter `0.2` → `0.3`
   boundary. Drain and stop the complete old API pool, then start the new pool as
-  one generation; roll back the same way. See [Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas)
+  one generation; roll back the same way. See [Upgrading API replicas](/self-hosting#upgrading-api-replicas)
   for the reason, ACL preflight, and validation steps.
 </Callout>
 
@@ -101,13 +101,13 @@ Example `docker-compose.yml` (Postgres + local files backend):
 ```yaml
 services:
   db:
-    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    image: postgres:17
     environment:
       POSTGRES_DB: happier
       POSTGRES_USER: happier
       POSTGRES_PASSWORD: change-me
     volumes:
-      - pgdata18:/var/lib/postgresql
+      - pgdata:/var/lib/postgresql/data
 
   relay:
     image: happierdev/relay-server:latest
@@ -127,27 +127,11 @@ services:
       - db
 
 volumes:
-  pgdata18:
+  pgdata:
   happier-relay-data:
 ```
 
-#### Upgrade an existing PostgreSQL database
-
-The PostgreSQL 18 examples are for fresh 0.3 installs. Keep your existing PostgreSQL image major and data mount until you are ready to move the database. Happier Stack keeps its previous PostgreSQL 16 image when the stack has a retained `pgdata` directory. Fresh managed databases use a separate `pgdata-18` directory. PostgreSQL 18 images mount the parent directory at `/var/lib/postgresql` and initialize a versioned cluster beneath it.
-
-1. Prepare a separate PostgreSQL 18 instance with a fresh volume, the required database role and extensions, and an empty database. Stop all Happier writers before taking the final dump.
-2. With PostgreSQL 18 client tools, copy the database into that empty destination. Set `OLD_DATABASE_URL` and `NEW_DATABASE_URL` to the two connections.
-
-   ```bash
-   pg_dump --format=custom --file=happier.dump "$OLD_DATABASE_URL" &&
-   pg_restore --exit-on-error --single-transaction --no-owner --dbname="$NEW_DATABASE_URL" happier.dump
-   ```
-
-3. If either command fails, keep Happier pointed at the old database and resolve the reported error. After a successful restore, verify the expected data, configure Happier with the new `DATABASE_URL`, and check `/ready`. Keep the old database volume and dump as recovery copies.
-
-See the [PostgreSQL upgrade guide](https://www.postgresql.org/docs/18/upgrading.html) for extension, role, and compatibility requirements.
-
-For an external S3-compatible service, set `HAPPIER_FILES_BACKEND=s3` and the `S3_*` env vars (see [Environment variables](/self-hosting/env)).
+For S3/Minio instead of local files, set `HAPPIER_FILES_BACKEND=s3` and the `S3_*` env vars (see [Environment variables](/self-hosting/env)).
 
 ### Prebuilt image: separate API, worker and web app
 
@@ -303,20 +287,18 @@ Happier Server supports two “flavors” that share the same API + internal log
 
 ### Full flavor (recommended for production)
 
-Use this if you want a production setup: an external database, and optional Redis for multi-replica Socket.IO. The single-process Docker Compose examples use local disk for files. Set `HAPPIER_FILES_BACKEND=s3` and configure an external S3-compatible service for shared file storage.
+Use this if you want a production setup: an external database, and optional Redis for multi-replica Socket.IO. By default, full flavor uses S3/Minio for public files, but you can opt into local disk storage with `HAPPIER_FILES_BACKEND=local`.
 
 **You will need:**
 
 - A database (`DATABASE_URL`)
 - Public files backend (choose one):
-  - External S3-compatible storage (the `S3_*` env vars) with `HAPPIER_FILES_BACKEND=s3`
-  - Local disk with `HAPPIER_FILES_BACKEND=local` (the Compose default, under `HAPPIER_SERVER_LIGHT_DATA_DIR`)
+  - S3/Minio-compatible storage (the `S3_*` env vars) with `HAPPIER_FILES_BACKEND=s3` (default)
+  - Local disk with `HAPPIER_FILES_BACKEND=local` (stores files under `HAPPIER_SERVER_LIGHT_DATA_DIR`)
 - A stable secret (`HANDY_MASTER_SECRET`)
 - Optional: Redis for scaling realtime across multiple API replicas (`REDIS_URL` + `HAPPIER_SOCKET_ADAPTER=redis-streams`)
 
 ## Scaling guidance (reference profiles)
-
-Before changing the PostgreSQL major in a scaled deployment, stop all API and worker writers and follow the [database upgrade procedure](#upgrade-an-existing-postgresql-database).
 
 These are **reference points from our local full-compose validation runs**, not a universal production guarantee. They are useful as a starting point for Docker / Dokploy sizing, but you should still watch Prometheus/Grafana and re-measure on your own hardware.
 
@@ -415,7 +397,9 @@ docker run --rm -p 53288:53288 \
   -e DATABASE_URL='postgresql://user:pass@db:5432/happier?sslmode=require' \
   -e HANDY_MASTER_SECRET='change-me-to-a-long-random-string' \
   -e HAPPIER_FILES_BACKEND=s3 \
-  -e S3_HOST='s3.example.com' \
+  -e S3_HOST='minio' \
+  -e S3_PORT='9000' \
+  -e S3_USE_SSL='false' \
   -e S3_BUCKET='happier-public' \
   -e S3_PRIVATE_BUCKET='happier-private' \
   -e S3_PUBLIC_URL='https://files.example.com/happier-public' \
@@ -439,7 +423,9 @@ docker run --rm -p 53288:53288 \
   -e DATABASE_URL='mysql://user:pass@db:3306/happier' \
   -e HANDY_MASTER_SECRET='change-me-to-a-long-random-string' \
   -e HAPPIER_FILES_BACKEND=s3 \
-  -e S3_HOST='s3.example.com' \
+  -e S3_HOST='minio' \
+  -e S3_PORT='9000' \
+  -e S3_USE_SSL='false' \
   -e S3_BUCKET='happier-public' \
   -e S3_PRIVATE_BUCKET='happier-private' \
   -e S3_PUBLIC_URL='https://files.example.com/happier-public' \
@@ -515,18 +501,30 @@ You can either:
 
 ### Full flavor (single process)
 
-This example uses Postgres and a persistent local files volume. Redis is optional and only needed for multi-replica API deployments.
+This example uses Postgres + Minio. Redis is optional and only needed for multi-replica API deployments.
 
 ```yaml
 services:
   db:
-    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    image: postgres:17
     environment:
       POSTGRES_DB: happier
       POSTGRES_USER: happier
       POSTGRES_PASSWORD: change-me
     volumes:
-      - pgdata18:/var/lib/postgresql
+      - pgdata:/var/lib/postgresql/data
+
+  minio:
+    image: minio/minio
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
 
   server:
     build:
@@ -538,32 +536,52 @@ services:
       PORT: "53288"
       DATABASE_URL: postgresql://happier:change-me@db:5432/happier
       HANDY_MASTER_SECRET: change-me-to-a-long-random-string
-      HAPPIER_FILES_BACKEND: local
-      HAPPIER_SERVER_LIGHT_DATA_DIR: /data
+      HAPPIER_FILES_BACKEND: s3
+      S3_HOST: minio
+      S3_PORT: "9000"
+      S3_USE_SSL: "false"
+      S3_BUCKET: happier-public
+      # 0.3 development: provision this bucket with anonymous access disabled.
+      S3_PRIVATE_BUCKET: happier-private
+      # For Minio behind a reverse proxy, set this to your public files URL.
+      S3_PUBLIC_URL: https://files.example.com/happier-public
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin
       # Single-container mode: leave SERVER_ROLE unset (defaults to "all")
-    volumes:
-      - happier-files:/data
     depends_on:
       - db
+      - minio
 
 volumes:
-  pgdata18:
-  happier-files:
+  pgdata:
+  minio:
 ```
 
 ### Full flavor (single process, MySQL 8.0.17+)
 
-This fresh-install example uses MySQL 8.4 LTS and a persistent local files volume. For an existing MySQL 8.0 database, back up the database, run the MySQL Shell Upgrade Checker, and verify that application accounts use an authentication plugin supported by 8.4. MySQL 8.4 disables `mysql_native_password` by default. Follow the [MySQL upgrade procedure](https://dev.mysql.com/doc/refman/8.4/en/upgrade-paths.html) before changing the image for an existing volume.
+This example uses MySQL 8.0.17+ + Minio.
 
 ```yaml
 services:
   db:
-    image: mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+    image: mysql:8.0
     environment:
       MYSQL_DATABASE: happier
       MYSQL_ROOT_PASSWORD: change-me
     volumes:
       - mysqldata:/var/lib/mysql
+
+  minio:
+    image: minio/minio
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
 
   server:
     build:
@@ -576,28 +594,24 @@ services:
       HAPPIER_DB_PROVIDER: mysql
       DATABASE_URL: mysql://root:change-me@db:3306/happier
       HANDY_MASTER_SECRET: change-me-to-a-long-random-string
-      HAPPIER_FILES_BACKEND: local
-      HAPPIER_SERVER_LIGHT_DATA_DIR: /data
-    volumes:
-      - happier-files:/data
+      HAPPIER_FILES_BACKEND: s3
+      S3_HOST: minio
+      S3_PORT: "9000"
+      S3_USE_SSL: "false"
+      S3_BUCKET: happier-public
+      # 0.3 development: provision this bucket with anonymous access disabled.
+      S3_PRIVATE_BUCKET: happier-private
+      S3_PUBLIC_URL: https://files.example.com/happier-public
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin
     depends_on:
       - db
+      - minio
 
 volumes:
   mysqldata:
-  happier-files:
+  minio:
 ```
-
-### Upgrading from a Compose deployment with MinIO
-
-Keep the existing MinIO volume and configuration until you verify your file data
-in the destination. For a single-process deployment you can export public
-objects to the local files volume, keeping each object key as its relative path
-under `HAPPIER_SERVER_LIGHT_DATA_DIR/files`. To keep using S3, provision an
-external S3-compatible service, copy your objects there, and configure
-`HAPPIER_FILES_BACKEND=s3` and `S3_*`. Keep any private data separate from
-the public files volume and public bucket. Verify existing file links before
-retiring the old service.
 
 ### Light flavor (Compose, PGlite or SQLite)
 
@@ -647,11 +661,9 @@ With more than one API replica, enable Redis fanout (`REDIS_URL` + `HAPPIER_SOCK
 For adapter `0.2` → `0.3` upgrades, stop every old API replica before starting
 the new API pool. A normal rolling update creates an unsupported mixed discovery
 backplane even though ordinary room broadcasts may appear healthy. Follow
-[Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas).
+[Upgrading API replicas](/self-hosting#upgrading-api-replicas).
 
-Configure both roles to use the same external S3-compatible service. Pass the same database, master secret, and S3 settings to both roles. See [Storage backends](/self-hosting/env#storage-backends).
-
-Example role configuration (keep the database service from one of the Compose examples above):
+Minimal example (add this on top of the full-flavor compose above):
 
 ```yaml
 services:
@@ -664,11 +676,11 @@ services:
       target: server
     environment:
       SERVER_ROLE: api
-      HAPPIER_FILES_BACKEND: s3
       REDIS_URL: redis://redis:6379
       HAPPIER_SOCKET_ADAPTER: redis-streams
     depends_on:
       - db
+      - minio
       - redis
 
   worker:
@@ -676,11 +688,11 @@ services:
       context: .
       target: server-worker
     environment:
-      HAPPIER_FILES_BACKEND: s3
       REDIS_URL: redis://redis:6379
       HAPPIER_SOCKET_ADAPTER: redis-streams
     depends_on:
       - db
+      - minio
       - redis
 ```
 
@@ -761,7 +773,6 @@ services:
       context: .
       target: server-worker
     environment:
-      HAPPIER_FILES_BACKEND: s3
       REDIS_URL: redis://redis:6379
       HAPPIER_SOCKET_ADAPTER: redis-streams
       METRICS_ENABLED: "true"
@@ -939,7 +950,7 @@ Split the Deployment into API replicas with `SERVER_ROLE=api` and one worker wit
 
 `happy-redis.yaml` is an optional Redis StatefulSet example, not a prerequisite for this recipe. It assumes a default StorageClass and a private network; it provides no authentication, TLS, or NetworkPolicy. Use your secured Redis service or add those controls before exposing it to other workloads. The examples supply no ingress-specific affinity configuration: configure and verify it for your own controller.
 
-When crossing the Redis Streams adapter `0.2` → `0.3` boundary, drain and stop all old API pods before starting the new generation, including during rollback. Keep `Recreate` for that transition; see [Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas). The worker is not an API discovery peer.
+When crossing the Redis Streams adapter `0.2` → `0.3` boundary, drain and stop all old API pods before starting the new generation, including during rollback. Keep `Recreate` for that transition; see [Upgrading API replicas](/self-hosting#upgrading-api-replicas). The worker is not an API discovery peer.
 
 Validate your edited manifests against your cluster's API schema before rollout. A schema check cannot prove image pullability, credentials, DNS, storage permissions, migrations, or realtime fanout. After deployment, sign in from the web app, connect a daemon, start a session, and verify live updates and reconnection through your actual ingress. With multiple replicas, verify updates across different API pods and polling affinity too.
 

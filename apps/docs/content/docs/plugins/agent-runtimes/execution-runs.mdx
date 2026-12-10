@@ -194,18 +194,6 @@ Judge checks. Session `newTurn` support alone does not assert that the Agent
 implements detached retained conversations. This selection applies equally to
 bundled and installed Agent plugins in development source.
 
-One-off helper Runs (retention `ephemeral`, such as a commit message) can be
-isolated by the Agent through the optional `sessions.ephemeralRunIsolation`
-facet (development source). Before the Run opens, the host calls `prepare` with
-the Run id, working directory and the launch environment the Run will open with.
-Return `refused` with a diagnostic when the Agent cannot keep the helper
-isolated, for example user automation it cannot switch off; the Run fails with
-that diagnostic's code and nothing launches. Return `admitted` to proceed,
-optionally with extra launch `environment` and a `discard` callback the host
-calls after the Run is disposed with the native session ids it opened, so the
-Agent can delete the helper's saved conversation. Runs with any other retention
-never reach the facet.
-
 An execution-run-only custom Agent has no Session runner locator. Use the
 explicit finite Run seam only for Agents whose work is inherently bounded and
 does not have an interactive Session runtime.

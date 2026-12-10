@@ -1,18 +1,13 @@
 ---
 title: Grok Build (experimental)
-description: Configure the Grok Build CLI in Happier, including authentication, models, queued follow-ups, activity, history, and resume.
+description: Configure the Grok Build CLI in Happier, including authentication, steering, models, activity, history, and resume.
 ---
 
 Happier runs **Grok Build** as a native Agent plugin through the local `grok` CLI and the Agent Client Protocol (ACP). The Agent integration is separate from Happier's xAI voice provider.
 
 ## Install Grok Build
 
-Open **Settings → Agents → Grok** to install or update Grok Build on the
-selected Machine. In Happier 0.3 development builds, both actions use the public
-Grok Build unified stable installer. The same update path works for an existing
-vendor-installed legacy Grok CLI. [Grok Build installation](https://docs.grok.com/build/overview)
-
-To check the installed version, run:
+Open **Settings → Agents → Grok** to check the selected machine and run the built-in vendor installation recipe. You can also follow [xAI's Grok Build CLI guide](https://x.ai/cli) and verify the result directly:
 
 ```bash
 grok --version
@@ -61,10 +56,6 @@ the selected endpoint and model through a private Grok config for the launch.
 You can also configure custom models in Grok itself and use the models it
 advertises over ACP. [Grok custom models](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md)
 
-## Session modes
-
-In Happier 0.3 development, choose **Plan** to prepare a plan, **Ask** to ask a question without editing the project, or **Build** to return to the ordinary coding workflow. Happier uses the same Grok Session for the next prompt. The mode picker depends on support from the running Grok CLI. [Grok Build modes](https://docs.grok.com/build/modes-and-commands)
-
 ## Questions, permissions, and tools
 
 - Grok structured questions use Happier's native question UI. Zero-option questions accept freeform text; additional freeform text is translated to Grok's `Other` answer and notes annotation without flattening commas or newlines.
@@ -81,12 +72,7 @@ Text-plus-image and image-only prompts use Happier's trusted attachment resolver
 
 Happier persists the provider session identity and can request resume after the Grok process restarts. Cancellation uses the shared ACP lifecycle, and the runtime accepts a later turn after cancellation instead of treating the whole Happier session as finished.
 
-In Happier 0.3 development, the External Sessions browser reads local unified
-Grok Build sessions alongside older Grok CLI histories. Select the Machine where
-Grok wrote the session to find it by title or transcript text. Linked history
-follows new records committed to the local session.
-
-Follow-ups sent while a managed Grok turn is active queue for the next turn. **Send now** cancels the active turn and sends the follow-up as a new turn. Happier also projects Grok workflow, goal, and subagent notifications through its existing activity and work-state surfaces, including the live and replay notification names used after resume.
+While a Grok turn is active, an ordinary follow-up can steer it through Grok's `x.ai/interject` ACP extension. **Send now** is the separate cancel-and-successor path. Happier also projects Grok workflow, goal, and subagent notifications through its existing activity and work-state surfaces, including the live and replay notification names used after resume.
 
 Grok usage metadata is projected into Happier without double-counting cached input or reasoning output. Provider-reported cost is used only when Grok marks it complete.
 
@@ -96,9 +82,9 @@ Standard ACP prompt completion remains primary. Happier can also accept a correl
 
 ## Current limits
 
-- Native ACP session listing, output media, and vendor-state handoff are not currently supported.
-- Resume, fork, rollback, activity notifications, MCP, structured questions, images, completion extensions, and model controls still depend on the installed Grok Build version and the capabilities it exposes.
-- Plan and Ask are available when the running Grok Build reports its standard mode catalog or identifies itself as a compatible Grok Shell. For current releases, Happier confirms the initial mode with Grok before publishing the running Session’s choices.
+- Session listing, output media, and vendor-state handoff are not currently supported.
+- Resume, steering, fork, rollback, activity notifications, MCP, structured questions, images, completion extensions, and model controls still depend on the installed Grok Build version and the capabilities it exposes.
+- Happier does not guess a minimum Grok version or emulate capabilities the provider does not expose.
 
 Use a current Grok Build release. If an older CLI silently drops ACP requests, update it and retry.
 

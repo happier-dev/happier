@@ -46,8 +46,6 @@ When you open a direct session, Happier may offer **Take over**. Available choic
 - **Continue linked:** Happier controls the session while keeping the agent transcript as the source of truth on that machine. Happier disables managed input if it later detects another external writer. Some agents cannot offer this mode when they cannot safely detect or prevent competing writers.
 - **Import and take over:** Happier imports the agent history through a recoverable operation and converts the session to **Happier** once safety and authority checks succeed. Use this for long-term Happier continuity and sharing.
 
-In 0.3 development, the `sessions.external.materialize.start` Action also starts an import through `happier actions invoke` or the authenticated Actions API. Select the Machine that holds the linked external session. API tokens need a grant for the Action and its target.
-
 ### If import or takeover is interrupted
 
 Import and takeover are durable, recoverable operations. After a restart or interruption, the progress card can show **Awaiting your resume** with options to **Resume** or **Retry**, **Cancel** while cancellation is safe, or **Discard partial session** if an initial import published only an incomplete session.

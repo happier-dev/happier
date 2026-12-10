@@ -12,7 +12,7 @@ A “stack” is just:
 - a dedicated **server port**
 - isolated directories for **UI build output**, **CLI home**, and **logs**
 - a repo checkout pin (point at a specific worktree/checkout)
-- (when using `happier-server`) isolated **infra** (Postgres and Redis) managed per stack
+- (when using `happier-server`) isolated **infra** (Postgres/Redis/Minio) managed per-stack
 
 Stacks are configured via a plain env file stored under:
 
@@ -104,9 +104,9 @@ the stack-scoped infra config in the stack env file (so restarts are stable):
 
 - `HAPPIER_STACK_PG_PORT`
 - `HAPPIER_STACK_REDIS_PORT`
-- `DATABASE_URL`, `REDIS_URL`
-
-Files use the stack’s local disk by default. See [server flavors](/hstack/server-flavors#full-server-infra-no-aws-required) for external storage and migration.
+- `HAPPIER_STACK_MINIO_PORT`
+- `HAPPIER_STACK_MINIO_CONSOLE_PORT`
+- `DATABASE_URL`, `REDIS_URL`, `S3_*`
 
 ## Run a stack
 

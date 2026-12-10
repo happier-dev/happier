@@ -27,26 +27,6 @@ pi --version
 happier pi
 ```
 
-In 0.3 development builds, `happier pi --continue` (or `happier pi -c`) asks
-Pi to reopen its most recent session for the current workspace and session
-directory. Pi starts a new session when there is no history to reopen.
-`happier pi --resume <pi-session-id>` selects a specific session and takes
-precedence if you supply both flags.
-
-## Model picker
-
-In unreleased 0.3 development builds, the model picker shows labels supplied by
-Pi for native models. For example, two llama.cpp entries can show **preset**
-and **hf cache** while keeping their own model IDs. Search can match those labels.
-
-## Image attachments
-
-In unreleased 0.3 development builds, use the session composer to attach a
-screenshot or image. Happier sends it directly to Pi with your message. Select
-a model that can interpret images. If you use a Happier Provider connection,
-select a model whose Provider catalog declares image input. Happier allows text
-messages and refuses image attachments when that catalog entry lacks image support.
-
 ## Compaction
 
 The unreleased 0.3 Pi RPC integration supports manual compaction and optional

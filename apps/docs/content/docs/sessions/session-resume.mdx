@@ -27,8 +27,6 @@ For a stopped session, Agent resume is a strict workflow:
 
 That strict behavior matters because it keeps one session identity and one transcript source of truth.
 
-When the agent reports that its own conversation no longer exists (for example, Codex has no rollout for the thread, or Gemini has no journal for it), the start-failure notice offers **Continue with history** instead of **Retry**. One tap creates a [Replay fork](/sessions/session-forking) from the latest message: a new Happier session on a fresh agent conversation, with this session's history carried in the hidden replay seed. Other resume failures (sign-in, network, quota) do not offer it, because they say nothing about whether the conversation is gone.
-
 When a Happier-managed session resumes, Happier continues the existing session. It does **not** create a second imported-history pass just because you resumed it.
 
 ## When a session is resumable
@@ -142,16 +140,6 @@ If the session is running and attachable, Happier uses the same attachment as `h
 5. reconnects that provider session to the same Happier session
 
 An active session that cannot be attached fails with a clear error; Happier does not start another Agent as a fallback. Archived sessions and stopped sessions without the required resume information also fail.
-
-### Resume in the background
-
-In development builds, use `--background` when the session should stay online after the calling terminal or script exits.
-
-```bash
-happier resume <session-id> --background
-```
-
-Pass a full session ID or an unambiguous prefix. The session’s machine must have a reachable Happier daemon. Happier waits for the daemon to confirm the session is ready, then returns to your shell. If the daemon cannot resume the session, the command exits with an error.
 
 ## Resume a folderless session
 

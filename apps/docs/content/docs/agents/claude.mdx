@@ -84,7 +84,7 @@ Remote mode has **three runtimes**:
 | Runtime | Default | What it is |
 | --- | --- | --- |
 | **Unified terminal** | Off | Happier hosts **Claude Code’s own TUI** in a terminal session and types prompts into its composer, so the app and the terminal share one Claude Code run. See [Claude unified terminal](/sessions/claude-unified-terminal). |
-| **Agent SDK remote** | On | Happier runs the Claude Code CLI through its native Agent SDK JSON stream integration, and publishes capabilities. |
+| **Agent SDK remote** | On | Happier runs the Claude Code CLI through its native Agent SDK JSON stream integration, publishes capabilities, and can enable file checkpointing. |
 | **Legacy remote** | Fallback | Happier’s older streaming shim that spawns `claude` with a streaming output format and uses hook forwarding for session info. |
 
 Selection order is: unified terminal when enabled, otherwise Agent SDK, otherwise legacy. Happier chooses the runtime when the Claude session starts and keeps it for the life of that session, so changing the setting affects the next Claude session you start rather than one already running.
@@ -105,13 +105,9 @@ If you send a message from the app while Claude is locally controlled, Happier s
 
 On macOS and Linux, the selected terminal host can be tmux, zellij, or Herdr. Herdr support shipped in stable Happier CLI 0.2.16 and remains available in the 0.3 development line: starting `happier claude` inside Herdr reuses the current pane. On Windows, use Happier’s Windows remote session mode (`Windows Terminal`, `Console`, or `Hidden`).
 
-For app-started sessions in 0.3 development builds, choose Agent Manager or [Herdr Core](/sessions/claude-unified-terminal#herdr-core) in Session settings or in a Machine override. Both require macOS, Linux, or WSL2.
-
 For the full workflow, see [Attach to a running session](/sessions/attach-to-session).
 
 ## Permissions and modes
-
-In Agent SDK remote sessions, Claude can accept a model or reasoning-effort change while a turn is running. The update applies to subsequent model requests in that same Claude session. Changes that also reconfigure the Provider binding, fallback model, or Ultracode take the existing next-prompt path. In unified terminal sessions with Claude Code 2.1.73 or later, Happier can apply these changes during a turn when the composer is free. Claude can use the new model on its next model request and the new reasoning effort on your next message. If the composer is busy, the change waits for a safe input window.
 
 Happier uses:
 
@@ -181,7 +177,7 @@ These are the control labels in 0.3 development.
 | **Setting sources** | User + Project | Controls what Claude settings get loaded: **Project only** loads repo config (for example `CLAUDE.md`); **User + Project** includes user-global config too (including user-defined MCP servers); **None** ignores both for maximum determinism. |
 | **Force-enable Agent Teams** | Off | When enabled, Happier force-enables Claude Code experimental Agent Teams for all Claude starts (local + remote). When off, Claude uses its own defaults. |
 | **Experimental: local permission bridge** | On | In local mode, forwards Claude permission prompts into Happier so you can approve or deny from the app UI instead of only in the terminal. |
-| **File checkpointing + /rewind** | Off | Stable 0.2 only. Enables file checkpoint capture and remote Agent SDK rewind. |
+| **File checkpointing + /rewind** | Off | Enables file checkpoint capture and the `/rewind` command (remote Agent SDK only). Adds overhead. |
 | **Max thinking tokens** | Default | Sets an upper bound on Claude’s internal thinking budget (remote Agent SDK only). |
 | **Disable TODOs** | Off | Adds a remote-mode system instruction that asks Claude not to create TODO items or lists in its output. |
 | **Strict MCP server config** | Off | Fails the remote start if any MCP server config is invalid (instead of trying to continue). |
@@ -259,11 +255,7 @@ When **Experimental: local permission bridge** is enabled:
 
 ## File checkpointing and `/rewind`
 
-In unreleased 0.3 development builds, Claude Code keeps its own `/rewind` command in the local TUI or an attached [unified terminal](/sessions/claude-unified-terminal).
-
-New Agent SDK sessions with Claude Code 2.1.216 or later can use the existing session rewind with the **Workspace only** scope. Choose the turn whose tracked file changes you want to undo. Claude restores the workspace to before that turn and keeps the conversation in the same session, so you can send another message there. This uses Claude's checkpoints for changes made with its file tools. For a different point in the conversation, use [fork from a turn](/sessions/session-forking#branch-and-edit-semantics).
-
-In stable 0.2, enabling **File checkpointing + /rewind** in the remote Agent SDK runner captures checkpoint IDs and exposes a rewind command:
+When **File checkpointing + /rewind** is enabled, Happier captures checkpoint IDs and exposes a rewind command:
 
 - `/checkpoints` shows captured checkpoint IDs (newest first).
 - `/rewind <checkpoint-id> --confirm` rewinds files to a specific checkpoint.

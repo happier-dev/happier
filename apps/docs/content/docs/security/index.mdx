@@ -108,21 +108,8 @@ device. If your Home is unreachable, local logout still completes and you are
 told that Home sign-out could not be confirmed. Another signed-in device can
 revoke that sign-in.
 
-In the 0.3 development app, a credential bound to a Machine can sign out only
-its own sign-in. Use your app sign-in or an interactive CLI sign-in to revoke
-other devices or sign out everywhere.
-
 Signing out a device also stops Sessions, Workflows and wakes it started on
 other people's Machines the next time they contact Home.
-
-## Connected services when deleting an Account
-
-In unreleased 0.3 source, Account deletion asks an available Machine to revoke
-connected OAuth grants at their providers before erasing the Account. Erasure
-still completes when a provider or Machine cannot confirm revocation. In that
-case, Happier shows a notice to revoke its access in the provider's connected
-app settings. Removing the Home's stored credential does not itself revoke an
-upstream OAuth grant.
 
 ## API tokens and Action API traffic
 

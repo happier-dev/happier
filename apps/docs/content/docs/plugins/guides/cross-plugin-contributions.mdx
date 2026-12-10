@@ -176,15 +176,8 @@ The development SDK exports `defineAccessProviderSchemas` and descriptor types
 from `@happier-dev/plugin-sdk/access-providers`. Declare non-secret configuration
 and purpose-bound credential references in `accessProviders`; use the shared
 schema builder for the ordinary plugin Actions named by that descriptor.
-Declare the role Actions with `execution: { target: 'daemon' }` and
-`surfaces: ['plugin']`. Machine Inspect and Configure resolve the exact
-installed contribution and bind the selected role, Machine, configuration and
-credential references to the reviewed parent Action. Invoke
-[`machines.reachability.inspect`](/plugins/api/host-actions#machinesreachabilityinspect)
-to read the posture and use
-[`machines.reachability.configure`](/plugins/api/host-actions#machinesreachabilityconfigure)
-for reviewed changes. Calling a role Action directly does not supply that
-parent admission.
+Machine Inspect and Configure use the host's installed descriptor selection and
+reviewed parent Action. A plugin does not create its own child authorization.
 
 For signed-in Home Relay access, declare the `homeRelay` target and the
 `inspect`, `configure` and `disable` roles. The person selects the enrolled

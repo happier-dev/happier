@@ -48,25 +48,12 @@ in **PRs & Issues**, then open an occurrence to read the captured stack.
 Follow the [native issue investigation steps](/code/prs-and-issues#investigate-a-native-telemetry-issue)
 to check the release, investigate and resolve the issue.
 
-For a deployed Environment, choose **Automate** on a suspected N+1 finding to
-open a Workflow draft for future findings on the same database. This requires
-the captured queries to match one database binding in the selected Environment.
-When the binding is ambiguous, you can still inspect the finding in the trace.
-
 In a Worktree, an Agent can inspect application spans and open retained log
 lines with ordinary Worktree access. To inspect captured SQL for the same
 request, select the exact database and grant the Agent read access in its
 [Database Workbench settings](/extras/database-workbench#set-access-for-agents).
 
 To keep watch on a route, [add a Key flow check](/extras/deploy-an-app#check-an-endpoint-with-a-key-flow).
-With **Metrics** enabled, open an endpoint and choose **Request duration** or
-**Error rate**, or open **Metrics** and select a service to compare its heap use.
-Choose **Compare deployments** to see measurements from the previous distinct
-release and the current release. The details show the recorded windows and
-service versions when available. If the result is **Inconclusive**, read the
-reasons, change the window if needed, and run the comparison again. You can
-open the same views from the deployment rail's **Insights**.
-
 For deployments, **Compare each deploy with the one before** opens a Workflow
 draft for the selected Environment. Choose the service, measure, observation
 window and regression threshold. Save and arm the Workflow to compare retained
@@ -76,13 +63,8 @@ measurements cannot be established, the comparison is **Inconclusive**.
 Check the selected service, reported version and retained window before
 relying on a comparison.
 
-In unreleased 0.3 development builds, Spend comparisons can be inconclusive
-when a window includes multiple service versions. Runtime totals also need
-equal durations of recorded data in the two windows.
-
 To keep a view at hand, add **App vitals**, **Metric**, or **Slowest routes**
-from **Telemetry** in the widget picker. Choose **Key flow** and select a saved
-Environment check to pin its latest measurement and recent check results.
+from **Telemetry** in the widget picker.
 
 ## Where data is retained
 
@@ -95,19 +77,6 @@ logs with a warning that masking is incomplete, while native deployment log read
 refuse agents if access to launch-time secret values is lost. Keep credentials and
 sensitive application data out of logs and exports. [Sampling and retention settings](/extras/deploy-an-app#production-telemetry-in-development)
 affect which traces are still available when you investigate.
-
-## Read Hosted Product Analytics
-
-When Hosted Analytics is configured and included in the Environment owner's plan,
-enable **Product events** in the Environment's Telemetry setup. Open **Telemetry**
-to read event trends, breakdowns, retention, live activity, and saved funnels.
-You can read Hosted Analytics without assigning a collector Machine.
-
-The CLI command `happier deployments environments analytics query` and the
-`deployments.environments.analytics.query` Action read the same Environment data.
-Select the Home with `--server-id` in the CLI and supply the Home identity and
-Environment ID in the query input. Agents, SDK callers, and MCP clients use
-the same Action and the same Environment access rules.
 
 ## Related
 

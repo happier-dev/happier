@@ -12,7 +12,7 @@ Sessions remain separate contributions with host-owned lifecycles.
 
 1. The manifest declares `contributes.agents[]` entries. The declaration key is `id`.
 2. A declarative ACP entry (`runtime.kind: 'acp'`) stops there: the host owns
-   construction. With `runtime.cloud: true`, the Agent also contributes a factory and locator for vendor Cloud Sessions.
+   construction, with no plugin factory, registration, or locator.
 3. A custom entry (`runtime.kind: 'custom'`) supplies one factory through its
    `agents.<id>.factory` code-defined field; generated activation registers it.
 4. A Session-capable custom entry also names a distinct exact factory leaf in
@@ -25,7 +25,7 @@ Sessions remain separate contributions with host-owned lifecycles.
 The code-defined declaration owns Agent identity, runtime kind, primary
 facility, capabilities, optional provider-neutral CLI/install/auth facts, and
 the matching *custom* runtime factory. Its generated activation binds that
-factory. An Agent that adds a Cloud factory beside declarative ACP follows the [ACP Cloud guidance](/plugins/agent-runtimes/acp#vendor-cloud-sessions).
+factory. Declarative ACP has no plugin runtime leaf at all.
 
 A custom session Agent that launches a declared system tool projects this cold
 shape. Ordinary author modules express it with `definePlugin(...)`, rather than

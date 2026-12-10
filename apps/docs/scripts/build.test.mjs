@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { runDocsBuild } from './build.mjs';
 
@@ -33,6 +35,18 @@ test('adds a site-wide noindex header to the next export only', async (t) => {
       await assert.rejects(readFile(headers), { code: 'ENOENT' });
     }
   }
+});
+
+test('makes explicit Fumadocs generation authoritative after Next route type generation', async () => {
+  const packageJsonPath = fileURLToPath(new URL('../package.json', import.meta.url));
+  const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+
+  assert.deepEqual(packageJson.scripts['types:check'].split(' && '), [
+    'node scripts/prepareNextTypegen.mjs',
+    'next typegen',
+    'fumadocs-mdx',
+    'node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit',
+  ]);
 });
 
 test('writes the redirects file and typechecks before invoking the local Next build CLI', async () => {

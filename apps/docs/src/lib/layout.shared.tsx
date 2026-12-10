@@ -1,8 +1,8 @@
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared';
 import Link from 'fumadocs-core/link';
+import Image from 'next/image';
 import type { ComponentProps } from 'react';
 import { BookOpenIcon, DownloadIcon } from 'lucide-react';
-import { NavTitle } from '@/components/NavTitle';
 
 import {
   DISCORD_INVITE_URL,
@@ -11,6 +11,34 @@ import {
   GUIDES_URL,
   WEBSITE_URL,
 } from '@/lib/site-links';
+
+function NavTitle(props: ComponentProps<'a'>) {
+  const { className, ...rest } = props;
+  return (
+    <Link
+      {...rest}
+      aria-label="Happier Docs"
+      className={['flex items-center', className].filter(Boolean).join(' ')}
+    >
+      <Image
+        src="/brand/logotype-dark.png"
+        alt="Happier"
+        width={120}
+        height={20}
+        className="h-7 w-auto dark:hidden"
+        priority
+      />
+      <Image
+        src="/brand/logotype-light.png"
+        alt="Happier"
+        width={120}
+        height={20}
+        className="hidden h-7 w-auto dark:block"
+        priority
+      />
+    </Link>
+  );
+}
 
 /** lucide dropped brand marks, so the Discord glyph is inline. */
 function DiscordIcon(props: ComponentProps<'svg'>) {

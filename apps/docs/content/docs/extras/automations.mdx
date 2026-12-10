@@ -190,25 +190,12 @@ If the Source list is empty, open **PRs & Issues → Connect** and add a source.
 To start an agent automatically when an issue opens, choose **Start an investigation**
 and select a configured Action for that source.
 
-Step failure handling is owned by each step in **Step options** rather than by
-positional sibling edges: choose whether a step stops the Run or continues on
-failure, configure immediate retry policy for retry-safe Actions or explicitly
-opted-in steps, and attach per-step, Group **Always**, or Workflow end cleanup
-handlers. A failure handler never erases the primary failed step, and
-cancellation, an uncertain outcome, or a step waiting for your input is not a
-definitive failure. (Frozen historical Runs recorded before this model keep
-their exact recorded `runWhen` coordinates.)
-
-For event-driven and scheduled automations, prefer **check-first** workflows
-that run a lightweight deterministic `code` step first and exit quietly with
-`no_work` when nothing needs attention, waking an Agent only when work is
-actually present. For fast classification or routing without tool calls, set a
-step's **Decision mode** (`yesno`, `choice`, or `score`), which runs with zero
-tools and validates the typed output against the declared choices or bounds.
-Sessions and Runs started from external Event, Webhook, Channel, or Workflow
-sources default to the built-in **External / Restricted** approval profile,
-which holds mutating Actions for your approval until you choose a different
-profile or trust the thread.
+Between ordered steps, **Run when** chooses **Success** (the default), **Failure**,
+or **Always**, relative to the preceding step in that sequence. You set it in the
+step's **Step options**; the editor names a step's edge above it only when it is not
+the default ("If it fails", "Either way"). A failure handler
+does not erase the failed step. Cancellation, an uncertain outcome, or a step
+waiting for your input is not a definitive failure and does not start a handler.
 
 ## Run a collaboration pattern (development source)
 
@@ -350,19 +337,6 @@ adds the non-empty-result condition when the message is bound to a reachable
 earlier Agent step's whole text result; other authored conditions are kept. It
 cannot be turned on for a literal message, a JSON result, or a result that is not
 reachable from that Action.
-
-To alert on a metric, add a Data View period-series step and then a **Notify me**
-step. In the notification's **Step options → Only run when**, choose
-**Outside its recent normal range**. Select the earlier period series and enter
-an anomaly score. You can also set minimum absolute and percentage changes,
-compare periods by weekday or hour, and set a cooldown. Deleting or expiring
-Run history resets the cooldown. Overlapping Runs can send duplicate notices.
-
-In 0.3 development builds, the earlier-period percentage condition compares
-complete Data View periods of the same size, with optional weekday and hour
-matching. Choose an increase, a decrease, or a change in either direction. A
-period with a zero or unavailable baseline cannot trigger a percentage alert.
-The same minimum changes, cooldown, and 30-day backtest apply.
 
 The same Workflow can own no automatic triggers, one trigger, or several.
 Every enabled trigger is independent: if any one of them fires, the recipe
@@ -803,12 +777,6 @@ The Workflows page lists your Workflows as a **Table** or as **Cards**. The
 sidebar beside it and the phone page list them as rows. **Runs** lists every Run
 you started, grouped by date, project or Workflow.
 
-On a successful hosted Data View Run, choose **View Data View result** to open
-the retained result. SQL results show the returned rows and columns. Choose
-**New side chat** from the result to ask about that Run.
-After a View edit, a person must re-approve Cloud publication for the saved
-revision, which they can do by choosing **Renew Cloud access** on the failed Run.
-
 Each list has one **View** menu:
 
 - **Group by** sorts the list into groups: Source or Project for Workflows;
@@ -828,13 +796,6 @@ Each list has one **View** menu:
 On a phone, View opens as a sheet with the same choices, and **Filter** at the
 top. The full examples picker has a search field and groups the examples by how
 they start: when you press Run now, on a schedule, or when something happens.
-
-### Withdraw hosted Data View access
-
-In 0.3 development source, run **Remove hosted Data View** and approve it to
-withdraw Cloud access while keeping the saved View. Hosted Cloud runs need
-fresh consent before they can use the View again. Withdrawing access or deleting
-the saved View erases its hosted source and retained Run results.
 
 ## Running one now
 
@@ -1255,41 +1216,47 @@ uncertainty enters **Wait for you**: **Continue** opens the PR anyway, while
 When there is an origin Session, a successful open also records the Session↔PR
 link; no origin is required to open the PR.
 
-## YAML and JSON import and export (development source)
+## JSON import and export (development source)
 
-Choose **Import** in Workflows, or **Import YAML / JSON** in an editable definition.
-Use **Export** from the definition's menu to copy or save lossless YAML or JSON.
-Export confirms that prompts, references, and result schemas may contain private
-information before saving the file. These are authored definitions, not Run
-backups: machine placement, local file handles, credentials, checkpoints, and
-resume state are excluded. Choose the execution machine and workspace when you
-run the imported definition.
+Choose **Import** in Workflows, or **Import JSON** in an editable definition.
+Use **Export JSON** from the definition's menu. Export confirms that prompts,
+references, and result schemas may contain private information before saving
+the file. These are authored definitions, not Run backups: machine placement,
+local file handles, credentials, checkpoints, and resume state are excluded.
+Choose the execution machine and workspace when you run the imported definition.
 
-Both YAML and JSON use the same strict document wrapper with
-`kind: "happier.workflow"` and `version: 1`; the nested definition has its own
-`version: 1`. For example, this portable definition contains one Wait-for-you step:
+The strict JSON wrapper uses `kind: "happier.workflow"` and `version: 1`; the
+nested definition has its own `version: 1`. For example, this portable definition
+contains one Wait-for-you step:
 
-```yaml
-kind: happier.workflow
-version: 1
-definition:
-  version: 1
-  defaults: {}
-  inputs: []
-  blocks:
-    - kind: wait
-      id: confirm
-      document:
-        text: Review the work, then continue.
-        references: []
-        attachments: []
+```json
+{
+  "kind": "happier.workflow",
+  "version": 1,
+  "definition": {
+    "version": 1,
+    "defaults": {},
+    "inputs": [],
+    "blocks": [
+      {
+        "kind": "wait",
+        "id": "confirm",
+        "document": {
+          "text": "Review the work, then continue.",
+          "references": [],
+          "attachments": []
+        }
+      }
+    ]
+  }
+}
 ```
 
 Import opens an unsaved review draft and never saves, schedules, or runs it.
-Malformed YAML or JSON, unknown versions, and invalid wrapper shapes are refused,
+Malformed JSON, unknown versions, and invalid wrapper shapes are refused,
 preserving the open draft. A structurally readable definition with semantic
 errors can open as a repair draft with issues pointing to the affected fields.
-Resolve those issues before saving, exporting, or running it.
+Resolve those issues before saving, exporting, or running it. YAML is not supported.
 
 ## Concurrency and run history
 

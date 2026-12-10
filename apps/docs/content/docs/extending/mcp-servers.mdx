@@ -62,7 +62,7 @@ For an HTTP server that requires OAuth, put `"auth": { "kind": "oauth" }` beside
 
 ### Found on your machines
 
-The **Found on your machines** view reads Agent-native user configuration on reachable machines. Choose **Scan folder** to check project configuration on a specific machine. Detection is read-only. Add a definition to make it Happier-managed. Discovery does not prove an Agent loads it in a Happier Session. In particular, Codex's native definitions are not included as loaded native servers in Happier-session preview.
+The **Found on your machines** view reads definitions from Agent-native configuration on the selected machine and directory. Detection is read-only; add a definition to make it Happier-managed. Discovery does not prove an Agent loads it in a Happier Session. In particular, Codex's native definitions are not included as loaded native servers in Happier-session preview.
 
 Sources belong to their declaring Agent, including plugin-contributed Agents. An unavailable scan reports its failure; offline last-known information is dated. Bring the machine online to retrieve current configuration.
 
@@ -70,14 +70,10 @@ Adding a found definition asks for any required values and uses that exact
 machine and Agent. If the machine goes offline while you are filling them in,
 your answers stay in the open form and Add becomes unavailable. Reconnect it,
 then explicitly retry. Adoption leaves the Agent's original configuration alone.
-User definitions start Everywhere. Project definitions start in the source folder
-and its subfolders on the scanned machine. A project definition from a daemon that
-cannot identify its source folder starts Off. Use **Where it's on** to review or
-change its Reach.
 
 ## Where it's on
 
-Use the server's **Where it's on** control for Everywhere, Agent exceptions, machine rules or Account Project rules. Custom additions start Everywhere. A Project rule follows that Project across its machines. A local command still needs its executable, files and values on each target machine.
+Use the server's **Where it's on** control for Everywhere, Agent exceptions, machine rules or Account Project rules. New additions by you default to Everywhere. A Project rule follows that Project across its machines. A local command still needs its executable, files and values on each target machine.
 
 Agent exceptions apply across places unless a rule for that same Agent overrides them. These rules choose defaults. A Session can explicitly include an existing server even when its rules say Off or name another machine or Agent. Unsupported delivery, missing configuration or an unreachable machine still produce a visible refusal.
 
@@ -229,24 +225,15 @@ happier mcp found --machine <machine-id> --provider codex
 
 Use `happier mcp servers --help` and subcommand help for current arguments and the generated [host Action catalog](/plugins/api/host-actions) for the complete schema reference.
 
-## MCP Events and triggers (0.3 development)
-
-In **unreleased 0.3 development**, Happier includes protocol and Home ingress support for MCP 2026 event delivery:
-
-- **Dual protocol support**: Happier's MCP boundary negotiates both `2025-11-25` and `2026-07-28`, preserving legacy `resources/subscribe` watch flows alongside 2026 discovery and event schemas.
-- **Offline Home webhook ingress**: Home verifies Standard Webhooks signatures on configured MCP webhook endpoints and routes verified deliveries into canonical Automation admission with event-ID deduplication, even while your Machines are offline.
-
-**Current development status:** Daemon-side MCP event catalog discovery, automatic `events/subscribe` registration, and finite-TTL subscription renewal are still being wired into the production daemon and Workflow authoring UI.
-
 ## Happier as an MCP server
 
-Happier can also expose its own control surface to an external MCP client over local stdio (`happier mcp serve`) or, in unreleased 0.3 development, over the Remote Home `/mcp` endpoint:
+Happier can also expose its own control surface to an external MCP client:
 
 ```bash
 happier mcp serve
 ```
 
-See [Happier as an MCP server](/extending/happier-as-mcp-server) for local stdio setup, Remote Home `/mcp` API-token configuration, and OAuth 2.1 + PKCE status.
+See [Happier as an MCP server](/extending/happier-as-mcp-server) for setup.
 
 ## Related
 

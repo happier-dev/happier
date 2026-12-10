@@ -290,15 +290,6 @@ a new cursor and observations when there are new records. Return `unchanged`
 when there is nothing new, `gap_or_cursor_expired` when you cannot resume
 from that cursor, or `source_replaced` when the source itself has changed.
 
-A source observer can supply a native Session ID and the optional
-`accountingInferenceId` when its event names a changed paid record. The
-collector batches those hints into `changedNativeSessionIds` and
-`changedNativeInferences` on `readAccounting`. Each Session with inference
-entries has the complete set of inference IDs that changed since the cursor.
-A listed Session without those entries needs a Session-wide read. If both
-hints are omitted, reconcile the source from the cursor. Your reader can
-always ignore the hints and reconcile the source.
-
 ## Callback invocation services
 
 Each of the six required callbacks receives caller-owned invocation controls: required
@@ -824,13 +815,6 @@ raw payload after the call, resolves the source and linked identity through the
 six-method contribution, and admits only a current qualified result. Hook
 facts are observations: they do not authorize Agent control, transcript
 uploads, follow, takeover, sharing, or configuration changes.
-
-In unreleased 0.3, a mapper can also return
-`completedReply: { boundaryId, assistantPreviewText }` when the native event
-provides a reply for a completed boundary in that same result. The host
-keeps the reply in memory and sends it through the same ready-notification
-privacy and channel settings as a hosted Session. The observation record
-stores the boundary ID without the reply.
 
 ## Optional takeover launch facet
 

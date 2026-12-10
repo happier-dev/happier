@@ -62,10 +62,8 @@ become unavailable.
 
 Remote workspace attachment is unreleased 0.3 development behavior.
 You need an online Happier machine to reach the workspace. This machine is
-the **controller**. The Project folder stays in the remote workspace.
-Happier places two versioned helpers there, `happier-session-holder` and
-`happier-process-custody`, under `~/.happier/holder/<version>/`. The
-helpers run on demand. The remote workspace runs without a Happier daemon.
+the **controller**. The Project folder stays on the remote workspace, and
+Happier uses a small helper there while it needs access.
 
 To attach an existing Coder workspace, make sure the controller has the Coder
 Machines plugin available and connect your Coder account through **Connected
@@ -86,14 +84,7 @@ checkout. These tools can run before you start an Agent session.
 
 Start **New session** from the remote Project with its checkout selected.
 Open **Where it runs**. **In** the workspace is the default and runs the Agent
-in the workspace's own files.
-
-In 0.3 development builds, keep **In** the workspace selected and use
-**Run the agent** below the composer to choose **On [Machine]**. For a supported
-Agent, the provider runs on that controller and its workspace file tools read
-and edit the remote checkout. Use the Project **Shell** to run commands there.
-
-To work on a separate controller checkout, pick a mode under
+in the workspace's own files. To run on the controller, pick a mode under
 **On [Machine], in a copy**:
 
 - **Copy once** includes uncommitted changes and leaves ignored files behind.
@@ -120,7 +111,7 @@ controller goes offline, the Project keeps previously loaded content when
 available. Bring the controller back online to resume access to the folder.
 
 To remove the remote Project from Happier, choose **Remove**, then **Forget**.
-The remote workspace, its files and both helpers stay on disk.
+The remote workspace and its files stay where they are.
 
 ## Shared setup (0.3 development)
 
@@ -177,10 +168,6 @@ while the log pane is open, or pause it to read the lines already loaded. With
 Local capture enabled for the service's checkout, the pane also shows
 OpenTelemetry logs captured for that worktree.
 
-When Local capture supplies the collector endpoint, its default service name uses
-the Project and Worktree IDs and adds the service name when available. Any
-`OTEL_SERVICE_NAME` you set for the workload takes precedence.
-
 ## Databases and telemetry
 
 See [Database Workbench](/extras/database-workbench) for the development and
@@ -210,8 +197,8 @@ When the database has an **Automations** section, it shows automations for that
 target.
 
 For a Worktree database with local capture, open **Insights → Queries** to see
-statements captured for the selected database. PostgreSQL connections without a
-unique matching offered database appear in Worktree Capture. Open a statement
+statements captured for the selected database. PostgreSQL connections to another
+database on the same service appear only in Worktree capture. Open a statement
 for its masked detail. If it belongs to a captured request, choose **Inspect
 request** to see any likely N+1 findings for that request.
 
@@ -233,9 +220,8 @@ Machine goes offline, Activity keeps its last sample and pauses refresh until
 the Machine reconnects.
 
 In the full workbench, open **Read only** or **Can edit** to view the agent
-access level. For a worktree database, the Machine stores the level you save.
-For a connection saved with a Saved Secret, your Account stores the level.
-A one-time connection has a fixed access level.
+access level. For worktree and manually connected databases, choose a level and
+select **Save**. The Machine that runs the Workbench stores that setting.
 
 For a deployed database, choose **Open Environment settings**, then find
 **Database access**. An Environment manager can turn editing off, allow editing
@@ -351,9 +337,6 @@ service, check **Review output** on its row in **Dev servers** and use that row�
 **Restart** to retry. **Clear capture** clears data for that worktree. Turning
 off capture stops recording and keeps running services connected until they
 stop.
-
-On a shared Machine, Start uses the Capture preference saved by the Account
-that requested the launch. An Agent Session uses its own Account’s preference.
 
 A service that was already running when you turned capture on needs to restart
 to pick up capture settings. In the selected managed service's Capture view,

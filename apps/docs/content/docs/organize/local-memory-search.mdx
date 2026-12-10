@@ -223,12 +223,6 @@ For local presets and custom local models:
 
 Users do **not** need to install Python, Ollama, sentence-transformers, or another separate embeddings service.
 
-In 0.3 development builds with shared local inference, the built-in presets use
-versioned model packs on the Machine running Memory. First use may download the
-Local ML runtime and the selected pack. Built-in inference reads the installed
-files locally. An explicitly selected custom Hugging Face model can still
-download files from the Hub.
-
 ## Custom remote embeddings
 
 Advanced users can choose **Custom → OpenAI-compatible endpoint**.
@@ -263,11 +257,7 @@ When enabled, Happier stores local indexes such as:
 - the deep index database
 - optional local model caches
 
-Enable **Delete on disable** to remove local indexes and Memory's custom
-embedding cache when you turn off memory search on that machine. Built-in
-embedding packs managed by Local Models stay installed. Remove those downloads
-from **Local Models**. If you re-enable a built-in preset after removing its
-pack, Memory downloads the pack again when it needs it.
+You can enable **Delete on disable** to remove local indexes and caches when memory search is turned off on that machine.
 
 **Clear index** under **Settings → Search** asks for confirmation and removes
 the machine's derived conversation databases and indexing progress, including
