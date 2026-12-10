@@ -23,7 +23,7 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { API_TOKEN_FULL_GRANT_V1, AccountSettingsV2UpdateRequestSchema, ConnectedServiceCredentialRevisionV1Schema, accountSettingsParse, buildRecoveryCreditConsumeIdempotencyKey, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps, type ApprovalRequest } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAuthenticationReadRequestV1Schema, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowMutationV1Schema, openConnectedAccountCatalogContentV1, sealConnectedAccountCatalogContentV1, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -34,6 +34,8 @@ import type { ConnectedPresentationRecordV1 } from '@happier-dev/protocol/connec
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { StoredCredentials } from '@/persistence';
 import { createCliConnectedServiceAction } from './connectedServiceActionDeps';
 import { logger } from '@/ui/logger';
@@ -384,6 +386,46 @@ describe('native connected-service Action adapter', () => {
       issued = null; current = false;
       await expect(execute()).rejects.toMatchObject({ code: 'scope-retired' });
       expect(issued).toBeNull();
+    } finally { await fixture.close(); }
+  });
+
+  it('reads an existing native authentication attempt under the original Session proof', async () => {
+    const home = 'https://session-authentication.test';
+    const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(home, { includeBundledPluginIds: ['happier.agent.codex'] });
+    const attemptId = 'owned-pending-attempt';
+    const target = { kind: 'machine' as const, machineId: 'controller' };
+    const actionId = CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION.read;
+    const envelope = { v: 1 as const, requestId: 'session-authentication-read', target, input: { attemptId } };
+    const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: envelope.requestId,
+      caller: { kind: 'session', sessionId: 'session-1', starterDepth: 1, turnDepth: 2 }, sourceTurnId: 'turn-1',
+      callerPermissionMode: 'default', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-session-proof', binding: {
+      accountId: 'account-1', principalId: 'account-1', credentialId: 'session-credential', grant: API_TOKEN_FULL_GRANT_V1,
+      serverIdentityId: 'srv_session_home', machineId: target.machineId, custodianAccountId: 'account-1', installationId: 'controller-installation',
+      actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      accountEncryptionMode: 'plain', sessionActionOrigin,
+      sessionActionSource: { machineId: target.machineId, installationId: 'controller-installation' },
+    } });
+    try {
+      await runWithServerHttpBaseUrl(home, () => createConnectedAccountAttemptTransactionApi({ token: fixture.credentials.token }).create({
+        attemptId, kind: 'manual', content: { t: 'plain', v: {} },
+        scope: { machineId: target.machineId, service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+          modeId: 'native-import', intent: 'connect', phase: 'awaitingManual', createdAtMs: Date.now() },
+      }));
+      const action = createCliConnectedServiceAction({ credentials: fixture.credentials, serverId: 'session-home', serverHttpBaseUrl: home,
+        isCredentialCurrent: () => true, resolveHeaders: () => ({ Authorization: `Bearer ${fixture.credentials.token}` }),
+        async callMachineAction(request) {
+          expect(request).toMatchObject({ machineId: target.machineId, method: CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD,
+            effectActionId: actionId, authority: 'account_automation', context: { externalActionExecutionAuthorization: authorization } });
+          expect(ConnectedAccountAuthenticationReadRequestV1Schema.parse(request.request)).toEqual({ v: 1, machineId: target.machineId,
+            command: { operation: 'read', attemptId } });
+          return { status: 'awaitingManual', attemptId };
+        },
+      });
+      expect(await action({ actionId, input: envelope.input, context: { surface: 'mcp', authority: 'account_automation',
+        actionCaller: sessionActionOrigin.caller, externalActionExecutionAuthorization: authorization, externalActionTarget: target } }))
+        .toEqual({ status: 'awaitingManual', attemptId });
     } finally { await fixture.close(); }
   });
 

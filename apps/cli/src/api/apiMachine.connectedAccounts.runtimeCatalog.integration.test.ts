@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 
 import type { Machine } from '@/api/types';
 import type {
@@ -161,6 +162,16 @@ describe('ApiMachineClient connected-account authentication command', () => {
             { signal: controller.signal },
         )).resolves.toEqual(response);
         expect(execute).toHaveBeenCalledWith(command, { signal: controller.signal });
+    });
+
+    it('registers the attempt read independently of authentication mutation commands', async () => {
+        const client = new ApiMachineClient('token', createMachine());
+        const request = { v: 1, machineId: 'machine-test', command: { operation: 'read', attemptId: 'attempt-1' } };
+        await expect(rpcInvoker(client).invokeLocal(CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, request))
+            .resolves.toEqual({ status: 'unavailable', code: 'connected_account_daemon_runtime_unavailable', attemptId: 'attempt-1' });
+        await expect(rpcInvoker(client).invokeLocal(CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, {
+            ...request, command: { operation: 'cancel', attemptId: 'attempt-1' },
+        })).rejects.toMatchObject({ issues: expect.any(Array) });
     });
 
     it('routes strict service description through the same daemon owner', async () => {

@@ -28,7 +28,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import type { callExactMachineRpc, callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
-import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readContextRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -200,8 +200,9 @@ export function createCliMachineActionTransport(
     RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
     RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES,
     RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET,
-    // Native account descriptions use the daemon custodian’s Account. Enter
-    // Home's custodian-only route even when the selected daemon is local.
+    // Native account reads use the daemon custodian’s Account. Enter Home's
+    // custodian-only route unless the exact receiver admission is retained.
+    CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD,
     CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
     // Native browser stores belong to the OS user. Always spend authenticated
     // Machine ingress so a shared-Machine Use requester cannot bypass Manage locally.

@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { createSignedDiscussionHttpFixture } from '@/app/api/routes/actions/discussionExecutionAuthorization.testkit';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -87,5 +88,55 @@ describe('Session-source Machine RPC identity reads', () => {
             await db.accessKey.deleteMany({ where: { sessionId: session.id } });
             expect(await verifyExternalActionMachineRpcExecution(execution, { ...request, resolveCurrentSessionMachine })).toBeNull();
         } finally { await f.app.close(); }
+    });
+
+    it('admits a Session read of its pending authentication attempt on its own Machine', async () => {
+        const owner = await createSignedDiscussionHttpFixture();
+        const other = await createSignedDiscussionHttpFixture(undefined, [], false, owner.account.id);
+        try {
+            for (const f of [owner, other]) {
+                await db.machine.update({ where: { id: f.machine.id }, data: { active: true, lastActiveAt: new Date(),
+                    operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
+                        requesterExecutionIsolation: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] },
+                    }) } });
+            }
+            const actionId = CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION.read;
+            const serverIdentityId = await getOrCreateServerIdentityId();
+            const attemptId = randomUUID();
+            const verify = async (f: typeof owner, method: string = CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD) => {
+                const session = await db.session.create({ data: { accountId: f.account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+                await db.accessKey.create({ data: { accountId: f.account.id, machineId: f.machine.id, sessionId: session.id, data: 'opaque-key' } });
+                const target = { kind: 'machine' as const, machineId: f.machine.id };
+                const envelope = { v: 1 as const, requestId: randomUUID(), target, input: { attemptId } };
+                const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: envelope.requestId,
+                    caller: { kind: 'session', sessionId: session.id, starterDepth: 1, turnDepth: 2 }, sourceTurnId: randomUUID(),
+                    callerPermissionMode: 'default', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+                });
+                const resolveCurrentSessionMachine = async () => f.machine.id;
+                const installationId = f.machine.installationId!;
+                const authorization = await auth.mintExternalActionExecutionAuthorization({
+                    accountId: f.account.id, serverIdentityId, machineId: f.machine.id, actionId, target, requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch }, sessionActionOrigin,
+                    sessionActionSource: { machineId: f.machine.id, installationId },
+                }, { resolveCurrentSessionMachine });
+                const request = { method: `${f.machine.id}:${method}`, requestId: randomUUID(),
+                    params: { v: 1 as const, machineId: f.machine.id, command: { operation: 'read' as const, attemptId } } };
+                const signed = { authorizationToken: authorization.token, effectActionId: actionId, target, installationId, ...request };
+                const machineSignature = signExternalActionMachineRpcRequestV1({ ...signed, privateKey: f.keyPair.secretKey });
+                const refusals: string[] = [];
+                const result = await verifyExternalActionMachineRpcExecution({ v: 1, authorization, effectActionId: actionId, target,
+                    installationId, machineSignature }, { ...request, resolveCurrentSessionMachine, onRefusal: phase => { refusals.push(phase); } });
+                return { result, refusals, sessionId: session.id };
+            };
+            const admitted = await verify(owner);
+            expect(admitted.result, JSON.stringify(admitted.refusals)).toMatchObject({
+                binding: { sessionActionOrigin: { caller: { kind: 'session', sessionId: admitted.sessionId } } },
+                principal: { accountId: owner.account.id }, effectActionId: actionId,
+            });
+            expect((await verify(owner, CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD)).result).toBeNull();
+            // Another signed Agent Session with a grant on the custodian's Machine still has no authority over the attempt.
+            expect((await verify(other)).result).toBeNull();
+        } finally { await Promise.all([owner.app.close(), other.app.close()]); }
     });
 });

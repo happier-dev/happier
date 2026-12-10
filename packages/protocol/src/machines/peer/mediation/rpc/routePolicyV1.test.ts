@@ -15,7 +15,7 @@ import { resolveMachineRpcGovernance } from './governanceV1.js';
 import { getActionSpec, isReadOnlyMachineRpcMethod } from '../../../../actions/actionSpecs.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '../../../../actions/operations/v1.js';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '../../../../connect/connectedServicePoolSelection.js';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../connect/connectedAccountDaemonRpcV1.js';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../connect/connectedAccountDaemonRpcV1.js';
 import { resolveSocketRpcSessionAuthorization } from '../../../../rpc/socket.js';
 import { ACTION_IDS, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId } from '../../../../actions/actionIds.js';
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
@@ -256,7 +256,11 @@ describe('MachineRpcRoutePolicyV1', () => {
     });
   });
 
-  it.each([CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD])(
+  it.each([
+    CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
+    CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD,
+    CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
+  ])(
     'explicitly classifies custodian Account connected-account access for %s', async method => {
       const { MACHINE_RPC_ROUTE_POLICIES, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
       expect(MACHINE_RPC_ROUTE_POLICIES.some(policy => policy.method === method)).toBe(true);

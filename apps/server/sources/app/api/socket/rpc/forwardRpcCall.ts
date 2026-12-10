@@ -14,7 +14,7 @@ import { type AnyClientUpgradeRequiredV1 } from '@happier-dev/protocol/clientCom
 import { isSocketIoAckTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { MANAGED_FINITE_WAKE_RPC_METHOD, ManagedFiniteWakeRequestV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { isSocketRpcActionApiServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { type SocketRpcAuthorizationContext } from '@happier-dev/protocol/socketRpc';
@@ -191,7 +191,8 @@ export async function forwardRpcCall(params: Omit<Parameters<typeof executeRpcFo
     const method = params.method.slice(params.method.indexOf(':') + 1);
     const failure = projectRpcFailureDiagnostic(params.method, result, 'rpc.forward');
     if (failure) {
-        const connectedAccount = method === CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD || method === CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD;
+        const connectedAccount = method === CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD || method === CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD
+            || method === CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD;
         log({ module: 'websocket-rpc', event: connectedAccount ? 'connected-account-rpc-failed' : 'rpc-failed',
             ...failure, code: failure.errorCode, phase: failure.failureCause.phase,
             ...(rpcLogCorrelation(params) ?? { requestId: randomUUID() }),

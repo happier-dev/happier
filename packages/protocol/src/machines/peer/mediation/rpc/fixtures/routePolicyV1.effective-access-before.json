@@ -1,5 +1,6 @@
 [
   ["daemon.connectedAccounts.authentication.command","custodian_only"],
+  ["daemon.connectedAccounts.authentication.read.v1","custodian_only"],
   ["daemon.connectedAccounts.control.command","custodian_only"],
   ["session-compact","use"],
   ["ui.actions.child.execute.v1","use"],

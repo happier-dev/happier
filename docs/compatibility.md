@@ -5479,6 +5479,13 @@ accounting format, new writer or released client update floor is introduced.
 
 ## Connected Account authentication facts (0.3 development)
 
+Signed Agent Session reads of a native authentication attempt use a dedicated
+read RPC on the admitted custodian Machine. The native attempt owner supplies
+the same response. Both Home and the daemon need the matching development build
+for this route. Older hosts refuse or report the read method unavailable. The
+ordinary presenter keeps its existing authentication command route and stored
+attempts keep their current shape.
+
 Qualified usage reads distinguish `ownership_unproven` from absent observations
 through an additive closed HTTP409 error variant. The existing storage-mode
 conflict schema remains storage-specific; current readers use the combined

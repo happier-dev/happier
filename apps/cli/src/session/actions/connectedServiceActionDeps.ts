@@ -5,7 +5,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/connect/recoveryCreditConsumeIdempotencyKey';
 import { ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema, ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 import type { AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -505,7 +505,8 @@ export function createCliConnectedServiceAction(params: Readonly<{
       authenticationCommand: async (machineId, command) => {
         await assertReadCurrent();
         const native = async (target: string, nativeCommand: typeof command) => ConnectedAccountAttemptResponseSchema.parse(await params.callMachineAction({ machineId: target, ...(params.serverId ? { serverId: params.serverId } : {}),
-          method: CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
+          method: nativeCommand.operation === 'read' && context.externalActionExecutionAuthorization?.binding.sessionActionOrigin
+            ? CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD : CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
           request: ConnectedAccountAuthenticationCommandRequestSchema.parse({ v: 1, machineId: target, command: nativeCommand }),
           authority: context.authority, authorization: context.rpcSessionAuthorization, context, effectActionId: actionId, exactMachine: true,
           ...(signal ? { signal } : {}),

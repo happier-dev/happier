@@ -45,7 +45,7 @@ type ReadonlyControlResponse<T> =
       }
     : ReadonlyArrayProperties<T>;
 
-export { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../rpc/methods.js';
+export { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../rpc/methods.js';
 
 const BoundedIdentitySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const OAuthCallbackAddress = {
@@ -203,6 +203,11 @@ export type ConnectedAccountAuthenticationCommandRequest =
   ReadonlyArrayProperties<
     z.infer<typeof ConnectedAccountAuthenticationCommandRequestSchema>
   >;
+
+export const ConnectedAccountAuthenticationReadRequestV1Schema =
+  lazyZodSchema(() => z.extend(ConnectedAccountAuthenticationCommandRequestSchema, {
+    command: ConnectedAccountAuthenticationCommandSchemas.read,
+  }));
 
 export const ConnectedAccountControlTargetSchema =
   lazyZodSchema(() => z.discriminatedUnion('kind', [

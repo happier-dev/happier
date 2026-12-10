@@ -24,7 +24,8 @@ import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../../../local/serv
 import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isMachineAgentInventoryReadActionIdV1, isReviewInitialRunActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readMachineAgentSignInOperationV1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, type WorkflowActionIdV1 } from '../../../../actions/actionIds.js';
 import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1, type ActionId } from '../../../../actions/actionIds.js';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '../../../../daemon/agentSignInMethods.js';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../rpc/methods.js';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../rpc/methods.js';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '../../../../connect/configurationActionIdsV1.js';
 import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '../../../../connect/configurationActionIdsV1.js';
 import { isApprovalDecisionReviewerBindingV1 } from '../../../../actions/externalActionBindingAuthority.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../../../bots/templates/botTemplateActionIdsV1.js';
@@ -50,6 +51,7 @@ export type MachineRpcMethod =
   | typeof SCM_SUGGESTION_APPLY_METHOD
   | typeof ACTION_INVOKE_ACTION_ID_V1
   | typeof CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD
+  | typeof CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD
   | typeof CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD
   | typeof AGENT_SIGN_IN_STATUS_RPC_METHOD
   | typeof AGENT_SIGN_IN_PREPARE_RPC_METHOD
@@ -620,6 +622,7 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   // stores. Machine Manage does not grant authority over that Account.
   ...serverRequiredRows([
     CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
+    CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD,
     CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
   ], 'auth', 'Native connected-account commands use the custodian Account credentials, secrets and connection persistence; shared Machine grants do not confer that Account authority.', 'custodian_only'),
   actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_COMPACT, 'auth',
@@ -1174,6 +1177,7 @@ function collectRegisteredMachineRpcMethods(): readonly string[] {
     AGENT_SIGN_IN_STATUS_RPC_METHOD,
     AGENT_SIGN_IN_PREPARE_RPC_METHOD,
     CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
+    CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD,
     CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
     ...Object.values(ACTION_OPERATION_RPC_METHODS_V1), ...Object.values(ACTION_OPERATION_RPC_METHODS_V2),
     ...Object.values(WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS),
@@ -1211,6 +1215,13 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
   binding?: ExternalActionExecutionAuthorizationV1['binding'],
   selectedTarget?: Readonly<{ machineId: string; installationId: string }>,
   reviewedChild?: ReviewedActionChildHttpProofV1): string | null {
+  if (method === CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD) {
+    return binding?.actionId === CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION.read
+      && binding.sessionActionOrigin && binding.accountId === binding.custodianAccountId
+      && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
+      ? binding.actionId : null;
+  }
   if (binding?.handoffContinuation?.holdTarget) {
     // Every phase spends the same proof at its signed target installation.
     // The target's handoff owner binds the decoded input to the admitted job.
