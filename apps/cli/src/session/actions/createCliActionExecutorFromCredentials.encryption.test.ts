@@ -137,8 +137,10 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
     const invoked: unknown[] = [];
     const failures: unknown[] = [];
     const childSessionId = 'c123456789012345678901234';
+    const requests: string[] = [];
     const server = createServer((request, response) => {
       void (async () => {
+        requests.push(request.url ?? '');
         let body = '';
         for await (const chunk of request) body += String(chunk);
         expect(request.headers.authorization).toBe(`Bearer ${bearer}`);
@@ -205,14 +207,41 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
             const childListText = childList.content.find(part => part.type === 'text');
             expect(childListText && childListText.type === 'text' && JSON.parse(childListText.text))
               .toEqual({ rows: [], nextBeforeSeq: null });
+            const missingTarget = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: {
+              actionId: 'sessions.subagents.list', input: {},
+            } }));
+            expect(requests.filter(path => path.endsWith('/session.list'))).toEqual([]);
+            expect(missingTarget.isError).toBe(true);
+            const refusal = missingTarget.content.find(part => part.type === 'text');
+            expect(refusal && refusal.type === 'text' && JSON.parse(refusal.text)).toMatchObject({ errorCode: 'target_required' });
           } finally {
             await client.close();
             await mcp.close();
+          }
+          const { mcp: boundMcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
+            credentials, machineId: 'machine-1', defaultSessionId: childSessionId,
+          }));
+          const [boundClientTransport, boundServerTransport] = InMemoryTransport.createLinkedPair();
+          const boundClient = new Client({ name: 'pat-mcp-bound-child', version: '1' });
+          try {
+            await boundMcp.connect(boundServerTransport);
+            await boundClient.connect(boundClientTransport);
+            const childList = CallToolResultSchema.parse(await boundClient.callTool({ name: 'action_execute', arguments: {
+              actionId: 'sessions.subagents.list', input: {},
+            } }));
+            expect(childList.isError, JSON.stringify(childList)).not.toBe(true);
+            const childListText = childList.content.find(part => part.type === 'text');
+            expect(childListText && childListText.type === 'text' && JSON.parse(childListText.text))
+              .toEqual({ rows: [], nextBeforeSeq: null });
+          } finally {
+            await boundClient.close();
+            await boundMcp.close();
           }
         });
         expect(failures).toEqual([]);
         expect(invoked).toEqual([
           { actionId: 'action.invoke', target: { kind: 'machine', machineId: 'machine-1' }, contentAccess: true },
+          { actionId: 'sessions.subagents.list', target: { kind: 'machine', machineId: 'machine-1' }, contentAccess: false },
           { actionId: 'sessions.subagents.list', target: { kind: 'machine', machineId: 'machine-1' }, contentAccess: false },
         ]);
       });

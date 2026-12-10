@@ -634,8 +634,9 @@ async function resolvePatActionTransportPlan(params: Readonly<{
   // invoking this adapter; first-class CLI and MCP Actions carry `sessionId`.
   // In each case the selector remains this adapter's only Session-target input
   // and is resolved to the immutable Session id before crossing the API seam.
+  // MCP contextual binding can also copy the host label into `sessionId`.
   const requestedSessionId = executionPlacement === 'session'
-    ? inputSessionId ?? readNonEmptyString(params.context?.defaultSessionId)
+    ? readCliActionBoundSessionId(inputSessionId ?? params.context?.defaultSessionId ?? '')
     : null;
   if (requestedSessionId) {
     const resolved = await resolvePatSessionTarget({
