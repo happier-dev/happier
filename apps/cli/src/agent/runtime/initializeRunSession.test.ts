@@ -8,19 +8,15 @@ import * as daemonControl from '@/daemon/controlClient'
 import { createDeferredStartupBootstrap } from '@/agent/runtime/startup/createDeferredStartupBootstrap'
 
 import { initializeBackendRunSession } from '@/agent/runtime/initializeBackendRunSession'
-import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope'
 import type { ApiSessionClient } from '@/api/session/sessionClient'
 import type { AgentState, Metadata, Session } from '@/api/types'
-import { SessionCreationPlacementError } from '@/api/session/sessionCreationPlacementError'
-import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessionCreationCorrespondenceConflictError'
-import { createEnvKeyScope } from '@/testkit/env/envScope'
 import { readSessionRunnerLockStatus, withSessionRunnerOwnership } from '@/daemon/sessionRunnerLock'
 import { isSessionRunnerActive, probeSessionRunnerServiceability, resolveSessionRunnerResumeDecision } from '@/daemon/sessions/isSessionRunnerActive'
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories'
 
 function createSessionStub(overrides: Partial<ApiSessionClient> = {}): ApiSessionClient {
   return {
-    ensureMetadataSnapshot: async () => ({} as Metadata),
+    ensureMetadataSnapshot: async () => null,
     getMetadataSnapshot: () => ({} as Metadata),
     waitForMetadataUpdate: async () => false,
     ...overrides,
@@ -41,6 +37,23 @@ function createSessionResponse(id: string, metadata: Metadata, state: AgentState
   }
 }
 
+function committedBirth(existingSessionId: string, metadata: Metadata, agentState: AgentState & Record<string, unknown>, disposition: 'created' | 'rejoined' = 'created') {
+  return {
+    existingSessionId,
+    requireDaemonAckOnAttach: true,
+    sessionAttachSecret: {
+      encryptionMode: 'plain' as const,
+      snapshot: {
+        metadata,
+        metadataVersion: 0,
+        agentState,
+        agentStateVersion: 0,
+        sessionCreationOutcome: { disposition, organizationPlacement: { folderId: null, tagIds: [] } },
+      },
+    },
+  }
+}
+
 describe('initialize run session', () => {
   it.each(['direct', 'deferred'] as const)('binds the admitted managed directory before attaching the %s Session client', async startup => {
     const dir = tmp.dirSync({ unsafeCleanup: true })
@@ -52,7 +65,7 @@ describe('initialize run session', () => {
     const session = createMutableApiSessionClientFixture({ sessionId, metadata: storedMetadata })
     const report = vi.spyOn(daemonControl, 'notifyDaemonSessionStarted').mockResolvedValue({ status: 'ok' })
     const sessionSyncClient = vi.fn<Parameters<typeof initializeBackendRunSession>[0]['api']['sessionSyncClient']>(() => session)
-    const api = { getOrCreateSession: async () => null, sessionSyncClient, push: () => null }
+    const api = { sessionSyncClient, push: () => null }
     const credentials = { token: 'fixture-token', encryption: null }
     const startupMetadataOverrides = { permissionModeOverride: { mode: 'default' as const, updatedAt: 1 } }
     const attach = { existingSessionId: sessionId, sessionAttachSecret: { encryptionMode: 'plain' as const,
@@ -61,12 +74,12 @@ describe('initialize run session', () => {
     try {
       await withSessionRunnerOwnership(async () => {
         if (startup === 'direct') {
-          await initializeBackendRunSession({ ...attach, api, sessionTag: sessionId, metadata, state,
+          await initializeBackendRunSession({ ...attach, api, metadata, state,
             uiLogPrefix: '[Test]', startupMetadataOverrides })
         } else {
           deferred = await createDeferredStartupBootstrap({ ...attach, credentials, startedBy: 'daemon',
             initialMachineId: 'machine', machineMetadata: { host: 'test', platform: 'linux', happyCliVersion: 'test',
-              homeDir: dir.name, happyHomeDir: dir.name, happyLibDir: dir.name }, sessionTag: sessionId,
+              homeDir: dir.name, happyHomeDir: dir.name, happyLibDir: dir.name },
             initialMetadata: metadata, createInitializedSessionMetadata: () => ({ metadata, state }),
             uiLogPrefix: '[Test]', startupMetadataOverrides,
             initializeBackendApiContext: async () => ({ api, machineId: 'machine' }),
@@ -91,8 +104,6 @@ describe('initialize run session', () => {
     const dir = tmp.dirSync({ unsafeCleanup: true })
     const home = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!
     Object.defineProperty(configuration, 'happyHomeDir', { ...home, value: dir.name })
-    const env = createEnvKeyScope(['HAPPIER_DAEMON_PENDING_FIRST_INPUT'])
-    env.patch({ HAPPIER_DAEMON_PENDING_FIRST_INPUT: undefined })
     const sessionId = `terminal-owner-${startup}-${terminalHostOwner}`
     const metadata = createTestMetadata({ path: dir.name, startedBy: 'daemon',
       terminal: { mode: 'plain', requested: 'tmux', ...(terminalHostOwner === 'startup' ? { fallbackReason: 'tmux unavailable' } : {}) } })
@@ -103,7 +114,6 @@ describe('initialize run session', () => {
     // The daemon IPC and Session API are genuine process/transport boundaries.
     const report = vi.spyOn(daemonControl, 'notifyDaemonSessionStarted').mockResolvedValue({ status: 'ok' })
     const api = {
-      getOrCreateSession: async () => createSessionResponse(sessionId, metadata, { controlledByUser: false }),
       sessionSyncClient: () => session,
       push: () => null,
     }
@@ -111,7 +121,7 @@ describe('initialize run session', () => {
     try {
       await withSessionRunnerOwnership(async () => {
         if (startup === 'direct') {
-          await initializeBackendRunSession({ api, sessionTag: sessionId, metadata,
+          await initializeBackendRunSession({ ...committedBirth(sessionId, metadata, { controlledByUser: false }), api, metadata,
             state: { controlledByUser: false }, uiLogPrefix: '[Test]', ...(terminalHostOwner === 'runtime' ? { terminalHostOwner } : {}),
             startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
           })
@@ -121,7 +131,7 @@ describe('initialize run session', () => {
             startedBy: 'daemon', initialMachineId: 'machine',
             machineMetadata: { host: 'test', platform: 'linux', happyCliVersion: 'test', homeDir: dir.name,
               happyHomeDir: dir.name, happyLibDir: dir.name },
-            sessionTag: sessionId, initialMetadata: metadata, ...(terminalHostOwner === 'runtime' ? { terminalHostOwner } : {}),
+            ...committedBirth(sessionId, metadata, { controlledByUser: false }), initialMetadata: metadata, ...(terminalHostOwner === 'runtime' ? { terminalHostOwner } : {}),
             createInitializedSessionMetadata: () => ({ metadata, state: { controlledByUser: false } }),
             uiLogPrefix: '[Test]', startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
             initializeBackendApiContext: async () => ({ api, machineId: 'machine' }),
@@ -139,7 +149,6 @@ describe('initialize run session', () => {
       await deferred?.cleanup?.()
       await session.close()
       report.mockRestore()
-      env.restore()
       Object.defineProperty(configuration, 'happyHomeDir', home)
       dir.removeCallback()
     }
@@ -158,13 +167,12 @@ describe('initialize run session', () => {
       await expect(withSessionRunnerOwnership(async () => {
         await initializeBackendRunSession({
           api: {
-            getOrCreateSession: async () => createSessionResponse(sessionId, metadata, state),
             sessionSyncClient: () => {
               clientReached = true
               throw new Error('client-construction-failed')
             },
           },
-          sessionTag: 'fresh-bootstrap', metadata, state, uiLogPrefix: '[Test]',
+          ...committedBirth(sessionId, metadata, state), metadata, state, uiLogPrefix: '[Test]',
           startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
         }).catch(async (error: unknown) => {
           lockAtClientBoundary = await readSessionRunnerLockStatus({ sessionId })
@@ -208,10 +216,9 @@ describe('initialize run session', () => {
     try {
       await initializeBackendRunSession({
         api: {
-          getOrCreateSession: async () => createSessionResponse('current-terminal', metadata, state),
           sessionSyncClient: () => session,
         },
-        sessionTag: 'current-terminal',
+        ...committedBirth('current-terminal', metadata, state),
         metadata,
         state,
         uiLogPrefix: '[Test]',
@@ -235,295 +242,6 @@ describe('initialize run session', () => {
     }
   })
 
-  it('reports each interleaved hosted Session creation refusal with its own startup nonce', async () => {
-    const envScope = createEnvKeyScope(['HAPPIER_SESSION_STARTUP_SPAWN_NONCE'])
-    envScope.patch({ HAPPIER_SESSION_STARTUP_SPAWN_NONCE: 'host-startup-attempt' })
-    const environments = ['a', 'b'].map(id => ({ HAPPIER_SESSION_STARTUP_SPAWN_NONCE: `attempt-${id}` }))
-    try {
-      const reports = await Promise.all(environments.map((environment, index) => runAddedHostedSession({
-        environment, workingDirectory: '/repo', end: () => undefined,
-      }, async () => {
-        let report: Readonly<{ spawnNonce: string; errorDetail: unknown }> | undefined
-        const failure = new SessionCreationCorrespondenceConflictError()
-        await Promise.resolve()
-        await expect(initializeBackendRunSession({
-          api: {
-            getOrCreateSession: async () => { await Promise.resolve(); throw failure },
-            sessionSyncClient: () => { throw new Error('Refused Session must not attach') },
-          },
-          sessionTag: `hosted-refusal-${index}`,
-          metadata: { startedBy: 'daemon' } as Metadata,
-          state: { controlledByUser: false },
-          uiLogPrefix: '[hosted refusal]',
-          startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
-        }, {
-          // The daemon report is the IPC boundary; refusal classification stays real.
-          reportSessionStartupFailureToDaemonIfRunningFn: async input => { report = input },
-        })).rejects.toBe(failure)
-        return report
-      })))
-      expect(reports).toEqual(environments.map(environment => ({
-        spawnNonce: environment.HAPPIER_SESSION_STARTUP_SPAWN_NONCE,
-        errorDetail: { kind: 'session_creation_correspondence_conflict', code: 'creation_conflict' },
-      })))
-      expect(process.env.HAPPIER_SESSION_STARTUP_SPAWN_NONCE).toBe('host-startup-attempt')
-    } finally {
-      envScope.restore()
-    }
-  })
-
-  it('reports a canonical creation-correspondence conflict before the runner can attach', async () => {
-    const envScope = createEnvKeyScope(['HAPPIER_SESSION_STARTUP_SPAWN_NONCE'])
-    envScope.patch({ HAPPIER_SESSION_STARTUP_SPAWN_NONCE: 'creation-conflict-attempt-1' })
-    const metadata = { startedBy: 'daemon' } as unknown as Metadata
-    const state = { controlledByUser: false } as AgentState
-    const failure = new SessionCreationCorrespondenceConflictError()
-    const sessionSyncClient = vi.fn(() => createSessionStub())
-    const reportSessionStartupFailureToDaemonIfRunningFn = vi.fn(async () => {})
-
-    try {
-      await expect(initializeBackendRunSession(
-        {
-          api: {
-            getOrCreateSession: async () => {
-              throw failure
-            },
-            sessionSyncClient,
-          },
-          sessionTag: 'tag-creation-conflict',
-          metadata,
-          state,
-          uiLogPrefix: '[Test]',
-          startupMetadataOverrides: {
-            permissionModeOverride: { mode: 'default', updatedAt: 100 },
-          },
-        },
-        {
-          reportSessionStartupFailureToDaemonIfRunningFn,
-        },
-      )).rejects.toBe(failure)
-
-      expect(reportSessionStartupFailureToDaemonIfRunningFn).toHaveBeenCalledWith({
-        spawnNonce: 'creation-conflict-attempt-1',
-        errorDetail: {
-          kind: 'session_creation_correspondence_conflict',
-          code: 'creation_conflict',
-        },
-      })
-      expect(sessionSyncClient).not.toHaveBeenCalled()
-    } finally {
-      envScope.restore()
-    }
-  })
-
-  it('reports the exact server organization refusal to the daemon before propagating it', async () => {
-    const envScope = createEnvKeyScope(['HAPPIER_SESSION_STARTUP_SPAWN_NONCE'])
-    envScope.patch({ HAPPIER_SESSION_STARTUP_SPAWN_NONCE: 'creation-attempt-1' })
-    const metadata = { startedBy: 'daemon' } as unknown as Metadata
-    const state = { controlledByUser: false } as AgentState
-    const failure = new SessionCreationPlacementError()
-    const reportSessionStartupFailureToDaemonIfRunningFn = vi.fn(async () => {})
-
-    try {
-      await expect(initializeBackendRunSession(
-        {
-          api: {
-            getOrCreateSession: async () => {
-              throw failure
-            },
-            sessionSyncClient: () => createSessionStub(),
-          },
-          sessionTag: 'tag-invalid-placement',
-          metadata,
-          state,
-          uiLogPrefix: '[Test]',
-          startupMetadataOverrides: {
-            permissionModeOverride: { mode: 'default', updatedAt: 100 },
-          },
-        },
-        {
-          reportSessionStartupFailureToDaemonIfRunningFn,
-        },
-      )).rejects.toBe(failure)
-
-      expect(reportSessionStartupFailureToDaemonIfRunningFn).toHaveBeenCalledWith({
-        spawnNonce: 'creation-attempt-1',
-        errorDetail: {
-          kind: 'session_creation_organization_invalid',
-          code: 'organization_invalid',
-        },
-      })
-    } finally {
-      envScope.restore()
-    }
-  })
-
-  it('does not report a creation refusal after the startup carrier is cancelled', async () => {
-    const envScope = createEnvKeyScope(['HAPPIER_SESSION_STARTUP_SPAWN_NONCE'])
-    envScope.patch({ HAPPIER_SESSION_STARTUP_SPAWN_NONCE: 'creation-attempt-cancelled' })
-    const metadata = { startedBy: 'daemon' } as unknown as Metadata
-    const state = { controlledByUser: false } as AgentState
-    const controller = new AbortController()
-    const failure = new SessionCreationPlacementError()
-    const reportSessionStartupFailureToDaemonIfRunningFn = vi.fn(async () => {})
-
-    try {
-      await expect(initializeBackendRunSession(
-        {
-          api: {
-            getOrCreateSession: async () => {
-              controller.abort('startup carrier cancelled')
-              throw failure
-            },
-            sessionSyncClient: () => createSessionStub(),
-          },
-          sessionTag: 'tag-invalid-placement-cancelled',
-          metadata,
-          state,
-          uiLogPrefix: '[Test]',
-          signal: controller.signal,
-          startupMetadataOverrides: {
-            permissionModeOverride: { mode: 'default', updatedAt: 100 },
-          },
-        },
-        {
-          reportSessionStartupFailureToDaemonIfRunningFn,
-        },
-      )).rejects.toBe(failure)
-
-      expect(reportSessionStartupFailureToDaemonIfRunningFn).not.toHaveBeenCalled()
-    } finally {
-      envScope.restore()
-    }
-  })
-
-  it('does not emit the new terminal failure shape without a daemon-issued nonce', async () => {
-    const envScope = createEnvKeyScope(['HAPPIER_SESSION_STARTUP_SPAWN_NONCE'])
-    envScope.patch({ HAPPIER_SESSION_STARTUP_SPAWN_NONCE: undefined })
-    const metadata = { startedBy: 'daemon' } as unknown as Metadata
-    const state = { controlledByUser: false } as AgentState
-    const failure = new SessionCreationPlacementError()
-    const reportSessionStartupFailureToDaemonIfRunningFn = vi.fn(async () => {})
-
-    try {
-      await expect(initializeBackendRunSession(
-        {
-          api: {
-            getOrCreateSession: async () => {
-              throw failure
-            },
-            sessionSyncClient: () => createSessionStub(),
-          },
-          sessionTag: 'tag-invalid-placement-no-nonce',
-          metadata,
-          state,
-          uiLogPrefix: '[Test]',
-          startupMetadataOverrides: {
-            permissionModeOverride: { mode: 'default', updatedAt: 100 },
-          },
-        },
-        {
-          reportSessionStartupFailureToDaemonIfRunningFn,
-        },
-      )).rejects.toBe(failure)
-
-      expect(reportSessionStartupFailureToDaemonIfRunningFn).not.toHaveBeenCalled()
-    } finally {
-      envScope.restore()
-    }
-  })
-
-  it('preserves the full daemon-issued spawn nonce for the terminal failure report', async () => {
-    const envScope = createEnvKeyScope(['HAPPIER_SESSION_STARTUP_SPAWN_NONCE'])
-    const spawnNonce = 'n'.repeat(1_025)
-    envScope.patch({ HAPPIER_SESSION_STARTUP_SPAWN_NONCE: spawnNonce })
-    const metadata = { startedBy: 'daemon' } as unknown as Metadata
-    const state = { controlledByUser: false } as AgentState
-    const failure = new SessionCreationPlacementError()
-    const reportSessionStartupFailureToDaemonIfRunningFn = vi.fn(async () => {})
-
-    try {
-      await expect(initializeBackendRunSession(
-        {
-          api: {
-            getOrCreateSession: async () => {
-              throw failure
-            },
-            sessionSyncClient: () => createSessionStub(),
-          },
-          sessionTag: 'tag-invalid-placement-long-nonce',
-          metadata,
-          state,
-          uiLogPrefix: '[Test]',
-          startupMetadataOverrides: {
-            permissionModeOverride: { mode: 'default', updatedAt: 100 },
-          },
-        },
-        {
-          reportSessionStartupFailureToDaemonIfRunningFn,
-        },
-      )).rejects.toBe(failure)
-
-      expect(reportSessionStartupFailureToDaemonIfRunningFn).toHaveBeenCalledWith({
-        spawnNonce,
-        errorDetail: {
-          kind: 'session_creation_organization_invalid',
-          code: 'organization_invalid',
-        },
-      })
-    } finally {
-      envScope.restore()
-    }
-  })
-
-  it('passes cancellation to session creation and fences late creation from startup effects', async () => {
-    const metadata = { terminal: { mode: 'tmux' }, startedBy: 'daemon' } as unknown as Metadata
-    const state = { controlledByUser: false } as AgentState
-    const controller = new AbortController()
-    let resolveSession!: (session: Session) => void
-    const pendingSession = new Promise<Session>((resolve) => {
-      resolveSession = resolve
-    })
-    let observedSignal: AbortSignal | undefined
-    const reportSessionToDaemonIfRunningFn = vi.fn(async () => {})
-    const persistTerminalAttachmentInfoIfNeededFn = vi.fn(async () => {})
-    const sendTerminalFallbackMessageIfNeededFn = vi.fn()
-    const session = createSessionStub({ close: vi.fn(async () => undefined) })
-
-    const initializing = initializeBackendRunSession(
-      {
-        api: {
-          getOrCreateSession: async (options) => {
-            observedSignal = options.signal
-            return await pendingSession
-          },
-          sessionSyncClient: () => session,
-        },
-        sessionTag: 'tag-cancel-create',
-        metadata,
-        state,
-        uiLogPrefix: '[Test]',
-        signal: controller.signal,
-        startupMetadataOverrides: {
-          permissionModeOverride: { mode: 'default', updatedAt: 100 },
-        },
-      },
-      {
-        reportSessionToDaemonIfRunningFn,
-        persistTerminalAttachmentInfoIfNeededFn,
-        sendTerminalFallbackMessageIfNeededFn,
-      },
-    )
-    controller.abort('carrier retired')
-    resolveSession(createSessionResponse('late-created-session', metadata, state))
-
-    await expect(initializing).rejects.toBe('carrier retired')
-    expect(observedSignal).toBe(controller.signal)
-    expect(reportSessionToDaemonIfRunningFn).not.toHaveBeenCalled()
-    expect(persistTerminalAttachmentInfoIfNeededFn).not.toHaveBeenCalled()
-    expect(sendTerminalFallbackMessageIfNeededFn).not.toHaveBeenCalled()
-  })
-
   it('closes the acquired session once when cancellation wins during startup effects', async () => {
     const metadata = { terminal: { mode: 'tmux' }, startedBy: 'daemon' } as unknown as Metadata
     const state = { controlledByUser: false } as AgentState
@@ -544,10 +262,9 @@ describe('initialize run session', () => {
     const initializing = initializeBackendRunSession(
       {
         api: {
-          getOrCreateSession: async () => createSessionResponse('session-acquired', metadata, state),
           sessionSyncClient: () => session,
         },
-        sessionTag: 'tag-cancel-effects',
+        ...committedBirth('session-acquired', metadata, state),
         metadata,
         state,
         uiLogPrefix: '[Test]',
@@ -589,10 +306,9 @@ describe('initialize run session', () => {
     await expect(initializeBackendRunSession(
       {
         api: {
-          getOrCreateSession: async () => null,
           sessionSyncClient: () => session,
         },
-        sessionTag: 'tag-cancel-attach',
+
         metadata,
         state,
         existingSessionId: 'attach-session',
@@ -635,10 +351,9 @@ describe('initialize run session', () => {
     const initializing = initializeBackendRunSession(
       {
         api: {
-          getOrCreateSession: async () => null,
           sessionSyncClient: () => session,
         },
-        sessionTag: 'tag-cancel-attach-update',
+
         metadata,
         state,
         existingSessionId: 'attach-session',
@@ -676,7 +391,6 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
@@ -688,7 +402,7 @@ describe('initialize run session', () => {
     const result = await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-1',
+
         metadata,
         state,
         existingSessionId: ' session-123 ',
@@ -733,7 +447,6 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
@@ -744,7 +457,7 @@ describe('initialize run session', () => {
     const result = await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-2',
+
         metadata,
         state,
         existingSessionId: 'session-456',
@@ -800,7 +513,6 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
@@ -811,7 +523,7 @@ describe('initialize run session', () => {
     await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-handoff-attach-snapshot-missing',
+
         metadata,
         state,
         existingSessionId: 'session-handoff-attach-snapshot-missing',
@@ -871,7 +583,6 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
@@ -880,7 +591,7 @@ describe('initialize run session', () => {
     await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-attach-report-merged-metadata',
+
         metadata,
         state,
         existingSessionId: 'session-report-merged-metadata',
@@ -937,7 +648,6 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
@@ -946,7 +656,7 @@ describe('initialize run session', () => {
     await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-attach-report-runtime-identity',
+
         metadata,
         state,
         existingSessionId: 'session-report-runtime-identity',
@@ -1005,7 +715,6 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
@@ -1014,7 +723,7 @@ describe('initialize run session', () => {
     await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-handoff-attach-retry-runtime-identity',
+
         metadata,
         state,
         existingSessionId: 'session-handoff-attach-retry-runtime-identity',
@@ -1068,14 +777,13 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
     await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-attach-await',
+
         metadata,
         state,
         existingSessionId: 'session-await',
@@ -1125,14 +833,13 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
     await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-attach-startup-await',
+
         metadata,
         state,
         existingSessionId: 'session-startup-await',
@@ -1179,7 +886,6 @@ describe('initialize run session', () => {
     const initialSession = createSessionStub()
 
     const api = {
-      getOrCreateSession: async () => createSessionResponse('new-session', metadata, state),
       sessionSyncClient: () => initialSession,
     }
 
@@ -1190,7 +896,7 @@ describe('initialize run session', () => {
     const result = await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-3',
+        ...committedBirth('new-session', metadata, state),
         metadata,
         state,
         uiLogPrefix: '[OpenCode]',
@@ -1240,10 +946,10 @@ describe('initialize run session', () => {
     await initializeBackendRunSession(
       {
         api: {
-          getOrCreateSession: async () => created,
           sessionSyncClient: () => session,
         },
-        sessionTag: 'tag-create-outcome',
+        existingSessionId: 'session-create-outcome',
+        requireDaemonAckOnAttach: true,
         metadata,
         state,
         uiLogPrefix: '[Test]',
@@ -1252,6 +958,8 @@ describe('initialize run session', () => {
         },
       },
       {
+        createBaseSessionForAttachFn: async () => created,
+        applyStartupMetadataUpdateToSessionFn: async () => {},
         reportSessionToDaemonIfRunningFn,
         persistTerminalAttachmentInfoIfNeededFn: async () => {},
         sendTerminalFallbackMessageIfNeededFn: () => {},
@@ -1285,11 +993,9 @@ describe('initialize run session', () => {
     await expect(initializeBackendRunSession(
       {
         api: {
-          getOrCreateSession: async () =>
-            createSessionResponse('fresh-refused-session', metadata, state),
           sessionSyncClient: () => session,
         },
-        sessionTag: 'fresh-refused-tag',
+        ...committedBirth('fresh-refused-session', metadata, state),
         metadata,
         state,
         uiLogPrefix: '[Pi]',
@@ -1315,31 +1021,6 @@ describe('initialize run session', () => {
     expect(close).toHaveBeenCalledOnce()
   })
 
-  it('throws a typed error when the server cannot create a durable Session', async () => {
-    const metadata = {} as Metadata
-    const state = { controlledByUser: false } as AgentState
-    const api = {
-      getOrCreateSession: async () => null,
-      sessionSyncClient: () => createSessionStub(),
-    }
-
-    await expect(
-      initializeBackendRunSession({
-        api,
-        sessionTag: 'tag-5',
-        metadata,
-        state,
-        uiLogPrefix: '[Kimi]',
-        startupMetadataOverrides: {
-          permissionModeOverride: { mode: 'default', updatedAt: 100 },
-        },
-      }),
-    ).rejects.toMatchObject({
-      name: 'BackendRunSessionUnavailableError',
-      code: 'backend_run_session_unavailable',
-    })
-  })
-
   it('applies startup side effects in persist-first order when requested', async () => {
     const metadata = { terminal: { mode: 'tmux' } } as unknown as Metadata
     const state = { controlledByUser: false } as AgentState
@@ -1348,7 +1029,6 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
@@ -1357,7 +1037,7 @@ describe('initialize run session', () => {
     await initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-6',
+
         metadata,
         state,
         existingSessionId: 'session-order',
@@ -1393,7 +1073,6 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
@@ -1412,7 +1091,7 @@ describe('initialize run session', () => {
     const initializePromise = initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-ordinary-attach-daemon-report',
+
         metadata,
         state,
         existingSessionId: 'session-ordinary-attach-daemon-report',
@@ -1466,7 +1145,6 @@ describe('initialize run session', () => {
     })
 
     const api = {
-      getOrCreateSession: async () => null,
       sessionSyncClient: () => session,
     }
 
@@ -1485,7 +1163,7 @@ describe('initialize run session', () => {
     const initializePromise = initializeBackendRunSession(
       {
         api,
-        sessionTag: 'tag-attach-daemon-report',
+
         metadata,
         state,
         existingSessionId: 'session-attach-daemon-report',

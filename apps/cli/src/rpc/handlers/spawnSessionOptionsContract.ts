@@ -18,8 +18,6 @@ import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionCreateOriginFieldsV1Schema, refineSessionCreateOriginFieldsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1';
 import { SessionAttachMetadataIdentityPolicySchema } from '@happier-dev/protocol/sessions/attach/metadataIdentityPolicy';
 import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
-import { SessionInputRequestSchema, SessionMessageProvenanceSchema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SessionUserMessageSendRequestSchema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionManagerV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -231,26 +229,6 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   initialSessionRolesV1: z.optional(asHostProtocolZod(SessionRolesV1Schema)),
   primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
-  pendingFirstInput: z.optional(z.strictObject({
-    text: z.string(),
-    localId: z.string().check(z.refine((value) => value.trim().length > 0)),
-    meta: z.optional(z.record(z.string(), z.unknown())),
-    inputAdmission: z.optional(z.strictObject({
-      provenance: SessionMessageProvenanceSchema,
-      request: SessionInputRequestSchema,
-    })),
-  }).check(z.superRefine((value, ctx) => {
-    const parsed = SessionUserMessageSendRequestSchema.safeParse({
-      text: value.text,
-      meta: value.meta ?? {},
-    });
-    if (parsed.success) return;
-    ctx.addIssue({
-      code: "custom",
-      path: ['text'],
-      message: 'Pending first input requires text or a valid Composer attachment.',
-    });
-  }))),
   accountSettingsVersionHint: z.optional(z.number().check(z.int(), z.minimum(0))),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   existingSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -307,8 +285,8 @@ export const SpawnDaemonSessionRequestSchema = lazyZodSchema(() => z.pipe(SpawnD
     return z.NEVER;
   }
   if (freshCreation && (request.discussionParticipant || discussionRecipe)
-    && (request.pendingFirstInput !== undefined || (request.initialTriggers?.length ?? 0) > 0)) {
-    ctx.issues.push({ code: "custom", path: request.pendingFirstInput !== undefined ? ['pendingFirstInput'] : ['initialTriggers'],
+    && (request.initialTriggers?.length ?? 0) > 0) {
+    ctx.issues.push({ code: "custom", path: ['initialTriggers'],
       message: 'Discussion participant creation cannot submit initial work', input: ctx.value });
     return z.NEVER;
   }
@@ -474,7 +452,6 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'initialSessionRolesV1',
   'primaryTeamId',
   'teamCredentialBindings',
-  'pendingFirstInput',
   'accountSettingsVersionHint',
   'sessionId',
   'resume',

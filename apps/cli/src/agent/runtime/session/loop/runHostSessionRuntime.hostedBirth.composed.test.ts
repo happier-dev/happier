@@ -9,11 +9,12 @@ import { configuration } from '@/configuration';
 import { clearDaemonStateForTestTeardown, writeDaemonState } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { runHostSessionRuntime, type HostSessionRuntimeConfig } from './runHostSessionRuntime';
+import { ApiClient } from '@/api/api';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 
 afterEach(() => vi.unstubAllEnvs());
 
-it('publishes each hosted Session profile through real runtime initialization and Session creation', async () => {
+it('commits each admitted Session profile in the daemon birth request', async () => {
     // The CLI runner owns a disposable Home. A live daemon record keeps the
     // real API initializer on the existing registered-Machine startup path.
     const previousRegistration = await readMachineRegistration();
@@ -60,23 +61,17 @@ it('publishes each hosted Session profile through real runtime initialization an
     await once(home, 'listening');
     const address = home.address();
     if (address === null || typeof address === 'string') throw new Error('Expected a TCP Home fixture');
-    const config: HostSessionRuntimeConfig = {
-        flavor: 'qwen', policyAgentId: 'qwen', backendDisplayName: 'Test Agent', providerName: 'Test Agent',
-        uiLogPrefix: '[hosted birth]', waitingForCommandLabel: 'Test Agent', agentMessageType: 'qwen',
-        runtimeActivityApplicability: 'not_applicable', processLifecycleOwnership: 'caller',
-        machineMetadata: { host: 'test', platform: process.platform, happyCliVersion: 'test',
-            homeDir: configuration.happyHomeDir, happyHomeDir: configuration.happyHomeDir, happyLibDir: configuration.happyHomeDir },
-        loadTerminalDisplay: async () => () => null, shouldRenderTerminalDisplay: () => false,
-        formatPromptErrorMessage: String,
-    };
     try {
         await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => Promise.all(sessions.map(({ id, tag }) =>
             runAddedHostedSession({ environment: { HAPPIER_SESSION_PROFILE_ID: `profile-${id}` },
                 workingDirectory: configuration.happyHomeDir, end: () => undefined }, async () => {
-                await Promise.resolve();
-                await expect(runHostSessionRuntime({ credentials: { token: 'hosted-birth-test-token', encryption: null },
-                    sessionCreationTag: tag, directory: configuration.happyHomeDir, startedBy: 'terminal',
-                    permissionMode: 'default' }, config)).rejects.toMatchObject({ response: { status: 403 } });
+                const credentials = { token: 'hosted-birth-test-token', encryption: null };
+                const options = { directory: configuration.happyHomeDir, sessionCreationTag: tag,
+                    profileId: `profile-${id}`, permissionMode: 'default' as const };
+                await expect(commitDaemonLaunchSession({
+                    api: await ApiClient.create(credentials), credentials, options,
+                    directory: options.directory, accountSettings: {},
+                })).rejects.toMatchObject({ response: { status: 403 } });
             }))));
         for (const { id, tag } of sessions) {
             const request = requests.get(tag);

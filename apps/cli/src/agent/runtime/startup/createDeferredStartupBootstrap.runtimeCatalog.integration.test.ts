@@ -121,7 +121,6 @@ describe('createDeferredStartupBootstrap', () => {
               definition: { kind: 'artifact', artifactId: 'profile' }, enabled: false,
               promptStack: [{ ...entry('profile-entry', 'account-skill'), skillMigrationV1: true }], skillSeeds: ['account-skill'], secretBindings: {} }) }] } } : {}) });
         const api: DeferredStartupBackendApi = {
-          getOrCreateSession: async () => { throw new Error('Retained attach must not create a Session'); },
           push: () => null,
           sessionSyncClient: (session, options) => new ApiSessionClient(credentials.token, session, {
             ...options,
@@ -134,7 +133,7 @@ describe('createDeferredStartupBootstrap', () => {
         const attach = (metadata: Metadata) => createDeferredStartupBootstrap({ credentials, startedBy: 'terminal', initialMachineId: 'machine',
           machineMetadata: { host: 'test-host', platform: 'linux', happyCliVersion: '1.0.0', homeDir: '/tmp',
             happyHomeDir: '/tmp/.happy', happyLibDir: '/tmp/.happy/lib' },
-          sessionTag: 'retained', existingSessionId: 'retained-session',
+          existingSessionId: 'retained-session',
           sessionAttachSecret: { encryptionMode: 'plain', snapshot: { metadata, metadataVersion: revision,
             agentState: { controlledByUser: false }, agentStateVersion: 1 } },
           initialMetadata: createTestMetadata({ machineId: 'machine', path: '/repo' }),
@@ -236,7 +235,6 @@ describe('createDeferredStartupBootstrap', () => {
       throw new Error('ordinary Account initialization must not run');
     });
     const api = {
-      getOrCreateSession: vi.fn(),
       sessionSyncClient: vi.fn(),
       push: () => null,
     } satisfies DeferredStartupBackendApi;
@@ -261,7 +259,6 @@ describe('createDeferredStartupBootstrap', () => {
         happyHomeDir: '/tmp/.happy',
         happyLibDir: '/tmp/lib',
       },
-      sessionTag: 'runner-session-tag',
       existingSessionId: 'runner-session',
       sessionAttachSecret: { encryptionMode: 'plain' },
       initialMetadata: {
@@ -315,7 +312,6 @@ describe('createDeferredStartupBootstrap', () => {
         happyHomeDir: '/tmp/.happy',
         happyLibDir: '/tmp/lib',
       },
-      sessionTag: 'session-tag',
       initialMetadata: {
         path: '/tmp/workspace',
         permissionMode: 'default',
@@ -401,7 +397,6 @@ describe('createDeferredStartupBootstrap', () => {
         happyHomeDir: '/tmp/.happy',
         happyLibDir: '/tmp/lib',
       },
-      sessionTag: 'session-tag',
       initialMetadata: {
         path: '/tmp/workspace',
         permissionMode: 'default',
@@ -510,7 +505,6 @@ describe('createDeferredStartupBootstrap', () => {
         happyHomeDir: '/tmp/.happy',
         happyLibDir: '/tmp/lib',
       },
-      sessionTag: 'session-tag',
       existingSessionId: undefined,
       initialMetadata: {
         path: '/tmp/workspace',
@@ -615,7 +609,6 @@ describe('createDeferredStartupBootstrap', () => {
         happyHomeDir: '/tmp/.happy',
         happyLibDir: '/tmp/lib',
       },
-      sessionTag: 'session-tag',
       existingSessionId: undefined,
       initialMetadata: {
         path: '/tmp/workspace',
@@ -695,7 +688,6 @@ describe('createDeferredStartupBootstrap', () => {
         happyHomeDir: '/tmp/.happy',
         happyLibDir: '/tmp/lib',
       },
-      sessionTag: 'session-tag',
       initialMetadata: {
         path: '/tmp/workspace',
         permissionMode: 'default',
@@ -761,7 +753,6 @@ describe('createDeferredStartupBootstrap', () => {
         happyHomeDir: '/tmp/.happy',
         happyLibDir: '/tmp/lib',
       },
-      sessionTag: 'session-tag',
       initialMetadata: {
         path: '/tmp/workspace',
         permissionMode: 'default',

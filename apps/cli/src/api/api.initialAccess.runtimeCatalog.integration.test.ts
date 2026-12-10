@@ -13,7 +13,6 @@ import {
 import tweetnacl from 'tweetnacl';
 import { getOrCreateSessionByTag } from '@/session/transport/http/sessionsHttp';
 import { ApiClient } from './api';
-import { initializeBackendRunSession } from '@/agent/runtime/initializeBackendRunSession';
 import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { readSessionCreationTerminalSpawnErrorDetail } from './session/sessionCreationTerminalSpawnErrorDetail';
@@ -567,23 +566,18 @@ for (const owner of ['api', 'http'] as const) {
       expect(attached).not.toHaveProperty('primaryTeamId');
     });
 
-    if (owner === 'api') it('carries fresh bootstrap access through the real API and preserves refusal before opening a session', async () => {
+    if (owner === 'api') it('carries daemon birth access through the real API and preserves refusal before attachment', async () => {
       // The Home refuses access-bearing creation with its own typed reason
       // when Session sharing is off; nothing is created and nothing is opened.
-      const refusal = { code: 'session_access_sharing_unavailable', status: 409, retryable: false };
       vi.mocked(axios.post).mockRejectedValueOnce({ isAxiosError: true, response: {
         status: 409, data: { error: 'session_access_sharing_unavailable' },
       } });
-      await expect(initializeBackendRunSession({
-        api: await ApiClient.create(credentials),
-        sessionTag: creation.tag,
-        initialAccess,
-        primaryTeamId: 'team-1',
-        metadata,
-        state: { controlledByUser: false },
-        uiLogPrefix: '[test]',
-        startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
-      })).rejects.toMatchObject(refusal);
+      await expect(commitDaemonLaunchSession({
+        api: await ApiClient.create(credentials), credentials, directory: metadata.path,
+        options: { directory: metadata.path, initialAccess, primaryTeamId: 'team-1' },
+      })).resolves.toMatchObject({ ok: false, result: {
+        errorDetail: { kind: 'session_creation_access_refused', code: 'session_access_sharing_unavailable' },
+      } });
       expect(vi.mocked(axios.post).mock.calls[0]?.[1]).toMatchObject({ initialAccess, primaryTeamId: 'team-1' });
     });
 

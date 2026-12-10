@@ -524,7 +524,8 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
         // birth without those relations has no manager, no team binding, and
         // no queued pending execution-run targets.
         const includeLaunchWitness = createdFresh && isLayoutOneRequest
-            && request.authTokenKind === 'account' && request.externalActionExecutionAuthorized !== true
+            && (request.authTokenKind === 'account' || request.authTokenKind === 'terminal')
+            && request.externalActionExecutionAuthorized !== true
             && request.headers[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1';
         const projectKey = resolvedSession.projectKey;
         const needsManagerProjection = !createdFresh || layoutOneRequest?.manager !== undefined;

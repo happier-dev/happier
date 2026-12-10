@@ -199,6 +199,7 @@ describe('daemon control client: foreground Agent runtime admission', () => {
         v: 1,
         attemptId: 'attempt-1',
         sessionId: 'session-1',
+        sessionBirth: {},
         foregroundPid: process.pid,
         directory: '/workspace',
         agentId: 'codex',

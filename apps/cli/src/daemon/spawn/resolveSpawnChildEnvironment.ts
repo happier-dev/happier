@@ -56,10 +56,6 @@ import {
 } from '@/session/runtime/control/sessionControlEnvironment';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { resolveSpawnHookInstallablesRegistry } from './spawnHookInstallablesRegistry';
-import { HAPPIER_SESSION_CREATE_ORIGIN_ENV_KEY, pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
-import { HAPPIER_SESSION_CREATE_MANAGER_ENV_KEY } from '@/session/shared/sessionCreateManager';
-import { HAPPIER_SESSION_CREATE_ROLES_ENV_KEY } from '@/session/shared/sessionCreateRoles';
-import { HAPPIER_SESSION_CREATE_AUTHORING_ORIGIN_ENV_KEY } from '@/session/shared/sessionCreateAuthoringOrigin';
 import { resolveExistingSessionHandoffState } from '@/session/handoff/agentBundle/import';
 import { requiresAgentSessionCli } from '@/agent/catalog/runtimeEntry';
 import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
@@ -996,19 +992,6 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   extraEnvForChild[SESSION_REQUESTED_DIRECTORY_ENV] = params.options.directory;
   if (params.options.directoryKind === 'managed') {
     extraEnvForChild[SESSION_DIRECTORY_KIND_ENV] = 'managed';
-  }
-  const createOrigin = params.options.existingSessionId ? {} : pickSessionCreateOriginFields(params.options);
-  if (!params.options.existingSessionId && params.options.authoringOrigin !== undefined) {
-    extraEnvForChild[HAPPIER_SESSION_CREATE_AUTHORING_ORIGIN_ENV_KEY] = JSON.stringify(params.options.authoringOrigin);
-  }
-  if (!params.options.existingSessionId && params.options.initialSessionRolesV1 !== undefined) {
-    extraEnvForChild[HAPPIER_SESSION_CREATE_ROLES_ENV_KEY] = JSON.stringify(params.options.initialSessionRolesV1);
-  }
-  if (!params.options.existingSessionId && params.options.manager !== undefined) {
-    extraEnvForChild[HAPPIER_SESSION_CREATE_MANAGER_ENV_KEY] = JSON.stringify(params.options.manager);
-  }
-  if (Object.keys(createOrigin).length > 0) {
-    extraEnvForChild[HAPPIER_SESSION_CREATE_ORIGIN_ENV_KEY] = JSON.stringify(createOrigin);
   }
   extraEnvForChild[SESSION_MACHINE_WORKSPACE_PATH_ENV] = params.options.directory;
   const uniqueExplicitEnvKeysForChild = Array.from(new Set(explicitEnvKeysForChild));

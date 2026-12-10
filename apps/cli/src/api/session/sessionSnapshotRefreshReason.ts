@@ -1,6 +1,7 @@
 export type SessionSnapshotRefreshReason =
   | 'connect'
   | 'reconnect'
+  | 'initial-account-view-recovery'
   | 'waitForMetadataUpdate'
   | 'primaryTurnRuntimeState'
   | 'degraded-socket'
@@ -24,6 +25,7 @@ export type SessionSnapshotRefreshReason =
 const PURPOSE_BY_REASON: Record<SessionSnapshotRefreshReason, string> = {
   connect: 'session-detail:socket-connect-catchup',
   reconnect: 'session-detail:socket-reconnect-catchup',
+  'initial-account-view-recovery': 'session-detail:initial-account-view-recovery',
   waitForMetadataUpdate: 'session-detail:metadata-wait-catchup',
   primaryTurnRuntimeState: 'session-detail:primary-turn-runtime-state',
   'degraded-socket': 'session-detail:degraded-socket-repair',
@@ -52,6 +54,8 @@ export function resolveSessionSnapshotRequestPurpose(reason: SessionSnapshotRefr
 /** Naming previously unclassified callers must not split their existing in-flight reads. */
 export function resolveSessionSnapshotRequestCoalescingReason(reason: SessionSnapshotRefreshReason): SessionSnapshotRefreshReason {
   switch (reason) {
+    case 'initial-account-view-recovery':
+      return 'waitForMetadataUpdate';
     case 'follow-occurrence':
     case 'follow-source-hydration':
     case 'memory-change':

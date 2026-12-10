@@ -24,7 +24,15 @@ import { z } from 'zod';
 import { SessionFollowObserveSourceRoutesRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 
-import { createTestAuth } from '../../src/testkit/auth';
+import {
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from '@happier-dev/protocol';
+
+import { createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
+import { fetchJson } from '../../src/testkit/http';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { spawnLoggedProcess } from '../../src/testkit/process/spawnProcess';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
@@ -211,6 +219,35 @@ const isModeRead = (r: CountedRequest) => r.method === 'GET' && r.route.startsWi
 const isFeedRead = (r: CountedRequest) => r.method === 'GET' && r.route.startsWith('/v2/changes');
 const isSessionSnapshotRead = (r: CountedRequest) => r.method === 'GET' && /^\/v2\/sessions\/:id$/u.test(r.route);
 
+function classifyF2SessionDetailReads(
+    sessionId: string,
+    requests: readonly RecordedCountedRequest[],
+    witnesses: readonly RequestWitness[],
+) {
+    const reads = {
+        s2LaunchOrUnclassified: [] as { caller: Caller; purpose: string | undefined }[],
+        s2InitialAccountViewRecovery: 0,
+        t7Memory: 0,
+        t3Workflow: 0,
+    };
+    for (const request of requests.filter(isSessionSnapshotRead)) {
+        const { caller, recorded } = request;
+        const exactSession = recorded.path.split('?')[0] === `/v2/sessions/${encodeURIComponent(sessionId)}`;
+        const requestPurpose = recorded.headers['x-happier-request-purpose'];
+        const purpose = typeof requestPurpose === 'string' ? requestPurpose : undefined;
+        if (exactSession && caller === 'daemon' && purpose === 'session-detail:memory-change') {
+            reads.t7Memory++;
+        } else if (exactSession && caller === 'host' && purpose === 'session-detail:initial-account-view-recovery') {
+            reads.s2InitialAccountViewRecovery++;
+        } else if (exactSession && caller === 'host' && findGetWitness(request, requests, witnesses)?.owner === 'workflow-origin') {
+            reads.t3Workflow++;
+        } else {
+            reads.s2LaunchOrUnclassified.push({ caller, purpose });
+        }
+    }
+    return reads;
+}
+
 describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 settled idle)', () => {
     let server: StartedServer | null = null;
     let proxy: HttpRequestRecordingProxy | null = null;
@@ -227,6 +264,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     } | null = null;
     const f1Turns: TurnRequests[] = [];
     let runTurns: () => Promise<void>;
+    let runTerminalLaunch: () => Promise<{ sessionId: string; requests: CountedRequest[] }>;
     let f4: CountedRequest[] | null = null;
     let f4Timers: { role: string; site: string; fires: number }[] = [];
     let f4ObservedRoles: ReadonlySet<string>;
@@ -423,6 +461,59 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 .map((pid) => classify(pid, daemonPid, after.get(pid)?.command ?? '')),
         };
 
+        runTerminalLaunch = async () => {
+            const directory = resolve(testDir, 'terminal-workspace');
+            await mkdir(directory, { recursive: true });
+            const launch = await resolveCliTestLaunchSpec({ testDir, env }, {
+                snapshotDir: resolve(testDir, 'terminal-cli'), preferSourceEntrypoint: true,
+            });
+            const observer = await createTestTerminalAuth(server!.baseUrl, auth);
+            const listSessions = async (): Promise<readonly { id: string }[]> => {
+                const response = await fetchJson<{ sessions: Array<{ id: string }> }>(`${server!.baseUrl}/v2/sessions?limit=25`, {
+                    headers: {
+                        Authorization: `Bearer ${observer.token}`,
+                        ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                    },
+                });
+                if (response.status !== 200 || !Array.isArray(response.data?.sessions)) {
+                    throw new Error(`Session list failed with HTTP ${response.status}`);
+                }
+                return response.data.sessions;
+            };
+            proxy!.clear();
+            const runner = spawnLoggedProcess({
+                command: launch.command, args: [...launch.args, 'claude'],
+                cwd: directory, env: { ...env, ...launch.env },
+                stdoutPath: resolve(testDir, 'terminal.stdout.log'),
+                stderrPath: resolve(testDir, 'terminal.stderr.log'),
+            });
+            try {
+                const deadline = Date.now() + 120_000;
+                let trackedSessionId: string | undefined;
+                while (Date.now() < deadline) {
+                    const tracked = await daemonControlPostJson<{ children: Array<{ happySessionId: string; pid: number }> }>({
+                        port: daemon!.state.httpPort,
+                        path: '/list',
+                        controlToken: daemon!.state.controlToken,
+                        body: {},
+                    });
+                    if (tracked.status !== 200) throw new Error(`Daemon list failed with HTTP ${tracked.status}`);
+                    trackedSessionId = tracked.data.children.find((child) => child.pid === runner.child.pid)?.happySessionId;
+                    if (trackedSessionId && (await listSessions()).some((row) => row.id === trackedSessionId)) {
+                        await quiesce(2_000, 30_000);
+                        return { sessionId: trackedSessionId, requests: counted(proxy!.entries()) };
+                    }
+                    if (runner.child.exitCode !== null) throw new Error(`Terminal exited with code ${runner.child.exitCode} before attaching to the Session`);
+                    await sleep(200);
+                }
+                throw new Error(trackedSessionId ? 'The second credential did not list the terminal Session'
+                    : 'The daemon did not track the terminal process');
+            } finally {
+                await runner.stop();
+                await launch.cleanup?.();
+            }
+        };
+
         const turnProxy = proxy;
         runTurns = async () => {
             // Resolve the spawned Session's content key before starting the per-Turn census.
@@ -479,8 +570,25 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             .toEqual({ unattributed: [], unknownCallers: [] });
     });
 
+    it('p03redesign.S2: the daemon creates one plain Session and the host attaches from the create reply', () => {
+        const { requests, sessionId, witnesses } = f2!;
+        const creates = requests.filter((request) => request.method === 'POST' && request.route === '/v1/sessions');
+        const reads = classifyF2SessionDetailReads(sessionId, requests, witnesses);
+        console.info(`[p03redesign.S2] creators=${JSON.stringify(creates.map(({ caller }) => caller))} reads=${JSON.stringify(reads)}`);
+        expect(creates.map(({ caller }) => caller)).toEqual(['daemon']);
+        expect(reads.s2LaunchOrUnclassified).toEqual([]);
+        expect(reads.s2InitialAccountViewRecovery).toBeLessThanOrEqual(1);
+    });
+
+    it('p03redesign.S2: happier claude attaches to a daemon-created Session visible to another credential', async () => {
+        const { sessionId, requests } = await runTerminalLaunch();
+        expect(sessionId).toBeTruthy();
+        expect(requests.filter((request) => request.method === 'POST' && request.route === '/v1/sessions')
+            .map((request) => request.caller)).toEqual(['daemon']);
+    }, 180_000);
+
     // F2 target (PLAN Gate §1): Start = daemon `1 POST /v1/sessions` (+1 first-input enqueue only with a prompt), 0 mode reads,
-    // 0 Session re-reads; host `1 publisher claim + 0 snapshot reads + ≤1 metadata write`, 0 mode reads; processes on a warm
+    // 0 launch snapshot reads; host `1 publisher claim + ≤1 initial Account-view recovery read + ≤1 metadata write`, 0 mode reads; processes on a warm
     // host `0 host + 1 holder + 1 Agent`, 0 CLI probes. Kept: ≤1 forced Account-settings read per spawn (ledger);
     // daemon feed reads are the recorded term `a`.
     it.fails('p03redesign.F2: one plain create on a warm host costs the target requests and processes', () => {
@@ -489,19 +597,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
         const kept = (r: CountedRequest) => (r.caller === 'daemon' && isFeedRead(r))
             || (r.caller === 'daemon' && r.method === 'GET' && r.route === '/v2/account/settings');
         const measured = requests.filter((r) => !kept(r));
-        const detailReads = { s2LaunchOrUnclassified: 0, t7Memory: 0, t3Workflow: 0 };
-        for (const request of measured.filter(isSessionSnapshotRead)) {
-            const exactSession = request.recorded.path.split('?')[0] === `/v2/sessions/${encodeURIComponent(sessionId)}`;
-            if (exactSession && request.caller === 'daemon'
-                && request.recorded.headers['x-happier-request-purpose'] === 'session-detail:memory-change') {
-                detailReads.t7Memory++;
-            } else if (exactSession && request.caller === 'host'
-                && findGetWitness(request, requests, witnesses)?.owner === 'workflow-origin') {
-                detailReads.t3Workflow++;
-            } else {
-                detailReads.s2LaunchOrUnclassified++;
-            }
-        }
+        const detailReads = classifyF2SessionDetailReads(sessionId, measured, witnesses);
         const isCreate = (r: CountedRequest) => r.method === 'POST' && r.route === '/v1/sessions';
         const daemonSessionCreates = measured.filter(r => r.caller === 'daemon' && isCreate(r)).length;
         const runnerSessionCreates = measured.filter(r => r.caller !== 'daemon' && isCreate(r)).length;
@@ -510,7 +606,8 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             daemonSessionCreates,
             runnerSessionCreates,
             modeReads: measured.filter(isModeRead).length,
-            sessionSnapshotReads: detailReads.s2LaunchOrUnclassified,
+            sessionSnapshotReads: detailReads.s2LaunchOrUnclassified.length,
+            initialAccountViewRecoveryReadsOverOne: Math.max(0, detailReads.s2InitialAccountViewRecovery - 1),
             forcedSettingsReadsOverOne: Math.max(0, requests.filter((r) => r.caller === 'daemon' && r.route === '/v2/account/settings').length - 1),
             hostMetadataWritesOverOne: Math.max(0, measured.filter((r) => r.caller === 'host' && r.method !== 'GET' && /metadata/u.test(r.route)).length - 1),
             agentCliProbes: launches.filter((argv) => argv.includes('--help') || (argv[0] === 'auth' && argv[1] === 'status') || argv.includes('--version')).length,
@@ -520,6 +617,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             runnerSessionCreates: 0,
             modeReads: 0,
             sessionSnapshotReads: 0,
+            initialAccountViewRecoveryReadsOverOne: 0,
             forcedSettingsReadsOverOne: 0,
             hostMetadataWritesOverOne: 0,
             agentCliProbes: 0,

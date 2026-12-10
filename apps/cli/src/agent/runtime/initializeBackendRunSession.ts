@@ -1,12 +1,10 @@
 import { isAbsolute } from 'node:path'
-import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1'
 
 import type { ApiClient } from '@/api/api'
 import { logger } from '@/ui/logger'
 import type { ApiSessionClient } from '@/api/session/sessionClient'
 import type { AgentState, Metadata, SessionCreationOutcome } from '@/api/types'
 import type { SessionAttachMetadataIdentityPolicy } from '@happier-dev/protocol'
-import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail'
 import type { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach'
 import {
   applyStartupMetadataUpdateToSession,
@@ -22,19 +20,10 @@ import { normalizeLegacySessionModeMetadataCompat } from '@/agent/runtime/startu
 import {
   persistTerminalAttachmentInfoIfNeeded,
   reportSessionToDaemonIfRunning,
-  reportSessionStartupFailureToDaemonIfRunning,
   sendTerminalFallbackMessageIfNeeded,
   DaemonSessionReadinessError,
 } from '@/agent/runtime/startupSideEffects'
 import { retireSessionRunnerMetadata } from '@/session/metadata/sessionRunnerMetadata'
-import { readSessionStartupSpawnNonceFromEnv } from '@/session/runtime/control/sessionControlEnvironment'
-import {
-  createPendingFirstInputCommitter,
-} from '@/daemon/spawn/pendingFirstInput'
-import { readSessionCreateOriginFromEnv } from '@/session/shared/sessionCreateOrigin'
-import { readSessionCreateManagerFromEnv } from '@/session/shared/sessionCreateManager'
-import { readSessionCreateRolesFromEnv } from '@/session/shared/sessionCreateRoles'
-import { readSessionCreateAuthoringOriginFromEnv } from '@/session/shared/sessionCreateAuthoringOrigin'
 import { claimSessionRunnerOwnership, readSessionRunnerLockStatus } from '@/daemon/sessionRunnerLock'
 import { configuration } from '@/configuration'
 import { readTerminalHostAttachmentState, terminalMetadataMatchesHostHandle } from '@/terminal/attachment/terminalAttachmentInfo'
@@ -44,15 +33,9 @@ import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/proto
 
 export interface InitializeBackendRunSessionOptions {
   credentials?: import('@/persistence').StoredCredentials
-  api: Pick<ApiClient, 'getOrCreateSession'> & Readonly<{
+  api: Readonly<{
     sessionSyncClient: (...args: Parameters<ApiClient['sessionSyncClient']>) => ApiSessionClient | Promise<ApiSessionClient>
   }>
-  sessionTag: string
-  organizationPlacement?: import('@happier-dev/protocol').SessionOrganizationPlacementV1
-  initialAccess?: import('@happier-dev/protocol').SessionInitialAccessDraftV1
-  manager?: import('@happier-dev/protocol').SessionManagerV1
-  primaryTeamId?: string | null
-  teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1
   metadata: Metadata
   state: AgentState
   existingSessionId?: string
@@ -79,7 +62,6 @@ export interface InitializeBackendRunSessionOptions {
   retainedTerminalRecovery?: 'adopt'
   /** Physical terminal startup belongs to the selected runtime rather than this controller. */
   terminalHostOwner?: 'startup' | 'runtime'
-  deferPendingFirstInputCommitUntilRuntimeReady?: boolean
   requireDaemonAckOnAttach?: boolean
   signal?: AbortSignal
 }
@@ -89,7 +71,6 @@ export interface InitializeBackendRunSessionResult {
   reconnectionHandle: { cancel: () => void } | null
   reportedSessionId: string | null
   attachedToExistingSession: boolean
-  commitPendingFirstInputAfterRuntimeReady?: (() => Promise<void>) | null
 }
 
 type DaemonReportMode = 'await' | 'background'
@@ -98,7 +79,7 @@ export class BackendRunSessionUnavailableError extends Error {
   readonly code = 'backend_run_session_unavailable' as const
 
   constructor() {
-    super('Unable to start the Agent because the Happier server did not create a durable Session. Check the connection and retry.')
+    super('Unable to attach the Agent because the daemon did not provide a committed Session. Retry the launch.')
     this.name = 'BackendRunSessionUnavailableError'
   }
 }
@@ -110,7 +91,6 @@ type InitializeBackendRunSessionDeps = {
   createBaseSessionForAttachFn?: typeof createBaseSessionForAttach
   applyStartupMetadataUpdateToSessionFn?: typeof applyStartupMetadataUpdateToSession
   reportSessionToDaemonIfRunningFn?: typeof reportSessionToDaemonIfRunning
-  reportSessionStartupFailureToDaemonIfRunningFn?: typeof reportSessionStartupFailureToDaemonIfRunning
   persistTerminalAttachmentInfoIfNeededFn?: typeof persistTerminalAttachmentInfoIfNeeded
   sendTerminalFallbackMessageIfNeededFn?: (
     opts: Parameters<typeof sendTerminalFallbackMessageIfNeeded>[0],
@@ -193,9 +173,9 @@ export async function initializeBackendRunSession(
 ): Promise<InitializeBackendRunSessionResult> {
   const startupStartedAt = performance.now()
   let startupPhaseStartedAt = startupStartedAt
-  const recordStartupPhase = (phase: 'entered' | 'birth_skills' | 'session_create' | 'runner_ownership'
+  const recordStartupPhase = (phase: 'entered' | 'runner_ownership'
     | 'attach_material' | 'session_client' | 'attach_snapshot' | 'attach_metadata'
-    | 'first_input_handoff' | 'startup_side_effects'): void => {
+    | 'startup_side_effects'): void => {
     const now = performance.now()
     try {
       logger.infoFile('[session-construction] Startup phase', { phase,
@@ -207,45 +187,14 @@ export async function initializeBackendRunSession(
   recordStartupPhase('entered')
   const applyStartupMetadataUpdateToSessionFn = deps.applyStartupMetadataUpdateToSessionFn ?? applyStartupMetadataUpdateToSession
   const reportSessionToDaemonIfRunningFn = deps.reportSessionToDaemonIfRunningFn ?? reportSessionToDaemonIfRunning
-  const reportSessionStartupFailureToDaemonIfRunningFn =
-    deps.reportSessionStartupFailureToDaemonIfRunningFn
-    ?? reportSessionStartupFailureToDaemonIfRunning
   const persistTerminalAttachmentInfoIfNeededFn = deps.persistTerminalAttachmentInfoIfNeededFn ?? persistTerminalAttachmentInfoIfNeeded
   const sendTerminalFallbackMessageIfNeededFn = deps.sendTerminalFallbackMessageIfNeededFn ?? sendTerminalFallbackMessageIfNeeded
   const nowFn = deps.nowFn ?? (() => Date.now())
   const throwIfAborted = (): void => throwIfSignalAborted(opts.signal)
   throwIfAborted()
   const startupSideEffectsOrder = opts.startupSideEffectsOrder ?? 'report-first'
-  const pendingFirstInputCommitter = createPendingFirstInputCommitter()
-  let commitPendingFirstInputAfterRuntimeReady: (() => Promise<void>) | null = null
-  const commitPendingFirstInput = async (session: ApiSessionClient): Promise<void> => {
-    throwIfAborted()
-    await pendingFirstInputCommitter.commit(session)
-    throwIfAborted()
-  }
-  const deferOrCommitPendingFirstInput = async (
-    session: ApiSessionClient,
-  ): Promise<(() => Promise<void>) | null> => {
-    if (
-      !opts.deferPendingFirstInputCommitUntilRuntimeReady
-      || !pendingFirstInputCommitter.hasPendingInput
-    ) {
-      await commitPendingFirstInput(session)
-      return null
-    }
-
-    let commitPromise: Promise<void> | null = null
-    return () => {
-      commitPromise ??= commitPendingFirstInput(session)
-      return commitPromise
-    }
-  }
-
   const existingSessionId = normalizeExistingSessionId(opts.existingSessionId)
-  const attachMetadataIdentityPolicy =
-    opts.attachMetadataIdentityPolicy
-    ?? readSessionAttachMetadataIdentityPolicyFromEnv()
-    ?? null
+  if (!existingSessionId) throw new BackendRunSessionUnavailableError()
   const terminal = opts.metadata.terminal
   const allowsRetainedHeadlessContinuation = opts.retainedTerminalRecovery === 'adopt'
     && opts.metadata.startedBy === 'daemon' && terminal?.mode === 'plain'
@@ -375,116 +324,159 @@ export async function initializeBackendRunSession(
     throwIfAborted()
   }
 
-  if (existingSessionId) {
-    await claimSessionRunnerOwnership(existingSessionId)
-    throwIfAborted()
-    recordStartupPhase('runner_ownership')
-    const createBaseSessionForAttachFn = deps.createBaseSessionForAttachFn
-      ?? (await import('@/agent/runtime/createBaseSessionForAttach')).createBaseSessionForAttach
-    const baseSession = await createBaseSessionForAttachFn({
-      existingSessionId,
-      metadata: opts.metadata,
-      state: opts.state,
-      ...(opts.sessionAttachFilePath ? { sessionAttachFilePath: opts.sessionAttachFilePath } : {}),
-      ...(opts.sessionAttachSecret ? { sessionAttachSecret: opts.sessionAttachSecret } : {}),
-    })
-    throwIfAborted()
-    recordStartupPhase('attach_material')
-    // The client binds its RPC workspace at construction, before the stored
-    // metadata is reconciled. Carry the prepared launch path when the saved
-    // path is only a placeholder or this attach already replaced the workspace.
-    const workingDirectory = isAbsolute(opts.metadata.path ?? '')
-      && (attachMetadataIdentityPolicy === 'replace_with_runtime_identity' || !isAbsolute(baseSession.metadata?.path ?? ''))
-      ? opts.metadata.path
-      : undefined
-    const session = await opts.api.sessionSyncClient(baseSession, workingDirectory
-      ? { ...opts.sessionClientOptions, workingDirectory }
-      : opts.sessionClientOptions)
-    opts.configureSessionClient?.(session)
-    recordStartupPhase('session_client')
+  await claimSessionRunnerOwnership(existingSessionId)
+  throwIfAborted()
+  recordStartupPhase('runner_ownership')
+  const createBaseSessionForAttachFn = deps.createBaseSessionForAttachFn
+    ?? (await import('@/agent/runtime/createBaseSessionForAttach')).createBaseSessionForAttach
+  const baseSession = await createBaseSessionForAttachFn({
+    existingSessionId,
+    metadata: opts.metadata,
+    state: opts.state,
+    ...(opts.sessionAttachFilePath ? { sessionAttachFilePath: opts.sessionAttachFilePath } : {}),
+    ...(opts.sessionAttachSecret ? { sessionAttachSecret: opts.sessionAttachSecret } : {}),
+  })
+  throwIfAborted()
+  recordStartupPhase('attach_material')
+  const attachMetadataIdentityPolicy = opts.attachMetadataIdentityPolicy
+    ?? readSessionAttachMetadataIdentityPolicyFromEnv()
+    ?? (baseSession.sessionCreationOutcome?.disposition === 'created' ? 'replace_with_runtime_identity' : null)
+  // The client binds its RPC workspace at construction, before the stored
+  // metadata is reconciled. Carry the prepared launch path when the saved
+  // path is only a placeholder or this attach already replaced the workspace.
+  const workingDirectory = isAbsolute(opts.metadata.path ?? '')
+    && (attachMetadataIdentityPolicy === 'replace_with_runtime_identity' || !isAbsolute(baseSession.metadata?.path ?? ''))
+    ? opts.metadata.path
+    : undefined
+  const session = await opts.api.sessionSyncClient(baseSession, workingDirectory
+    ? { ...opts.sessionClientOptions, workingDirectory }
+    : opts.sessionClientOptions)
+  opts.configureSessionClient?.(session)
+  recordStartupPhase('session_client')
 
-    let attachCleanupPromise: Promise<void> | null = null
-    const disposeAttachedSession = (): Promise<void> => {
-      attachCleanupPromise ??= session.close().catch(() => undefined)
-      return attachCleanupPromise
-    }
-    const onAttachAbort = () => {
-      void disposeAttachedSession()
-    }
-    opts.signal?.addEventListener('abort', onAttachAbort, { once: true })
+  let attachCleanupPromise: Promise<void> | null = null
+  const disposeAttachedSession = (): Promise<void> => {
+    attachCleanupPromise ??= session.close().catch(() => undefined)
+    return attachCleanupPromise
+  }
+  const onAttachAbort = () => {
+    void disposeAttachedSession()
+  }
+  opts.signal?.addEventListener('abort', onAttachAbort, { once: true })
 
+  try {
+    throwIfAborted()
+
+    let snapshot: Metadata | null = null
+    let snapshotError: unknown = null
+    let daemonReportMetadata = opts.metadata
     try {
+      snapshot = await session.ensureMetadataSnapshot({ timeoutMs: 30_000 })
+    } catch (error) {
       throwIfAborted()
-
-      let snapshot: Metadata | null = null
-      let snapshotError: unknown = null
-      let daemonReportMetadata = opts.metadata
-      try {
-        snapshot = await session.ensureMetadataSnapshot({ timeoutMs: 30_000 })
-      } catch (error) {
-        throwIfAborted()
-        snapshotError = error
-        opts.onAttachMetadataSnapshotError?.(error)
-        throwIfAborted()
-      }
+      snapshotError = error
+      opts.onAttachMetadataSnapshotError?.(error)
       throwIfAborted()
-      recordStartupPhase('attach_snapshot')
+    }
+    throwIfAborted()
+    recordStartupPhase('attach_snapshot')
 
-      if (snapshot) {
-        const startupMetadata = { ...opts.metadata }
-        if (allowsRetainedHeadlessContinuation) {
-          const attachment = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
-          const retainedHandle = snapshot.terminal ? buildActiveTerminalHostHandleFromMetadata(snapshot.terminal) : null
-          if (snapshot.terminal?.controlServiceabilityV1?.retired !== true
-            && (retainedHandle || attachment.status === 'unreadable'
-              || (attachment.status === 'present' && attachment.info.version === 2))) {
-            const ownership = await readSessionRunnerLockStatus({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
-            preservesRetainedTerminal = attachment.status === 'present' && attachment.info.version === 2
-              && ownership.ok && ownership.lock.pid === process.pid
-              && snapshot.terminal !== undefined
-              && snapshot.terminal.controlServiceabilityV1?.attachmentId === attachment.info.attachmentId
-              && terminalMetadataMatchesHostHandle(snapshot.terminal, attachment.info.handle)
-            if (!preservesRetainedTerminal && !(attachment.status === 'present' && attachment.info.version === 3)) {
-              throw new PluginTerminalHostError('PLUGIN_TERMINAL_HOST_UNAVAILABLE',
-                'Retained terminal-host startup could not confirm the current attachment and runner custody')
-            }
+    if (snapshot) {
+      const startupMetadata = { ...opts.metadata }
+      if (allowsRetainedHeadlessContinuation) {
+        const attachment = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
+        const retainedHandle = snapshot.terminal ? buildActiveTerminalHostHandleFromMetadata(snapshot.terminal) : null
+        if (snapshot.terminal?.controlServiceabilityV1?.retired !== true
+          && (retainedHandle || attachment.status === 'unreadable'
+            || (attachment.status === 'present' && attachment.info.version === 2))) {
+          const ownership = await readSessionRunnerLockStatus({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
+          preservesRetainedTerminal = attachment.status === 'present' && attachment.info.version === 2
+            && ownership.ok && ownership.lock.pid === process.pid
+            && snapshot.terminal !== undefined
+            && snapshot.terminal.controlServiceabilityV1?.attachmentId === attachment.info.attachmentId
+            && terminalMetadataMatchesHostHandle(snapshot.terminal, attachment.info.handle)
+          if (!preservesRetainedTerminal && !(attachment.status === 'present' && attachment.info.version === 3)) {
+            throw new PluginTerminalHostError('PLUGIN_TERMINAL_HOST_UNAVAILABLE',
+              'Retained terminal-host startup could not confirm the current attachment and runner custody')
           }
-          if (preservesRetainedTerminal) delete startupMetadata.terminal
         }
+        if (preservesRetainedTerminal) delete startupMetadata.terminal
+      }
+      const startupNowMs = nowFn()
+      const preparedStackSkills = opts.credentials ? await prepareSessionStackSkillMigration(snapshot,
+        { credentials: opts.credentials, signal: opts.signal }) : undefined
+      const stackSkillMigration = preparedStackSkills?.status === 'ready' ? preparedStackSkills.migration : undefined
+      const startupSelectionMetadata = stackSkillMigration ? mergeSessionMetadataForStartup({
+        current: snapshot, next: startupMetadata, nowMs: startupNowMs, mode: 'attach', stackSkillMigration,
+        appliedCapabilitySelection: 'preserved_process',
+      }) : snapshot
+      const appliedCapabilitySelection = preservesRetainedTerminal ? 'preserved_process' as const
+        : readSessionCapabilitySelectionFromMetadataV1(startupSelectionMetadata)
+      daemonReportMetadata = mergeSessionMetadataForStartup({
+        current: normalizeLegacySessionModeMetadataCompat(snapshot),
+        next: normalizeLegacySessionModeMetadataCompat(startupMetadata),
+        nowMs: startupNowMs,
+        permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
+        sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
+        modelOverride: opts.startupMetadataOverrides.modelOverride,
+        capturedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
+        acceptedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
+        metadataKeysToUnsetOnAttach: opts.metadataKeysToUnsetOnAttach,
+        attachMetadataIdentityPolicy,
+        appliedCapabilitySelection,
+        stackSkillMigration,
+        mode: 'attach',
+      })
+      await applyAttachStartupMetadataUpdateWithRetry({
+        session,
+        runtimeMetadata: daemonReportMetadata,
+        attachMetadataIdentityPolicy,
+        signal: opts.signal,
+        applyUpdate: async () => {
+          await applyStartupMetadataUpdateToSessionFn({
+            session,
+            next: normalizeLegacySessionModeMetadataCompat(startupMetadata),
+            nowMs: startupNowMs,
+            permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
+            sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
+            modelOverride: opts.startupMetadataOverrides.modelOverride,
+            capturedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
+            metadataKeysToUnsetOnAttach: opts.metadataKeysToUnsetOnAttach,
+            attachMetadataIdentityPolicy,
+            appliedCapabilitySelection,
+            stackSkillMigration,
+            mode: 'attach',
+          })
+        },
+      })
+      throwIfAborted()
+      await opts.onAttachMetadataSnapshotReady?.(snapshot, session)
+      throwIfAborted()
+    } else {
+      throwIfAborted()
+      if (allowsRetainedHeadlessContinuation) {
+        const attachment = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
+        if (attachment.status === 'unreadable' || (attachment.status === 'present' && attachment.info.version === 2)) {
+          throw new PluginTerminalHostError('PLUGIN_TERMINAL_HOST_UNAVAILABLE',
+            'Retained terminal-host startup requires the current Session metadata snapshot')
+        }
+      }
+      opts.onAttachMetadataSnapshotMissing?.(snapshotError)
+      throwIfAborted()
+      if (attachMetadataIdentityPolicy === 'replace_with_runtime_identity') {
         const startupNowMs = nowFn()
-        const preparedStackSkills = opts.credentials ? await prepareSessionStackSkillMigration(snapshot,
-          { credentials: opts.credentials, signal: opts.signal }) : undefined
-        const stackSkillMigration = preparedStackSkills?.status === 'ready' ? preparedStackSkills.migration : undefined
-        const startupSelectionMetadata = stackSkillMigration ? mergeSessionMetadataForStartup({
-          current: snapshot, next: startupMetadata, nowMs: startupNowMs, mode: 'attach', stackSkillMigration,
-          appliedCapabilitySelection: 'preserved_process',
-        }) : snapshot
-        const appliedCapabilitySelection = preservesRetainedTerminal ? 'preserved_process' as const
-          : readSessionCapabilitySelectionFromMetadataV1(startupSelectionMetadata)
-        daemonReportMetadata = mergeSessionMetadataForStartup({
-          current: normalizeLegacySessionModeMetadataCompat(snapshot),
-          next: normalizeLegacySessionModeMetadataCompat(startupMetadata),
-          nowMs: startupNowMs,
-          permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
-          sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
-          modelOverride: opts.startupMetadataOverrides.modelOverride,
-          capturedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
-          acceptedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
-          metadataKeysToUnsetOnAttach: opts.metadataKeysToUnsetOnAttach,
-          attachMetadataIdentityPolicy,
-          appliedCapabilitySelection,
-          stackSkillMigration,
-          mode: 'attach',
-        })
         await applyAttachStartupMetadataUpdateWithRetry({
           session,
-          runtimeMetadata: daemonReportMetadata,
+          runtimeMetadata: {
+            ...opts.metadata,
+            lifecycleState: 'running',
+          },
           attachMetadataIdentityPolicy,
           signal: opts.signal,
           applyUpdate: async () => {
             await applyStartupMetadataUpdateToSessionFn({
               session,
-              next: normalizeLegacySessionModeMetadataCompat(startupMetadata),
+              next: normalizeLegacySessionModeMetadataCompat(opts.metadata),
               nowMs: startupNowMs,
               permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
               sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
@@ -492,241 +484,32 @@ export async function initializeBackendRunSession(
               capturedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
               metadataKeysToUnsetOnAttach: opts.metadataKeysToUnsetOnAttach,
               attachMetadataIdentityPolicy,
-              appliedCapabilitySelection,
-              stackSkillMigration,
               mode: 'attach',
             })
           },
         })
-        throwIfAborted()
-        await opts.onAttachMetadataSnapshotReady?.(snapshot, session)
-        throwIfAborted()
-      } else {
-        throwIfAborted()
-        if (allowsRetainedHeadlessContinuation) {
-          const attachment = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
-          if (attachment.status === 'unreadable' || (attachment.status === 'present' && attachment.info.version === 2)) {
-            throw new PluginTerminalHostError('PLUGIN_TERMINAL_HOST_UNAVAILABLE',
-              'Retained terminal-host startup requires the current Session metadata snapshot')
-          }
-        }
-        opts.onAttachMetadataSnapshotMissing?.(snapshotError)
-        throwIfAborted()
-        if (attachMetadataIdentityPolicy === 'replace_with_runtime_identity') {
-          const startupNowMs = nowFn()
-          await applyAttachStartupMetadataUpdateWithRetry({
-            session,
-            runtimeMetadata: {
-              ...opts.metadata,
-              lifecycleState: 'running',
-            },
-            attachMetadataIdentityPolicy,
-            signal: opts.signal,
-            applyUpdate: async () => {
-              await applyStartupMetadataUpdateToSessionFn({
-                session,
-                next: normalizeLegacySessionModeMetadataCompat(opts.metadata),
-                nowMs: startupNowMs,
-                permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
-                sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
-                modelOverride: opts.startupMetadataOverrides.modelOverride,
-                capturedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
-                metadataKeysToUnsetOnAttach: opts.metadataKeysToUnsetOnAttach,
-                attachMetadataIdentityPolicy,
-                mode: 'attach',
-              })
-            },
-          })
-        }
-      }
-
-      throwIfAborted()
-      recordStartupPhase('attach_metadata')
-      commitPendingFirstInputAfterRuntimeReady =
-        await deferOrCommitPendingFirstInput(session)
-      throwIfAborted()
-      recordStartupPhase('first_input_handoff')
-      const requireDaemonAckOnAttach =
-        opts.requireDaemonAckOnAttach === true
-      if (commitPendingFirstInputAfterRuntimeReady) {
-        const commit = commitPendingFirstInputAfterRuntimeReady
-        commitPendingFirstInputAfterRuntimeReady = async () => {
-          await commit()
-          throwIfAborted()
-          await runStartupSideEffects(
-            session,
-            existingSessionId,
-            daemonReportMetadata,
-            requireDaemonAckOnAttach ? 'await' : 'background',
-            requireDaemonAckOnAttach,
-          )
-        }
-      } else {
-        await runStartupSideEffects(
-          session,
-          existingSessionId,
-          daemonReportMetadata,
-          requireDaemonAckOnAttach ? 'await' : 'background',
-          requireDaemonAckOnAttach,
-        )
-        recordStartupPhase('startup_side_effects')
-      }
-
-      initializationCompleted = true
-      return {
-        session,
-        reconnectionHandle: null,
-        reportedSessionId: existingSessionId,
-        attachedToExistingSession: true,
-        commitPendingFirstInputAfterRuntimeReady,
-      }
-    } finally {
-      opts.signal?.removeEventListener('abort', onAttachAbort)
-      if (!initializationCompleted) {
-        await disposeAttachedSession()
       }
     }
-  }
 
-  throwIfAborted()
-  const preparedBirthSkills = opts.credentials ? await prepareSessionStackSkillMigration(opts.metadata,
-    { credentials: opts.credentials, signal: opts.signal }) : undefined
-  recordStartupPhase('birth_skills')
-  const birthSkillMigration = preparedBirthSkills?.status === 'ready' ? preparedBirthSkills.migration : undefined
-  const preparedBirthMetadata = birthSkillMigration ? mergeSessionMetadataForStartup({
-    current: opts.metadata, next: opts.metadata, nowMs: nowFn(), mode: 'start', stackSkillMigration: birthSkillMigration,
-  }) : opts.metadata
-  const authoringOrigin = readSessionCreateAuthoringOriginFromEnv()
-  const birthMetadata = authoringOrigin === undefined ? preparedBirthMetadata : {
-    ...preparedBirthMetadata, work: { ...preparedBirthMetadata.work, authoringOriginV1: authoringOrigin },
-  }
-  let response: Awaited<ReturnType<ApiClient['getOrCreateSession']>>
-  try {
-    const manager = opts.manager ?? readSessionCreateManagerFromEnv();
-    const initialSessionRolesV1 = readSessionCreateRolesFromEnv();
-    response = await opts.api.getOrCreateSession({
-      ...readSessionCreateOriginFromEnv(),
-      ...(manager !== undefined ? { manager } : {}),
-      tag: opts.sessionTag,
-      metadata: {
-        ...birthMetadata,
-        ...buildVoiceConversationBirthMetadataV1(birthMetadata.sessionCreationCorrespondenceV1?.recipe, nowFn),
-        ...(initialSessionRolesV1 ? { work: { ...birthMetadata.work, sessionRolesV1: initialSessionRolesV1 } } : {}),
-      },
-      state: opts.state,
-      ...(opts.initialAccess !== undefined ? { initialAccess: opts.initialAccess } : {}),
-      ...(opts.primaryTeamId !== undefined ? { primaryTeamId: opts.primaryTeamId } : {}),
-      ...(opts.teamCredentialBindings !== undefined ? { teamCredentialBindings: opts.teamCredentialBindings } : {}),
-      ...(opts.organizationPlacement
-        ? { organizationPlacement: opts.organizationPlacement }
-        : {}),
-      ...(opts.signal ? { signal: opts.signal } : {}),
-    })
-  } catch (error) {
-    const spawnNonce = readSessionStartupSpawnNonceFromEnv()
-    const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error)
-    if (
-      !opts.signal?.aborted
-      && opts.metadata.startedBy === 'daemon'
-      && spawnNonce
-      && errorDetail
-    ) {
-      try {
-        await reportSessionStartupFailureToDaemonIfRunningFn({
-          spawnNonce,
-          errorDetail,
-        })
-      } catch {
-        // An injected report seam must not mask the original exact server
-        // refusal or cause a second error owner.
-      }
-    }
-    throw error
-  }
-  throwIfAborted()
-
-  if (!response) {
-    throw new BackendRunSessionUnavailableError()
-  }
-  recordStartupPhase('session_create')
-
-  const reportedSessionId = response.id
-  await claimSessionRunnerOwnership(reportedSessionId)
-  throwIfAborted()
-  recordStartupPhase('runner_ownership')
-  let ranStartupSideEffects = false
-  const runStartupSideEffectsOnce = async (
-    sessionToUse: ApiSessionClient,
-    sessionId: string,
-    requireDaemonAck = false,
-  ): Promise<void> => {
-    if (ranStartupSideEffects) return
-    ranStartupSideEffects = true
-    await runStartupSideEffects(
-      sessionToUse,
-      sessionId,
-      birthMetadata,
-      'await',
-      requireDaemonAck,
-      response.sessionCreationOutcome,
-    )
-  }
-
-  const session = await opts.api.sessionSyncClient(response)
-  opts.configureSessionClient?.(session)
-  recordStartupPhase('session_client')
-
-  let acquiredResourceCleanupPromise: Promise<void> | null = null
-  const disposeAcquiredResources = (): Promise<void> => {
-    acquiredResourceCleanupPromise ??= (async () => {
-      await session.close().catch(() => undefined)
-    })()
-    return acquiredResourceCleanupPromise
-  }
-  const onAcquiredResourceAbort = () => {
-    void disposeAcquiredResources()
-  }
-  opts.signal?.addEventListener('abort', onAcquiredResourceAbort, { once: true })
-
-  try {
     throwIfAborted()
-    if (reportedSessionId) {
-      commitPendingFirstInputAfterRuntimeReady =
-        await deferOrCommitPendingFirstInput(session)
-      throwIfAborted()
-      if (commitPendingFirstInputAfterRuntimeReady) {
-        const commit = commitPendingFirstInputAfterRuntimeReady
-        commitPendingFirstInputAfterRuntimeReady = async () => {
-          await commit()
-          throwIfAborted()
-          await runStartupSideEffectsOnce(
-            session,
-            reportedSessionId,
-            opts.metadata.startedBy === 'daemon',
-          )
-        }
-      } else {
-        await runStartupSideEffectsOnce(
-          session,
-          reportedSessionId,
-          opts.metadata.startedBy === 'daemon',
-        )
-      }
-    }
-
+    recordStartupPhase('attach_metadata')
+    const sessionCreationOutcome = baseSession.sessionCreationOutcome
+    const requireDaemonAck = opts.requireDaemonAckOnAttach === true
+    await runStartupSideEffects(session, existingSessionId, daemonReportMetadata,
+      requireDaemonAck ? 'await' : 'background', requireDaemonAck, sessionCreationOutcome)
     recordStartupPhase('startup_side_effects')
+
     initializationCompleted = true
     return {
       session,
       reconnectionHandle: null,
-      reportedSessionId,
-      attachedToExistingSession: false,
-      commitPendingFirstInputAfterRuntimeReady,
+      reportedSessionId: existingSessionId,
+      attachedToExistingSession: baseSession.sessionCreationOutcome?.disposition !== 'created',
     }
   } finally {
-    opts.signal?.removeEventListener('abort', onAcquiredResourceAbort)
+    opts.signal?.removeEventListener('abort', onAttachAbort)
     if (!initializationCompleted) {
-      await disposeAcquiredResources()
+      await disposeAttachedSession()
     }
   }
 }

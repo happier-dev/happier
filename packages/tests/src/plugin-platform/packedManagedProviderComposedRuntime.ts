@@ -71,6 +71,9 @@ import type {
   PackedManagedProviderPreparedInput,
 } from '../../scripts/plugin-platform/run-packed-managed-provider.mjs';
 import { createTestAuth, type TestAuth } from '../testkit/auth';
+import { enqueuePendingQueueV2 } from '../testkit/pendingQueueV2';
+import { encryptDataKeyBase64 } from '../testkit/rpcCrypto';
+import { readDecryptedSessionMetadataV2 } from '../testkit/sessionHandoffMetadata';
 import { seedCliAuthForServer } from '../testkit/cliAuth';
 import {
   resolveObservedProcessExecutablePath,
@@ -2031,11 +2034,16 @@ function spawnRequest(
 ): Readonly<{
   body: Readonly<Record<string, unknown>>;
   promptSentinel: string;
+  initialInput: Readonly<{ text: string; localId: string }>;
 }> {
   const spawnNonce = randomUUID();
   const promptSentinel = 'packed-managed-first-prompt:' + spawnNonce;
   return {
     promptSentinel,
+    initialInput: {
+        text: 'Reply with exactly ' + promptSentinel + '.',
+        localId: 'spawn-first-turn:' + spawnNonce,
+    },
     body: {
       directory: runtime.workspaceDir,
       spawnNonce,
@@ -2054,10 +2062,6 @@ function spawnRequest(
           providerConnectionId: connectionId,
           modelId: MODEL_ID,
         },
-      },
-      pendingFirstInput: {
-        text: 'Reply with exactly ' + promptSentinel + '.',
-        localId: 'spawn-first-turn:' + spawnNonce,
       },
       environmentVariables: {
         CI: '1',
@@ -2085,6 +2089,27 @@ function spawnRequest(
       },
     },
   };
+}
+
+async function enqueueSpawnedSessionInput(
+  runtime: InitializedRuntime,
+  sessionId: string,
+  input: Readonly<{ text: string; localId: string }>,
+): Promise<void> {
+  const baseUrl = runtime.serverProxy.baseUrl;
+  const { token, accountMachineKey, accountSigningSeed } = runtime.auth;
+  const { selectedSecret, selectedUsesDataKeyVariant } = await readDecryptedSessionMetadataV2({
+    baseUrl, token, sessionId, machineKeys: [accountMachineKey],
+    accountEncryptionMaterials: [{ type: 'legacy', secret: accountSigningSeed }],
+  });
+  assert(selectedSecret && selectedUsesDataKeyVariant, 'packed_spawned_session_content_key_unavailable');
+  const admitted = await enqueuePendingQueueV2({
+    baseUrl, token, sessionId, localId: input.localId,
+    ciphertext: encryptDataKeyBase64({ role: 'user', localId: input.localId,
+      content: { type: 'text', text: input.text }, meta: { source: 'ui', sentFrom: 'e2e' } }, selectedSecret),
+    messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' },
+  });
+  assert(admitted.status === 200, `packed_spawned_session_input_refused:${admitted.status}`);
 }
 
 type SpawnedPublicSession = Readonly<{
@@ -2138,6 +2163,7 @@ async function spawnPublicSession(
       + String(response.data?.error ?? response.data?.errorCode ?? 'unknown'),
   );
   const sessionId = response.data.sessionId;
+  await enqueueSpawnedSessionInput(runtime, sessionId, request.initialInput);
   await waitFor(async () => (await readPublicSessionChildren(runtime))
     .some((child) => child.happySessionId === sessionId), {
     timeoutMs: 60_000,
@@ -3837,11 +3863,16 @@ async function setupCandidateHandoffProvider(
 function candidateHandoffSpawnRequest(runtime: InitializedRuntime): Readonly<{
   body: Readonly<Record<string, unknown>>;
   promptSentinel: string;
+  initialInput: Readonly<{ text: string; localId: string }>;
 }> {
   const spawnNonce = randomUUID();
   const promptSentinel = `packed-candidate-handoff:${spawnNonce}`;
   return {
     promptSentinel,
+    initialInput: {
+        text: promptSentinel,
+        localId: `packed-candidate-handoff:${spawnNonce}`,
+    },
     body: {
       directory: runtime.workspaceDir,
       spawnNonce,
@@ -3860,10 +3891,6 @@ function candidateHandoffSpawnRequest(runtime: InitializedRuntime): Readonly<{
           providerConnectionId: CANDIDATE_HANDOFF_CONNECTION_ID,
           modelId: CANDIDATE_HANDOFF_MODEL_ID,
         },
-      },
-      pendingFirstInput: {
-        text: promptSentinel,
-        localId: `packed-candidate-handoff:${spawnNonce}`,
       },
       environmentVariables: {
         CI: '1',
@@ -5522,6 +5549,7 @@ async function spawnCandidateHandoffSession(input: Readonly<{
         + String(response.data?.error ?? response.data?.errorCode ?? 'unknown'),
     );
     const sessionId = response.data.sessionId;
+    await enqueueSpawnedSessionInput(input.runtime, sessionId, request.initialInput);
     input.candidateSessionIds.push(sessionId);
     await updateCandidateHandoffDescendantCensus({
       runtime: input.runtime,

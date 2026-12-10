@@ -10,7 +10,6 @@ import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract'
 export function omitLaunchScopedSpawnOptions(options: SpawnSessionOptions): SpawnSessionOptions {
     const {
         initialTranscriptAfterSeq: _initialTranscriptAfterSeq,
-        pendingFirstInput: _pendingFirstInput,
         initialGoal: _initialGoal,
         initialAccess: _initialAccess,
         manager: _manager,

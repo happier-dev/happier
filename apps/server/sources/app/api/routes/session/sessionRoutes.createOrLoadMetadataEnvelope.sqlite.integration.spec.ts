@@ -240,14 +240,15 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
         });
     });
 
-    it("returns the launch witness only for a requested fresh birth", async () => {
-        const owner = await createAccount("pk-fresh-launch-witness");
+    it.each(["account", "terminal"])("returns the launch witness only for a requested fresh birth (%s)", async (tokenKind) => {
+        const owner = await createAccount(`pk-fresh-launch-witness-${tokenKind}`);
         await withApp(async (app) => {
             const create = (tag: string, requestWitness: boolean) => app.inject({
                 method: "POST",
                 url: "/v1/sessions",
                 headers: {
                     "x-test-user-id": owner.id,
+                    "x-test-auth-token-kind": tokenKind,
                     "x-happier-account-stored-content-protocol": "2",
                     ...(requestWitness ? { "x-happier-session-launch-witness": "1" } : {}),
                 },

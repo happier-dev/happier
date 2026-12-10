@@ -320,6 +320,10 @@ export interface ClientToServerEvents extends Record<typeof SESSION_FOLLOW_OBSER
  * Session information
  */
 type SessionSharedFields = Readonly<{
+  /** Home-accepted launch facts carried by the daemon’s protected attach context. */
+  sessionCreationOutcome?: SessionCreationOutcome;
+  committedLaunchTuple?: import('@/agent/runtime/sessionAttachPayload').CommittedLaunchTuple;
+  acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   id: string;
   projectKey?: string | null;
   archivedAt?: number | null;
@@ -369,9 +373,10 @@ export type OpenedSessionBirth = Readonly<{
 }>;
 
 export type SessionCreateOrLoadResult = Session & Readonly<{
-  sessionCreationOutcome?: SessionCreationOutcome;
   launchWitness?: Readonly<{
     accountEncryptionMode: 'plain' | 'e2ee';
+    accountEncryptionCurrentness?: import('@happier-dev/protocol/account/encryptionMode').AccountEncryptionCurrentnessResponse;
+    ownerReadAuthority?: import('@/agent/runtime/sessionAttachPayload').CommittedLaunchTuple['ownerReadAuthority'];
     rawSession: import('@happier-dev/protocol/sessions/control/contract').V2SessionByIdResponse['session'];
     openedBirth?: OpenedSessionBirth;
   }>;

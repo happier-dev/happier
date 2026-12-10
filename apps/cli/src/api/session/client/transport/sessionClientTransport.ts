@@ -8,6 +8,8 @@ export type SessionClientServerBinding = Readonly<{
     serverUrl: string;
 }>;
 
+export const INITIAL_SHARED_ACCOUNT_VIEW_CONNECT = 'initial-shared-account-view';
+
 /**
  * The Account update stream surface a Session client uses. The managed stream emits `reconnect`
  * after a transport loss during active demand so its consumer can replay missed Account changes.

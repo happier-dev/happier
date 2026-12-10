@@ -296,7 +296,7 @@ describe('prepareExecuteSpawnSessionRequest metadata privacy authority', () => {
     expect(JSON.stringify(result)).not.toContain('/shared-fallback-must-not-win');
   });
 
-  it('keeps process launch and first-prompt materialization unreachable on owner-envelope failure', async () => {
+  it('keeps process launch unreachable on owner-envelope failure', async () => {
     mocks.fetchSessionByIdCompat.mockResolvedValueOnce(
       buildSplitSession(null),
     );
@@ -304,10 +304,6 @@ describe('prepareExecuteSpawnSessionRequest metadata privacy authority', () => {
       options: {
         directory: '/shared-fallback-must-not-run',
         existingSessionId: 'session-private-resume',
-        pendingFirstInput: {
-          text: 'private prompt must remain untouched',
-          localId: 'private-prompt-1',
-        },
       },
       credentials,
       api: {},

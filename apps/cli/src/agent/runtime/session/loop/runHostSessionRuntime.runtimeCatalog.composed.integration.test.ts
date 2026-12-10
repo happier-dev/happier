@@ -3732,29 +3732,7 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it('uses the admitted creation tag for server create-or-load instead of minting a random tag', async () => {
-    // An Account-subject token reaches model-mutation scope admission during startup;
-    // the harness's opaque token otherwise skips that production path.
-    const harness = createHarness('session-1', { credentials: {
-      token: `header.${Buffer.from(JSON.stringify({ sub: 'runtime-account' })).toString('base64url')}.signature`, encryption: null,
-    } });
-    // Use the real permission queue owner so startup exercises live-work admission.
-    delete harness.deps.createPermissionModeQueueStateFn;
-    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
-    const sessionCreationTag = 'create:v1:9Qf8pTqHIQxEYXv3sHohC0y7sD2pRqclZxY_V_GKcJ0';
-    const initializeBackendRunSessionFn = vi.fn(harness.deps.initializeBackendRunSessionFn);
-    harness.deps.initializeBackendRunSessionFn = initializeBackendRunSessionFn;
-    harness.opts.sessionCreationTag = sessionCreationTag as any;
-
-    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-
-    expect(initializeBackendRunSessionFn).toHaveBeenCalledWith(expect.objectContaining({
-      sessionTag: sessionCreationTag,
-      terminalAgentLabel: harness.config.policyAgentId,
-    }));
-  });
-
-  it('carries admitted creation correspondence into creation metadata and atomic placement', async () => {
+  it('carries admitted creation correspondence into runtime metadata', async () => {
     const harness = createHarness();
     const sessionCreationTag = deriveSessionCreationTagV1({
       callerCreationNamespace: 'user',
@@ -3802,8 +3780,6 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
     expect(initializeBackendRunSessionFn).toHaveBeenCalledWith(expect.objectContaining({
-      sessionTag: sessionCreationTag,
-      organizationPlacement: sessionCreationCorrespondence.recipe.organization,
       metadata: expect.objectContaining({
         sessionCreationCorrespondenceV1: sessionCreationCorrespondence,
       }),
@@ -4561,13 +4537,9 @@ describe('runHostSessionRuntime', () => {
       },
       machineId: 'machine-1',
     });
-    let deferredPendingFirstInputCommit = false;
     harness.deps.initializeBackendRunSessionFn = async ({
       api,
-      deferPendingFirstInputCommitUntilRuntimeReady,
     }: any) => {
-      deferredPendingFirstInputCommit =
-        deferPendingFirstInputCommitUntilRuntimeReady === true;
       api.sessionSyncClient({ id: 'session-1' });
       return {
         session: harness.session,
@@ -4597,7 +4569,6 @@ describe('runHostSessionRuntime', () => {
       sessionId: 'session-1',
       payload,
     });
-    expect(deferredPendingFirstInputCommit).toBe(true);
   });
 
   it('settles request-local staged media once and keeps a late conflicting outcome inert', async () => {
@@ -4973,55 +4944,6 @@ describe('runHostSessionRuntime', () => {
     expect(harness.deps.resolveRunnerMcpServersFn).toHaveBeenCalledTimes(1);
   });
 
-  it('commits retained daemon-bridge first input after runtime open and before prompt admission', async () => {
-    const harness = createHarness();
-    const order: string[] = [];
-    const runtimeOpenStarted = createDeferred<void>();
-    const releaseRuntimeOpen = createDeferred<void>();
-    const commitPendingFirstInputAfterRuntimeReady = vi.fn(async () => {
-      order.push('pending-input:commit');
-    });
-    harness.deps.initializeBackendRunSessionFn = async () => ({
-      session: harness.session,
-      reconnectionHandle: null,
-      reportedSessionId: 'session-1',
-      attachedToExistingSession: false,
-      commitPendingFirstInputAfterRuntimeReady,
-    });
-    setSessionRuntimeFactory(harness.config, async () => {
-      order.push('runtime:open-started');
-      runtimeOpenStarted.resolve();
-      await releaseRuntimeOpen.promise;
-      order.push('runtime:opened');
-      return { operations: harness.runtime, nativeRuntime: harness.runtime };
-    });
-    harness.deps.runSessionLoopLifecycleFn = async (params: Readonly<{
-      startupCoordinator?: Readonly<{ start?: () => Promise<void> }> | null;
-    }>) => {
-      order.push('lifecycle:entered');
-      await params.startupCoordinator?.start?.();
-      order.push('prompt:admitted');
-    };
-
-    const running = runHostSessionRuntime(
-      harness.opts,
-      harness.config,
-      harness.deps,
-    );
-    await runtimeOpenStarted.promise;
-    expect(commitPendingFirstInputAfterRuntimeReady).not.toHaveBeenCalled();
-    releaseRuntimeOpen.resolve();
-    await running;
-
-    expect(commitPendingFirstInputAfterRuntimeReady).toHaveBeenCalledOnce();
-    expect(order).toEqual([
-      'runtime:open-started',
-      'runtime:opened',
-      'lifecycle:entered',
-      'pending-input:commit',
-      'prompt:admitted',
-    ]);
-  });
 
   it('uses the current Home feature observation for native Goal cleanup', async () => {
     const harness = createHarness();
@@ -5072,31 +4994,6 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it('offers retained daemon-bridge first input for durable refusal when runtime open fails', async () => {
-    const harness = createHarness();
-    // FIRST-MSG-1108: a failed native open must preserve and settle the retained
-    // original through the same input consumer as a later UI submission.
-    const commitPendingFirstInputAfterRuntimeReady = vi.fn(async () => {
-      harness.queue.pushIsolate({ text: 'Retained original', localId: 'retained-startup-original' }, { permissionMode: 'default' });
-    });
-    harness.deps.initializeBackendRunSessionFn = async () => ({
-      session: harness.session,
-      reconnectionHandle: null,
-      reportedSessionId: 'session-1',
-      attachedToExistingSession: false,
-      commitPendingFirstInputAfterRuntimeReady,
-    });
-    setSessionRuntimeFactory(harness.config, async () => {
-      throw new Error('daemon session.open failed');
-    });
-
-    await expect(runHostSessionRuntime(
-      harness.opts,
-      harness.config,
-      harness.deps,
-    )).rejects.toThrow('daemon session.open failed');
-    expect(commitPendingFirstInputAfterRuntimeReady).toHaveBeenCalledOnce();
-  });
 
   it.each(['supported', 'not_applicable'] as const)('preserves eager provider startup through the actual host launch (%s Activity)', async applicability => {
     const { createNativeAgentSessionOperations } = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession');
@@ -10104,7 +10001,6 @@ describe('runHostSessionRuntime', () => {
     // attach, startup merge, host reconciliation, authorizer and coordinator run.
     harness.deps.initializeBackendRunSessionFn = (params: InitializeBackendRunSessionOptions) => initializeBackendRunSession({
       ...params, credentials: undefined, api: {
-        getOrCreateSession: async () => { throw new Error('Attach must not create another Session'); },
         sessionSyncClient: () => harness.session,
       },
     }, { reportSessionToDaemonIfRunningFn: async () => undefined,

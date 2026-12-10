@@ -65,7 +65,6 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   terminalPresentation?: Awaited<ReturnType<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>>;
   directory: string;
   options: SpawnSessionOptions;
-  initialAccessFilePath?: string;
   trackedSpawnOptions: SpawnSessionOptions;
   normalizedExistingSessionId: string;
   /** Creation outcome of a Session the daemon committed before launch; its attaching runner reports none. */
@@ -130,7 +129,6 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     sessionCreationCorrespondence: params.options.sessionCreationCorrespondence,
     placementOrigin: params.options.placementOrigin,
     initialTitle: params.options.initialTitle,
-    initialAccessFilePath: params.initialAccessFilePath,
     primaryTeamId: params.options.primaryTeamId,
     teamCredentialBindings: params.options.teamCredentialBindings,
     existingSessionId: params.normalizedExistingSessionId,

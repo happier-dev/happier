@@ -6,6 +6,7 @@ import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtim
 import { readBackendTargetRefV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { SessionExecutionTargetV1Schema, type SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
+import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import {
   HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
@@ -62,7 +63,6 @@ import {
   stripSessionControlUnsetEnvKeys,
   TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY,
 } from '@/session/runtime/control/sessionControlEnvironment';
-import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type { HostPrivateLateSessionEnvironmentResolver } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import type { ProviderSessionRuntimePreferencesResolver } from '@/agent/catalog/types';
 
@@ -444,7 +444,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       let profileSecretRequirementNamesMissingBinding: readonly string[] =
         Object.freeze([]);
       let foregroundNativeHomeSourceEnvironmentKey: string | undefined;
-      let admittedTeamCredentialBindings: SessionTeamCredentialBindingIntentListV1 | null = null;
+      const foreground: { birth?: Readonly<{ sessionId: string; attachFilePath: string }> } = {};
       let foregroundAdmissionClaim: Readonly<{
         admissionFilePath: string;
         bootstrapFilePath: string;
@@ -462,7 +462,6 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             profileSecretRequirementNamesMissingBinding: readonly string[];
             admittedPermission?: typeof admittedPermission;
             nativeHomeSourceEnvironmentKey?: string;
-            teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
           }>>)
         | null = null;
       if (parsed.secretReferenceOverlay && !selectedProfile) {
@@ -544,13 +543,24 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           if (terminalExecutionTarget !== undefined && !normalizedExistingSessionId && !resume && !parsed.nativeForkSource) {
             return await spawnAndAttach(SessionExecutionTargetV1Schema.parse(JSON.parse(terminalExecutionTarget)), attemptId);
           }
+          const admittedSessionId = foreground.birth?.sessionId ?? normalizedExistingSessionId;
           const admission = await admitDaemonForegroundAgentRuntime({
             v: 1,
             attemptId,
             sessionId: providerSessionId,
-            ...(normalizedExistingSessionId
-              ? { existingSessionId: normalizedExistingSessionId }
-              : {}),
+            ...(admittedSessionId ? { existingSessionId: admittedSessionId } : {
+              sessionBirth: {
+                ...(parsed.sessionCreationTag ? { sessionCreationTag: SessionCreationTagV1Schema.parse(parsed.sessionCreationTag) } : {}),
+                ...(parsed.sessionCreationCorrespondence ? { sessionCreationCorrespondence: parsed.sessionCreationCorrespondence } : {}),
+                ...(parsed.placementOrigin ? { placementOrigin: parsed.placementOrigin } : {}),
+                ...(parsed.initialTitle ? { initialTitle: parsed.initialTitle } : {}),
+                ...(initialAccess !== undefined ? { initialAccess } : {}),
+                ...(parsed.primaryTeamId !== undefined ? { primaryTeamId: parsed.primaryTeamId } : {}),
+                ...(parsed.teamCredentialBindings !== undefined ? { teamCredentialBindings: parsed.teamCredentialBindings } : {}),
+                ...(resolved.sessionModeId ? { agentModeId: resolved.sessionModeId } : {}),
+                ...(resolved.sessionModeUpdatedAt !== undefined ? { agentModeUpdatedAt: resolved.sessionModeUpdatedAt } : {}),
+              },
+            }),
             foregroundPid: process.pid,
             directory,
             agentId: runtimeAuthorityAgentId,
@@ -600,6 +610,11 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             }
             throw createForegroundAdmissionError(admission.error);
           }
+          if (!admittedSessionId && !admission.sessionCreation) {
+            throw createForegroundAdmissionError({ kind: 'launch_error', code: 'daemon_invalid_response',
+              message: 'Foreground admission did not return the committed Session.' });
+          }
+          foreground.birth ??= admission.sessionCreation;
           return Object.freeze({
             claim: Object.freeze({
               admissionFilePath:
@@ -629,18 +644,11 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
                     admission.launchPolicy.nativeHomeSourceEnvironmentKey,
                 }
               : {}),
-            ...(admission.sessionCreation
-              ? { teamCredentialBindings: admission.sessionCreation.teamCredentialBindings }
-              : {}),
           });
         };
         const initialAdmission = await admitForegroundRuntime();
         admittedPermission = initialAdmission.admittedPermission;
         recordStartupPhase('foreground_admission');
-        // The daemon admitted durable Team purpose targets for this Agent; the
-        // Session this process creates carries their Team slot bindings so the
-        // Home admits them. An explicit binding for the same slot wins.
-        admittedTeamCredentialBindings = initialAdmission.teamCredentialBindings ?? null;
         foregroundAdmissionClaim = initialAdmission.claim;
         foregroundReservedEnvironmentVariableNames =
           initialAdmission.reservedEnvironmentVariableNames;
@@ -1028,7 +1036,6 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         });
       }
 
-      const { mergeSessionTeamCredentialBindingIntents } = await import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1');
       const sessionRuntimeParams = {
         credentials,
         directory,
@@ -1042,32 +1049,21 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         permissionModeUpdatedAt,
         sessionModeId: resolved.sessionModeId,
         sessionModeUpdatedAt: resolved.sessionModeUpdatedAt,
-        existingSessionId: normalizedExistingSessionId || undefined,
-        sessionAttachFilePath: params.context.directSessionLaunch?.sessionAttachFilePath,
         resume,
         accountSettingsContext,
         ...providerSpawnExtras,
         ...extraOptions,
+        existingSessionId: foreground.birth?.sessionId ?? (normalizedExistingSessionId || undefined),
+        sessionAttachFilePath: foreground.birth?.attachFilePath ?? params.context.directSessionLaunch?.sessionAttachFilePath,
         ...(admittedPermission ? {
           permissionMode: admittedPermission.mode,
           permissionModeUpdatedAt: admittedPermission.updatedAt,
         } : {}),
         ...(parsed.nativeForkSource ? { nativeForkSource: parsed.nativeForkSource } : {}),
         ...(parsed.sessionCreationTag ? { sessionCreationTag: parsed.sessionCreationTag } : {}),
-        ...(parsed.sessionCreationCorrespondence
-          ? { sessionCreationCorrespondence: parsed.sessionCreationCorrespondence }
-          : {}),
+        ...(parsed.sessionCreationCorrespondence ? { sessionCreationCorrespondence: parsed.sessionCreationCorrespondence } : {}),
         ...(parsed.placementOrigin ? { placementOrigin: parsed.placementOrigin } : {}),
         ...(parsed.initialTitle ? { initialTitle: parsed.initialTitle } : {}),
-        ...(initialAccess !== undefined ? { initialAccess } : {}),
-        ...(parsed.primaryTeamId !== undefined ? { primaryTeamId: parsed.primaryTeamId } : {}),
-        ...(() => {
-          const teamCredentialBindings = mergeSessionTeamCredentialBindingIntents({
-            explicit: parsed.teamCredentialBindings,
-            admitted: admittedTeamCredentialBindings,
-          });
-          return teamCredentialBindings !== undefined ? { teamCredentialBindings } : {};
-        })(),
         backendTarget: modelSelectionBackendTargetInput,
         ...(modelSelection ? { modelSelection } : {}),
         environmentVariables:

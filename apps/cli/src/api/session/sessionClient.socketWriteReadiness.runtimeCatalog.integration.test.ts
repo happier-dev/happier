@@ -230,7 +230,7 @@ describe('ApiSessionClient socket write readiness', () => {
     const api = await ApiClient.create(credentials);
     let acquired: ApiSessionClient | undefined;
     await expect(initializeBackendRunSession({ api, existingSessionId: session.id, metadata, state: {},
-      sessionTag: session.id, uiLogPrefix: '[readiness-test]', requireDaemonAckOnAttach: true,
+      uiLogPrefix: '[readiness-test]', requireDaemonAckOnAttach: true,
       sessionAttachSecret: { encryptionMode: 'plain', snapshot: { metadata, metadataVersion: session.metadataVersion,
         agentState: {}, agentStateVersion: 0 } },
       sessionClientOptions: { initialRegisteredSessionStateFieldMutations: [], metadataAuthority: { kind: 'owner', credentials } },

@@ -13,12 +13,12 @@ const home = await vi.hoisted(async () => {
   return home;
 });
 
-import { runHostSessionRuntime } from './runHostSessionRuntime';
+import { ApiClient } from '@/api/api';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { configuration } from '@/configuration';
 import { createSessionInitialAccessFile, consumeSessionInitialAccessFile } from '@/daemon/spawn/sessionInitialAccessFile';
 import { buildHappySessionControlArgs } from '@/daemon/sessionSpawnArgs';
 import { partitionProviderSessionArgs } from '@/cli/providerSessionArgPartition';
-import { buildPluginHostSessionRuntimeOptions, buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 
 beforeAll(async () => {
   // Persistent OS-boundary fixtures; bootstrap, catalog, metadata and API logic stay real.
@@ -42,7 +42,7 @@ afterAll(async () => {
 it.each([
   { primaryTeamId: 'team-1', placementOrigin: { kind: 'machine_pool' as const, poolId: '0191f11b-4ab2-7ef2-8dd2-268abc9c191f' } },
   { primaryTeamId: null, placementOrigin: undefined },
-])('carries native host launch access, Team context $primaryTeamId and optional Pool origin to HTTP before any Agent runtime opens', async ({ primaryTeamId, placementOrigin }) => {
+])('carries daemon launch access, Team context $primaryTeamId and optional Pool origin to HTTP before any Agent runtime opens', async ({ primaryTeamId, placementOrigin }) => {
   vi.restoreAllMocks();
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
     features: { sessions: { enabled: true }, sharing: { session: { enabled: true } } },
@@ -58,7 +58,7 @@ it.each([
     mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
   } });
-  const refusal = { code: 'session_access_sharing_unavailable', status: 409, retryable: false };
+  const refusal = { kind: 'session_creation_access_refused', code: 'session_access_sharing_unavailable' };
   vi.spyOn(axios, 'post').mockRejectedValue({ isAxiosError: true, response: { status: 409, data: { error: 'session_access_sharing_unavailable' } } });
   const initialAccess = { grants: [{ subject: { kind: 'team' as const, teamId: 'team-1' }, accessLevel: 'view' as const, canApprovePermissions: false }] };
   const file = await createSessionInitialAccessFile(home, initialAccess);
@@ -66,25 +66,17 @@ it.each([
     args: ['codex', '--started-by', 'daemon', ...buildHappySessionControlArgs({ initialAccessFilePath: file.path, primaryTeamId, placementOrigin, resume: 'provider-session' })],
     providerSubcommand: 'codex',
   });
-  const options = buildPluginHostSessionRuntimeOptions(buildPluginSessionBindingInput({
-    credentials: { token: 'token', encryption: null },
-    backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-    directory: home, startedBy: partition.startedBy,
-    resume: partition.resume,
-    initialAccess: await consumeSessionInitialAccessFile(partition.initialAccessFilePath!),
-    primaryTeamId: partition.primaryTeamId,
-    placementOrigin: partition.placementOrigin,
-  }));
+  const credentials = { token: 'token', encryption: null };
+  const draft = await consumeSessionInitialAccessFile(partition.initialAccessFilePath!);
   expect(partition.providerArgs).toEqual([]);
   await expect(stat(file.path)).rejects.toMatchObject({ code: 'ENOENT' });
-  await expect(runHostSessionRuntime(options, {
-    flavor: 'codex', policyAgentId: 'codex', backendDisplayName: 'Codex', uiLogPrefix: '[test]',
-    providerName: 'Codex', waitingForCommandLabel: 'Codex', agentMessageType: 'codex',
-    runtimeActivityApplicability: 'not_applicable',
-    machineMetadata: { host: 'test', platform: process.platform, happyCliVersion: 'test', homeDir: home, happyHomeDir: home, happyLibDir: home },
-    loadTerminalDisplay: async () => () => null,
-    formatPromptErrorMessage: String,
-  })).rejects.toMatchObject(refusal);
+  await expect(commitDaemonLaunchSession({
+    api: await ApiClient.create(credentials), credentials, directory: home, accountSettings: {},
+    options: {
+      directory: home, resume: partition.resume, initialAccess: draft,
+      primaryTeamId: partition.primaryTeamId, placementOrigin: partition.placementOrigin,
+    },
+  })).resolves.toMatchObject({ ok: false, result: { errorDetail: refusal } });
   expect(vi.mocked(axios.post).mock.calls[0]?.[1]).toMatchObject({ initialAccess, primaryTeamId });
   const body = vi.mocked(axios.post).mock.calls[0]?.[1];
   if (placementOrigin) {

@@ -18,6 +18,10 @@ import type {
   AgentCliSessionCommandOptionsV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { AgentRuntimeDaemonSessionDescriptorV1Schema, AgentSessionConnectedAccountsV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { ConnectedServicesBindingsIngressSchema } from '@/daemon/connectedServices/parseConnectedServicesBindings';
@@ -64,6 +68,17 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
   attemptId: BoundedIdSchema,
   sessionId: BoundedIdSchema,
   existingSessionId: z.optional(BoundedIdSchema),
+  sessionBirth: z.optional(z.strictObject({
+    sessionCreationTag: z.optional(SessionCreationTagV1Schema),
+    sessionCreationCorrespondence: z.optional(SessionCreationCorrespondenceV1Schema),
+    placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
+    initialTitle: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    initialAccess: z.optional(SessionInitialAccessDraftV1Schema),
+    primaryTeamId: z.optional(z.nullable(BoundedIdSchema)),
+    teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
+    agentModeId: z.optional(BoundedIdSchema),
+    agentModeUpdatedAt: z.optional(z.number()),
+  })),
   foregroundPid: z.number().check(z.int(), z.positive()),
   directory: z.string().check(z.minLength(1), z.maxLength(32_768)),
   agentId: AgentIdV1Schema,
@@ -96,6 +111,13 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
    */
   secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
 }).check(z.superRefine((value, ctx) => {
+  if (value.existingSessionId !== undefined && value.sessionBirth !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['sessionBirth'], message: 'Session birth requires a fresh foreground launch' });
+  }
+  if (value.sessionBirth?.sessionCreationCorrespondence
+    && value.sessionBirth.sessionCreationCorrespondence.sessionCreationTag !== value.sessionBirth.sessionCreationTag) {
+    ctx.addIssue({ code: 'custom', path: ['sessionBirth', 'sessionCreationCorrespondence'], message: 'Session creation correspondence must match sessionCreationTag' });
+  }
   if (
     value.profileId !== undefined
     && (
@@ -154,13 +176,9 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
         authorityFilePath: z.string().check(z.minLength(1), z.maxLength(32_768)),
         descriptor: AgentRuntimeDaemonSessionDescriptorV1Schema,
       }),
-      /**
-       * What the foreground process must submit when it creates the Session:
-       * the Team slot bindings that make the admitted durable Team purpose
-       * targets usable by this Session at the Home.
-       */
       sessionCreation: z.optional(z.strictObject({
-        teamCredentialBindings: SessionTeamCredentialBindingIntentsV1Schema,
+        sessionId: BoundedIdSchema,
+        attachFilePath: z.string().check(z.minLength(1), z.maxLength(32_768)),
       })),
       launchPolicy: z.strictObject({
         permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),

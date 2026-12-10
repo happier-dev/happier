@@ -200,16 +200,6 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   multiProviderPoolLaunchAdmission?: import('@/session/creation/admitMultiProviderPoolLaunchRoute').MultiProviderPoolLaunchAdmission;
   primaryTeamId?: string | null;
   teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-  /** Ephemeral producer custody promoted by the child after the real session exists. */
-  pendingFirstInput?: {
-    text: string;
-    localId: string;
-    meta?: Record<string, unknown>;
-    inputAdmission?: Readonly<{
-      provenance: import('@happier-dev/protocol').SessionMessageProvenance;
-      request: import('@happier-dev/protocol').SessionInputRequest;
-    }>;
-  };
   /**
    * Daemon-only, one-shot admission correlation for an explicit persisted takeover.
    *

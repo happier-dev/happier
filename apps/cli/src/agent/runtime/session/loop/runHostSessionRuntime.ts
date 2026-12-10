@@ -1366,7 +1366,6 @@ async function runHostedSessionRuntime(
   let publishStartupSkillNotices: (() => Promise<void>) | undefined;
   let startupSkillDeliveryRefused = false;
   let startupCoordinatorStart: (() => void | Promise<void>) | null = null;
-  let commitPendingFirstInputAfterRuntimeReady: (() => Promise<void>) | null = null;
   let deferredStartupStart: DeferredStartupBootstrapResult['start'] = null;
   let startupBootstrapCancel: (() => void) | null = null;
   let startupBootstrapCleanup: (() => void | Promise<void>) | null = null;
@@ -1662,7 +1661,6 @@ async function runHostedSessionRuntime(
     api = initializationApi;
     machineId = initializedApiContext.machineId;
     const runtimeSessionApi: InitializeBackendRunSessionOptions['api'] = {
-      getOrCreateSession: (options) => initializationApi.getOrCreateSession(options),
       sessionSyncClient: (sessionRow, options) => {
         return initializationApi.sessionSyncClient(sessionRow, {
           ...options,
@@ -1738,13 +1736,6 @@ async function runHostedSessionRuntime(
     const initializedSession = await initializeBackendRunSessionFn({
       api: runtimeSessionApi,
       credentials: runtimeOpts.credentials,
-      sessionTag,
-      ...(runtimeOpts.initialAccess !== undefined ? { initialAccess: runtimeOpts.initialAccess } : {}),
-      ...(runtimeOpts.primaryTeamId !== undefined ? { primaryTeamId: runtimeOpts.primaryTeamId } : {}),
-      ...(runtimeOpts.teamCredentialBindings !== undefined ? { teamCredentialBindings: runtimeOpts.teamCredentialBindings } : {}),
-      ...(sessionCreationCorrespondence
-        ? { organizationPlacement: sessionCreationCorrespondence.recipe.organization }
-        : {}),
       metadata,
       state: createdSessionMetadata.state,
       existingSessionId: runtimeOpts.existingSessionId,
@@ -1768,8 +1759,6 @@ async function runHostedSessionRuntime(
       terminalHostOwner: config.initializeSession?.terminalHostOwner,
       onAttachMetadataSnapshotMissing: config.onAttachMetadataSnapshotMissing,
       onAttachMetadataSnapshotError: config.onAttachMetadataSnapshotError,
-      deferPendingFirstInputCommitUntilRuntimeReady:
-        daemonTurnContributionsBridge !== undefined,
       ...(requireDaemonAckOnAttach
         ? { requireDaemonAckOnAttach: true }
         : {}),
@@ -1778,8 +1767,6 @@ async function runHostedSessionRuntime(
     session = initializedSession.session;
     initialSessionId = session.sessionId;
     sessionIsNew = !initializedSession.attachedToExistingSession;
-    commitPendingFirstInputAfterRuntimeReady =
-      initializedSession.commitPendingFirstInputAfterRuntimeReady ?? null;
     if (initializedSession.attachedToExistingSession && providerBindingMetadataUpdate !== undefined) {
       const binding = providerBindingMetadataUpdate;
       pendingAttachedProviderBindingMetadataUpdate = true;
@@ -1928,8 +1915,10 @@ async function runHostedSessionRuntime(
     const publisherAuthority =
       await traceStartupAuthority('publisher_claim', claimedSession,
         () => claimedSession.claimCurrentSessionPublisherAuthorityForStartup());
-    await traceStartupAuthority('required_snapshot', claimedSession,
-      () => claimedSession.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' }));
+    if (!claimedSession.hasCommittedLaunchSnapshot) {
+      await traceStartupAuthority('required_snapshot', claimedSession,
+        () => claimedSession.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' }));
+    }
 
     if (persistedTakeoverAdmission) {
       takeoverAdmissionPublisherPrecondition =
@@ -2844,7 +2833,9 @@ async function runHostedSessionRuntime(
       catalogCredentials: runtimeAuthority.accountCredentials, sessionId: currentLifecycleSession.sessionId,
       machineId, serverHttpBaseUrl: sessionOpenContext.home.serverUrl, localWorkflow: config.localWorkflow,
       accountSession: { serverId: sessionOpenContext.home.serverId,
-        homeServerIdentityId: session.getServerIdentityId(), isCurrent: isSessionOpenAccountCurrent },
+        homeServerIdentityId: session.getServerIdentityId(),
+        admittedOwnerRead: session.hasCommittedLaunchSnapshot ? session.readCommittedLaunchOwner() : undefined,
+        isCurrent: isSessionOpenAccountCurrent },
       signal: startupRegistrationLifetime.signal });
     const source = await mcpExecutionSource;
     signal?.throwIfAborted();
@@ -2921,7 +2912,9 @@ async function runHostedSessionRuntime(
           sessionId: currentLifecycleSession.sessionId, machineId,
           serverHttpBaseUrl: sessionOpenContext.home.serverUrl,
           accountSession: { serverId: sessionOpenContext.home.serverId,
-            homeServerIdentityId: agentExecutionHome, isCurrent: isSessionOpenAccountCurrent },
+            homeServerIdentityId: agentExecutionHome,
+            admittedOwnerRead: session.hasCommittedLaunchSnapshot ? session.readCommittedLaunchOwner() : undefined,
+            isCurrent: isSessionOpenAccountCurrent },
           signal: startupRegistrationLifetime.signal })
         : parent;
       return qualifyMcpExecutionSourceForHost(source, startupRegistrationLifetime.signal);
@@ -3983,33 +3976,28 @@ async function runHostedSessionRuntime(
   modelTransitionRpc.settle(modelTransitionCoordinator);
   recordStartupPhase('model_authority_publication');
   const initialGoal = readInitialGoalFromEnv();
-  if (initialGoal || commitPendingFirstInputAfterRuntimeReady) {
+  if (initialGoal) {
     startupCoordinatorStart = async () => {
-      if (initialGoal) {
-        if (typeof nativeRuntime?.setGoal !== 'function') {
-          throw new Error('Initial goal control is unavailable for the opened Agent runtime');
-        }
-        const goalOptions = {
-          ...(initialGoal.status && initialGoal.status !== 'active' && initialGoal.status !== 'pending'
-            ? { status: initialGoal.status }
-            : {}),
-          ...('tokenBudget' in initialGoal ? { tokenBudget: initialGoal.tokenBudget } : {}),
-        };
-        const result = await nativeRuntime.setGoal(
-          initialGoal.objective,
-          Object.keys(goalOptions).length > 0 ? goalOptions : undefined,
-        );
-        if (result && typeof result === 'object' && (
-          ('ok' in result && result.ok === false)
-          || ('status' in result && ['unavailable', 'unsupported', 'rejected'].includes(String(result.status)))
-        )) {
-          throw new Error('Initial goal was refused by the opened Agent runtime');
-        }
-        clearInitialGoalFromEnv();
+      if (typeof nativeRuntime?.setGoal !== 'function') {
+        throw new Error('Initial goal control is unavailable for the opened Agent runtime');
       }
-      const commit = commitPendingFirstInputAfterRuntimeReady;
-      commitPendingFirstInputAfterRuntimeReady = null;
-      await commit?.();
+      const goalOptions = {
+        ...(initialGoal.status && initialGoal.status !== 'active' && initialGoal.status !== 'pending'
+          ? { status: initialGoal.status }
+          : {}),
+        ...('tokenBudget' in initialGoal ? { tokenBudget: initialGoal.tokenBudget } : {}),
+      };
+      const result = await nativeRuntime.setGoal(
+        initialGoal.objective,
+        Object.keys(goalOptions).length > 0 ? goalOptions : undefined,
+      );
+      if (result && typeof result === 'object' && (
+        ('ok' in result && result.ok === false)
+        || ('status' in result && ['unavailable', 'unsupported', 'rejected'].includes(String(result.status)))
+      )) {
+        throw new Error('Initial goal was refused by the opened Agent runtime');
+      }
+      clearInitialGoalFromEnv();
     };
   }
 
@@ -4648,19 +4636,6 @@ async function runHostedSessionRuntime(
         if (retireAfterInput && startupIssue) startupInputRefusal = { code: startupIssue.code, severity: 'error' };
         if (startupInputRefusal && await terminalizeBeforeAgentAdmission()) return;
         if (startupInputRefusal && serveRefusedStartupInputs && !runtimeStopRequested) {
-          const commit = commitPendingFirstInputAfterRuntimeReady;
-          // Reuse the bootstrap owner's retained original even though native
-          // readiness failed. Its committer clears the carrier only on success.
-          if (commit) {
-            try {
-              await commit();
-              commitPendingFirstInputAfterRuntimeReady = null;
-            } catch {
-              logger.infoFile(`${config.uiLogPrefix} Startup first input could not enter Pending`, { sessionId: session.sessionId });
-              await cleanupFailedConstruction(false);
-              throw error;
-            }
-          }
           const providerRefusal = ProviderErrorCodeV1Schema.safeParse(startupInputRefusal.code);
           const retryable = retireAfterInput && !isAgentSessionContinuationUnreachableError(error)
             && (!providerRefusal.success || createProviderErrorV1(providerRefusal.data).retryable);

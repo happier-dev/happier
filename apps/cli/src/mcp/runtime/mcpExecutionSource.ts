@@ -7,7 +7,7 @@ import { hasStoredSessionCredentialProvenance, sameStoredCredentials, type Store
 import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost, selectHostRequesterExecutionIdentity,
   type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import { readHostAccountExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
+import { readHostAccountExecutionIdentity, type AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 
@@ -67,7 +67,8 @@ export async function readMcpExecutionSource(input: Readonly<{
   /** In-memory fact supplied only by a direct local CLI composition owner. */
   localWorkflow?: boolean;
   /** Held only by the Account Session composition, never parsed Session input. */
-  accountSession?: Readonly<{ serverId: string; homeServerIdentityId: string | null | undefined; isCurrent(): boolean }>;
+  accountSession?: Readonly<{ serverId: string; homeServerIdentityId: string | null | undefined;
+    admittedOwnerRead?: AdmittedSessionOwnerRead; isCurrent(): boolean }>;
   /** Closed local API command, never a Session/Agent provenance substitution. */
   accountAutomation?: Readonly<{ homeServerIdentityId: string | null | undefined; isCurrent(): boolean }>;
   signal?: AbortSignal;
@@ -90,7 +91,7 @@ export async function readMcpExecutionSource(input: Readonly<{
       kind: accountAutomation ? 'automation' : 'agent', machineId: input.machineId,
       hostHomeServerIdentityId: accountBinding?.homeServerIdentityId, serverHttpBaseUrl: input.serverHttpBaseUrl,
       ...(input.accountSession ? { exactSession: { sessionId: input.sessionId!, serverId: input.accountSession.serverId,
-        happyHomeDir: configuration.happyHomeDir } } : {}),
+        happyHomeDir: configuration.happyHomeDir, admittedOwnerRead: input.accountSession.admittedOwnerRead } } : {}),
       isCurrent: () => accountBinding?.isCurrent() === true, signal: input.signal });
     if (credentials && accountBinding?.homeServerIdentityId
       && (accountAutomation ? isHostRequesterUnrestrictedOwner(identity) : identity.kind === 'isolated' && !identity.separationRequired)) {

@@ -15,10 +15,7 @@ import { HttpStatusError } from '../client/httpStatusError';
 
 /**
  * The exact no-effect refusal a Session create-or-load failure carries to a
- * daemon spawn waiter, or null when the failure is not one of them. One
- * classification for every creator of a daemon-launched Session: the runner
- * that creates it from its creation tag and the daemon that commits it before
- * launch-scoped material is opened.
+ * daemon spawn waiter, or null for a failure without a recognized refusal.
  */
 export function readSessionCreationTerminalSpawnErrorDetail(
   error: unknown,

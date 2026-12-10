@@ -193,99 +193,10 @@ describe('SpawnDaemonSessionRequestSchema', () => {
     })).toThrow();
   });
 
-  it('accepts exact text or structured pending first-input custody and rejects empty handoffs', () => {
-    expect(SpawnDaemonSessionRequestSchema.parse({
-      directory: '/tmp/repo',
-      pendingFirstInput: {
-        text: '  exact prompt bytes  ',
-        localId: '  opaque local id  ',
-      },
-    }).pendingFirstInput).toEqual({
-      text: '  exact prompt bytes  ',
-      localId: '  opaque local id  ',
-    });
-
-    expect(SpawnDaemonSessionRequestSchema.parse({
-      directory: '/tmp/repo',
-      pendingFirstInput: {
-        text: '',
-        localId: 'spawn-first-turn:structured',
-        meta: {
-          happierStructuredInputV1: {
-            v: 1,
-            composerAttachments: [{
-              v: 1,
-              instanceId: 'spawn-first-turn:structured#0',
-              attachment: { pluginId: 'happier.triage', localId: 'entry' },
-              key: 'entry:42',
-              value: { v: 1, entryId: '42' },
-              presentation: { label: 'Fix the race', typeLabel: 'Triage entry' },
-            }],
-          },
-        },
-      },
-    }).pendingFirstInput).toMatchObject({
-      text: '',
-      localId: 'spawn-first-turn:structured',
-    });
-
-    expect(() => SpawnDaemonSessionRequestSchema.parse({
-      directory: '/tmp/repo',
-      pendingFirstInput: { text: '   ', localId: 'spawn-first-turn:launch-1' },
-    })).toThrow();
-    expect(() => SpawnDaemonSessionRequestSchema.parse({
-      directory: '/tmp/repo',
-      pendingFirstInput: { text: 'hello', localId: '   ' },
-    })).toThrow();
-  });
-
-  it('preserves pending first-input custody through the canonical options merge', () => {
-    const pendingFirstInput = {
-      text: '  exact prompt bytes  ',
-      localId: '  opaque local id  ',
-    };
-
-    expect(mergeSpawnSessionOptions({
-      directory: '/tmp/repo',
-      pendingFirstInput,
-    })).toEqual({
-      directory: '/tmp/repo',
-      pendingFirstInput,
-    });
-  });
-
-  it('accepts Workflow V2 pending first input without requiring an Automation id', () => {
-    const parsed = SpawnDaemonSessionRequestSchema.parse({
-      directory: '/tmp/repo',
-      pendingFirstInput: {
-        text: 'workflow first turn',
-        localId: 'workflow-input-v2:stable',
-        inputAdmission: {
-          provenance: {
-            v: 2,
-            kind: 'workflow_invocation',
-            runId: 'run-1',
-            invocationRecordId: 'invocation-1',
-          },
-          request: {
-            v: 2,
-            producer: 'workflow',
-            caller: { kind: 'host' },
-            workflow: {
-              purpose: 'invocation',
-              runId: 'run-1',
-              invocationRecordId: 'invocation-1',
-            },
-            permission: { requestedPermissionCeiling: 'read-only' },
-          },
-        },
-      },
-    });
-
-    expect(parsed.pendingFirstInput?.inputAdmission).toMatchObject({
-      provenance: { v: 2, kind: 'workflow_invocation' },
-      request: { v: 2, producer: 'workflow' },
-    });
+  it('rejects launch-scoped input now that the caller submits first input to Pending', () => {
+    expect(SpawnDaemonSessionRequestSchema.safeParse({
+      directory: '/tmp/repo', pendingFirstInput: { text: 'first input', localId: 'original' },
+    }).success).toBe(false);
   });
 
   it('retains Team resource identity through canonical daemon spawn admission', () => {

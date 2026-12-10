@@ -8,20 +8,13 @@ import {
 } from '@happier-dev/protocol';
 
 import { ApiClient } from '@/api/api';
-import { initializeBackendRunSession } from '@/agent/runtime/initializeBackendRunSession';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { resolveDaemonSpawnSessionByNonce, spawnDaemonSession } from '@/daemon/controlClient';
 import { createDaemonControlApp } from '@/daemon/controlServer';
-import { createOnDaemonSessionStartupFailure } from '@/daemon/sessions/onHappySessionWebhook';
-import { waitForSessionWebhook } from '@/daemon/spawn/waitForSessionWebhook';
-import type { TrackedSession } from '@/daemon/types';
 import { clearDaemonStateForTestTeardown, writeDaemonState } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { HAPPIER_SESSION_STARTUP_SPAWN_NONCE_ENV_KEY } from '@/session/runtime/control/sessionControlEnvironment';
-import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
-import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // The Home's typed no-effect refusal when Session sharing is off. It must
 // reach the Action as that reason, never as an update requirement.
@@ -82,54 +75,24 @@ describe('initial access terminal refusal through API, daemon HTTP, waiter and A
           response.end(JSON.stringify({ error: 'unexpected_test_request' }));
         }
       });
-      const tracked = new Map<SessionTrackingKey, TrackedSession>();
-      const awaiters = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
-      const resolvers = new Map<SessionTrackingKey, (result: SpawnSessionResult) => void>();
-      const timeouts = new Map<SessionTrackingKey, NodeJS.Timeout>();
-      let startupError: unknown;
-      let startup: Promise<void> | undefined;
       let observedNonce = '';
       let spawnCount = 0;
       const daemon = createDaemonControlApp({
         machineId: 'machine-1',
         controlToken: 'test-control-token',
-        getChildren: () => [...tracked.values()],
+        getChildren: () => [],
         stopSession: async () => ({ status: 'not_found' }),
         requestShutdown: () => {},
         onHappySessionWebhook: () => { throw new Error('Refused creation must not report a Session'); },
-        onSessionStartupFailure: createOnDaemonSessionStartupFailure({ trackedSessionsByKey: tracked, spawnAwaiterByKey: awaiters }),
         spawnSession: async (options) => {
           spawnCount += 1;
           observedNonce = options.spawnNonce ?? '';
-          const pid = process.pid;
-          tracked.set(legacyPidSessionTrackingKey(pid), { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: `PID-${pid}`, spawnOptions: options });
-          const pending = waitForSessionWebhook({
-            trackingKey: legacyPidSessionTrackingKey(pid), pid, spawnAwaiterByKey: awaiters, trackedSessionsByKey: tracked,
-            spawnResultResolverByKey: resolvers, spawnWebhookTimeoutByKey: timeouts,
-            timeoutMs: 2_000, timeoutErrorMessage: 'Terminal creation refusal was lost',
+          const credentials = { token: 'test-token', encryption: null };
+          const result = await commitDaemonLaunchSession({
+            api: await ApiClient.create(credentials), credentials, options, directory: homeDir,
           });
-          // Substitute only process creation: run the child bootstrap in this
-          // process, using the actual admitted nonce and real API client.
-          vi.stubEnv(HAPPIER_SESSION_STARTUP_SPAWN_NONCE_ENV_KEY, observedNonce);
-          startup = (async () => {
-            try {
-              await initializeBackendRunSession({
-                api: await ApiClient.create({ token: 'test-token', encryption: null }),
-                sessionTag: options.sessionCreationTag ?? 'initial-access-terminal',
-                initialAccess: options.initialAccess,
-                metadata: {
-                  path: homeDir, host: 'test-host', homeDir, happyHomeDir: homeDir,
-                  happyLibDir: homeDir, happyToolsDir: homeDir, startedBy: 'daemon',
-                },
-                state: { controlledByUser: false },
-                uiLogPrefix: '[initial-access-terminal-test]',
-                startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
-              });
-            } catch (error) {
-              startupError = error;
-            }
-          })();
-          return pending;
+          if (result.ok) throw new Error('Refused creation must not return an attach context');
+          return result.result;
         },
       });
 
@@ -178,23 +141,16 @@ describe('initial access terminal refusal through API, daemon HTTP, waiter and A
           initialAccess,
           signal: AbortSignal.timeout(5_000),
         });
-        await startup;
-        expect(startupError).toMatchObject({ code: refusalCode, retryable: false });
         expect(result).toEqual({ type: 'error', code: refusalCode, retryable: false });
         expect(await resolveDaemonSpawnSessionByNonce(observedNonce)).toMatchObject({
           status: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorDetail: refusalDetail,
         });
         expect(spawnCount).toBe(1);
-        expect(awaiters.size).toBe(0);
-        expect(resolvers.size).toBe(0);
-        expect(timeouts.size).toBe(0);
         const creates = requests.filter((request) => request.url === '/v1/sessions');
         expect(creates).toHaveLength(mode === 'sharing-disabled-preflight' ? 0 : 1);
         if (creates.length) expect(creates[0]?.body).toMatchObject({ initialAccess });
         expect(requests.filter((request) => request.url?.includes('/access-grants/'))).toEqual([]);
       } finally {
-        for (const timeout of timeouts.values()) clearTimeout(timeout);
-        await startup;
         await daemon.close();
         server.closeAllConnections();
         await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

@@ -14,7 +14,6 @@ import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/proto
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
@@ -141,14 +140,10 @@ describe('foreground CLI runner authority scope', () => {
     }] }) : undefined;
     let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     const authorizations: NonNullable<Awaited<ReturnType<typeof prepareForegroundAgentRuntimeBootstrapForLease>>>[] = [];
-    let sessionCreateEnvironment: Readonly<Record<string, string | undefined>> | null = null;
-    let sessionCreateBootstrapAgent: string | null = null;
-    let sessionCreateModelSelection: unknown = null;
     let releaseObserved = false;
-    let sessionCreatePermissionMode: unknown = null;
-    let sessionCreatePermissionModeUpdatedAt: unknown;
     let admittedProfileId: unknown = null;
     let admittedModelSelection: unknown = null;
+    let foregroundBirthRequested = false;
     let optionsEnvironment: Readonly<Record<string, string | undefined>> | null = null;
     let fileStoreEnvironment: unknown;
     const directory = join(home, hostedScope ?? 'workspace');
@@ -246,6 +241,7 @@ describe('foreground CLI runner authority scope', () => {
           }));
           admittedProfileId = admission.profileId;
           admittedModelSelection = admission.selection;
+          foregroundBirthRequested = admission.sessionBirth !== undefined;
           if (policyHandoff) return respond(200, { ok: false,
             error: { kind: 'launch_error', code: 'target_unavailable', message: 'Canonical spawn required' },
             sessionSpawnRequired: { machineId: 'policy-machine' } });
@@ -256,8 +252,16 @@ describe('foreground CLI runner authority scope', () => {
           const bootstrap = await prepareForegroundAgentRuntimeBootstrapForLease({ target: admission.backendTarget, lease: fixture.lease,
             ...(admission.runtimeDescriptorV1 ? { launch: { runtimeDescriptorV1: admission.runtimeDescriptorV1 } } : {}) });
           if (!bootstrap) throw new Error('Physical Agent bootstrap unavailable');
+          expect((await readRunnerAgentSessionBootstrap(bootstrap.authorization.bootstrapFilePath)).descriptor.agentId).toBe(agentId);
           authorizations.push(bootstrap);
-          return respond(200, ForegroundAgentRuntimeAdmissionResponseV1Schema.parse({ ok: true, capability: {
+          return respond(200, ForegroundAgentRuntimeAdmissionResponseV1Schema.parse({
+            ok: true,
+            ...(admission.sessionBirth ? { sessionCreation: {
+              sessionId: 'foreground-fixture-session',
+              // End this fixture at the attach boundary without opening the Agent.
+              attachFilePath: join(directory, 'missing-attach.json'),
+            } } : {}),
+            capability: {
             attemptId: admission.attemptId, admissionFilePath: bootstrap.authorization.foregroundAdmissionFilePath,
             bootstrapFilePath: bootstrap.authorization.bootstrapFilePath, authorityFilePath: bootstrap.authorization.authorityFilePath,
             descriptor: bootstrap.authorization.descriptor,
@@ -311,21 +315,7 @@ describe('foreground CLI runner authority scope', () => {
           return respond(503, { error: 'attach-fixture-unavailable' });
         }
         if (path === '/v1/sessions') {
-          const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(JSON.parse(text).ownerMetadata);
-          if (owner.t !== 'plain') throw new Error('Expected the plain fixture Account');
-          sessionCreatePermissionMode = owner.v.runtime?.permissionMode;
-          sessionCreatePermissionModeUpdatedAt = owner.v.runtime?.permissionModeUpdatedAt;
-          sessionCreateModelSelection = owner.v.runtime?.modelSelectionIntentV1?.selection ?? null;
-          sessionCreateEnvironment = {
-            [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]: process.env[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY],
-            [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: process.env[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY],
-          };
-          const bootstrapPath = process.env[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY];
-          if (bootstrapPath && bootstrapPath !== previous[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]) {
-            sessionCreateBootstrapAgent = (await readRunnerAgentSessionBootstrap(bootstrapPath)).descriptor.agentId;
-          }
-          // A real Home refusal stops before realtime sockets or Agent effects.
-          return respond(403, { error: 'foreground-fixture-refusal' });
+          throw new Error('Foreground runners must not issue Session creation requests');
         }
         return respond(404, { error: 'unexpected-fixture-request' });
       } catch (error) { boundaryErrors.push(error); respond(500, { error: 'fixture-boundary-failure' }); }
@@ -558,16 +548,14 @@ describe('foreground CLI runner authority scope', () => {
         expect(processExit).toHaveBeenCalledWith(1);
         return;
       }
-      expect(requests, vi.mocked(console.error).mock.calls.map(call => call.join(' ')).join('\n')).toContain('/v1/sessions');
+      expect(requests).not.toContain('/v1/sessions');
+      expect(foregroundBirthRequested).toBe(true);
       expect(authorizations).toHaveLength(1);
       if (hosted) expect(endCodes).toEqual([1]);
       if (fileStoreAgent) {
         expect(fileStoreEnvironment).toMatchObject({ PI_CODING_AGENT_DIR: join(directory, 'agent-data') });
         expect(resolveSessionFileStoreDirsSync({ product: PI_SESSION_FILE_STORE_DESCRIPTOR_V1,
           env: { PI_CODING_AGENT_DIR: 'agent-data' } }).agentDir).toBe(join(process.cwd(), 'agent-data'));
-      } else if (!hosted) {
-        expect(sessionCreateEnvironment).toEqual(authorizations[0]!.childEnv);
-        expect(sessionCreateBootstrapAgent).toBe(agentId);
       }
       if (implicitLocalTui) {
         expect(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('0');
@@ -575,11 +563,6 @@ describe('foreground CLI runner authority scope', () => {
       }
       if (profileRouting) {
         expect(admittedProfileId).toBe(profile.id);
-        expect(sessionCreatePermissionMode).toBe('read-only');
-      }
-      if (admittedPermission) {
-        expect(sessionCreatePermissionMode).toBe('read-only');
-        expect(sessionCreatePermissionModeUpdatedAt).toBe(37);
       }
       if (modelSelection) {
         const expectedRef = { agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: agentId, sourceKind: 'built_in' }),
@@ -587,12 +570,11 @@ describe('foreground CLI runner authority scope', () => {
         expect(admittedModelSelection).toMatchObject({
           ref: expectedRef,
         });
-        expect(sessionCreateModelSelection).toMatchObject(expectedRef);
       }
       if (agentTarget && !profileRouting) {
-        expect(sessionCreateModelSelection).toMatchObject({
+        expect(admittedModelSelection).toMatchObject({ ref: {
           agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: 'fixture-native-model',
-        });
+        } });
         expect(authorizations[0]!.authorization.descriptor.backendId).toBe(agentId);
       }
       expect(releaseObserved).toBe(true);

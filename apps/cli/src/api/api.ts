@@ -120,6 +120,7 @@ import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
 import { logServerEndpointFailure } from './client/serverEndpointFailureLog';
 import { classifyServerEndpointError } from './client/classifyServerEndpointError';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
+import { hashCommittedLaunchBearer } from '@/agent/runtime/sessionAttachPayload';
 import { createDiscussionAutonomousCheckInReader } from '@/discussions/discussionActionDeps';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readAccountEncryptionModeOnce } from './client/accountEncryptionMode';
@@ -840,6 +841,8 @@ export class ApiClient {
             SessionBirthLaunchWitnessV1Schema.parse(response.data.launchWitness);
           launchWitness = {
             accountEncryptionMode,
+            ownerReadAuthority: { serverHttpBaseUrl: serverBaseUrl, tokenHash: hashCommittedLaunchBearer(this.credential.token) },
+            ...(accountEncryptionCurrentness.mode === accountEncryptionMode ? { accountEncryptionCurrentness } : {}),
             rawSession: V2SessionRecordSchema.parse({ ...raw, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey }),
           };
         }

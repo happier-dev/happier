@@ -39,7 +39,8 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   /** Host-only custody transferred to the existing tracked Session on promotion. */
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
-  /** Session Team slot bindings the foreground Session must be created with. */
+  sessionCreation?: Extract<ForegroundAgentRuntimeAdmissionResponseV1, { ok: true }>['sessionCreation'];
+  /** Team slot bindings admitted for the daemon’s Session birth. */
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   reservedEnvironmentVariableNames: readonly string[];
   profileSecretRequirementNamesMissingBinding: readonly string[];
@@ -98,6 +99,7 @@ type Admission = {
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
   request: ForegroundAgentRuntimeAdmissionOwnerRequestV1;
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
+  committedSessionId?: string;
   runtimeSessionId: string | null;
   reservedEnvironmentVariableNames: readonly string[];
   profileSecretRequirementNamesMissingBinding: readonly string[];
@@ -255,6 +257,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
   return Object.freeze({
     async admit(
       request: ForegroundAgentRuntimeAdmissionOwnerRequestV1,
+      callerSignal?: AbortSignal,
     ): Promise<ForegroundAgentRuntimeAdmissionResponseV1> {
       if (disposed) {
         throw new Error(
@@ -266,6 +269,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       const heldAttemptId = attemptIdBySessionId.get(request.sessionId);
       const held = heldAttemptId ? byAttemptId.get(heldAttemptId) : undefined;
       if (held && !isForegroundOwnerAlive(held)) await releaseAdmission(held);
+      callerSignal?.throwIfAborted();
       if (
         reservedAttemptIds.has(request.attemptId)
         || attemptIdBySessionId.has(request.sessionId)
@@ -320,6 +324,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             ? { requesterSessionRuntimeContext: prepared.requesterSessionRuntimeContext } : {}),
           request,
           authorization: prepared.authorization,
+          committedSessionId: prepared.sessionCreation?.sessionId,
           runtimeSessionId: null,
           reservedEnvironmentVariableNames: Object.freeze([
             ...prepared.reservedEnvironmentVariableNames,
@@ -375,9 +380,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
               prepared.authorization.authorityFilePath,
             descriptor: prepared.authorization.descriptor,
           },
-          ...(prepared.teamCredentialBindings
-            ? { sessionCreation: { teamCredentialBindings: [...prepared.teamCredentialBindings] } }
-            : {}),
+          ...(prepared.sessionCreation ? { sessionCreation: prepared.sessionCreation } : {}),
           launchPolicy: {
             ...(prepared.permissionMode === undefined ? {} : { permissionMode: prepared.permissionMode }),
             ...(prepared.permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt: prepared.permissionModeUpdatedAt }),
@@ -465,6 +468,8 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
           providedToken: claimRequest.capability,
           expectedTokenHash: admission.authorization.capabilityHash,
         })
+        || ((admission.committedSessionId ?? admission.request.existingSessionId) !== undefined
+          && (admission.committedSessionId ?? admission.request.existingSessionId) !== claimRequest.canonicalSessionId)
         || admission.claimState !== 'available'
         || (
           admission.nativeHomeSourceEnvironmentKey !== undefined

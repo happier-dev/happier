@@ -3,7 +3,7 @@ import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { Socket } from 'socket.io-client';
-import type { AccountUpdatesSocket } from './sessionClientTransport';
+import { INITIAL_SHARED_ACCOUNT_VIEW_CONNECT, type AccountUpdatesSocket } from './sessionClientTransport';
 import { configuration } from '@/configuration';
 import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 
@@ -1037,8 +1037,10 @@ export function createSessionClientInteractionApi(
                     cleanup();
                     resolve(false);
                 };
-                const onConnect = () => {
-                    void deps.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' })
+                const onConnect = (source?: typeof INITIAL_SHARED_ACCOUNT_VIEW_CONNECT) => {
+                    const reason = source === INITIAL_SHARED_ACCOUNT_VIEW_CONNECT
+                        ? 'initial-account-view-recovery' : 'waitForMetadataUpdate';
+                    void deps.syncSessionSnapshotFromServer({ reason })
                         .catch((error) => {
                             logger.debug('[API] Session snapshot sync on user-socket connect failed (non-fatal)', {
                                 error: serializeAxiosErrorForLog(error),

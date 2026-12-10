@@ -2,13 +2,14 @@ import { createServer } from 'node:http';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { Metadata } from '@/api/types';
 import { registerSessionGuardNoticeRpc, requestSessionGuardNotice } from '@/agent/runtime/session/input/sessionGuardNoticeRpc';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
-import { withTrackedSessionRpc } from './withTrackedSessionRpc';
+import { retainCommittedTrackedSessionRpcContext, withTrackedSessionRpc, withTrackedSessionRpcContext } from './withTrackedSessionRpc';
 import { createGuardSessionAccess } from '../guard/sessionAccess';
 import { createRequesterSessionRuntimeContextResolver, releaseUnretainedRequesterSessionRuntimeContext } from './requesterSessionCredentials';
 import type { TrackedSession } from '../types';
@@ -154,6 +155,29 @@ describe('tracked Session Guard notice acknowledgement lifetime', () => {
 // push-updated Account observation; the Session record stays fresh, and other operations keep
 // the fresh witness.
 describe('tracked Session read operations', () => {
+  it('uses the committed launch context when the provider RPC registers after the first observation', async () => {
+    const token = 'launch-token';
+    const serverHttpBaseUrl = 'http://127.0.0.1:3210';
+    const tracked: TrackedSession = {
+      trackingKey: legacyPidSessionTrackingKey(321), pid: 321, startedBy: 'daemon', happySessionId: sessionId,
+    };
+    retainCommittedTrackedSessionRpcContext(tracked, {
+      token, serverHttpBaseUrl, session: { id: sessionId, share: null, metadataLayoutVersion: 1 },
+    }, { v: 2, encryptionMode: 'plain' });
+    const home = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home read'));
+    const callRpc = vi.fn()
+      .mockRejectedValueOnce(new RpcError('RPC target unavailable', 'target_unavailable'))
+      .mockResolvedValueOnce({ session: 'idle', input: 'idle' });
+    const observe = () => withTrackedSessionRpcContext({
+      tracked, credentials: { token, encryption: null }, custodianAccountId: 'account', serverId: 'home',
+      machineId: 'machine', serverHttpBaseUrl, isTrackedCurrent: () => true, callRpc,
+    }, call => call('session.providerInput.admission', { action: 'activity_read' }));
+
+    await expect(observe()).rejects.toMatchObject({ rpcErrorCode: 'target_unavailable' });
+    await expect(observe()).resolves.toEqual({ session: 'idle', input: 'idle' });
+    expect(home).not.toHaveBeenCalled();
+  });
+
   it('borrow the held Account observation for read usage and keep the fresh witness otherwise', async () => {
     const requests: string[] = [];
     const server = createServer((request, response) => {

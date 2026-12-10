@@ -2,21 +2,18 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, deriveSessionCreationTagV1, SessionCreationCorrespondenceV1Schema, snapshotSessionRolesAtSpawnV1, type SessionRolesV1 } from '@happier-dev/protocol';
-import type { SessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { ApiClient } from '@/api/api';
 import type { Metadata } from '@/api/types';
-import { initializeBackendRunSession } from '@/agent/runtime/initializeBackendRunSession';
 import { reloadConfiguration } from '@/configuration';
 import { SpawnDaemonSessionRequestSchema, pickDefinedSpawnSessionOptions } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { getOrCreateSessionByTag } from '@/session/transport/http/sessionsHttp';
-import { readSessionCreateOriginFromEnv } from '@/session/shared/sessionCreateOrigin';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { resolveSpawnChildEnvironment } from './resolveSpawnChildEnvironment';
 import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
 import { SessionSpawnNewActionInputV2Schema, SessionServerStartSpawnDraftV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
-import { withoutFreshSessionCreationFields } from './commitDaemonLaunchSession';
+import { commitDaemonLaunchSession, withoutFreshSessionCreationFields } from './commitDaemonLaunchSession';
 
 const originEnvKey = 'HAPPIER_SESSION_CREATE_ORIGIN_V1_JSON';
 const origin = { originKind: 'run_step' as const, originRunId: 'workflow-run-1', workDepth: 7 };
@@ -56,23 +53,13 @@ describe('host-stamped Session creation facts transport', () => {
     expect(SessionServerStartSpawnDraftV1Schema.safeParse(action).success).toBe(false);
   });
 
-  it('includes authoring provenance in the initial owner envelope through daemon ingress and runner birth', async () => {
-    const options = { directory: '/repo', authoringOrigin };
-    const prepared = await resolveSpawnChildEnvironment({ options,
-      profileEnvironmentVariables: { [authoringEnvKey]: JSON.stringify({ ...authoringOrigin, page: 'code' }) },
-      daemonSpawnHooks: { augmentEnv: () => ({ [authoringEnvKey]: JSON.stringify({ ...authoringOrigin, page: 'changes' }) }) },
-      processEnv: {}, logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
-    });
-    if (!prepared.ok) throw new Error(prepared.errorMessage);
-    const childEnv = buildSpawnChildProcessEnv({ processEnv: { [authoringEnvKey]: 'spoofed' }, extraEnv: prepared.extraEnvForChild });
-    expect(childEnv[authoringEnvKey]).toBe(JSON.stringify(authoringOrigin));
-    vi.stubEnv(authoringEnvKey, JSON.stringify(authoringOrigin));
+  it('writes authoring provenance into the initial owner envelope', async () => {
+    const options = SpawnDaemonSessionRequestSchema.parse({ directory: '/repo', authoringOrigin });
     const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('observed-create-boundary'));
     const patch = vi.spyOn(axios, 'patch');
     const api = await ApiClient.create(credentials);
-    await expect(initializeBackendRunSession({ api, sessionTag: 'authoring-birth', metadata: runnerMetadata,
-      state: { controlledByUser: false }, uiLogPrefix: '[test]',
-      startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
+    await expect(commitDaemonLaunchSession({ api, credentials, directory: options.directory, options,
+      accountSettings: {},
     })).rejects.toMatchObject({ code: 'outcome_unknown' });
     // The HTTP owner may retry an unknown transport outcome. Every attempt
     // remains the same birth writer; no separate metadata PATCH is admitted.
@@ -91,7 +78,7 @@ describe('host-stamped Session creation facts transport', () => {
     expect(withoutFreshSessionCreationFields(options)).not.toHaveProperty('authoringOrigin');
   });
 
-  it('does not inherit authoring provenance and fails malformed custody before creating a Session', async () => {
+  it('keeps authoring provenance out of the runner environment', async () => {
     const prepared = await resolveSpawnChildEnvironment({ options: { directory: '/repo' },
       profileEnvironmentVariables: { [authoringEnvKey]: JSON.stringify(authoringOrigin) },
       daemonSpawnHooks: { augmentEnv: () => ({ [authoringEnvKey]: JSON.stringify(authoringOrigin) }) },
@@ -100,14 +87,7 @@ describe('host-stamped Session creation facts transport', () => {
     if (!prepared.ok) throw new Error(prepared.errorMessage);
     expect(buildSpawnChildProcessEnv({ processEnv: { [authoringEnvKey]: JSON.stringify(authoringOrigin) },
       extraEnv: prepared.extraEnvForChild })).not.toHaveProperty(authoringEnvKey);
-    vi.stubEnv(authoringEnvKey, '{');
-    const api = await ApiClient.create(credentials);
-    const post = vi.spyOn(axios, 'post');
-    await expect(initializeBackendRunSession({ api, sessionTag: 'invalid-authoring-birth', metadata: runnerMetadata,
-      state: { controlledByUser: false }, uiLogPrefix: '[test]',
-      startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
-    })).rejects.toThrow();
-    expect(post).not.toHaveBeenCalled();
+
   });
 
   it('opens the stored original origin when a birth tag rejoins instead of replacing it with a new candidate', async () => {
@@ -170,33 +150,14 @@ describe('host-stamped Session creation facts transport', () => {
     { originKind: 'discussion' as const, discussionParticipant: { discussionId: 'discussion-1', participantSlotId: 'slot-1' },
       discussionParticipantLaunch: { executionTarget: { serverId: 'home', machineId: 'machine-1' }, directory: { kind: 'path' as const, path: '/repo' },
         agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }, workDepth: 7 },
-  ])('preserves flat facts across daemon ingress and runner creation: %j', async (facts) => {
+  ])('preserves flat facts across daemon ingress and birth: %j', async (facts) => {
     const options = SpawnDaemonSessionRequestSchema.parse(pickDefinedSpawnSessionOptions(
       SpawnDaemonSessionRequestSchema.parse({ directory: '/repo', ...facts }),
     ));
-    const prepared = await resolveSpawnChildEnvironment({
-      options,
-      profileEnvironmentVariables: { [originEnvKey]: JSON.stringify({ workDepth: 99 }) },
-      daemonSpawnHooks: { augmentEnv: () => ({ [originEnvKey]: JSON.stringify({ workDepth: 100 }) }) },
-      processEnv: {},
-      logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
-    });
-    if (!prepared.ok) throw new Error(prepared.errorMessage);
-    expect(JSON.parse(prepared.extraEnvForChild[originEnvKey]!)).toEqual(facts);
-    const childEnv = buildSpawnChildProcessEnv({
-      processEnv: { [originEnvKey]: JSON.stringify({ workDepth: 101 }) },
-      extraEnv: prepared.extraEnvForChild,
-      unsetEnvKeys: prepared.unsetEnvKeys,
-    });
-    expect(JSON.parse(childEnv[originEnvKey]!)).toEqual(facts);
-    vi.stubEnv(originEnvKey, childEnv[originEnvKey]!);
     const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('observed-create-boundary'));
     const api = await ApiClient.create(credentials);
-
-    await expect(initializeBackendRunSession({
-      api, sessionTag: 'ordinary-origin-tag', metadata: runnerMetadata,
-      state: { controlledByUser: false }, uiLogPrefix: '[test]',
-      startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
+    await expect(commitDaemonLaunchSession({ api, credentials, directory: options.directory, options,
+      accountSettings: {},
     })).rejects.toMatchObject({ code: 'outcome_unknown' });
 
     expect(post.mock.calls[0]?.[1]).toMatchObject(facts);
@@ -217,16 +178,13 @@ describe('host-stamped Session creation facts transport', () => {
     expect(SpawnDaemonSessionRequestSchema.parse({ directory: '/repo' })).not.toHaveProperty('originKind');
   });
 
-  it('cannot attach a pending first prompt to a fresh Discussion participant', () => {
+  it('requires fresh Discussion origin and disallows birth-time triggers', () => {
     const discussionParticipantLaunch = { executionTarget: { serverId: 'home', machineId: 'machine-1' },
       directory: { kind: 'path' as const, path: '/repo' },
       agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
     const request = { directory: '/repo', originKind: 'discussion',
       discussionParticipant: { discussionId: 'discussion', participantSlotId: 'slot' }, discussionParticipantLaunch };
     expect(SpawnDaemonSessionRequestSchema.safeParse(request).success).toBe(true);
-    expect(SpawnDaemonSessionRequestSchema.safeParse({ ...request,
-      pendingFirstInput: { text: 'Not an admitted question', localId: 'first-input' },
-    }).success).toBe(false);
     expect(SpawnDaemonSessionRequestSchema.safeParse({ ...request, initialTriggers: [] }).success).toBe(true);
     const initialTriggers = [{
       automationId: 'automation-initial', name: 'Prepare workspace', enabled: true,
@@ -254,18 +212,9 @@ describe('host-stamped Session creation facts transport', () => {
     }).success).toBe(false);
     for (const type of ['spawn-in-directory', 'resume-session'] as const) {
       expect(SpawnDaemonSessionRequestSchema.safeParse({ ...correspondenceOnly, existingSessionId: 'session-existing', type,
-        pendingFirstInput: { text: 'A separately admitted question', localId: 'next-input' },
       }).success).toBe(true);
     }
-    expect(SpawnDaemonSessionRequestSchema.safeParse({ ...correspondenceOnly,
-      pendingFirstInput: { text: 'Not an admitted question', localId: 'first-input' },
-    }).success).toBe(false);
     expect(SpawnDaemonSessionRequestSchema.safeParse({ ...correspondenceOnly, initialTriggers }).success).toBe(false);
-  });
-
-  it('fails closed on malformed or inconsistent runner creation carriers', () => {
-    expect(() => readSessionCreateOriginFromEnv({ [originEnvKey]: '{' })).toThrow();
-    expect(() => readSessionCreateOriginFromEnv({ [originEnvKey]: JSON.stringify({ originKind: 'run_step' }) })).toThrow();
   });
 
   it('does not inherit creation facts from profiles, hooks or the parent process', async () => {
@@ -306,61 +255,18 @@ describe('host-stamped Session creation facts transport', () => {
     expect(SpawnDaemonSessionRequestSchema.parse(admitted)).toMatchObject({ ...origin, authoringOrigin });
   });
 
-  it('carries an explicit lead through protected daemon environment into the same child create request', async () => {
-    const relationEnvKey = 'HAPPIER_SESSION_CREATE_MANAGER_V1_JSON';
+  it('commits the chosen lead and worker role with the Session', async () => {
     const manager = { sessionId: 'lead-1' };
-    const prepared = await resolveSpawnChildEnvironment({
-      options: SpawnDaemonSessionRequestSchema.parse({ directory: '/repo', manager }),
-      profileEnvironmentVariables: { [relationEnvKey]: JSON.stringify({ sessionId: 'spoofed-profile' }) },
-      daemonSpawnHooks: { augmentEnv: () => ({ [relationEnvKey]: JSON.stringify({ sessionId: 'spoofed-hook' }) }) },
-      processEnv: {}, logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
-    });
-    if (!prepared.ok) throw new Error(prepared.errorMessage);
-    expect(JSON.parse(prepared.extraEnvForChild[relationEnvKey]!)).toEqual(manager);
-    vi.stubEnv(relationEnvKey, prepared.extraEnvForChild[relationEnvKey]!);
+    const options = SpawnDaemonSessionRequestSchema.parse({ directory: '/repo', manager, initialSessionRolesV1 });
     const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('observed-create-boundary'));
     const api = await ApiClient.create(credentials);
-    await expect(initializeBackendRunSession({
-      api, sessionTag: 'worker-relation-tag', metadata: runnerMetadata,
-      state: { controlledByUser: false }, uiLogPrefix: '[test]',
-      startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
-    })).rejects.toMatchObject({ code: 'outcome_unknown' });
-    expect(post.mock.calls[0]?.[1]).toMatchObject({ manager });
-  });
-
-  it('persists the complete host role snapshot with the selected worker role before runner startup returns', async () => {
-    const prepared = await resolveSpawnChildEnvironment({
-      options: SpawnDaemonSessionRequestSchema.parse({ directory: '/repo', initialSessionRolesV1 }),
-      profileEnvironmentVariables: { [rolesEnvKey]: JSON.stringify({ roleId: 'orchestrator' }) },
-      daemonSpawnHooks: { augmentEnv: () => ({ [rolesEnvKey]: JSON.stringify({ roleId: 'orchestrator' }) }) },
-      processEnv: {}, logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
-    });
-    if (!prepared.ok) throw new Error(prepared.errorMessage);
-    const childEnv = buildSpawnChildProcessEnv({
-      processEnv: { [rolesEnvKey]: JSON.stringify({ roleId: 'orchestrator' }) },
-      extraEnv: prepared.extraEnvForChild,
-    });
-    expect(JSON.parse(childEnv[rolesEnvKey]!)).toEqual(initialSessionRolesV1);
-    vi.stubEnv(rolesEnvKey, childEnv[rolesEnvKey]!);
-    const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('observed-create-boundary'));
-    // The runner writes work headlines through the flat compatibility field the owner-metadata split moves into `work`.
-    const ownerWorkCompatibilityFields: Pick<SessionOwnerCompatibilityViewV1, 'sessionWorkflowActivityHeadlineV1'> = {
-      sessionWorkflowActivityHeadlineV1: { v: 1, backendId: 'codex', updatedAt: 1, activeRuns: [] },
-    };
-    const api = await ApiClient.create(credentials);
-    await expect(initializeBackendRunSession({
-      api, sessionTag: 'worker-roles-tag', metadata: { ...runnerMetadata, ...ownerWorkCompatibilityFields },
-      state: { controlledByUser: false }, uiLogPrefix: '[test]',
-      startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
+    await expect(commitDaemonLaunchSession({ api, credentials, directory: options.directory, options,
+      accountSettings: {},
     })).rejects.toMatchObject({ code: 'outcome_unknown' });
     const input = post.mock.calls[0]?.[1] as { ownerMetadata: { t: 'plain'; v: unknown }; sharedMetadata: { ciphertext: string } };
-    expect(input.ownerMetadata).toMatchObject({ t: 'plain', v: { work: {
-      sessionWorkflowActivityHeadlineV1: { v: 1, backendId: 'codex', updatedAt: 1, activeRuns: [] },
-      sessionRolesV1: initialSessionRolesV1,
-    } } });
+    expect(input).toMatchObject({ manager, ownerMetadata: { t: 'plain', v: { work: { sessionRolesV1: initialSessionRolesV1 } } } });
     expect(JSON.parse(input.sharedMetadata.ciphertext)).not.toHaveProperty('work');
     expect(input).not.toHaveProperty('initialSessionRolesV1');
-    expect(initialSessionRolesV1).not.toHaveProperty('memoryDocRef');
   });
 
   it('carries host roles through the canonical spawn creator but refuses them on an existing-session attach', async () => {
@@ -416,14 +322,5 @@ describe('host-stamped Session creation facts transport', () => {
     if (!prepared.ok) throw new Error(prepared.errorMessage);
     expect(buildSpawnChildProcessEnv({ processEnv: { [rolesEnvKey]: JSON.stringify(initialSessionRolesV1) },
       extraEnv: prepared.extraEnvForChild })).not.toHaveProperty(rolesEnvKey);
-    vi.stubEnv(rolesEnvKey, '{');
-    const api = await ApiClient.create(credentials);
-    const post = vi.spyOn(axios, 'post');
-    await expect(initializeBackendRunSession({
-      api, sessionTag: 'malformed-roles-tag', metadata: runnerMetadata,
-      state: { controlledByUser: false }, uiLogPrefix: '[test]',
-      startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
-    })).rejects.toThrow();
-    expect(post).not.toHaveBeenCalled();
   });
 });

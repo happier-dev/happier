@@ -1,11 +1,10 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { createTestAuth } from '../../src/testkit/auth';
+import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
@@ -13,9 +12,20 @@ import { fakeClaudeFixturePath, waitForFakeClaudeInvocation, type FakeClaudeInvo
 import { postEncryptedUiTextMessage } from '../../src/testkit/uiMessages';
 import { waitFor } from '../../src/testkit/timing';
 import { fetchAllMessages } from '../../src/testkit/sessions';
-import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
+import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 
 const run = createRunDirs({ runLabel: 'core' });
+
+async function readSessionContentKey(baseUrl: string, auth: TestAuth, sessionId: string): Promise<Uint8Array> {
+  const { selectedSecret, selectedUsesDataKeyVariant } = await readDecryptedSessionMetadataV2({
+    baseUrl, token: auth.token, sessionId, machineKeys: [auth.accountMachineKey],
+    accountEncryptionMaterials: [{ type: 'legacy', secret: auth.accountSigningSeed }],
+  });
+  if (!selectedSecret || !selectedUsesDataKeyVariant) throw new Error('Expected the committed Session content key');
+  return selectedSecret;
+}
 
 describe('core e2e: daemon spawn does not drop the first UI message', () => {
   let server: StartedServer | null = null;
@@ -44,7 +54,6 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
     await mkdir(daemonHomeDir, { recursive: true });
     await mkdir(workspaceDir, { recursive: true });
 
-    const secret = Uint8Array.from(randomBytes(32));
     await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
 
     const fakeClaudePath = fakeClaudeFixturePath();
@@ -66,7 +75,7 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
       },
     });
 
-    const controlToken = (daemon.state as any)?.controlToken as string | undefined;
+    const controlToken = daemon.state.controlToken;
     const spawnRes = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
       port: daemon.state.httpPort,
       path: '/spawn-session',
@@ -94,13 +103,15 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
       throw new Error('Missing sessionId from daemon spawn-session');
     }
 
-    // Post the very first UI message immediately (this is the upstream failure mode).
+    const secret = await readSessionContentKey(server.baseUrl, auth, sessionId);
+    // Post the first message as soon as the UI can open the committed Session.
     const prompt = 'E2E_DAEMON_FIRST_MESSAGE_SHOULD_NOT_DROP';
     await postEncryptedUiTextMessage({
       baseUrl: server.baseUrl,
       token: auth.token,
       sessionId,
       secret,
+      encryptionVariant: 'dataKey',
       text: prompt,
       timeoutMs: 20_000,
     });
@@ -115,7 +126,7 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
     await waitFor(async () => {
       const rows = await fetchAllMessages(server!.baseUrl, auth.token, sessionId);
       const decrypted = rows
-        .map((m) => decryptLegacyBase64(m.content.c, secret))
+        .map((m) => decryptDataKeyBase64(m.content.c, secret))
         .filter((m) => !!m && typeof m === 'object') as any[];
 
       const sawUser = decrypted.some((m) => m?.role === 'user' && m?.content?.text === prompt);
@@ -124,7 +135,7 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
     }, { timeoutMs: 60_000 });
   }, 240_000);
 
-  it('commits a spawn-first Pending input without dropping the first turn', async () => {
+  it('processes an initial Pending input sent after the daemon commits the Session', async () => {
     const testDir = run.testDir('daemon-spawn-initial-prompt-not-dropped');
     server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     const auth = await createTestAuth(server.baseUrl);
@@ -134,7 +145,6 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
     await mkdir(daemonHomeDir, { recursive: true });
     await mkdir(workspaceDir, { recursive: true });
 
-    const secret = Uint8Array.from(randomBytes(32));
     await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
 
     const fakeClaudePath = fakeClaudeFixturePath();
@@ -158,7 +168,7 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
 
     const daemonPort = daemon.state.httpPort;
     expect(daemonPort).toBeGreaterThan(0);
-    const controlToken = (daemon.state as any)?.controlToken as string | undefined;
+    const controlToken = daemon.state.controlToken;
     const prompt = 'E2E_SPAWN_FIRST_PENDING_INPUT_SHOULD_NOT_DROP';
     const spawnRes = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
       port: daemonPort,
@@ -168,10 +178,6 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
         directory: workspaceDir,
         backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
         terminal: { mode: 'plain' },
-        pendingFirstInput: {
-          text: prompt,
-          localId: 'spawn-first-turn:e2e-daemon-initial-prompt',
-        },
         environmentVariables: {
           HAPPIER_HOME_DIR: daemonHomeDir,
           HAPPIER_SERVER_URL: server.baseUrl,
@@ -191,6 +197,17 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
       throw new Error('Missing sessionId from daemon spawn-session');
     }
 
+    const secret = await readSessionContentKey(server.baseUrl, auth, sessionId);
+    const localId = 'spawn-first-turn:e2e-daemon-initial-prompt';
+    const pending = await enqueuePendingQueueV2({
+      baseUrl: server.baseUrl, token: auth.token, sessionId, localId,
+      ciphertext: encryptDataKeyBase64({
+        role: 'user', localId, content: { type: 'text', text: prompt }, meta: { source: 'ui', sentFrom: 'e2e' },
+      }, secret),
+      messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' },
+    });
+    expect(pending.status).toBe(200);
+
     const fakeClaudeInvocation = await waitForFakeClaudeInvocation(
       fakeLogPath,
       () => true,
@@ -201,7 +218,7 @@ describe('core e2e: daemon spawn does not drop the first UI message', () => {
     await waitFor(async () => {
       const rows = await fetchAllMessages(server!.baseUrl, auth.token, sessionId);
       const decrypted = rows
-        .map((m) => decryptLegacyBase64(m.content.c, secret))
+        .map((m) => decryptDataKeyBase64(m.content.c, secret))
         .filter((m) => !!m && typeof m === 'object') as any[];
 
       const sawUser = decrypted.some((m) => m?.role === 'user' && m?.content?.text === prompt);

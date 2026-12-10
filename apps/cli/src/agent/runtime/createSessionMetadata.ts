@@ -293,7 +293,6 @@ function resolveMachineWorkspacePath(sessionPath: string, machineWorkspacePath: 
  *     startedBy: opts.startedBy
  * });
  *
- * const response = await api.getOrCreateSession({ tag: sessionTag, metadata, state });
  * ```
  */
 export function createSessionMetadata(opts: CreateSessionMetadataOptions): SessionMetadataResult {

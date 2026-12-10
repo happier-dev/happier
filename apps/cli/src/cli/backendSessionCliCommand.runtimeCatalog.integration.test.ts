@@ -205,13 +205,16 @@ function managedDescriptorIdentity(pluginId: string, occurrenceId: string) {
   };
 }
 
+const foregroundSessionCreation = { sessionId: 'session-from-daemon', attachFilePath: '/private/session-attach.json' };
+
 beforeEach(() => {
   foregroundAdmissionMocks.admit.mockReset();
   foregroundAdmissionMocks.claim.mockReset();
   foregroundAdmissionMocks.release.mockReset();
   foregroundAdmissionMocks.resolveSessionOptions.mockReset();
-  foregroundAdmissionMocks.admit.mockResolvedValue({
+  foregroundAdmissionMocks.admit.mockImplementation(async (request) => ({
     ok: true,
+    ...(request?.sessionBirth ? { sessionCreation: foregroundSessionCreation } : {}),
     capability: {
       attemptId: 'attempt-test',
       admissionFilePath: '/private/foreground-admission.json',
@@ -233,7 +236,7 @@ beforeEach(() => {
       reservedEnvironmentVariableNames: [],
       profileSecretRequirementNamesMissingBinding: [],
     },
-  });
+  }));
   foregroundAdmissionMocks.claim.mockResolvedValue({
     ok: true,
     environment: {},
@@ -331,6 +334,8 @@ describe('runBackendSessionCliCommand', () => {
     expect(runSessionCommandSpy).toHaveBeenCalledWith('codex', expect.objectContaining({
       credentials,
       happyHomeDir: expect.any(String),
+      existingSessionId: 'session-from-daemon',
+      sessionAttachFilePath: '/private/session-attach.json',
     }));
     expect(foregroundAdmissionMocks.admit).toHaveBeenCalledTimes(1);
   });
@@ -430,6 +435,7 @@ describe('runBackendSessionCliCommand', () => {
     } as any);
     foregroundAdmissionMocks.admit.mockResolvedValueOnce({
       ok: true,
+      sessionCreation: foregroundSessionCreation,
       capability: {
         attemptId: 'attempt-test',
         admissionFilePath: '/private/foreground-admission.json',
@@ -1307,6 +1313,7 @@ describe('runBackendSessionCliCommand', () => {
     } as any);
     foregroundAdmissionMocks.admit.mockResolvedValueOnce({
       ok: true,
+      sessionCreation: foregroundSessionCreation,
       capability: {
         attemptId: 'attempt-test',
         admissionFilePath: '/private/foreground-admission.json',
@@ -1647,6 +1654,7 @@ describe('runBackendSessionCliCommand', () => {
     } as any);
     foregroundAdmissionMocks.admit.mockResolvedValueOnce({
       ok: true,
+      sessionCreation: foregroundSessionCreation,
       capability: {
         attemptId: 'attempt-test',
         admissionFilePath: '/private/foreground-admission.json',

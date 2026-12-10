@@ -33,7 +33,6 @@ import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/host
 import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
-import { createSessionInitialAccessFile } from '../spawn/sessionInitialAccessFile';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type {
     ConnectedServiceBindingsV2,
@@ -128,7 +127,6 @@ import { resolveBackendDisabledSpawnRefusal } from '@/settings/backendEnabled';
 import { prepareDaemonSpawnLifecycle } from '../spawn/prepareDaemonSpawnLifecycle';
 import {
     commitDaemonLaunchSession,
-    daemonLaunchRequiresCommittedSession,
     withoutFreshSessionCreationFields,
     type CommittedDaemonLaunchSession,
 } from '../spawn/commitDaemonLaunchSession';
@@ -169,6 +167,8 @@ import { AcpCatalogUnavailableError } from '@/agent/acp/catalog/configured/resol
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { AccountChangesCheckpoint } from '../../api/client/accountChangesCheckpoint';
+import { readCommittedLaunchOwnerProof } from '@/agent/runtime/sessionAttachPayload';
+import { retainCommittedTrackedSessionRpcContext } from '../sessionEncryption/withTrackedSessionRpc';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -1178,24 +1178,15 @@ export async function executeSpawnSessionRequest(
 
 
             // Direct Team launch material is disclosed only to an existing
-            // Session carrying its Home-accepted Team binding (lane 10 child 06
-            // L10D-R11, §15; child 01 principle 3). Such a fresh launch commits
-            // its Session here, through the runner's own create-or-load owner,
-            // and from then on is an attach to that exact Session.
+            // Session carrying its Home-accepted Team binding. Every fresh launch
+            // commits here and the runner attaches to the exact committed Session.
             let launchExistingSessionId = normalizedExistingSessionId;
             let launchSessionAttachPayload = sessionAttachPayload;
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
             let admittedAgentCliLaunch: AdmittedSpawnAgentCliLaunch | undefined;
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
             let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
-            if (
-                !normalizedExistingSessionId
-                && daemonLaunchRequiresCommittedSession(optionsWithProviderIsolation, {
-                    // Provider native state must belong to the canonical Session
-                    // from the first child, including an upstream-refused turn.
-                    requiresSessionConsumer: Boolean(daemonProviderLaunch.attempt || daemonProviderLaunch.managedPurpose),
-                })
-            ) {
+            if (!normalizedExistingSessionId) {
                 if (resolveEffectiveSpawnTerminalRequest(selectedTerminalRequest, terminalPresentation).requested === 'plain') {
                     prestartHost();
                 }
@@ -1252,6 +1243,7 @@ export async function executeSpawnSessionRequest(
                     credentials: params.credentials,
                     options: optionsWithProviderIsolation,
                     directory,
+                    signal: optionsWithProviderIsolation.projectSetupOperation?.signal ?? params.signal,
                     readProjectPlacement: async () => {
                         if (!requesterRuntime || !await requesterRuntime.isCurrent(params.signal)) return undefined;
                         if (prepared.directoryKind === 'managed') return { projectKey: null };
@@ -2008,13 +2000,6 @@ export async function executeSpawnSessionRequest(
                         activateConnectedAccountSessionBinding;
                 }
             }
-            // Existing Sessions already own their birth context. Keep it for
-            // daemon preparation and protected attach, never fresh runner creation.
-            const initialAccessFile = effectiveOptionsForSpawn.initialAccess === undefined
-                || launchExistingSessionId
-                ? undefined
-                : await createSessionInitialAccessFile(configuration.happyHomeDir, effectiveOptionsForSpawn.initialAccess);
-            if (initialAccessFile) launchResourceScope.register(initialAccessFile.cleanup);
             const spawnLifecycle = await prepareDaemonSpawnLifecycle({
                 ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
                 ...(effectiveOptionsForSpawn.projectSetupOperation ? { projectSetupOperation: effectiveOptionsForSpawn.projectSetupOperation } : {}),
@@ -2022,6 +2007,18 @@ export async function executeSpawnSessionRequest(
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
+                    if (committedLaunchSession?.created) {
+                        trackedSession.committedLaunchOwnerRead = readCommittedLaunchOwnerProof(
+                            committedLaunchSession.attachPayload.snapshot?.committedLaunchTuple,
+                            { token: params.credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+                                sessionId: committedLaunchSession.sessionId },
+                        );
+                        if (trackedSession.committedLaunchOwnerRead) {
+                            retainCommittedTrackedSessionRpcContext(
+                                trackedSession, trackedSession.committedLaunchOwnerRead, committedLaunchSession.attachPayload,
+                            );
+                        }
+                    }
                     // This is the runtime's admitted Account and OS placement, not a
                     // Session metadata or a later Action caller's path selection.
                     if (catalogAgentId && requesterAccountId && (!sessionTarget || controllerWorkspace)) {
@@ -2149,7 +2146,6 @@ export async function executeSpawnSessionRequest(
                         launchResources.status === 'ready' ? launchResources.policy.guard : undefined)
                     : prepared.memoryHighBytes,
                 readSpawnFailureLimits: params.readSpawnFailureLimits,
-                initialAccessFilePath: initialAccessFile?.path,
                 terminalRequest,
                 terminalPresentation,
                 directory,

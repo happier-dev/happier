@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -9,6 +10,9 @@ import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCreden
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { createSessionSystemRecordPayloadService } from '@/session/systemRecords/sessionSystemRecordPayloadService';
 import { fetchSessionSystemRecord, upsertSessionSystemRecord } from '@/session/transport/http/sessionSystemRecordsHttp';
+import { decodeBase64 } from '@/api/encryption';
+import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
+import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, { ok: true }>;
 type SessionRpcEncryption = Readonly<{ mode: 'plain' } | { mode: 'e2ee'; ctx: Extract<ResolvedSessionTransport, { mode: 'e2ee' }>['ctx'] }>;
@@ -43,12 +47,26 @@ type TrackedSessionRpcInput = Readonly<{
 /**
  * RPC encryption context the daemon already opened for a tracked runner. It holds no Session
  * record (record facts are always read fresh), lives exactly as long as the tracked object and its
- * credential/Home identity, and a failed RPC (re-key, encryption-mode change, lost Session) drops
- * it so the next call rebuilds once. Never time-based.
+ * credential/Home identity. A failure from a reachable handler can invalidate the context.
  */
 const retainedRpcEncryption = new WeakMap<TrackedSession, Readonly<{
   sessionId: string; token: string; serverHttpBaseUrl: string; encryption: SessionRpcEncryption;
 }>>();
+
+/** A new tracked runner already has exact RPC material from its admitted create reply. */
+export function retainCommittedTrackedSessionRpcContext(
+  tracked: TrackedSession,
+  owner: AdmittedSessionOwnerRead,
+  attach: SessionAttachFilePayload,
+): void {
+  const encryption: SessionRpcEncryption = attach.encryptionMode === 'plain' ? { mode: 'plain' } : {
+    mode: 'e2ee',
+    ctx: { encryptionKey: decodeBase64(attach.encryptionKeyBase64), encryptionVariant: attach.encryptionVariant },
+  };
+  retainedRpcEncryption.set(tracked, {
+    sessionId: owner.session.id, token: owner.token, serverHttpBaseUrl: owner.serverHttpBaseUrl, encryption,
+  });
+}
 
 type AdmittedTrackedSession = Readonly<{
   sessionId: string;
@@ -83,7 +101,7 @@ async function runAdmittedTrackedSession<T>(input: TrackedSessionRpcInput,
 }
 
 function createTrackedSessionRpcCall(input: TrackedSessionRpcInput, admitted: AdmittedTrackedSession,
-  encryption: SessionRpcEncryption, onFailure?: () => void): SessionRpcCall {
+  encryption: SessionRpcEncryption, onFailure?: (error: unknown) => void): SessionRpcCall {
   return async (method, request) => {
     if (!await admitted.isCurrent()) throw new Error('requester_session_not_current');
     const rpc = { token: admitted.credentials.token, sessionId: admitted.sessionId, method, request,
@@ -95,7 +113,7 @@ function createTrackedSessionRpcCall(input: TrackedSessionRpcInput, admitted: Ad
         ? await call({ ...rpc, mode: 'plain' })
         : await call({ ...rpc, mode: 'e2ee', ctx: encryption.ctx });
     } catch (error) {
-      onFailure?.();
+      onFailure?.(error);
       throw error;
     }
   };
@@ -161,8 +179,9 @@ export async function withTrackedSessionRpcContext<T>(input: TrackedSessionRpcIn
         serverHttpBaseUrl: admitted.serverHttpBaseUrl, encryption });
     }
     const opened = encryption;
-    // The existing failure path is the only invalidation signal for held material.
-    return await operation(createTrackedSessionRpcCall(input, admitted, opened, () => {
+    return await operation(createTrackedSessionRpcCall(input, admitted, opened, error => {
+      // Home can refuse target lookup before the new runner registers its handler.
+      if (readRpcErrorCode(error) === 'target_unavailable') return;
       if (retainedRpcEncryption.get(input.tracked)?.encryption === opened) retainedRpcEncryption.delete(input.tracked);
     }));
   });

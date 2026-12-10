@@ -3,7 +3,7 @@ import axios from 'axios';
 
 import { SessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
-import { deriveSessionCreationTagV1, SessionCreationCorrespondenceV1Schema, SessionInitialTriggerAdmissionV1Schema, snapshotSessionRolesAtSpawnV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol';
+import { SessionInitialTriggerAdmissionV1Schema, snapshotSessionRolesAtSpawnV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -13,20 +13,15 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 // Settings bootstrap and attach-context building stay real.
 const network = vi.hoisted(() => ({
   fetchSessionByIdCompat: vi.fn(),
-  fetchAccountEncryptionCurrentness: vi.fn(),
 }));
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>()),
   fetchSessionByIdCompat: network.fetchSessionByIdCompat,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>()),
-  fetchAccountEncryptionCurrentness: network.fetchAccountEncryptionCurrentness,
-}));
+
 
 import {
   commitDaemonLaunchSession,
-  daemonLaunchRequiresCommittedSession,
   withoutFreshSessionCreationFields,
 } from './commitDaemonLaunchSession';
 
@@ -75,28 +70,23 @@ function plainSessionRow(id: string, metadata: Record<string, unknown>) {
 }
 
 describe('commitDaemonLaunchSession', () => {
-  it('requires the canonical Session before a managed Connected Account endpoint acquires its consumer', () => {
-    const options = { directory: '/repo' };
-    expect(daemonLaunchRequiresCommittedSession(options)).toBe(false);
-    expect(daemonLaunchRequiresCommittedSession(options, { requiresSessionConsumer: true })).toBe(true);
-  });
   it('offers committed progress after authenticated attach and before physical launch completion', async () => {
     const operations = createHostActionOperationRuntime({ serverId: 'home', machineId: 'machine',
       resolveAccountId: async () => 'account', generateOperationId: () => 'commit-operation' });
     const input = { creationKey: 'commit-once', observeSessionCommit: true, executionTarget: { serverId: 'home', machineId: 'machine' },
       directory: { kind: 'path' as const, path: '/repo' }, agentTarget: { kind: 'agent' as const,
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
-    let releaseAttach!: () => void;
-    const attaching = new Promise<void>(resolve => { releaseAttach = resolve; });
+    let releaseCreate!: () => void;
+    const creating = new Promise<void>(resolve => { releaseCreate = resolve; });
     let releaseNative!: () => void;
     const native = new Promise<void>(resolve => { releaseNative = resolve; });
-    const getOrCreateSession = vi.fn(async (request: { metadata: Record<string, unknown> }) => ({
-      id: 'session-committed', metadata: request.metadata,
-      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
-    }));
-    network.fetchSessionByIdCompat.mockImplementation(async () => {
-      await attaching;
-      return plainSessionRow('session-committed', getOrCreateSession.mock.calls[0]![0].metadata);
+    const getOrCreateSession = vi.fn(async (request: { metadata: Record<string, unknown> }) => {
+      await creating;
+      return {
+        id: 'session-committed', metadata: request.metadata,
+        sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+        launchWitness: { accountEncryptionMode: 'plain' as const, rawSession: plainSessionRow('session-committed', request.metadata) },
+      };
     });
     let offered: unknown;
     let admissions = 0;
@@ -115,7 +105,7 @@ describe('commitDaemonLaunchSession', () => {
     try {
       await vi.waitFor(() => expect(getOrCreateSession).toHaveBeenCalledTimes(1));
       expect(offered).toBeUndefined();
-      releaseAttach();
+      releaseCreate();
       await vi.waitFor(() => expect(offered).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted',
         sessionId: 'session-committed' } }));
       expect(admissions).toBe(0);
@@ -126,7 +116,7 @@ describe('commitDaemonLaunchSession', () => {
       await expect(terminal).resolves.toMatchObject({ ok: true, result: { type: 'success',
         initialInput: { status: 'accepted', localId: 'original-input' } } });
       expect(admissions).toBe(1);
-    } finally { releaseAttach(); releaseNative(); await observed; }
+    } finally { releaseCreate(); releaseNative(); await observed; }
   });
   it('attaches a fresh Session using the accepted Home birth witness without readbacks', async () => {
     const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'accepted-resource',
@@ -141,7 +131,7 @@ describe('commitDaemonLaunchSession', () => {
       },
     }));
     network.fetchSessionByIdCompat.mockRejectedValue(new Error('Birth should supply the Session'));
-    network.fetchAccountEncryptionCurrentness.mockRejectedValue(new Error('Birth should supply the Account mode'));
+    const readCurrentness = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Birth should supply the Account mode'));
     const result = await commitDaemonLaunchSession({
       api: { getOrCreateSession } as never,
       credentials, directory: '/repo', accountSettings: {},
@@ -153,7 +143,7 @@ describe('commitDaemonLaunchSession', () => {
       } },
     });
     expect(network.fetchSessionByIdCompat).not.toHaveBeenCalled();
-    expect(network.fetchAccountEncryptionCurrentness).not.toHaveBeenCalled();
+    expect(readCurrentness).not.toHaveBeenCalled();
   });
 
   it('persists the selected permission intent in the initial Session row', async () => {
@@ -177,11 +167,29 @@ describe('commitDaemonLaunchSession', () => {
     });
   });
 
+  it('refuses a fresh Team model if only a later detail read can see an accepted binding', async () => {
+    const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'accepted-resource',
+      expectedResourceRevision: 3, deliveryMode: 'brokered' as const, teamId: 'team-1' };
+    const rawSession = plainSessionRow('session-fresh', { path: '/repo', host: 'h' });
+    const getOrCreateSession = vi.fn(async () => ({
+      id: rawSession.id,
+      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+    }));
+    network.fetchSessionByIdCompat.mockResolvedValue({ ...rawSession, acceptedTeamCredentialBinding: binding });
+
+    const result = await commitDaemonLaunchSession({
+      api: { getOrCreateSession } as never, credentials, directory: '/repo', accountSettings: {},
+      options: { directory: '/repo', teamCredentialBindings: [binding] },
+    });
+
+    expect(result).toMatchObject({ ok: false, result: { errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED } });
+    expect(network.fetchSessionByIdCompat).not.toHaveBeenCalled();
+  });
+
   it('commits a brokered Provider-model slot and carries only the Home witness through attach', async () => {
     const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'accepted-resource',
       expectedResourceRevision: 3, deliveryMode: 'brokered' as const, teamId: 'team-1' };
     const options = { directory: '/repo', teamCredentialBindings: [binding] };
-    expect(daemonLaunchRequiresCommittedSession(options)).toBe(true);
     const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
       id: 'session-brokered', metadata: input.metadata,
       sessionCreationOutcome: { disposition: 'rejoined' as const, organizationPlacement: { folderId: null, tagIds: [] } },
@@ -202,9 +210,11 @@ describe('commitDaemonLaunchSession', () => {
       resolveAccountId: async () => 'account' });
     const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
       id: 'session-no-witness', metadata: input.metadata,
-      sessionCreationOutcome: { disposition: 'rejoined' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      launchWitness: { accountEncryptionMode: 'plain' as const, rawSession: {
+        ...plainSessionRow('session-no-witness', input.metadata), acceptedTeamCredentialBinding: null,
+      } },
     }));
-    network.fetchSessionByIdCompat.mockImplementation(async () => plainSessionRow('session-no-witness', getOrCreateSession.mock.calls[0]![0].metadata));
     const result = await operations.observeExecution({ actionId: 'session.spawn_new', input: {
       creationKey: 'unaccepted-team-model', observeSessionCommit: true, executionTarget: { serverId: 'home', machineId: 'machine' },
       directory: { kind: 'path', path: '/repo' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -217,60 +227,32 @@ describe('commitDaemonLaunchSession', () => {
     } });
     expect(result).toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED });
   });
-  it('requires server birth admission for Discussion participants before a native runner is started', () => {
-    const discussionParticipant = { discussionId: 'discussion', participantSlotId: 'slot' };
-    const discussionParticipantLaunch = { executionTarget: { serverId: 'home', machineId: 'machine-1' },
-      directory: { kind: 'path' as const, path: '/repo' },
-      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
-    expect(daemonLaunchRequiresCommittedSession({ directory: '/repo', originKind: 'discussion',
-      discussionParticipant, discussionParticipantLaunch })).toBe(true);
-    const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'discussion', creationKey: 'slot' });
-    const sessionCreationCorrespondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag,
-      recipe: { execution: { machineId: 'machine-1', directory: { kind: 'path', path: '/repo' } },
-        organization: { folderId: null, tagIds: [] },
-        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        discussionParticipant: { discussionId: 'discussion', participantSlotId: 'slot' }, modelSelection: null, profileId: null,
-        requestedPermissionMode: null, agentModeId: null, configuration: null, connectedServices: null,
-        capabilitySelection: null, transcriptStorage: null, terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
-    });
-    const correspondenceOnly = { directory: '/repo', sessionCreationTag, sessionCreationCorrespondence };
-    expect(() => daemonLaunchRequiresCommittedSession(correspondenceOnly)).toThrow();
-    expect(daemonLaunchRequiresCommittedSession({ ...correspondenceOnly, originKind: 'discussion',
-      discussionParticipant, discussionParticipantLaunch })).toBe(true);
-    expect(daemonLaunchRequiresCommittedSession({ ...correspondenceOnly, existingSessionId: 'session-existing' })).toBe(false);
-  });
   it('commits an authored workspace ceiling before native admission and retains it on attach', async () => {
     const options = { directory: '/repo', workspaceWrites: 'deny' as const };
-    expect(daemonLaunchRequiresCommittedSession(options)).toBe(true);
     const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
       id: 'session-workspace-policy', metadata: input.metadata,
       sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      launchWitness: { accountEncryptionMode: 'plain' as const, rawSession: plainSessionRow('session-workspace-policy', input.metadata) },
     }));
-    network.fetchSessionByIdCompat.mockImplementation(async () =>
-      plainSessionRow('session-workspace-policy', getOrCreateSession.mock.calls[0]![0].metadata));
     const committed = await commitDaemonLaunchSession({ api: { getOrCreateSession } as never, credentials, options, directory: '/repo' });
     expect(committed.ok).toBe(true);
     if (!committed.ok) return;
     expect(readSessionWorkspaceWritesV1(getOrCreateSession.mock.calls[0]![0].metadata)).toBe('deny');
     expect(committed.session.attachPayload).toMatchObject({ snapshot: { metadata: { workspaceWrites: 'deny' } } });
   });
-  it('commits selection-bearing launches before child startup so selections travel through metadata', () => {
-    const capabilitySelection = {
-      skills: { v: 1 as const, forceIncludeSkillIds: ['lint'], forceExcludeSkillIds: [], excludeNativeSkillNames: [] },
-    };
-    expect(daemonLaunchRequiresCommittedSession({ directory: '/workspace', capabilitySelection })).toBe(true);
-  });
   beforeEach(async () => {
     network.fetchSessionByIdCompat.mockReset();
-    network.fetchAccountEncryptionCurrentness.mockReset().mockResolvedValue({
-      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-    });
     const settingsResponse = AccountSettingsV2GetResponseSchema.parse({
       content: { t: 'plain', v: {} }, version: 1,
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v2/account/settings') return { status: 200, data: settingsResponse };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: {
+          mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+      }
       throw new Error(`Unexpected launch fixture Home read: ${path}`);
     });
     resetActiveAccountSettingsSnapshotForTests();
@@ -283,50 +265,20 @@ describe('commitDaemonLaunchSession', () => {
     vi.restoreAllMocks();
   });
 
-  it('commits launches needing host creation proof or directly delivered Team material', () => {
-    expect(daemonLaunchRequiresCommittedSession(directTeamOptions)).toBe(true);
-    expect(daemonLaunchRequiresCommittedSession({
-      ...directTeamOptions,
-      capabilitySelection: undefined,
-      connectedServices: {
-        v: 2,
-        bindingsByServiceId: {
-          'happier.agent.codex/openai-codex': { source: 'team_resource', resourceId: 'resource-1', deliveryMode: 'brokered' },
-        },
-      },
-    } as SpawnSessionOptions)).toBe(false);
-    expect(daemonLaunchRequiresCommittedSession({ directory: '/repo' })).toBe(false);
-    expect(daemonLaunchRequiresCommittedSession({ directory: '/repo', creationAuthorization: { token: 'signed-proof' } })).toBe(true);
-  });
 
-  it('commits a prepared final identity before the runner starts', () => {
-    expect(daemonLaunchRequiresCommittedSession({ directory: '/repo', preparedFinalSessionId: 'prepared-final-session' })).toBe(true);
-  });
 
-  it('commits a complete role snapshot before launch instead of transporting role text in the process environment', () => {
-    const initialSessionRolesV1 = snapshotSessionRolesAtSpawnV1({
-      leadSessionId: 'lead-1',
-      roles: { builder: { roleId: 'builder', name: 'Builder', instructions: 'Build carefully',
-        engine: { agentTargetKey: 'agent:codex' }, runsAs: { kind: 'session' },
-        workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } },
-    });
-    expect(daemonLaunchRequiresCommittedSession({ directory: '/repo', initialSessionRolesV1 })).toBe(true);
-  });
 
   it('commits qualified selected Instructions before the runner and consumes the fresh-only context', async () => {
     const promptStack = [{ id: 'session.instructions',
       ref: { kind: 'doc', serverId: 'guide-home', artifactId: 'guide-doc' },
       enabled: true, required: true, placement: 'system_append' }] as const;
     const options = { directory: '/repo', promptStack };
-    expect(daemonLaunchRequiresCommittedSession(options)).toBe(true);
-    expect(daemonLaunchRequiresCommittedSession({ directory: '/repo', promptStack: [] })).toBe(false);
     // This API port is the Home create transport; metadata and attach preparation stay real.
     const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
       id: 'session-instructions', metadata: input.metadata,
       sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      launchWitness: { accountEncryptionMode: 'plain' as const, rawSession: plainSessionRow('session-instructions', input.metadata) },
     }));
-    network.fetchSessionByIdCompat.mockImplementation(async () =>
-      plainSessionRow('session-instructions', getOrCreateSession.mock.calls[0]![0].metadata));
     const committed = await commitDaemonLaunchSession({ api: { getOrCreateSession } as never, credentials, options, directory: '/repo' });
     expect(committed.ok).toBe(true);
     expect(getOrCreateSession.mock.calls[0]![0].metadata).toMatchObject({ work: { promptStack } });
@@ -347,13 +299,11 @@ describe('commitDaemonLaunchSession', () => {
     })];
     const identity = { bot: { kind: 'bot' as const }, createdAsBot: true as const };
     const options = { directory: '/repo', ...(withTriggers ? { initialTriggers, identity, memoryEnabled: false } : {}), approvalProfileId: 'builtin:read-propose' };
-    expect(daemonLaunchRequiresCommittedSession(options)).toBe(true);
     const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
       id: 'session-initial-trigger', metadata: input.metadata,
       sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      launchWitness: { accountEncryptionMode: 'plain' as const, rawSession: plainSessionRow('session-initial-trigger', input.metadata) },
     }));
-    network.fetchSessionByIdCompat.mockImplementation(async () =>
-      plainSessionRow('session-initial-trigger', getOrCreateSession.mock.calls[0]![0].metadata));
     const committed = await commitDaemonLaunchSession({ api: { getOrCreateSession } as never, credentials, options, directory: '/repo' });
     expect(committed.ok).toBe(true);
     if (withTriggers) expect(getOrCreateSession.mock.calls[0]![0]).toMatchObject({ initialTriggers });
@@ -382,9 +332,8 @@ describe('commitDaemonLaunchSession', () => {
         disposition: 'created' as const,
         organizationPlacement: { folderId: null, tagIds: [] },
       },
+      launchWitness: { accountEncryptionMode: 'plain' as const, rawSession: plainSessionRow('session-committed', input.metadata) },
     }));
-    network.fetchSessionByIdCompat.mockImplementation(async () =>
-      plainSessionRow('session-committed', getOrCreateSession.mock.calls[0]![0].metadata));
 
     const committed = await commitDaemonLaunchSession({
       api: { getOrCreateSession } as never,

@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getAgentCliRuntimeSpec } from '@happier-dev/agents';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import type { VendorResumeSupportParams } from '@/agent/catalog/types';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 
@@ -137,7 +139,7 @@ vi.mock('../spawn/spawnPluginRuntimeLease', () => ({
   createSpawnPluginRuntimeLease: () => {
     const registry = {
       contributes: {
-        agentDefinitionsById: new Map([['pi', { id: 'pi' }]]),
+        agentDefinitionsById: new Map([['pi', { id: 'pi', runtimeSpec: getAgentCliRuntimeSpec('pi') }]]),
         catalogEntriesById: { pi: {} },
         hookHandlersByHookId: new Map(),
         providerDefinitionsById: new Map(),
@@ -210,15 +212,8 @@ vi.mock('../spawn/prepareAgentRuntimeSessionBridge', async (importOriginal) => {
   };
 });
 
-vi.mock('../spawn/commitDaemonLaunchSession', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../spawn/commitDaemonLaunchSession')>();
-  return {
-    ...actual,
-    daemonLaunchRequiresCommittedSession: () => false,
-  };
-});
-
-vi.mock('../spawn/routeSpawnModeAndWaitForWebhook', () => ({
+vi.mock('../spawn/routeSpawnModeAndWaitForWebhook', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../spawn/routeSpawnModeAndWaitForWebhook')>(),
   routeSpawnModeAndWaitForWebhook: hoisted.routeSpawnModeAndWaitForWebhook,
 }));
 
@@ -249,7 +244,14 @@ function buildBaseParams(extraOptions: Record<string, unknown> = {}) {
       token: 'token-1',
       encryption: { type: 'legacy' as const, secret: new Uint8Array([1, 2, 3]) },
     },
-    api: {} as never,
+    api: { getOrCreateSession: async () => ({ id: 'session-1',
+        sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+        launchWitness: { accountEncryptionMode: 'plain', rawSession: {
+          id: 'session-1', encryptionMode: 'plain', metadata: '{}', metadataVersion: 0,
+          agentState: null, agentStateVersion: 0, seq: 0,
+        } },
+        encryptionMode: 'plain', metadata: {}, agentState: null, metadataVersion: 0, agentStateVersion: 0, seq: 0,
+    }) } as never,
     connectedServicesMaterializationBaseDir: '/tmp/connected-services',
     connectedServiceRefreshCoordinator: null,
     connectedServiceQuotasCoordinator: null,
@@ -262,7 +264,7 @@ function buildBaseParams(extraOptions: Record<string, unknown> = {}) {
     onChildExited: vi.fn(),
     spawnResourceCleanupByKey: new Map(),
     sessionAttachCleanupByKey: new Map(),
-    processEnv: {},
+    processEnv: { [resolveAgentCliOverrideEnvKey('pi')]: process.execPath },
   } as const;
 }
 

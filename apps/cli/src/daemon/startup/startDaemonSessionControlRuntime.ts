@@ -1,3 +1,7 @@
+import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
+import { createSessionAttachFile } from '../sessionAttachFile';
+import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
+import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { stageObservedExit } from '@/daemon/sessions/stageObservedExit';
@@ -6972,6 +6976,40 @@ export async function startDaemonSessionControlRuntime(
         const releaseUnadoptedContext = async () => {
           await releaseSessionAccountContext(context);
         };
+        let committedBirth: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created'> | undefined;
+        let releaseUnlaunchedBirth: (() => Promise<void>) | undefined;
+        let attachFile: Awaited<ReturnType<typeof createSessionAttachFile>> | undefined;
+        let sessionCreation: Readonly<{ sessionId: string; attachFilePath: string }> | undefined;
+        let releasePreparation: (() => void | Promise<void>) | undefined;
+        let runnerClaimStarted = false;
+        let cleanupPromise: Promise<void> | undefined;
+        const cleanup = () => cleanupPromise ??= (async () => {
+          const birth = committedBirth;
+          const cleanupResults = await Promise.allSettled([
+            Promise.resolve().then(() => attachFile?.cleanup()),
+            Promise.resolve().then(() => releasePreparation?.()),
+            !runnerClaimStarted && birth?.created
+              ? withSessionAccountHome(context, async () => {
+                try {
+                  await releaseUnlaunchedBirth?.();
+                } finally {
+                  await archiveSessionOnceInactive({
+                    token: context?.bootstrap.credentials.token ?? params.credentials.token,
+                    sessionId: birth.sessionId,
+                  });
+                }
+              })
+              : undefined,
+          ]);
+          await releaseUnadoptedContext();
+          for (const result of cleanupResults) {
+            if (result.status === 'rejected') {
+              logger.warn('[DAEMON RUN] Foreground admission cleanup incomplete', { error: serializeAxiosErrorForLog(result.reason) });
+            }
+          }
+        })().catch(error => {
+          logger.warn('[DAEMON RUN] Foreground Account admission cleanup incomplete', { error: serializeAxiosErrorForLog(error) });
+        });
         try {
           const accountSessionId =
             request.existingSessionId ?? request.sessionId;
@@ -7018,11 +7056,8 @@ export async function startDaemonSessionControlRuntime(
                       snapshot?.scopeKey !== request.accountSettingsScopeKey)
                   )
                     return false;
-                  // A fresh foreground launch has no Home Session yet. Its authenticated
-                  // Account owns preparation; claim rechecks the published canonical Session.
-                  const publishedSessionId =
-                    canonicalSessionId ?? request.existingSessionId;
-                  if (!publishedSessionId) return true;
+                  const publishedSessionId = canonicalSessionId ?? request.existingSessionId;
+                  if (!publishedSessionId || (committedBirth?.created && publishedSessionId === committedBirth.sessionId)) return true;
                   const session = await fetchForegroundSessionById({ reason: 'session-control',
                     token: params.credentials.token,
                     serverUrl: params.serverBaseUrl,
@@ -7283,21 +7318,74 @@ export async function startDaemonSessionControlRuntime(
             await releaseUnadoptedContext();
             return prepared;
           }
+          releasePreparation = prepared.prepared.cleanup;
+          if (request.sessionBirth) {
+            const { agentModeId, agentModeUpdatedAt, ...birthOptions } = request.sessionBirth;
+            const directory = request.directory;
+            const selection = request.selection;
+            const bindingOwner = params.prepareNativeTeamCredentialBinding;
+            const birthSignal = AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]);
+            const committed = await withSessionAccountHome(requester, () => commitDaemonLaunchSession({
+              api: requester?.api ?? params.api,
+              credentials: requester?.bootstrap.credentials ?? params.credentials,
+              directory,
+              signal: birthSignal,
+              accountSettings: (requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,
+              onCommitted: birth => { committedBirth = birth; },
+              agentModeId,
+              agentModeUpdatedAt,
+              options: {
+                ...birthOptions,
+                directory,
+                machineId: params.machineId,
+                backendTarget: request.backendTarget,
+                agentTarget: request.agentTarget,
+                runtimeDescriptorV1: request.runtimeDescriptorV1,
+                permissionMode: prepared.prepared.permissionMode ?? request.permissionMode,
+                permissionModeUpdatedAt: prepared.prepared.permissionModeUpdatedAt ?? request.permissionModeUpdatedAt,
+                profileId: request.profileId,
+                modelSelection: selection,
+                connectedServices: request.connectedServices ?? undefined,
+                teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
+                  explicit: birthOptions.teamCredentialBindings,
+                  admitted: prepared.prepared.teamCredentialBindings,
+                }),
+              },
+              ...(bindingOwner && selection ? { prepareNativeTeamCredentialBinding: binding => bindingOwner({
+                ...binding, agentTargetKey: selection.ref.agentTargetKey, modelId: selection.ref.modelId, signal: birthSignal,
+              }) } : {}),
+            }));
+            if (!committed.ok) {
+              await cleanup();
+              const { errorCode, errorMessage, errorDetail } = committed.result;
+              const code = errorDetail && 'code' in errorDetail && typeof errorDetail.code === 'string'
+                ? errorDetail.code : errorCode;
+              return { ok: false as const, error: errorDetail?.kind === 'launch_error'
+                ? errorDetail : { kind: 'launch_error' as const, code, message: errorMessage } };
+            }
+            releaseUnlaunchedBirth = committed.session.releaseNativeBindingOnLaunchFailure;
+            attachFile = await createSessionAttachFile({ happySessionId: committed.session.sessionId, payload: committed.session.attachPayload });
+            sessionCreation = { sessionId: committed.session.sessionId, attachFilePath: attachFile.filePath };
+          }
           return {
             ok: true as const,
             prepared: {
               ...prepared.prepared,
-              cleanup: async () => {
-                try {
-                  await prepared.prepared.cleanup();
-                } finally {
-                  await releaseUnadoptedContext();
-                }
+              ...(sessionCreation ? { sessionCreation } : {}),
+              claim: async (claim: Parameters<typeof prepared.prepared.claim>[0]) => {
+                runnerClaimStarted = true;
+                return await prepared.prepared.claim(claim);
               },
+              cleanup,
             },
           };
         } catch (error) {
-          await releaseUnadoptedContext();
+          await cleanup();
+          if (error instanceof SessionTeamCredentialLaunchUnavailableError) {
+            return { ok: false as const, error: {
+              kind: 'launch_error' as const, code: error.code, message: error.message, failureCause: error.failureCause,
+            } };
+          }
           logger.debug(
             '[DAEMON RUN] Foreground Session Account admission unavailable',
             { error: serializeAxiosErrorForLog(error) },

@@ -1,5 +1,4 @@
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import { randomUUID } from 'node:crypto';
 
 import type { SessionAttachMetadataIdentityPolicy } from '@happier-dev/protocol';
 
@@ -57,7 +56,6 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
   sessionAttachFilePath?: string;
   sessionAttachSecret?: SessionAttachSecret;
   attachMetadataIdentityPolicy?: SessionAttachMetadataIdentityPolicy | null;
-  sessionTag?: string;
   startupSideEffectsOrder?: InitializeBackendRunSessionOptions['startupSideEffectsOrder'];
   retainedTerminalRecovery?: InitializeBackendRunSessionOptions['retainedTerminalRecovery'];
   terminalHostOwner?: InitializeBackendRunSessionOptions['terminalHostOwner'];
@@ -105,7 +103,6 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
     admittedMachineId: params.admittedMachineId,
     machineMetadata: params.machineMetadata,
     missingMachineIdMessage: params.missingMachineIdMessage ?? DEFAULT_MISSING_MACHINE_ID_MESSAGE,
-    sessionTag: params.sessionTag ?? randomUUID(),
     existingSessionId: params.existingSessionId,
     sessionAttachFilePath: params.sessionAttachFilePath,
     sessionAttachSecret: params.sessionAttachSecret,

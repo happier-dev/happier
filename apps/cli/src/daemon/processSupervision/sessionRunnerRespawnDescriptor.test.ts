@@ -1457,19 +1457,4 @@ describe('sessionRunnerRespawnDescriptor', () => {
     });
   });
 
-  it('strips pending first-input custody from ordinary respawn metadata', () => {
-    const descriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({
-      directory: '/tmp/repo',
-      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-      spawnNonce: 'launch-1',
-      pendingFirstInput: {
-        text: 'ephemeral prompt',
-        localId: 'spawn-first-turn:launch-1',
-      },
-    } satisfies SpawnSessionOptions);
-
-    expect(descriptor).not.toBeNull();
-    expect(descriptor).not.toHaveProperty('pendingFirstInput');
-    expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor!)).not.toHaveProperty('pendingFirstInput');
-  });
 });

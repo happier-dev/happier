@@ -110,10 +110,12 @@ export interface TrackedSession {
   reattachedInterruptedTurnId?: string;
   happySessionMetadataFromLocalWebhook?: Metadata;
   /**
-   * Exact create-or-rejoin fact from this runner's immediate server transaction.
+   * Exact create-or-rejoin fact from the daemon create transaction.
    * It stays in memory and is returned only to the matching spawn awaiter.
    */
   sessionCreationOutcome?: SessionCreationOutcome;
+  /** Fresh birth proof for initial requester custody. Kept in memory only. */
+  committedLaunchOwnerRead?: import('@/daemon/agentIsolation/agentIsolationAccountCustody').AdmittedSessionOwnerRead;
   /** Spawn options used to start the current runner process (in-memory only). */
   spawnOptions?: SpawnSessionOptions;
   /** Current runner's exact provider-input transport availability; absent on retained older runners. */

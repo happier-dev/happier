@@ -79,7 +79,8 @@ export type AppliedSessionOwnerTuple = Readonly<{
 }>;
 
 export function readSessionOwnerTupleBasis(
-    raw: NonNullable<RawSessionSnapshot>,
+    raw: Pick<NonNullable<RawSessionSnapshot>, 'id' | 'encryptionMode' | 'dataEncryptionKey'
+        | 'effectiveAccess' | 'share' | 'metadataLayoutVersion'>,
     credentials: StoredCredentials,
     currentness: AccountEncryptionCurrentnessResponse,
 ): SessionOwnerTupleReadBasis | null {

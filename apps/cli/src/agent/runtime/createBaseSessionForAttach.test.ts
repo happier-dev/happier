@@ -86,6 +86,18 @@ describe('createBaseSessionForAttach', () => {
     expect((await attach({ ...birthMetadata, sessionCreationCorrespondenceV1: undefined })).metadata.flavor).toBeUndefined();
     expect((await attach({ ...birthMetadata, codexSessionId: 'codex', claudeSessionId: 'claude' })).metadata.flavor).toBeUndefined();
   });
+  it('initializes the selected Agent when ordinary terminal admission supplies a fresh Session', async () => {
+    const { createBaseSessionForAttach } = await import('./createBaseSessionForAttach');
+    const metadata = createTestMetadata({ flavor: 'claude' });
+    const session = await createBaseSessionForAttach({
+      existingSessionId: 'foreground-birth', metadata, state: { controlledByUser: false },
+      sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
+        metadata: { ...metadata, flavor: undefined }, metadataVersion: 0, agentState: null, agentStateVersion: 0,
+        sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+      } },
+    });
+    expect(session.metadata.flavor).toBe('claude');
+  });
   it('restores the current server relation and origin independently from an inherited role snapshot', async () => {
     const { createBaseSessionForAttach } = await import('./createBaseSessionForAttach');
     const session = await createBaseSessionForAttach({ existingSessionId: 'worker',

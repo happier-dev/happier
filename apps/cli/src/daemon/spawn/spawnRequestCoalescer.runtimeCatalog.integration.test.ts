@@ -668,24 +668,6 @@ describe('computeDaemonSpawnRequestKey', () => {
     expect(a.key).not.toBe(b.key);
   });
 
-  it('does not coalesce different pending first-input custody when no spawn nonce is supplied', () => {
-    const base = {
-      directory: '/tmp/repo',
-      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const,
-    } satisfies SpawnSessionOptions;
-
-    const withoutInput = computeDaemonSpawnRequestKey(base);
-    const withInput = computeDaemonSpawnRequestKey({
-      ...base,
-      pendingFirstInput: {
-        text: 'first prompt',
-        localId: 'spawn-first-turn:launch-1',
-      },
-    } satisfies SpawnSessionOptions);
-
-    expect(withInput.kind).toBe('new');
-    expect(withInput.key).not.toBe(withoutInput.key);
-  });
 
   it('ignores session config option freshness timestamps when effective values are unchanged', () => {
     const base = {

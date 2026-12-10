@@ -179,6 +179,8 @@ import { getSessionCommittedTranscriptLocalIds } from './client/transcript/commi
 import { readSidechainId } from './outbound/shared';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readCommittedLaunchOwnerProof } from '@/agent/runtime/sessionAttachPayload';
+import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import { readPublishedDaemonProcessBirth } from '@/persistence';
 import { readStartedByArg } from '@/cli/readStartedByArg';
@@ -655,6 +657,9 @@ export class ApiSessionClient extends EventEmitter {
     // A read witness survives one-shot CAS seed consumption. Every reuse still
     // requires an independently authorized, byte-identical Home tuple.
     private appliedOwnerTuple: AppliedSessionOwnerTuple | undefined;
+    readonly hasCommittedLaunchSnapshot: boolean;
+    private readonly committedLaunchOwnerRead: AdmittedSessionOwnerRead | undefined;
+    private committedLaunchTuple: Session['committedLaunchTuple'];
     private acceptedTeamCredentialBindingSnapshot: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>['acceptedTeamCredentialBinding'];
     private admittedMetadataPublisher: Readonly<{
         contract: SessionSyncPendingInputServerContractResult;
@@ -1239,6 +1244,13 @@ export class ApiSessionClient extends EventEmitter {
             this.archivedAt = session.archivedAt;
             this.workDepth = session.workDepth ?? 0;
             this.projectKey = session.projectKey;
+            this.hasCommittedLaunchSnapshot = session.sessionCreationOutcome?.disposition === 'created'
+                && session.committedLaunchTuple?.rawSession.id === session.id;
+            this.committedLaunchTuple = this.hasCommittedLaunchSnapshot ? session.committedLaunchTuple : undefined;
+            this.committedLaunchOwnerRead = readCommittedLaunchOwnerProof(this.committedLaunchTuple, {
+                token, serverHttpBaseUrl: this.serverBinding.serverUrl, sessionId: this.sessionId,
+            });
+            this.acceptedTeamCredentialBindingSnapshot = session.acceptedTeamCredentialBinding;
             this.rolePromptOrganization = {
                 ...(session.manager ? { manager: session.manager } : {}),
                 ...(session.origin ? { origin: session.origin } : {}),
@@ -3982,6 +3994,21 @@ export class ApiSessionClient extends EventEmitter {
             return { credentials, initialSnapshot: seed.snapshot, basis: seed.basis, accountEncryptionCurrentness: seed.accountEncryptionCurrentness,
                 acceptedTeamCredentialBinding: seed.acceptedTeamCredentialBinding };
         }
+        const launchTuple = this.committedLaunchTuple;
+        this.committedLaunchTuple = undefined;
+        if (launchTuple && isDeepStrictEqual(this.ownerCredentials, credentials)
+            && launchTuple.rawSession.metadataLayoutVersion === this.metadataLayoutVersion
+            && launchTuple.rawSession.metadataVersion === this.metadataVersion
+            && launchTuple.rawSession.agentStateVersion === this.agentStateVersion) {
+            const { accountEncryptionCurrentness, rawSession } = launchTuple;
+            return {
+                credentials,
+                initialSnapshot: readSessionMetadataTupleWriterSnapshot({ credentials, rawSession, accountEncryptionCurrentness }),
+                basis: readSessionOwnerTupleBasis(rawSession, credentials, accountEncryptionCurrentness),
+                accountEncryptionCurrentness,
+                acceptedTeamCredentialBinding: this.acceptedTeamCredentialBindingSnapshot,
+            };
+        }
         const [accountEncryptionCurrentness, readRawSession] = await Promise.all([
             this.traceMetadataTuplePhase(operation, 'account_currentness', () =>
                 this.runSessionRequest(() => this.getAccountEncryptionCurrentness())),
@@ -4082,6 +4109,10 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** Portable provenance uses Home identity, never the local routing profile. */
+    readCommittedLaunchOwner(): AdmittedSessionOwnerRead | undefined {
+        return this.closed ? undefined : this.committedLaunchOwnerRead;
+    }
+
     getServerIdentityId(): string | null | undefined {
         return readServerIdentityIdFromFeaturesSnapshot(this.getServerFeaturesSnapshot());
     }

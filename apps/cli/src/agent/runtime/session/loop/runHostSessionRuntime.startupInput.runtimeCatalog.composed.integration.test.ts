@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { accountSettingsParse, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol';
+import { accountSettingsParse } from '@happier-dev/protocol';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
@@ -12,7 +12,6 @@ import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/pl
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { runHostSessionRuntime } from './runHostSessionRuntime';
-import { createPendingFirstInputCommitter, HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY, serializePendingFirstInputForEnv } from '@/daemon/spawn/pendingFirstInput';
 import { db } from '../../../../../../server/sources/storage/db';
 
 let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
@@ -21,22 +20,16 @@ afterAll(async () => { await home?.close(); });
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it.each([
-    { attached: false, retained: false, blank: false },
-    { attached: true, retained: false, blank: false },
-    { attached: false, retained: true, blank: false },
-    { attached: true, retained: true, blank: false },
-    { attached: false, retained: false, blank: true },
-    { attached: true, retained: false, blank: true },
-])('preserves custody after native-open failure (attached=$attached, retained=$retained, blank=$blank)', async ({ attached, retained, blank }) => {
+    { attached: false, blank: false },
+    { attached: true, blank: false },
+    { attached: false, blank: true },
+    { attached: true, blank: true },
+])('preserves custody after native-open failure (attached=$attached, blank=$blank)', async ({ attached, blank }) => {
     const text = 'Retain the original first request\nincluding SECOND LINE';
     const fixture = await home.createSession(text, { enqueueImmediately: false, metadata: {
         mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] },
     } });
     const credentials = { token: fixture.token, encryption: null };
-    const retainedEnv = retained ? { [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv({
-        text, localId: fixture.localId, inputAdmission: buildTrustedHostSessionInputAdmissionV1('ui'),
-    }) } : {};
-    const committer = createPendingFirstInputCommitter({ env: retainedEnv });
     const failureTranscriptMessage = expect.objectContaining({ content: expect.objectContaining({ t: 'plain',
         v: expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueCode: 'agent_startup_rpc_rejected' }) }) }) });
     const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
@@ -57,7 +50,7 @@ it.each([
     const api = await ApiClient.create(credentials);
     let stop: (() => Promise<void>) | undefined;
     const running = runHostSessionRuntime({ credentials, directory: fixture.metadata.path,
-        startedBy: 'daemon', ...(attached ? { existingSessionId: fixture.sessionId } : {}),
+        startedBy: 'daemon', existingSessionId: fixture.sessionId,
         accountSettingsContext: { ...snapshot, whenRefreshed: null } }, {
         ...plan.config, flavor: 'qwen', policyAgentId: 'qwen', backendDisplayName: 'Test Agent',
         providerName: 'Test Agent', uiLogPrefix: '[startup first input]', waitingForCommandLabel: 'Test Agent', agentMessageType: 'qwen',
@@ -69,20 +62,17 @@ it.each([
     }, {
         initializeBackendApiContextFn: async () => ({ api, machineId: fixture.machineId }),
         initializeBackendRunSessionFn: async () => ({ session: fixture.client, reconnectionHandle: null,
-            reportedSessionId: fixture.sessionId, attachedToExistingSession: attached,
-            ...(retained ? { commitPendingFirstInputAfterRuntimeReady: () => committer.commit(fixture.client) } : {}) }),
+            reportedSessionId: fixture.sessionId, attachedToExistingSession: attached }),
     });
     let finished = false;
     let runtimeError: unknown;
     const outcome = running.then(() => { finished = true; return null; }, error => { finished = true; runtimeError = error; return error; });
     try {
         await Promise.race([openFailed.promise, outcome.then(error => { throw error ?? new Error('Host ended before native open'); })]);
-        if (!retained) {
             // Reproduce the caller that offers its original only after native
             // startup has already failed, rather than racing the open boundary.
             await vi.waitFor(async () => expect(await db.session.findUniqueOrThrow({ where: { id: fixture.sessionId } }))
                 .toMatchObject({ latestTurnStatus: 'failed' }));
-        }
         if (blank) {
             expect(finished).toBe(false);
             const transcript = await fixture.readTranscript();
@@ -94,7 +84,7 @@ it.each([
             expect(await outcome).toBeNull();
             return;
         }
-        if (!retained) await fixture.enqueueFirstInput();
+        await fixture.enqueueFirstInput();
         await vi.waitFor(async () => {
             const transcript = await fixture.readTranscript();
             const inputIndex = transcript.findIndex(row => row.localId === fixture.localId);

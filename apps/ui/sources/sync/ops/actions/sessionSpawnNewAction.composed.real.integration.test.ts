@@ -672,11 +672,12 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = ownAccount ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-        const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
-        const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user' });
+        const requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const outsiderToken = await auth.createToken(outsider.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const homeId = await getOrCreateServerIdentityId();
+        const daemonSignIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal' } });
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, active: true,
+            signInId: daemonSignIn.id,
             metadata: encodePlainMachineStoredContent({ host: 'r35-host', platform: 'linux', happyCliVersion: '0.3',
                 homeDir: database.baseDir, happyHomeDir: database.baseDir }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
@@ -686,6 +687,9 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 sessionInputAdmission: { protocolVersions: [1, 2] },
                 externalActionExecutionAuthorization: { protocolVersions: [1] },
             }) } });
+        const ownerToken = await auth.createToken(owner.id, undefined, {
+            signIn: { existing: daemonSignIn.id }, kind: 'terminal', authority: 'account_automation',
+        });
         if (!ownAccount) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id,
             machineId: machine.id, principal: { kind: 'account', accountId: requester.id }, level: 'view' })))
             .toMatchObject({ kind: 'saved' });

@@ -6,7 +6,6 @@ import { resolveAgentIdFromSessionMetadata, resolveSessionMetadataAgentIdentity 
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 
 export async function createBaseSessionForAttach(opts: Readonly<{
   existingSessionId: string;
@@ -15,7 +14,7 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   sessionAttachFilePath?: string;
   /** Already-authenticated process-local custody; never persisted or read from Account state. */
   sessionAttachSecret?: SessionAttachSecret;
-}>): Promise<ApiSession & Readonly<{ acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null }>> {
+}>): Promise<ApiSession> {
   const existingSessionId = opts.existingSessionId.trim();
   if (!existingSessionId) {
     throw new Error('Missing existingSessionId');
@@ -67,14 +66,15 @@ export async function createBaseSessionForAttach(opts: Readonly<{
     ? correspondence.data.recipe.agentTarget
     : null;
   const runtimeDescriptor = readRuntimeDescriptorV1FromMetadata(opts.metadata);
+  const freshForegroundBirth = !correspondence.success
+    && attach.snapshot?.sessionCreationOutcome?.disposition === 'created';
   // A committed birth can precede the first runtime publication. The Session
-  // client needs its admitted Agent before the ordinary startup merge runs.
-  // Seed only this initial in-process view, after matching the runner to the
-  // immutable birth target; never replace a published identity or resume key.
+  // client needs the Agent from its immutable birth target or its fresh
+  // foreground admission before the ordinary startup merge runs.
   const metadata = (identity.basis === 'none' || identity.basis === 'birth') && !identity.ambiguousVendorResumeKeys
     && !readAcpConfiguredBackendV1FromMetadata(persistedMetadata)
-    && runnerAgentId && birthTarget
-    && (!birthTarget.definitionId || runtimeDescriptor?.agent.definitionId === birthTarget.definitionId)
+    && runnerAgentId && (freshForegroundBirth || (birthTarget
+      && (!birthTarget.definitionId || runtimeDescriptor?.agent.definitionId === birthTarget.definitionId)))
     ? projectCurrentAgentSessionView(persistedMetadata, {
       agentId: runnerAgentId,
       runtimeDescriptor,
@@ -85,6 +85,9 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   const agentState = attach.snapshot?.agentState ?? opts.state;
   const agentStateVersion = attach.snapshot?.agentStateVersion ?? -1;
   const organization = {
+    ...(attach.snapshot?.committedLaunchTuple?.rawSession.id === existingSessionId
+      ? { committedLaunchTuple: attach.snapshot.committedLaunchTuple } : {}),
+    ...(attach.snapshot?.sessionCreationOutcome ? { sessionCreationOutcome: attach.snapshot.sessionCreationOutcome } : {}),
     ...(attach.snapshot?.projectKey !== undefined ? { projectKey: attach.snapshot.projectKey } : {}),
     ...(attach.snapshot?.acceptedTeamCredentialBinding !== undefined
       ? { acceptedTeamCredentialBinding: attach.snapshot.acceptedTeamCredentialBinding } : {}),

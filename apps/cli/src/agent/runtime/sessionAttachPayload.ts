@@ -1,3 +1,10 @@
+import { createHash } from 'node:crypto';
+import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
+import type { SessionCreationOutcome } from '@/api/types';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
 import { SessionTeamCredentialBindingIntentV1Schema, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -7,7 +14,54 @@ import { SessionManagerV1Schema } from '@happier-dev/protocol/sessions/follow/se
 import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { SessionManagerV1, SessionAwarenessOriginV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol';
 
+const CommittedLaunchTupleSchema = lazyZodSchema(() => z.strictObject({
+  accountEncryptionCurrentness: AccountEncryptionCurrentnessResponseSchema,
+  ownerReadAuthority: z.optional(z.strictObject({
+    serverHttpBaseUrl: z.string(),
+    tokenHash: z.string(),
+  })),
+  rawSession: z.strictObject({
+    id: V2SessionRecordSchema.shape.id,
+    metadata: V2SessionRecordSchema.shape.metadata,
+    metadataLayoutVersion: V2SessionRecordSchema.shape.metadataLayoutVersion,
+    metadataVersion: V2SessionRecordSchema.shape.metadataVersion,
+    ownerMetadata: V2SessionRecordSchema.shape.ownerMetadata,
+    agentState: V2SessionRecordSchema.shape.agentState,
+    agentStateVersion: V2SessionRecordSchema.shape.agentStateVersion,
+    encryptionMode: V2SessionRecordSchema.shape.encryptionMode,
+    dataEncryptionKey: V2SessionRecordSchema.shape.dataEncryptionKey,
+    displayProjectionV1: V2SessionRecordSchema.shape.displayProjectionV1,
+    effectiveAccess: V2SessionRecordSchema.shape.effectiveAccess,
+    share: V2SessionRecordSchema.shape.share,
+  }),
+}));
+
+export type CommittedLaunchTuple = z.infer<typeof CommittedLaunchTupleSchema>;
+
+/** Match the create request's exact bearer without putting it in the attach file. */
+export function hashCommittedLaunchBearer(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+/** A fresh Session's create reply can satisfy its initial exact owner check. */
+export function readCommittedLaunchOwnerProof(
+  tuple: CommittedLaunchTuple | undefined,
+  input: { token: string; serverHttpBaseUrl: string; sessionId: string },
+): AdmittedSessionOwnerRead | undefined {
+  const authority = tuple?.ownerReadAuthority;
+  if (!tuple || !authority || tuple.rawSession.id !== input.sessionId
+    || authority.tokenHash !== hashCommittedLaunchBearer(input.token)
+    || normalizeServerHttpBaseUrl(authority.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(input.serverHttpBaseUrl)) {
+    return undefined;
+  }
+  const { id, effectiveAccess, share, metadataLayoutVersion } = tuple.rawSession;
+  return { token: input.token, serverHttpBaseUrl: input.serverHttpBaseUrl,
+    session: { id, effectiveAccess, share, metadataLayoutVersion } };
+}
+
 type AttachSnapshotPayload = Readonly<{
+  sessionCreationOutcome?: SessionCreationOutcome;
+  committedLaunchTuple?: CommittedLaunchTuple;
   projectKey?: string | null;
   acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null;
   manager?: SessionManagerV1;
@@ -55,6 +109,11 @@ export type SessionAttachPayload =
   | LegacyAttachPayload;
 
 const AttachSnapshotSchema = lazyZodSchema(() => z.object({
+  committedLaunchTuple: z.optional(CommittedLaunchTupleSchema),
+  sessionCreationOutcome: z.optional(z.strictObject({
+    disposition: z.enum(['created', 'rejoined']),
+    organizationPlacement: SessionOrganizationPlacementV1Schema,
+  })),
   projectKey: z.optional(z.nullable(z.string())),
   acceptedTeamCredentialBinding: z.optional(z.nullable(SessionTeamCredentialBindingIntentV1Schema)),
   manager: z.optional(SessionManagerV1Schema),

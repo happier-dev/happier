@@ -6,7 +6,7 @@ import type {
   SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
 import { assertSessionAttachFilePathWithinBaseDir, resolveSessionAttachBaseDir } from '@/agent/runtime/sessionAttachPaths';
-import { SessionAttachPayloadSchema } from '@/agent/runtime/sessionAttachPayload';
+import { SessionAttachPayloadSchema, type CommittedLaunchTuple } from '@/agent/runtime/sessionAttachPayload';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { lstat, readFile, unlink } from 'node:fs/promises';
@@ -17,6 +17,8 @@ export type SessionAttachSecret =
   | Readonly<{ encryptionMode: 'e2ee'; encryptionKey: Uint8Array; encryptionVariant: 'legacy' | 'dataKey'; lastObservedMessageSeq?: number; initialTranscriptAfterSeq?: number; snapshot?: SessionAttachSnapshot }>;
 
 export type SessionAttachSnapshot = Readonly<{
+  sessionCreationOutcome?: import('@/api/types').SessionCreationOutcome;
+  committedLaunchTuple?: CommittedLaunchTuple;
   projectKey?: string | null;
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   manager?: import('@happier-dev/protocol').SessionManagerV1;

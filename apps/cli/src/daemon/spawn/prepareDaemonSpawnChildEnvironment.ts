@@ -30,10 +30,6 @@ import { buildTrackedSessionRespawnEnvironmentVariables } from '../processSuperv
 import { resolveSpawnChildEnvironment, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
 import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
 import {
-    HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY,
-    serializePendingFirstInputForEnv,
-} from './pendingFirstInput';
-import {
     HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY,
     serializeInitialGoalForEnv,
 } from './initialGoal';
@@ -265,11 +261,6 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     }
     // Inherited placement is never this spawn's: only the spawn's own launch step sets it (executeSpawnSessionRequest).
     delete extraEnvForChild[SESSION_TARGET_PLACEMENT_ENV_KEY];
-    delete extraEnvForChild[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY];
-    if (input.options.pendingFirstInput) {
-        extraEnvForChild[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY] =
-            serializePendingFirstInputForEnv(input.options.pendingFirstInput);
-    }
     delete extraEnvForChild[HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY];
     if (input.options.initialGoal) {
         extraEnvForChild[HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY] =
@@ -287,7 +278,6 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         extraEnvForChild,
         excludedEnvironmentVariableKeys: [
             ...(spawnEnvironment.providerEnvKeys ?? []),
-            HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY,
             HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY,
             HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY,
             'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE',

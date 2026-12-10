@@ -7,7 +7,7 @@ import {
 
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import type { ClientToServerEvents, ServerToClientEvents } from '../types';
-import type { AccountUpdatesSocket } from './client/transport/sessionClientTransport';
+import { INITIAL_SHARED_ACCOUNT_VIEW_CONNECT, type AccountUpdatesSocket } from './client/transport/sessionClientTransport';
 import { isAccountUpdatesSocketSharedInThisProcess } from './accountUpdatesSocketSharing';
 
 type Listener = (...args: never[]) => void;
@@ -60,6 +60,7 @@ export function openAccountUpdatesSocket(key: string, create: CreateSocket): Acc
     const shared = (sharedInThisProcess ? connections.get(key) : undefined) ?? createAccountUpdatesConnection(create);
     if (sharedInThisProcess) connections.set(key, shared);
     const listeners = new Map<string, Set<Listener>>();
+    let hasConnected = false;
     const view: View = {
         get connected() { return shared.attached.has(view) && shared.isConnected(); },
         on(event, listener) {
@@ -70,13 +71,18 @@ export function openAccountUpdatesSocket(key: string, create: CreateSocket): Acc
         },
         off(event, listener) { listeners.get(event)?.delete(listener); return view; },
         emitLocal(event, args) {
+            if (event === 'connect') hasConnected = true;
             for (const listener of [...listeners.get(event) ?? []]) Reflect.apply(listener, undefined, args);
         },
         connect() {
             if (!shared.views.has(view) || shared.attached.has(view)) return view;
             shared.attached.add(view);
             // Joining an open connection is this view's connect; the server sees no new socket.
-            if (shared.isConnected()) queueMicrotask(() => { if (view.connected) view.emitLocal('connect', []); });
+            if (shared.isConnected()) queueMicrotask(() => {
+                if (view.connected) {
+                    view.emitLocal('connect', hasConnected ? [] : [INITIAL_SHARED_ACCOUNT_VIEW_CONNECT]);
+                }
+            });
             else if (shared.attached.size === 1) void shared.supervisor.start();
             return view;
         },

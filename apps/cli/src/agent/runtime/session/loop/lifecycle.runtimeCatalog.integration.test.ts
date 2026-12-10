@@ -729,7 +729,7 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
     expect(baseParams.session.endSessionAndClose).not.toHaveBeenCalled();
   });
 
-  it('does not enter the provider prompt loop when initial Session creation has no durable custody', async () => {
+  it('does not enter the provider prompt loop when daemon admission supplies no durable Session', async () => {
     const runPermissionModePromptLoopFn: RunPermissionModePromptLoopFn =
       vi.fn(async () => undefined);
     const bootstrap = await createDeferredStartupBootstrap({
@@ -737,7 +737,6 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
       startedBy: 'terminal',
       initialMachineId: 'machine-1',
       machineMetadata,
-      sessionTag: 'initial-offline-custody-test',
       initialMetadata: createMetadata(),
       createInitializedSessionMetadata: (machineId) => ({
         metadata: { ...createMetadata(), machineId },
@@ -750,7 +749,6 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
       deps: {
         initializeBackendApiContextFn: async () => ({
           api: {
-            getOrCreateSession: vi.fn(async () => null),
             sessionSyncClient: vi.fn(),
             push: () => ({
               sendToAllDevices: vi.fn(),

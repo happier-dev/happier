@@ -141,9 +141,6 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): StableJson
       ? null
       : sha256Hex(stableJsonStringify(options.initialSessionRolesV1)),
     creationOrigin: options.existingSessionId ? null : toStableJsonValue(pickSessionCreateOriginFields(options)),
-    pendingFirstInputHash: options.pendingFirstInput === undefined
-      ? null
-      : sha256Hex(stableJsonStringify(options.pendingFirstInput)),
     initialGoalHash: options.initialGoal === undefined
       ? null
       : sha256Hex(stableJsonStringify(options.initialGoal)),

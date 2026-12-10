@@ -1,3 +1,4 @@
+import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { RpcError } from '@happier-dev/protocol/rpc/errors';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 /**
@@ -758,7 +759,11 @@ export async function admitDaemonForegroundAgentRuntime(
   const result = await daemonPost(
     FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
     body,
-    { ...options, includeFailureDiagnostics: true },
+    {
+      ...options,
+      ...(body.sessionBirth && options.timeoutMs === undefined ? { timeoutMs: DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } : {}),
+      includeFailureDiagnostics: true,
+    },
   );
   throwIfDaemonAdmissionRefused(result);
   const parsed = ForegroundAgentRuntimeAdmissionResponseV1Schema.safeParse(

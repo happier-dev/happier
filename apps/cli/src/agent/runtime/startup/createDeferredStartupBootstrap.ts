@@ -39,7 +39,8 @@ export type DeferredStartupSessionClientOptions = Pick<
     | 'machineAdmissionTransport'
 >;
 
-export type DeferredStartupBackendApi = Omit<Pick<ApiClient, 'getOrCreateSession' | 'push'>, 'push'> & Readonly<{ push: () => ReturnType<ApiClient['push']> | null }> & Readonly<{
+export type DeferredStartupBackendApi = Readonly<{
+    push: () => ReturnType<ApiClient['push']> | null;
     sessionSyncClient: (
         session: Parameters<ApiClient['sessionSyncClient']>[0],
         options?: DeferredStartupSessionClientOptions,
@@ -116,7 +117,6 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
     admittedMachineId?: string;
     machineMetadata: MachineMetadata;
     missingMachineIdMessage?: string;
-    sessionTag: string;
     existingSessionId?: string;
     sessionAttachFilePath?: string;
     sessionAttachSecret?: SessionAttachSecret;
@@ -223,12 +223,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
                 return;
             }
             pushSenderRef.current = initializedApiContext.api.push();
-            const runtimeSessionApi: Pick<
-                ApiClient,
-                'getOrCreateSession'
-            > & Pick<DeferredStartupBackendApi, 'sessionSyncClient'> = {
-                getOrCreateSession: (options) =>
-                    initializedApiContext.api.getOrCreateSession(options),
+            const runtimeSessionApi: Pick<DeferredStartupBackendApi, 'sessionSyncClient'> = {
                 sessionSyncClient: (sessionRow, options) =>
                     initializedApiContext.api.sessionSyncClient(sessionRow, {
                         ...options,
@@ -253,7 +248,6 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
                 initializeBackendRunSessionFn({
                     api: runtimeSessionApi,
                     credentials: params.credentials,
-                    sessionTag: params.sessionTag,
                     metadata: initializedSessionMetadata.metadata,
                     state: initializedSessionMetadata.state,
                     existingSessionId: params.existingSessionId,

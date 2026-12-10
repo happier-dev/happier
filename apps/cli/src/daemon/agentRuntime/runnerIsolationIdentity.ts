@@ -55,6 +55,7 @@ export function createRunnerIsolationIdentity(input: Readonly<{
         happyHomeDir: configuration.happyHomeDir, serverId: input.serverId,
         serverHttpBaseUrl: input.serverBaseUrl, machineId: input.machineId, sessionId: input.sessionId,
         credentials: input.credentials, attribution, runtimeContext: borrowed,
+        admittedSessionOwnerRead: input.tracked.committedLaunchOwnerRead,
         hostHomeServerIdentityId: input.origin?.machineId === input.machineId ? input.origin.serverIdentityId : null,
         sessionCustodianAccountId: input.custodianAccountId,
         isCurrent: () => isCurrent(), signal: input.signal,

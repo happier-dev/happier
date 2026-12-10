@@ -11,11 +11,12 @@ import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionPr
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
-import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { findAssignedProviderModelCredentialBinding, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import {
   SPAWN_SESSION_ERROR_CODES,
+  projectDaemonSpawnUnavailable,
   projectSpawnValidationFailure,
   type SpawnSessionOptions,
   type SpawnSessionResult,
@@ -25,55 +26,12 @@ import {
   readConnectedServiceMaterializationIdentityFromMetadata,
   resolveConnectedServiceMaterializationIdentityForSpawn,
 } from '../connectedServices/materialization/identity';
-import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import { buildExistingSessionAttachContext, resolveExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
 import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSessionCredentials';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
 
 type SpawnError = Extract<SpawnSessionResult, { type: 'error' }>;
-
-/**
- * A fresh launch whose connected services select Team material delivered
- * directly needs its Session before launch material is opened: the Home
- * discloses direct material only to an existing Session consumer carrying its
- * own accepted Team binding (lane 10 child 06 L10D-R11, §15; child 01
- * principle 3). Resolved role snapshots also commit here so complete role text
- * reaches the runner through its existing protected attach file, without an
- * operating-system environment-size boundary. Initial triggers commit with
- * their Session before the runner starts. Other fresh launches keep
- * runner-side creation.
- */
-export function daemonLaunchRequiresCommittedSession(
-  options: SpawnSessionOptions,
-  context: Readonly<{ requiresSessionConsumer?: boolean }> = {},
-): boolean {
-  // Managed endpoint custody belongs to the real Session, never a spawn nonce.
-  if (context.requiresSessionConsumer) return true;
-  if (options.preparedFinalSessionId) return true;
-  // Session birth excludes another active Session before opening a shared guest.
-  if (options.managedTargetPlacement) return true;
-  if (!options.existingSessionId && (options.discussionParticipant !== undefined
-    || options.sessionCreationCorrespondence?.recipe.discussionParticipant !== undefined)) {
-    // Typed native callers share the raw owner's fresh-origin correspondence
-    // and no-initial-work admission; never infer omitted birth authority.
-    SpawnDaemonSessionRequestSchema.parse(pickDefinedSpawnSessionOptions(options));
-    return true;
-  }
-  if (options.workspaceWrites !== undefined) return true;
-  if (options.approvalProfileId !== undefined || options.approvalProfileTeamOrGroupDerived !== undefined) return true;
-  if (options.capabilitySelection !== undefined) return true;
-  if (options.requesterSessionBootstrap) return true;
-  if (options.multiProviderPoolLaunchAdmission) return true;
-  if ((options.promptStack?.length ?? 0) > 0) return true;
-  if (options.creationAuthorization || options.initialSessionRolesV1 || (options.initialTriggers?.length ?? 0) > 0) return true;
-  if (options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' && binding.resourceId !== null)) return true;
-  const admitted = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices);
-  if (!admitted.success || !admitted.data) return false;
-  return Object.values(admitted.data.bindingsByServiceId).some((binding) => (
-    binding.source === 'team_resource' && binding.deliveryMode === 'direct'
-  ));
-}
 
 export type CommittedDaemonLaunchSession = Readonly<{
   sessionId: string;
@@ -89,8 +47,8 @@ export type CommittedDaemonLaunchSession = Readonly<{
 }>;
 
 /**
- * Commits a fresh daemon launch's Session through the runner's own
- * create-or-load owner (`ApiClient.getOrCreateSession`, keyed by the launch's
+ * Commits a fresh daemon launch's Session through the Home's
+ * create-or-load endpoint (`ApiClient.getOrCreateSession`, keyed by the launch's
  * creation tag) with its initial access, primary Team and Team slot bindings,
  * so the Home writes the accepted binding in the create transaction. The runner
  * then attaches to that exact Session, as to any existing Session.
@@ -100,6 +58,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   credentials: StoredCredentials;
   options: SpawnSessionOptions;
   directory: string;
+  signal?: AbortSignal;
   /** The launch owner retains birth identity even if attach or binding preparation fails. */
   onCommitted?: (session: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created'>) => void | Promise<void>;
   agentModeId?: string;
@@ -117,6 +76,12 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   | Readonly<{ ok: false; result: SpawnError }>
 > {
   const { options } = input;
+  const signal = input.signal ?? options.projectSetupOperation?.signal;
+  signal?.throwIfAborted();
+  if (options.discussionParticipant !== undefined
+    || options.sessionCreationCorrespondence?.recipe.discussionParticipant !== undefined) {
+    SpawnDaemonSessionRequestSchema.parse(pickDefinedSpawnSessionOptions(options));
+  }
   const tag = options.sessionCreationTag
     ? SessionCreationTagV1Schema.parse(options.sessionCreationTag)
     : randomUUID();
@@ -125,7 +90,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     input.accountSettings !== undefined
       ? Promise.resolve(input.accountSettings)
       : resolveAvailableAccountSettings({
-          credentials: input.credentials, publication: 'invocation', signal: options.projectSetupOperation?.signal,
+          credentials: input.credentials, publication: 'invocation', signal,
         }),
     input.readProjectPlacement ? input.readProjectPlacement() : Promise.resolve(undefined),
   ]);
@@ -137,7 +102,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   try {
     created = await input.api.getOrCreateSession({
       ...pickSessionCreateOriginFields(options),
-      ...(options.projectSetupOperation ? { signal: options.projectSetupOperation.signal } : {}),
+      ...(signal ? { signal } : {}),
       tag,
       requestLaunchWitness: true,
       ...(input.localBirthMachineId ? { localBirthMachineId: input.localBirthMachineId } : {}),
@@ -186,19 +151,30 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       },
     };
   }
-  const createdHere = created.sessionCreationOutcome?.disposition === 'created';
+  const creationOutcome = created.sessionCreationOutcome;
+  const createdHere = creationOutcome?.disposition === 'created';
   await input.onCommitted?.({ sessionId: created.id, created: createdHere });
-  const attach = createdHere && created.launchWitness
+  const selectedTeamModel = options.modelSelection?.v === 2 && options.modelSelection.ref.source === 'team_resource'
+    ? options.modelSelection.ref
+    : undefined;
+  const requestedTeamResourceId = selectedTeamModel?.resourceId
+    ?? findAssignedProviderModelCredentialBinding(options.teamCredentialBindings)?.resourceId;
+  if (!creationOutcome || (createdHere && !created.launchWitness)) {
+    return { ok: false, result: requestedTeamResourceId
+      ? projectSpawnValidationFailure('team_credential_provider_binding_unavailable')
+      : projectDaemonSpawnUnavailable('daemon_invalid_response', 'The Home did not return the committed Session launch witness.') };
+  }
+  const attach = created.launchWitness && createdHere
     ? await buildExistingSessionAttachContext({
         ...created.launchWitness, credentials: input.credentials,
       })
     : await resolveExistingSessionAttachContext({
         token: input.credentials.token, sessionId: created.id, credentials: input.credentials,
       });
-  const requestedTeamModel = options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' && binding.resourceId !== null);
   const acceptedTeamModel = attach.ok ? attach.attachPayload.snapshot?.acceptedTeamCredentialBinding : null;
-  const missingTeamModelWitness = requestedTeamModel && (!acceptedTeamModel
-    || acceptedTeamModel.slot.kind !== 'provider_model' || acceptedTeamModel.resourceId === null);
+  const missingTeamModelWitness = requestedTeamResourceId !== undefined
+    && (acceptedTeamModel?.slot.kind !== 'provider_model' || acceptedTeamModel.resourceId === null
+      || (createdHere && acceptedTeamModel.resourceId !== requestedTeamResourceId));
   if (!attach.ok || missingTeamModelWitness) {
     return { ok: false, result: !attach.ok ? mapExistingSessionAttachFailureToSpawnError(attach) : projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
   }
@@ -222,6 +198,27 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const rejoined = !createdHere;
   const witness = createdHere ? created.launchWitness : undefined;
   const attached = attach.attachPayload.snapshot;
+  const rawSession = witness?.rawSession;
+  const committedLaunchTuple = witness?.accountEncryptionCurrentness && rawSession
+    ? {
+      accountEncryptionCurrentness: witness.accountEncryptionCurrentness,
+      ownerReadAuthority: witness.ownerReadAuthority,
+      rawSession: {
+        id: rawSession.id,
+        metadata: rawSession.metadata,
+        metadataLayoutVersion: rawSession.metadataLayoutVersion,
+        metadataVersion: rawSession.metadataVersion,
+        ownerMetadata: rawSession.ownerMetadata,
+        agentState: rawSession.agentState,
+        agentStateVersion: rawSession.agentStateVersion,
+        encryptionMode: rawSession.encryptionMode,
+        dataEncryptionKey: rawSession.dataEncryptionKey,
+        displayProjectionV1: rawSession.displayProjectionV1,
+        effectiveAccess: rawSession.effectiveAccess,
+        share: rawSession.share,
+      },
+    }
+    : undefined;
   const openedBirthMetadata: OpenedBirthOwnerMetadata | undefined =
     witness?.openedBirth && typeof witness.rawSession.metadata === 'string'
       && attached?.ownerMetadata && attached.ownerMetadataEnvelope
@@ -250,10 +247,15 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       created: createdHere,
       ...(createdHere && created.machineAccessBindingCommittedFor
         ? { machineAccessBindingCommittedFor: created.machineAccessBindingCommittedFor } : {}),
-      ...(created.sessionCreationOutcome
-        ? { sessionCreationOutcome: created.sessionCreationOutcome }
-        : {}),
-      attachPayload: attach.attachPayload,
+      sessionCreationOutcome: creationOutcome,
+      attachPayload: attached ? {
+        ...attach.attachPayload,
+        snapshot: {
+          ...attached,
+          sessionCreationOutcome: creationOutcome,
+          ...(committedLaunchTuple ? { committedLaunchTuple } : {}),
+        },
+      } : attach.attachPayload,
       ...(openedBirthMetadata ? { openedBirthMetadata } : {}),
       options: {
         ...optionsWithoutIdentity,

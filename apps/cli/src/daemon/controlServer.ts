@@ -7,7 +7,7 @@ import { parseSessionTrackingKey, type SessionTrackingKey, type TrackedSessionMa
  * Provides endpoints for listing sessions, stopping sessions, and daemon shutdown
  */
 
-import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type preHandlerAsyncHookHandler } from 'fastify';
+import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifySerializerCompiler, type preHandlerAsyncHookHandler } from 'fastify';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import { SESSION_AGENT_TERMINAL_PATH, SessionAgentTerminalRouteRequestSchema, type SessionAgentTerminalRouteRequest } from './sessionAgentTerminalRoute';
@@ -15,7 +15,7 @@ import { SessionFollowOccurrenceNotificationSchema, type SessionFollowOccurrence
 import { SessionActivityChangedResponseSchema, projectSessionFollowOccurrenceDiagnostic, type SessionActivityChangedResult } from './sessions/sessionActivityChangedContract';
 import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import type { PushedSessionLiveWork } from './lifecycle/sessionLiveWorkProducer';
-import { ResponseSerializationError, serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
+import { InvalidSchemaError, ResponseSerializationError, serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
 import { isRpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { MACHINE_ROLE_CONTROL_ROUTES } from './roles/machineRoleRpcNamespaces';
 import { configuration } from '@/configuration';
@@ -1004,6 +1004,25 @@ export function createDaemonControlApp({
   // Set up Zod type provider
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+
+  // Protocol projections parse wire values in one direction.
+  const serializeProjectedResponse: FastifySerializerCompiler<unknown> = (route) => {
+    const { schema } = route;
+    if (!(schema instanceof z.core.$ZodType)) {
+      if (schema && typeof schema === 'object' && 'properties' in schema
+        && schema.properties instanceof z.core.$ZodType) {
+        return serializerCompiler({ ...route, schema: { properties: schema.properties } });
+      }
+      throw new InvalidSchemaError(JSON.stringify(schema));
+    }
+    return (data) => {
+      const result = z.core.safeParse(schema, data);
+      if (result.error) {
+        throw new ResponseSerializationError(route.method, route.url, { cause: result.error });
+      }
+      return JSON.stringify(result.data);
+    };
+  };
   const typed = app.withTypeProvider<ZodTypeProvider>();
   const approvalAcknowledgement = externalActionApi?.approvalAcknowledgement ?? createSignedRootActionApprovalAcknowledgement();
   if (externalActionApi) {
@@ -3357,18 +3376,7 @@ export function createDaemonControlApp({
   });
 
   typed.post(AGENT_RUNTIME_DAEMON_SERVICES_PATH, {
-    // The carrier uses one-way Protocol projections. Validate outgoing wire data in the parse direction.
-    serializerCompiler: (route) => {
-      const { schema } = route;
-      if (!(schema instanceof z.core.$ZodType)) return serializerCompiler(route);
-      return (data) => {
-        const result = z.core.safeParse(schema, data);
-        if (result.error) {
-          throw new ResponseSerializationError(route.method, route.url, { cause: result.error });
-        }
-        return JSON.stringify(result.data);
-      };
-    },
+    serializerCompiler: serializeProjectedResponse,
     schema: {
       body: AgentRuntimeDaemonServiceRequestV1Schema,
       response: {
@@ -3872,6 +3880,7 @@ export function createDaemonControlApp({
   });
 
   typed.post(FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH, {
+    serializerCompiler: serializeProjectedResponse,
     schema: {
       body: ForegroundAgentRuntimeAdmissionRequestV1Schema,
       response: {
@@ -3895,13 +3904,36 @@ export function createDaemonControlApp({
         ),
       };
     }
-    return await foregroundAgentRuntimeAdmission.admit({
-      ...request.body,
-      machineId,
-    });
+    const admission = { ...request.body, machineId };
+    if (!admission.sessionBirth) return await foregroundAgentRuntimeAdmission.admit(admission);
+
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    const cancelBirth = () => {
+      void foregroundAgentRuntimeAdmission.release(admission.attemptId, admission.sessionId).catch(error => {
+        logger.debug('[CONTROL SERVER] Failed to release interrupted foreground admission', error);
+      });
+    };
+    lifetime.signal.addEventListener('abort', cancelBirth, { once: true });
+    try {
+      lifetime.signal.throwIfAborted();
+      return await foregroundAgentRuntimeAdmission.admit(admission, lifetime.signal);
+    } finally {
+      const disposeLifetime = () => {
+        lifetime.signal.removeEventListener('abort', cancelBirth);
+        lifetime.dispose();
+        reply.raw.removeListener('finish', disposeLifetime);
+        reply.raw.removeListener('close', disposeLifetime);
+      };
+      if (reply.raw.writableFinished || reply.raw.destroyed) disposeLifetime();
+      else {
+        reply.raw.once('finish', disposeLifetime);
+        reply.raw.once('close', disposeLifetime);
+      }
+    }
   });
 
   typed.post(FOREGROUND_AGENT_RUNTIME_CLAIM_PATH, {
+    serializerCompiler: serializeProjectedResponse,
     schema: {
       body: ForegroundAgentRuntimeClaimRequestV1Schema,
       response: {
@@ -3947,6 +3979,7 @@ export function createDaemonControlApp({
   });
 
   typed.post(FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH, {
+    serializerCompiler: serializeProjectedResponse,
     schema: {
       body: ForegroundAgentRuntimeSessionOptionsRequestV1Schema,
       response: {
