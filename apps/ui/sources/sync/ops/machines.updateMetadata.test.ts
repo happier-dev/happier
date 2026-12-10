@@ -314,4 +314,17 @@ describe('machineUpdateMetadata', () => {
         const { getStorage } = await import('@/sync/domains/state/storage');
         expect(getStorage().getState().machines.m1?.metadataVersion).toBe(4);
     });
+
+    it.each(['plain', 'e2ee'] as const)('accepts a version-only slim success ACK without echoed metadata (%s)', async (mode) => {
+        const { metadata } = await fixture(mode);
+        respond = async () => ({ result: 'success', version: 5 });
+        const { machineUpdateMetadata } = await import('./machines');
+        await expect(machineUpdateMetadata('m1', metadata, 4)).resolves.toEqual({ version: 5 });
+        expect(sent).toHaveLength(1);
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        expect(getStorage().getState().machines.m1).toMatchObject({
+            metadataVersion: 5,
+            metadata: expect.objectContaining({ displayName: 'New Name' }),
+        });
+    });
 });

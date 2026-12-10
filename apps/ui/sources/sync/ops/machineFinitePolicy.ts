@@ -120,7 +120,8 @@ function createMachineMetadataFieldPort(machineId: string, options?: Readonly<{
         },
         compareAndSwap: async ({ metadata, expectedMetadataVersion }) => {
             if (!isCurrent() || !isMachineCurrent() || !open || !seal || expectedDataEncryptionKey === undefined) return { status: 'unavailable' };
-            const stored = await seal(parseMachinePublishedMetadataV1(metadata));
+            const published = parseMachinePublishedMetadataV1(metadata);
+            const stored = await seal(published);
             if (!isCurrent() || !isMachineCurrent()) return { status: 'unavailable' };
             const response = await apiSocket.emitWithAck<MachineUpdateMetadataResponse>('machine-update-metadata', {
                 machineId, metadata: stored, expectedVersion: expectedMetadataVersion, expectedDataEncryptionKey,
@@ -143,7 +144,15 @@ function createMachineMetadataFieldPort(machineId: string, options?: Readonly<{
                     ? { status: 'conflict', metadata: latest.metadata, metadataVersion: latest.metadataVersion }
                     : { status: 'unavailable' };
             }
-            const opened = await readOpened(answer.metadata);
+            const opened = answer.metadata === undefined
+                ? (() => {
+                    const normalized: unknown = JSON.parse(JSON.stringify(published));
+                    const validated = MachineMetadataSchema.safeParse(normalized);
+                    return validated.success && normalized && typeof normalized === 'object' && !Array.isArray(normalized)
+                        ? validated.data
+                        : null;
+                })()
+                : await readOpened(answer.metadata);
             if (!opened) return { status: 'outcomeUnknown' };
             const currentMachine = storage.getState().machines[machineId];
             if (isCurrent() && isMachineCurrent() && currentMachine && answer.version >= currentMachine.metadataVersion) {

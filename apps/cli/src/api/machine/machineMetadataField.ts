@@ -7,7 +7,7 @@ import {
 
 import { MachineMetadataSchema, type Machine } from '../types';
 import { MachineContentKeyUnavailableError } from './machineDataEncryptionKey';
-import { encodeMachineMetadataPublication } from './machineMetadataPublication';
+import { prepareMachineMetadataPublication } from './machineMetadataPublication';
 import { createMachineContentCodec, type MachineContentCodec } from './machineStoredContent';
 
 export type MachineMetadataFieldClientDependencies = Readonly<{
@@ -55,8 +55,9 @@ export function createMachineMetadataFieldPort(dependencies: MachineMetadataFiel
       if (!current || !await isCurrent()) return { status: 'unavailable' };
       const { codec, expectedDataEncryptionKey } = current;
       if (expectedDataEncryptionKey === undefined) return { status: 'locked' };
+      const published = prepareMachineMetadataPublication(codec, input, current);
       const request: MachineUpdateMetadataRequest = { machineId: dependencies.machineId,
-        metadata: encodeMachineMetadataPublication(codec, input, current), expectedVersion: input.expectedMetadataVersion,
+        metadata: codec.encodeStored(published), expectedVersion: input.expectedMetadataVersion,
         expectedDataEncryptionKey };
       const parsed = MachineUpdateMetadataResponseSchema.safeParse(await dependencies.updateMetadata(request));
       if (!parsed.success) return { status: 'outcomeUnknown' };
@@ -71,7 +72,9 @@ export function createMachineMetadataFieldPort(dependencies: MachineMetadataFiel
           ? { status: 'conflict', metadata: latest.metadata, metadataVersion: latest.metadataVersion }
           : latest;
       }
-      const opened = codec.decodeStored(answer.metadata);
+      const opened = answer.metadata === undefined
+        ? JSON.parse(JSON.stringify(published))
+        : codec.decodeStored(answer.metadata);
       const validated = MachineMetadataSchema.safeParse(opened);
       if (!validated.success || !opened || typeof opened !== 'object' || Array.isArray(opened)) return { status: 'outcomeUnknown' };
       if (basis === current) remember({ ...current, metadata: validated.data, metadataVersion: answer.version });

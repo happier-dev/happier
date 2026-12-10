@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from 'node:util';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineUpdateStateResponseSchema, type MachineUpdateStateRequest } from '@happier-dev/protocol/machines/metadataUpdate';
 import { parseMachinePublishedDaemonStateV1, StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
@@ -86,7 +86,7 @@ export function createMachineDaemonStatePublication(context: Readonly<{
           }
           try {
             const next = parseMachinePublishedDaemonStateV1(publication.handler(updated));
-            outcomes.set(publication, !needsPersistedWithdrawal && isDeepStrictEqual(updated, next) ? 'unchanged' : 'published');
+            outcomes.set(publication, !needsPersistedWithdrawal && sameStrictJsonValue(updated, next, { omitUndefinedObjectMembers: true }) ? 'unchanged' : 'published');
             updated = next;
             return true;
           } catch (error) {
@@ -95,7 +95,7 @@ export function createMachineDaemonStatePublication(context: Readonly<{
           }
         });
         if (!batch.length) continue;
-        if (!needsPersistedWithdrawal && isDeepStrictEqual(current, updated)) {
+        if (!needsPersistedWithdrawal && sameStrictJsonValue(current, updated, { omitUndefinedObjectMembers: true })) {
           // A successful state receipt and failed capability receipt leave only
           // the capability owner to reconcile; do not write equal content again.
           await context.synchronizeIrohMachineEndpointAuthority(current, false);
@@ -125,7 +125,9 @@ export function createMachineDaemonStatePublication(context: Readonly<{
         const latest = context.getMachine();
         if (answer.version > latest.daemonStateVersion
           || answer.result === 'success' && answer.version === latest.daemonStateVersion) {
-          const state = answer.daemonState === null ? null : StoredMachinePublishedDaemonStateV1Schema.parse(write.codec.decodeStored(answer.daemonState));
+          const state = answer.daemonState === undefined
+            ? (updated === null ? null : StoredMachinePublishedDaemonStateV1Schema.parse(JSON.parse(JSON.stringify(updated))))
+            : (answer.daemonState === null ? null : StoredMachinePublishedDaemonStateV1Schema.parse(write.codec.decodeStored(answer.daemonState)));
           const hadEndpoint = latest.daemonState?.peerMediation?.iroh?.endpoint != null;
           latest.daemonState = answer.result === 'success' ? state : context.discardUnverifiedIrohEndpoint(state);
           latest.daemonStateVersion = answer.version;

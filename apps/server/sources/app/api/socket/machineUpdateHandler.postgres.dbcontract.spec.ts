@@ -333,8 +333,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
                     await getSocketHandler(fixture.socket, 'machine-update-state')({ machineId: fixture.machineId,
                         daemonState: encodePlainMachineStoredContent({ status: 'offline' }), expectedVersion: 0,
                         expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, ack);
-                    expect(ack).toHaveBeenCalledWith({ result: 'success', version: 0,
-                        daemonState: encodePlainMachineStoredContent({ status: 'offline' }) });
+                    expect(ack).toHaveBeenCalledWith({ result: 'success', version: 0 });
                 }
             });
             console.info('MACHINE_ACCOUNT_NOOP_COST', JSON.stringify({ daemons: 19, heartbeats: 57, equalStates: 57, ...unchanged }));
@@ -353,7 +352,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
                 const ack = vi.fn();
                 await getSocketHandler(first.socket, 'machine-update-state')({ machineId: first.machineId,
                     daemonState: state, expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, ack);
-                expect(ack).toHaveBeenCalledWith({ result: 'success', version: 1, daemonState: state });
+                expect(ack).toHaveBeenCalledWith({ result: 'success', version: 1 });
             });
             await disconnect();
             const recoveredState = encodePlainMachineStoredContent({ status: 'shutting-down' });
@@ -361,7 +360,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
                 const ack = vi.fn();
                 await getSocketHandler(first.socket, 'machine-update-state')({ machineId: first.machineId,
                     daemonState: recoveredState, expectedVersion: 1, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, ack);
-                expect(ack).toHaveBeenCalledWith({ result: 'success', version: 2, daemonState: recoveredState });
+                expect(ack).toHaveBeenCalledWith({ result: 'success', version: 2 });
             });
             console.info('MACHINE_ACCOUNT_TRANSITION_COST', JSON.stringify({ initialOnline, offline, online, changed, recovery }));
             for (const measurement of [initialOnline, offline, online, changed, recovery]) {
@@ -383,7 +382,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
                 await getSocketHandler(fixture.socket, 'machine-update-state')({ machineId: fixture.machineId,
                     daemonState, expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, callback);
             });
-            expect(callback).toHaveBeenCalledWith({ result: 'success', version: 1, daemonState });
+            expect(callback).toHaveBeenCalledWith({ result: 'success', version: 1 });
             console.info('MACHINE_SEMANTIC_PRESENCE_SQL_COST', JSON.stringify(measured));
             expect(measured.presenceAcquisitions).toBe(0);
         });
@@ -745,8 +744,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
                 await getSocketHandler(fixture.socket, 'machine-update-state')(request, callback);
             });
             expect(callback).toHaveBeenCalledTimes(1);
-            expect(callback).toHaveBeenCalledWith({ result: 'success', version: initial.daemonStateVersion,
-                daemonState: initial.daemonState });
+            expect(callback).toHaveBeenCalledWith({ result: 'success', version: initial.daemonStateVersion });
             expect.soft(admitted.admissionReads).toBe(1);
             expect.soft(admitted.contentReads).toBe(1);
             expect.soft(admitted.machineAcquisitions).toBe(2);
@@ -1096,7 +1094,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
                     expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                 }),
             );
-            expect(fixture.callback).toHaveBeenCalledWith({ result: "success", version: 1, metadata });
+            expect(fixture.callback).toHaveBeenCalledWith({ result: "success", version: 1 });
             expect(fixture.advanced).toBe(true);
             expect(await db.machine.findUniqueOrThrow({ where: { id: fixture.machineId } }))
                 .toMatchObject({ metadata, metadataVersion: 1 });
@@ -1113,9 +1111,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
                     expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                 }),
             );
-            expect(fixture.callback).toHaveBeenCalledWith({ result: "success", version: 1, daemonState });
+            expect(fixture.callback).toHaveBeenCalledWith({ result: "success", version: 1 });
             expect(MachineUpdateStateResponseSchema.parse(fixture.callback.mock.calls[0]?.[0]))
-                .toEqual({ result: "success", version: 1, daemonState });
+                .toEqual({ result: "success", version: 1 });
             expect(fixture.advanced).toBe(true);
             expect(await db.machine.findUniqueOrThrow({ where: { id: fixture.machineId } }))
                 .toMatchObject({ daemonState, daemonStateVersion: 1 });

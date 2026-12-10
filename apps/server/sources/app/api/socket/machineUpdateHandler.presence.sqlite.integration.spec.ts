@@ -400,7 +400,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         try {
             await getSocketHandler(publisher, 'machine-update-state')({ machineId: machine.id, daemonState,
                 expectedVersion: machine.daemonStateVersion, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, callback);
-            expect(callback).toHaveBeenCalledWith({ result: 'success', version: machine.daemonStateVersion + 1, daemonState });
+            expect(callback).toHaveBeenCalledWith({ result: 'success', version: machine.daemonStateVersion + 1 });
             expect(presenceReads).toBe(0);
             expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { active: true, daemonState: true } }))
                 .toEqual({ active: true, daemonState });
@@ -905,7 +905,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             const reply = vi.fn();
             await getSocketHandler(publisher, 'machine-update-state')({ machineId: machine.id, daemonState,
                 expectedVersion: machine.daemonStateVersion, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, reply);
-            expect(reply).toHaveBeenCalledWith({ result: 'success', version: machine.daemonStateVersion + 1, daemonState });
+            expect(reply).toHaveBeenCalledWith({ result: 'success', version: machine.daemonStateVersion + 1 });
             const changed = await db.machine.findUniqueOrThrow({ where: { id: machine.id } });
             expect(changed.daemonState).toBe(daemonState);
             expect(changed.daemonStateVersion).toBe(machine.daemonStateVersion + 1);

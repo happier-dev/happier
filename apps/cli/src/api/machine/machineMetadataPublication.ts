@@ -1,5 +1,5 @@
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
-import { isDeepStrictEqual } from 'node:util';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { Machine, MachineMetadata } from '../types';
 import type { MachinePublicationOutcome } from '../apiMachine';
 import { backoff } from '@/utils/time';
@@ -43,14 +43,23 @@ export function readOpenedMachineMetadataSnapshot(machine: Machine, contentReady
 }
 
 /** Only an admitted snapshot at the written revision can carry encrypted metadata fields. */
+export function prepareMachineMetadataPublication(
+  codec: MachineContentCodec,
+  input: Parameters<MachineMetadataFieldPortV1['compareAndSwap']>[0],
+  incumbent: Pick<Machine, 'metadata' | 'metadataVersion'>,
+) {
+  return parseMachinePublishedMetadataV1(input.metadata,
+    codec.mode === 'e2ee' && incumbent.metadataVersion === input.expectedMetadataVersion
+      ? incumbent.metadata ?? undefined : undefined);
+}
+
+/** Only an admitted snapshot at the written revision can carry encrypted metadata fields. */
 export function encodeMachineMetadataPublication(
   codec: MachineContentCodec,
   input: Parameters<MachineMetadataFieldPortV1['compareAndSwap']>[0],
   incumbent: Pick<Machine, 'metadata' | 'metadataVersion'>,
 ): string {
-  return codec.encodeStored(parseMachinePublishedMetadataV1(input.metadata,
-    codec.mode === 'e2ee' && incumbent.metadataVersion === input.expectedMetadataVersion
-      ? incumbent.metadata ?? undefined : undefined));
+  return codec.encodeStored(prepareMachineMetadataPublication(codec, input, incumbent));
 }
 
 /** Keep uncertain writes on their original CAS basis. Only a newer foreign
@@ -70,14 +79,14 @@ export async function publishMachineMetadataUpdate(context: Readonly<{
       const expectedMetadataVersion = machine.metadataVersion;
       const current = machine.metadata === null ? null : StoredMachinePublishedMetadataV1Schema.parse(machine.metadata);
       const updated = handler(current);
-      if (isDeepStrictEqual(updated, machine.metadata)) return 'unchanged';
+      if (machine.metadata !== null && sameStrictJsonValue(updated, machine.metadata, { omitUndefinedObjectMembers: true })) return 'unchanged';
       attempt = { metadata: updated, expectedMetadataVersion };
     }
     const answer = await context.publishAttempt(attempt);
     if (answer.status === 'applied') return 'published';
     if (answer.status === 'conflict') {
       if (answer.metadataVersion > attempt.expectedMetadataVersion) {
-        if (isDeepStrictEqual(answer.metadata, attempt.metadata)) return 'published';
+        if (sameStrictJsonValue(answer.metadata, attempt.metadata, { omitUndefinedObjectMembers: true })) return 'published';
         attempt = undefined;
       }
       throw new Error('Metadata version mismatch');
@@ -96,9 +105,10 @@ export async function publishMachineMetadataOnce(context: MachineMetadataPublica
     const snapshot = readOpenedMachineMetadataSnapshot(machine, true);
     return snapshot.status === 'ready' ? { ...snapshot, status: 'conflict' } : snapshot;
   }
+  const published = prepareMachineMetadataPublication(codec, input, machine);
   const answer = MachineUpdateMetadataResponseSchema.parse(await emitSocketWithAck({
     socket: context.socket, event: 'machine-update-metadata', timeoutMs: null, payload: {
-      machineId: machine.id, metadata: encodeMachineMetadataPublication(codec, input, machine), expectedVersion: input.expectedMetadataVersion,
+      machineId: machine.id, metadata: codec.encodeStored(published), expectedVersion: input.expectedMetadataVersion,
       expectedDataEncryptionKey: context.expectedDataEncryptionKey,
     },
   }));
@@ -114,8 +124,11 @@ export async function publishMachineMetadataOnce(context: MachineMetadataPublica
   // A same-key refresh can replace the cache while retaining this admitted codec.
   machine = context.getMachine();
   if (answer.version > machine.metadataVersion || answer.result === 'success' && answer.version === machine.metadataVersion) {
+    const storedMetadata = answer.metadata === undefined
+      ? StoredMachinePublishedMetadataV1Schema.parse(JSON.parse(JSON.stringify(published)))
+      : StoredMachinePublishedMetadataV1Schema.parse(codec.decodeStored(answer.metadata));
     const publication = projectMachineMetadataChange(machine.metadata,
-      projectMachinePublishedMetadataFromRowV1(StoredMachinePublishedMetadataV1Schema.parse(codec.decodeStored(answer.metadata)), machine.metadata?.devcontainerChild));
+      projectMachinePublishedMetadataFromRowV1(storedMetadata, machine.metadata?.devcontainerChild));
     machine.metadata = publication.metadata;
     machine.metadataVersion = answer.version;
     if (machine.keyBasis) machine.keyBasis = { ...machine.keyBasis, metadataVersion: answer.version };

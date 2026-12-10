@@ -29,7 +29,7 @@ const MachineUpdateMetadataResultResponseSchema = z.discriminatedUnion('result',
   z.strictObject({
     result: z.literal('success'),
     version: z.number().check(z.int(), z.nonnegative()),
-    metadata: z.string(),
+    metadata: z.optional(z.string()),
   }),
 ]);
 
@@ -54,7 +54,7 @@ export const MachineUpdateStateResponseSchema = z.union([
     z.strictObject({ result: z.literal('key-mismatch') }),
     z.strictObject({ result: z.literal('error'), message: z.optional(z.string()) }),
     z.strictObject({ result: z.literal('version-mismatch'), version: z.number().check(z.int(), z.nonnegative()), daemonState: z.nullable(z.string()) }),
-    z.strictObject({ result: z.literal('success'), version: z.number().check(z.int(), z.nonnegative()), daemonState: z.nullable(z.string()) }),
+    z.strictObject({ result: z.literal('success'), version: z.number().check(z.int(), z.nonnegative()), daemonState: z.optional(z.nullable(z.string())) }),
   ]),
   AnyClientUpgradeRequiredV1Schema,
 ]);

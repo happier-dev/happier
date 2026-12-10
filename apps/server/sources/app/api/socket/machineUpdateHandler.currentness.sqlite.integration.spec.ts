@@ -550,7 +550,7 @@ describe("Machine authority mutations on an established socket", () => {
         await db.machine.update({ where: { id: subject.machineId }, data: { installationId: null } });
         expect(await emit(subject, "machine-update-metadata", {
             machineId: subject.machineId, metadata: "legacy-updated", expectedVersion: 0, expectedDataEncryptionKey: null,
-        })).toHaveBeenCalledWith({ result: "success", metadata: "legacy-updated", version: 1 });
+        })).toHaveBeenCalledWith({ result: "success", version: 1 });
         expect(await machineAccess.resolveMachineAdmission({ actorAccountId: subject.accountId, machineId: subject.machineId }))
             .toEqual({ kind: "denied", code: "machine_unavailable" });
         expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({ installationId: null, metadata: "legacy-updated", metadataVersion: 1 });
@@ -571,7 +571,7 @@ describe("Machine authority mutations on an established socket", () => {
         const managerCursor = (await db.account.findUniqueOrThrow({ where: { id: f.manager.accountId } })).seq;
         const published = vi.spyOn(eventRouter, "emitUpdate");
         expect(await emit(f.manager, "machine-update-metadata", f.request))
-            .toHaveBeenCalledWith({ result: "success", version: 1, metadata: f.metadata });
+            .toHaveBeenCalledWith({ result: "success", version: 1 });
         const stored = await db.machine.findUniqueOrThrow({ where: { id: f.owner.machineId } });
         expect(await openSessionDataKeyBundleV0(decodeBase64(stored.metadata), f.dataKey))
             .toEqual({ status: "authenticated", value: { finitePolicyV1: { accepting: true, runAtMost: null } } });
@@ -594,7 +594,7 @@ describe("Machine authority mutations on an established socket", () => {
         expect(await emit(subject, "machine-update-metadata", { ...request, unexpectedAuthority: true }))
             .toHaveBeenCalledWith({ result: "error", message: "Invalid parameters" });
         expect(await emit(subject, "machine-update-metadata", request))
-            .toHaveBeenCalledWith({ result: "success", version: 1, metadata: "metadata-1" });
+            .toHaveBeenCalledWith({ result: "success", version: 1 });
         const account = await db.account.findUniqueOrThrow({ where: { id: subject.accountId } });
         expect(published).toHaveBeenCalledWith(expect.objectContaining({
             userId: subject.accountId,
@@ -611,7 +611,7 @@ describe("Machine authority mutations on an established socket", () => {
         const presence = vi.spyOn(eventRouter, "emitEphemeral").mockImplementation(() => {});
         expect(await emit(subject, "machine-update-state", {
             machineId: subject.machineId, daemonState: "daemon-state-1", expectedVersion: 0, expectedDataEncryptionKey: null,
-        })).toHaveBeenCalledWith({ result: "success", version: 1, daemonState: "daemon-state-1" });
+        })).toHaveBeenCalledWith({ result: "success", version: 1 });
         const machine = await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } });
         const account = await db.account.findUniqueOrThrow({ where: { id: subject.accountId } });
         expect(machine).toMatchObject({ active: true, daemonState: "daemon-state-1", daemonStateVersion: 1 });
@@ -681,7 +681,7 @@ describe("Machine authority mutations on an established socket", () => {
         expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({
             metadata, metadataVersion: 0, daemonState, daemonStateVersion: 0,
         });
-        expect(await emit(subject, `machine-update-${field}`, request)).toHaveBeenCalledWith(expect.objectContaining({ result: "success", version: field === "state" ? 0 : 1 }));
+        expect(await emit(subject, `machine-update-${field}`, request)).toHaveBeenCalledWith({ result: "success", version: 0 });
     });
 
     it("leaves metadata and publication unchanged for revoked or deleted Machines", async () => {
@@ -812,7 +812,7 @@ describe("Machine authority mutations on an established socket", () => {
         expect(await emit(manager, "machine-update-metadata", { ...request, expectedDataEncryptionKey: null }))
             .toHaveBeenCalledWith({ result: "key-mismatch" });
         expect(await emit(manager, "machine-update-metadata", request))
-            .toHaveBeenCalledWith({ result: "success", version: 1, metadata });
+            .toHaveBeenCalledWith({ result: "success", version: 1 });
         expect(await db.machine.findUniqueOrThrow({ where: { id: owner.machineId } })).toMatchObject({
             metadata, metadataVersion: 1, active: false, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         });
@@ -903,8 +903,7 @@ describe("Machine authority mutations on an established socket", () => {
             expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         });
         const control = field === "metadata" ? { ...PUBLISHED_METADATA, host: "updated-host" } : { status: "running", pid: 10 };
-        expect(await publish(control, 0)).toHaveBeenCalledWith({ result: "success", version: 1,
-            [field]: encodePlainMachineStoredContent(control) });
+        expect(await publish(control, 0)).toHaveBeenCalledWith({ result: "success", version: 1 });
 
         const sibling = field === "metadata" ? "daemonState" : "metadata";
         const retained = encodePlainMachineStoredContent(field === "metadata"
@@ -917,8 +916,7 @@ describe("Machine authority mutations on an established socket", () => {
         expect(await publish({ ...control, privateValue: "not a published field" }, 1))
             .toHaveBeenCalledWith({ result: "error", message: "Invalid parameters" });
         const next = field === "metadata" ? { ...PUBLISHED_METADATA, host: "reconnected-host" } : { status: "running", pid: 20 };
-        expect(await publish(next, 1)).toHaveBeenCalledWith({ result: "success", version: 2,
-            [field]: encodePlainMachineStoredContent(next) });
+        expect(await publish(next, 1)).toHaveBeenCalledWith({ result: "success", version: 2 });
         expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({
             [field]: encodePlainMachineStoredContent(next), [`${field}Version`]: 2, [sibling]: retained, [`${sibling}Version`]: 0,
         });
@@ -944,9 +942,9 @@ describe("Machine authority mutations on an established socket", () => {
         expect(await emit(subject, "machine-update-state", { machineId: subject.machineId, daemonState, expectedVersion: 0, expectedDataEncryptionKey: null }))
             .toHaveBeenCalledWith({ result: "key-mismatch" });
         expect(await emit(subject, "machine-update-state", { machineId: subject.machineId, daemonState, expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }))
-            .toHaveBeenCalledWith({ result: "success", version: 0, daemonState });
+            .toHaveBeenCalledWith({ result: "success", version: 0 });
         expect(await emit(subject, "machine-update-metadata", { machineId: subject.machineId, metadata, expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }))
-            .toHaveBeenCalledWith({ result: "success", version: 1, metadata });
+            .toHaveBeenCalledWith({ result: "success", version: 1 });
         await db.account.update({ where: { id: subject.accountId }, data: { encryptionMode: "e2ee" } });
         expect(await emit(subject, "machine-update-state", { machineId: subject.machineId, daemonState, expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }))
             .toHaveBeenCalledWith(expect.objectContaining({ result: "error" }));

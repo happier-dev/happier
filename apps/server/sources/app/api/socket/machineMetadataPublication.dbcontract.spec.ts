@@ -121,7 +121,7 @@ describe('Machine metadata publication admission', () => {
         const { machine, publish, next } = await fixture('valid');
         const measured = await measure(publish);
         expect(measured).toEqual({
-            outcome: { result: 'success', version: 1, metadata: next },
+            outcome: { result: 'success', version: 1 },
             audienceReads: postgres ? 2 : 1, writerLocks: postgres ? 1 : 0,
         });
         expect(await db.accountChange.count({ where: { kind: 'machine', entityId: machine.id } })).toBe(1);
@@ -129,7 +129,7 @@ describe('Machine metadata publication admission', () => {
         const contender = await fixture('valid');
         const outcomes = await Promise.all([contender.publish(), contender.publish()]);
         expect(outcomes).toEqual(expect.arrayContaining([
-            { result: 'success', version: 1, metadata: contender.next },
+            { result: 'success', version: 1 },
             { result: 'version-mismatch', version: 1, metadata: contender.next },
         ]));
         expect(await db.machine.findUniqueOrThrow({ where: { id: contender.machine.id } }))

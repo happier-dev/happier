@@ -10,13 +10,13 @@ import { recordMachineAliveInTx } from '@/app/presence/presenceRecorder';
 import { readMachineDevcontainerChildInTx } from '@/app/machines/managed/managedRows';
 import { readManagedWakeControllerPublicationAccountIdsInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
-import { buildUpdateMachineUpdate, eventRouter } from '@/app/events/eventRouter';
+import { buildUpdateMachineUpdate, eventRouter, type ClientConnection } from '@/app/events/eventRouter';
 import { serializeMachineKeyBasis } from '@/app/machines/machineSerialization';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { log } from '@/utils/logging/log';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { getDbProviderFromEnv } from '@/storage/prisma';
-import { acquireMachinePublicationLocksInTx, resolveMachineScopedPayloadMachineId, hasCurrentMachineSocketInstallation, encodedMachineEnvelope, readMarkedMachineSocketUpgradeRequired, isSafePlainMachinePublication, publishMachineAliveObservation } from './machinePublication';
+import { acquireMachinePublicationLocksInTx, resolveMachineScopedPayloadMachineId, readSocketMachineIdentity, hasCurrentMachineSocketInstallation, encodedMachineEnvelope, readMarkedMachineSocketUpgradeRequired, isSafePlainMachinePublication, publishMachineAliveObservation } from './machinePublication';
 
 export function registerMachineDaemonStateHandler(userId: string, socket: Socket): void {
     // Machine daemon state update with optimistic concurrency control
@@ -72,7 +72,7 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
             };
             const acknowledgeRead = (tx: Tx, current: Awaited<ReturnType<typeof readContent>>) => {
                 afterTx(tx, () => callback?.(current.kind === 'response' ? current.value
-                    : { result: 'success', version: current.machine.daemonStateVersion, daemonState: current.machine.daemonState }));
+                    : { result: 'success', version: current.machine.daemonStateVersion }));
             };
             type AdmittedMachine = Extract<Awaited<ReturnType<typeof readContent>>, { machine: object }>['machine'];
             const publishContent = async (tx: Tx, recipientAccountIds: string[], machine: AdmittedMachine) => {
@@ -123,7 +123,16 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                 const recipientAccess = child
                     ? await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: recipientAccountIds })
                     : null;
-                // This Machine's own socket receives the write below as `update-machine`.
+                const resolveSenderConnection = (): ClientConnection => {
+                    for (const existing of eventRouter.getConnections?.(userId) ?? []) {
+                        if (existing.socket === socket) return existing;
+                    }
+                    const identity = readSocketMachineIdentity(socket);
+                    return identity.clientType === 'machine-scoped' && identity.machineId
+                        ? { connectionType: 'machine-scoped', socket, userId, machineId: identity.machineId }
+                        : { connectionType: 'user-scoped', socket, userId };
+                };
+                // This Machine's own socket sent this write (settled by ACK) and needs no duplicate wake or echo.
                 const publications = await markAccountsChanged(tx, { accountIds: recipientAccountIds, kind: 'machine', entityId: machineId,
                     machineSocketReceivesUpdate: true });
                 for (const cursor of publications) {
@@ -139,10 +148,11 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                             userId: accountId,
                             payload: updatePayload,
                             recipientFilter: { type: 'machine-scoped-only', machineId },
+                            ...(accountId === userId ? { skipSenderConnection: resolveSenderConnection() } : {}),
                         });
                     });
                 }
-                afterTx(tx, () => callback?.({ result: 'success', version: expectedVersion + 1, daemonState }));
+                afterTx(tx, () => callback?.({ result: 'success', version: expectedVersion + 1 }));
                 return { recipientAccountIds, wasOffline: !machine.active, lastActiveAt: machine.lastActiveAt,
                     accountChanges: publications };
             };

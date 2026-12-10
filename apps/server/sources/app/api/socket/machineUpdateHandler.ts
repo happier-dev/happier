@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { ManagedActivityPresenceV1Schema } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { registerMachineDaemonStateHandler } from './machineDaemonStateHandler';
@@ -9,7 +10,7 @@ import {
 } from './machinePublication';
 import { registerMachineOperationCapabilitiesHandler } from './machineOperationCapabilities';
 import { machineAliveEventsCounter, websocketEventsCounter } from "@/app/monitoring/metrics/index";
-import { buildUpdateMachineUpdate, eventRouter } from "@/app/events/eventRouter";
+import { buildUpdateMachineUpdate, eventRouter, type ClientConnection } from "@/app/events/eventRouter";
 import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -32,7 +33,7 @@ import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMac
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendingExecutionRunEnqueueByMachineRequestV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { SESSION_SERVER_START_INGRESS_EVENT_V1, type SessionServerStartIngressResponseV1 } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
 import { MachineUpdateMetadataRequestSchema, type MachineUpdateMetadataResponse } from '@happier-dev/protocol/machines/metadataUpdate';
-import { machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
+import { decodePlainMachineStoredContent, machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { projectActionOperationSnapshotPush } from './actionOperationSnapshotPush';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { enqueuePendingMessageByAuthenticatedMachine, updatePendingRequestedAction } from "@/app/session/pending/pendingMessageService";
@@ -1036,6 +1037,18 @@ function registerMachineMetadataHandler(userId: string, socket: Socket): void {
                 if (machine.metadataVersion !== expectedVersion) {
                     return { kind: 'refused', response: { result: 'version-mismatch', version: machine.metadataVersion, metadata: machine.metadata } } as const;
                 }
+                const unchanged = machine.metadata === metadata
+                    || (admission.encryptionMode === 'plain'
+                        && machineStoredContentMatchesAccountMode({
+                            mode: 'plain',
+                            dataEncryptionKey: machine.dataEncryptionKey,
+                            metadata: machine.metadata,
+                        })
+                        && isDeepStrictEqual(
+                            decodePlainMachineStoredContent(machine.metadata), decodePlainMachineStoredContent(metadata)));
+                if (unchanged) {
+                    return { kind: 'unchanged', machine } as const;
+                }
 
                 return { kind: 'admitted', machine, admission } as const;
             };
@@ -1043,6 +1056,10 @@ function registerMachineMetadataHandler(userId: string, socket: Socket): void {
                 const observed = await readContent(tx);
                 if (observed.kind === 'refused') {
                     afterTx(tx, () => callback?.(observed.response));
+                    return null;
+                }
+                if (observed.kind === 'unchanged') {
+                    afterTx(tx, () => callback?.({ result: 'success', version: observed.machine.metadataVersion }));
                     return null;
                 }
 
@@ -1054,6 +1071,10 @@ function registerMachineMetadataHandler(userId: string, socket: Socket): void {
                     : await readContent(tx);
                 if (current.kind === 'refused') {
                     afterTx(tx, () => callback?.(current.response));
+                    return null;
+                }
+                if (current.kind === 'unchanged') {
+                    afterTx(tx, () => callback?.({ result: 'success', version: current.machine.metadataVersion }));
                     return null;
                 }
                 const { machine, admission } = current;
@@ -1103,7 +1124,16 @@ function registerMachineMetadataHandler(userId: string, socket: Socket): void {
                 const recipientAccess = child
                     ? await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: recipientAccountIds })
                     : null;
-                // This Machine's own socket receives the write below as `update-machine`.
+                const resolveSenderConnection = (): ClientConnection => {
+                    for (const existing of eventRouter.getConnections?.(userId) ?? []) {
+                        if (existing.socket === socket) return existing;
+                    }
+                    const identity = readSocketMachineIdentity(socket);
+                    return identity.clientType === 'machine-scoped' && identity.machineId
+                        ? { connectionType: 'machine-scoped', socket, userId, machineId: identity.machineId }
+                        : { connectionType: 'user-scoped', socket, userId };
+                };
+                // This Machine's own socket either sent this write (settled by ACK) or receives it below as `update-machine`.
                 const publications = await markAccountsChanged(tx, { accountIds: recipientAccountIds, kind: 'machine', entityId: machineId,
                     machineSocketReceivesUpdate: true });
                 for (const cursor of publications) {
@@ -1119,10 +1149,11 @@ function registerMachineMetadataHandler(userId: string, socket: Socket): void {
                             userId: accountId,
                             payload: updatePayload,
                             recipientFilter: { type: 'machine-scoped-only', machineId },
+                            ...(accountId === userId ? { skipSenderConnection: resolveSenderConnection() } : {}),
                         });
                     });
                 }
-                afterTx(tx, () => callback?.({ result: 'success', version: expectedVersion + 1, metadata }));
+                afterTx(tx, () => callback?.({ result: 'success', version: expectedVersion + 1 }));
                 return null;
             }, {
                 isolationLevel: "ReadCommitted",

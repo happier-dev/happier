@@ -167,7 +167,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
                 const callback = vi.fn();
                 await handler({ machineId: controller.id, daemonState, expectedVersion: controller.daemonStateVersion,
                     expectedDataEncryptionKey: encodeBase64(controller.dataEncryptionKey!) }, callback);
-                expect(callback).toHaveBeenCalledWith({ result: 'success', version: controller.daemonStateVersion + 1, daemonState });
+                expect(callback).toHaveBeenCalledWith({ result: 'success', version: controller.daemonStateVersion + 1 });
             } else {
                 const url = `/v1/machines/${controller.id}/${operation === 'revoke' ? 'revoke' : 'replacement'}`;
                 const response = await current.app.inject({ method: operation === 'clear' ? 'DELETE' : 'POST',

@@ -330,7 +330,7 @@ describe("Machine installation authority through the Home socket", () => {
         expect(await readPublication()).toEqual(initial);
 
         const current = await connect({ ...subject.machineAuth, takeover: true });
-        expect(await publishState(current, 0, running)).toEqual({ result: "success", version: 1, daemonState: running });
+        expect(await publishState(current, 0, running)).toEqual({ result: "success", version: 1 });
         expect(await publishCapabilities(current, capabilities)).toEqual({ v: 1, result: "success", revision: 1 });
         const published = await readPublication();
         expect(published).toMatchObject({ daemonState: running, daemonStateVersion: 1, operationProtocolCapabilities: capabilities });
