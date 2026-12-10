@@ -122,7 +122,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
    * Retain decoded upstream response text each proxied request observed. Off by default so
    * ordinary proxy use keeps streaming responses without buffering credential material.
    */
-  captureResponseBody?: boolean;
+  captureResponseBody?: boolean | ((request: RecordedHttpProxyRequest) => boolean);
   /**
    * Replace selected upstream response bodies and optionally their status before forwarding,
    * modelling an endpoint that answers with something other than what the real target said.
@@ -220,6 +220,8 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     upstreamRes: IncomingMessage,
     entry: MutableRecordedHttpProxyRequest,
   ): void => {
+    if (params.captureResponseBody !== true
+      && !(typeof params.captureResponseBody === 'function' && params.captureResponseBody(snapshot(entry)))) return;
     const body = {
       text: '',
       byteLength: 0,
@@ -280,7 +282,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     entry: MutableRecordedHttpProxyRequest,
     statusCode: number,
   ): void => {
-    if (params.captureResponseBody === true) observeResponseBody(upstreamRes, entry);
+    observeResponseBody(upstreamRes, entry);
     const maxBufferedBytes = rewriter.maxBufferedBytes
       ?? RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES;
     const chunks: Buffer[] = [];
@@ -414,7 +416,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
             return;
           }
           res.writeHead(statusCode, upstreamRes.statusMessage, clientHeaders);
-          if (params.captureResponseBody === true) observeResponseBody(upstreamRes, entry);
+          observeResponseBody(upstreamRes, entry);
           upstreamRes.pipe(res);
           upstreamRes.once('end', () => finish(entry, { statusCode }));
           upstreamRes.once('error', (error) => finish(entry, { error: error.message }));

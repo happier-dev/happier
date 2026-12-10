@@ -5,10 +5,11 @@ import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseService } from '@happier-dev/plugin-sdk/storage';
 import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
-import { databaseActionLocalIdV1, PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1, selectUniqueCaptureDatabaseBindings, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { CapturedDatabaseFindingV1Schema, databaseActionLocalIdV1, PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1,
+    selectUniqueCaptureDatabaseBindings, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, type HostEventEnvelope, type HostEventId, type HostEventTarget } from '@happier-dev/plugin-sdk/events';
+import { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, projectAutomationDatabaseFindingSubjectV1, type HostEventEnvelope, type HostEventId, type HostEventTarget } from '@happier-dev/plugin-sdk/events';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -20,7 +21,7 @@ import { captureMigrations, createCaptureStore } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 import { runTelemetryCollector, telemetryCollectorRunner } from './runner.js';
 import { createCaptureRuntime } from '../runtime.js';
-import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects, startDatabaseFindingProjection } from './databaseFindings.js';
+import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects, startDatabaseFindingProjection, terminalFindingKey } from './databaseFindings.js';
 import { telemetryPartition } from './assignments.js';
 
 it('projects worktree findings in one summary read across healthy traces with no wire evidence', async () => {
@@ -355,7 +356,7 @@ describe('registered production collector runner', () => {
     });
 });
 
-it.each([true, false])('keeps the original database finding failure when emission fails = %s', async emissionFails => {
+it('preserves the original emission failure with no terminal checkpoint for queued findings', async () => {
     const fixture = createCaptureSqliteFixture();
     try {
         for (const migration of captureMigrations) await migration.up(fixture.db);
@@ -375,15 +376,10 @@ it.each([true, false])('keeps the original database finding failure when emissio
             }))),
         ]);
         const emissionError = Object.assign(new Error('Event transport failed'), { code: 'event_transport_unavailable' });
-        const retainedErrorCode = 'SQLITE_FULL';
-        const warn = vi.fn();
         let attempted = 0;
-        const services = { logger: { warn }, events: { plugin: {
+        const services = { logger: { warn() {} }, events: { plugin: {
             async emit() {
-                if (++attempted === 2) {
-                    fixture.failWrites(retainedErrorCode);
-                    if (emissionFails) throw emissionError;
-                }
+                if (++attempted === 2) throw emissionError;
                 return { status: 'admitted' as const, sequence: attempted, subscriberCount: 1 };
             },
         } } };
@@ -396,13 +392,7 @@ it.each([true, false])('keeps the original database finding failure when emissio
                 kind: 'database', serverId: 'home', target: { kind: 'binding', bindingId: 'orders-link' },
             }])),
         });
-        if (emissionFails) {
-            await expect(pending).rejects.toBe(emissionError);
-            expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), { code: retainedErrorCode });
-        } else {
-            await expect(pending).rejects.toMatchObject({ code: retainedErrorCode });
-            expect(warn).not.toHaveBeenCalled();
-        }
+        await expect(pending).rejects.toBe(emissionError);
         expect(attempted).toBe(2);
         expect(await fixture.db.query('SELECT findingId FROM captureDatabaseFindings')).toEqual([]);
     } finally { fixture.close(); }
@@ -454,10 +444,18 @@ it('projects production exceptions with zero unarmed finding admissions and one 
     let definitions: readonly PluginCheckpointedEventSourceDefinitionV1[] = [];
     const admissions: Array<Readonly<{ occurrenceId: string; occurredAt: number; payload: unknown }>> = [];
     const databaseFindings: unknown[] = [];
-    const databaseSubject = { kind: 'database', serverId: subject.serverId, target: {
-        kind: 'binding', bindingId: 'orders-link',
-    } } as const;
+    const databaseSubject = projectAutomationDatabaseFindingSubjectV1(subject.serverId, {
+        kind: 'environment_binding', environmentId: subject.environmentId, address: { service: 'orders' },
+    });
     const binding = { engine: 'postgresql', hostname: 'orders-db.test', port: 5432, database: 'orders', subject: databaseSubject };
+    const store = createCaptureStore(fixture.db, () => {});
+    const partition = telemetryPartition(subject.environmentId);
+    async function retainCheckpoint(finding: unknown) {
+        const { observation } = CapturedDatabaseFindingV1Schema.parse(finding);
+        await store.retainDatabaseFindings(partition, [{
+            findingId: terminalFindingKey(observation.evidenceIdentity), at: observation.observedWindow.toMs,
+        }]);
+    }
     let selectedBindings = [binding];
     let openingBinding: Promise<void> | undefined;
     let notifyBindingsChanged: (() => void) | undefined;
@@ -610,6 +608,7 @@ it('projects production exceptions with zero unarmed finding admissions and one 
             opening.resolve();
         }
         await vi.waitFor(() => expect(databaseFindings).toHaveLength(1));
+        await retainCheckpoint(databaseFindings[0]);
         expect(selectedBindingReads).toBe(1);
         const readIssues = async () => {
             const result = TriageScanResultV1Schema.parse(await host.invokeAction(scan, {
@@ -681,8 +680,6 @@ it('projects production exceptions with zero unarmed finding admissions and one 
         })));
         const groupKeys = admissions.map(({ payload }) => (payload as { groupKey: string }).groupKey);
         expect(new Set(groupKeys).size).toBe(3);
-        const store = createCaptureStore(fixture.db, () => {});
-        const partition = 'environment:assigned';
         const [query] = await store.list({ worktree: partition, traceId, kind: 'query', limit: 1 });
         const evidence = await Array.fromAsync(store.databaseFindingEvidence(partition, [traceId]));
         expect(evidence[0]?.endpointKeys.get(query.id)).toMatch(/^[a-zA-Z0-9_-]{43}$/);
@@ -691,6 +688,7 @@ it('projects production exceptions with zero unarmed finding admissions and one 
             observation: expect.objectContaining({ kind: 'suspected_n_plus_one' }),
         })));
         expect(databaseFindings).toHaveLength(2);
+        await retainCheckpoint(databaseFindings[1]);
         expect(JSON.stringify(databaseFindings)).not.toContain('orders-db.test');
         expect(selectedBindingReads).toBe(1);
         selectedBindings = [binding, { ...binding, subject: { ...databaseSubject,
@@ -709,6 +707,7 @@ it('projects production exceptions with zero unarmed finding admissions and one 
             observation: { summary: { calls: '4' } },
         }));
         expect(databaseFindings).toHaveLength(3);
+        await retainCheckpoint(databaseFindings.at(-1));
         await vi.waitFor(async () => {
             expect(await fixture.db.query(`SELECT COUNT(*) AS occurrences FROM captureDatabaseFindings
                 WHERE worktree = ? GROUP BY findingId ORDER BY occurrences DESC`, [partition])).toEqual([

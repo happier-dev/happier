@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { completeTerminalConnectForTest } from '@happier-tests/ui-terminal-enrollment';
 import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { decodeStoredCredentials, type Settings } from '../../../../../apps/cli/src/persistence';
+import { decodeStoredCredentials, type Settings, type StoredCredentials } from '../../../../../apps/cli/src/persistence';
 import { createCliActionExecutorFromCredentials } from '../../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { observeSessionSocketEvents } from '../../../../../apps/cli/src/session/transport/socket/sessionSocketAgentState';
 import { consumeDeferredCliApprovalResult } from '../../../../../apps/cli/src/session/actions/approvals/deferredResult';
@@ -164,75 +164,115 @@ export async function startProjectDaemonFixture(params: Readonly<{
       try {
         const accountId = readAccountIdFromToken(credentials.token);
         if (!accountId) throw new Error('Project Account terminal credential omitted its Account ID');
-        const observation = acquireRequesterAccountEncryptionCurrentness({ accountId,
-          token: credentials.token, serverBaseUrl: actionServerApiUrl });
-        disposals.push(() => observation.dispose());
-        const currentness = await observation.readWitness();
-        const snapshot = await runWithServerHttpBaseUrl(actionServerApiUrl, () => bootstrapAccountSettingsContext({
-          credentials, mode: 'blocking', publication: 'invocation', allowCacheFallback: false,
-          expectedAccountEncryptionMode: currentness.mode, minSettingsVersion: currentness.settingsVersion,
-          honorAccountSettingsModeEnv: false,
-        }));
-        const savedSecretOperationContext = runWithServerHttpBaseUrl(actionServerApiUrl,
-          () => createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
-            serverHttpBaseUrl: actionServerApiUrl, isCurrent: async signal => {
-              if (!live || signal?.aborted) return false;
-              if (observation.isCurrent(currentness)) return true;
-              const observed = await observation.read(signal);
-              return live && !signal?.aborted && sameRequesterAccountEncryptionCurrentness(observed, currentness);
-            } }));
-        disposals.push(async () => { savedSecretOperationContext.withdrawCatalog(); await savedSecretOperationContext.isCurrent(); });
-        const settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness,
-          operationContext: savedSecretOperationContext });
-        disposals.push(() => settingsPublication.dispose());
-        const approvalProfilesLifetime = new AbortController();
-        const approvalProfiles = createRequesterApprovalProfilePublication({ observation,
-          operationContext: savedSecretOperationContext, signal: approvalProfilesLifetime.signal });
-        disposals.push(() => { approvalProfilesLifetime.abort(); approvalProfiles.dispose(); });
-        const actionsSettingsProvider = createSnapshotActionSettingsProvider(() => {
-          const current = savedSecretOperationContext.readSnapshot();
-          if (!current) throw new Error('Project Account settings lifetime retired');
-          return current;
-        }, savedSecretOperationContext);
-        const ensureSettingsCurrent = async (signal?: AbortSignal) => {
-          if (!await settingsPublication.ensureCurrent(signal)) throw new Error('Project Account settings unavailable');
-          if (!await approvalProfiles.ensureCurrent(signal)) throw new Error('Project Account approval profiles unavailable');
-        };
-        // The held Account publication above and this Automation observer consume
-        // real pushes independently of whichever person UI is currently focused.
+        // The Automation observer consumes real pushes independently of whichever person UI is currently focused.
         await new Promise<void>((resolve, reject) => {
           const automationObserver = observeSessionSocketEvents({ token: credentials.token,
             serverUrl: actionServerApiUrl, scope: 'user' }, { onConnected: resolve, onError: reject });
           disposals.push(() => automationObserver.dispose());
         });
-        const executor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
-          serverId, serverIdentityId: serverId, serverApiUrl: actionServerApiUrl,
-          actionsSettingsProvider, savedSecretOperationContext });
-        const execute = async (actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {}) => {
-          await ensureSettingsCurrent(context.signal);
-          return await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
-            actionCaller: { kind: 'host' }, serverId, serverIdentityId: serverId,
-            actionRequestId: randomUUID(), ...context });
-        };
-        /** Retain the real CLI waiter while a person answers its Inbox Ask. */
-        async function executeWithApproval(actionId: ActionId, input: unknown,
-          onApprovalRequested: NonNullable<Parameters<typeof createCliActionExecutorFromCredentials>[0]['onApprovalRequested']>,
-          context: Partial<ActionExecutorContext> = {}) {
-          await ensureSettingsCurrent(context.signal);
-          const lifetime = new AbortController();
-          const signal = context.signal ? AbortSignal.any([context.signal, lifetime.signal]) : lifetime.signal;
-          const liveExecutor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
-            serverId, serverIdentityId: serverId, serverApiUrl: actionServerApiUrl, onApprovalRequested,
-            actionsSettingsProvider, savedSecretOperationContext,
-          }).bindInvocation(signal, { actionId, signal, surface: 'cli' });
-          try {
-            return await liveExecutor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
+        async function createCliActions(cliCredentials: StoredCredentials) {
+          const observation = acquireRequesterAccountEncryptionCurrentness({ accountId,
+            token: cliCredentials.token, serverBaseUrl: actionServerApiUrl });
+          disposals.push(() => observation.dispose());
+          const currentness = await observation.readWitness();
+          const snapshot = await runWithServerHttpBaseUrl(actionServerApiUrl, () => bootstrapAccountSettingsContext({
+            credentials: cliCredentials, mode: 'blocking', publication: 'invocation', allowCacheFallback: false,
+            expectedAccountEncryptionMode: currentness.mode, minSettingsVersion: currentness.settingsVersion,
+            honorAccountSettingsModeEnv: false,
+          }));
+          const savedSecretOperationContext = runWithServerHttpBaseUrl(actionServerApiUrl,
+            () => createInvocationSavedSecretOperationContextV1({ credentials: cliCredentials, snapshot,
+              serverHttpBaseUrl: actionServerApiUrl, isCurrent: async signal => {
+                if (!live || signal?.aborted) return false;
+                if (observation.isCurrent(currentness)) return true;
+                const observed = await observation.read(signal);
+                return live && !signal?.aborted && sameRequesterAccountEncryptionCurrentness(observed, currentness);
+              } }));
+          disposals.push(async () => { savedSecretOperationContext.withdrawCatalog(); await savedSecretOperationContext.isCurrent(); });
+          const settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness,
+            operationContext: savedSecretOperationContext });
+          disposals.push(() => settingsPublication.dispose());
+          const approvalProfilesLifetime = new AbortController();
+          const approvalProfiles = createRequesterApprovalProfilePublication({ observation,
+            operationContext: savedSecretOperationContext, signal: approvalProfilesLifetime.signal });
+          disposals.push(() => { approvalProfilesLifetime.abort(); approvalProfiles.dispose(); });
+          const actionsSettingsProvider = createSnapshotActionSettingsProvider(() => {
+            const current = savedSecretOperationContext.readSnapshot();
+            if (!current) throw new Error('Project Account settings lifetime retired');
+            return current;
+          }, savedSecretOperationContext);
+          const ensureSettingsCurrent = async (signal?: AbortSignal) => {
+            if (!await settingsPublication.ensureCurrent(signal)) throw new Error('Project Account settings unavailable');
+            if (!await approvalProfiles.ensureCurrent(signal)) throw new Error('Project Account approval profiles unavailable');
+          };
+          const executorOptions = { credentials: cliCredentials, readCredentials: async () => cliCredentials,
+            serverId, serverIdentityId: serverId, serverApiUrl: actionServerApiUrl,
+            actionsSettingsProvider, savedSecretOperationContext };
+          const executor = createCliActionExecutorFromCredentials(executorOptions);
+          const execute = async (actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {}) => {
+            await ensureSettingsCurrent(context.signal);
+            return await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
               actionCaller: { kind: 'host' }, serverId, serverIdentityId: serverId,
-              actionRequestId: randomUUID(), ...context, signal });
-          } finally { lifetime.abort(); }
+              actionRequestId: randomUUID(), ...context });
+          };
+          /** Retain the real CLI waiter while a person answers its Inbox Ask. */
+          async function executeWithApproval(actionId: ActionId, input: unknown,
+            onApprovalRequested: NonNullable<Parameters<typeof createCliActionExecutorFromCredentials>[0]['onApprovalRequested']>,
+            context: Partial<ActionExecutorContext> = {}) {
+            await ensureSettingsCurrent(context.signal);
+            const lifetime = new AbortController();
+            const signal = context.signal ? AbortSignal.any([context.signal, lifetime.signal]) : lifetime.signal;
+            const liveExecutor = createCliActionExecutorFromCredentials({ ...executorOptions, onApprovalRequested })
+              .bindInvocation(signal, { actionId, signal, surface: 'cli' });
+            try {
+              return await liveExecutor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
+                actionCaller: { kind: 'host' }, serverId, serverIdentityId: serverId,
+                actionRequestId: randomUUID(), ...context, signal });
+            } finally { lifetime.abort(); }
+          }
+          return {
+            execute,
+            executeWithApproval,
+            async replayApprovedApprovalRequest(artifactId: string) {
+              await ensureSettingsCurrent();
+              return await executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' });
+            },
+            /** The real UI person answers the Ask, and the CLI retains the final result. */
+            async executeReviewed(actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {},
+              executeAsPerson?: ExecuteProjectPersonAction): Promise<ActionExecuteResult> {
+              const approve = (artifactId: string, signal: AbortSignal) => {
+                const decide = (executeAction: ExecuteProjectPersonAction) =>
+                  executeAction('approval.request.decide', { artifactId, decision: 'approve' }, { signal });
+                return executeAsPerson ? decide(executeAsPerson)
+                  : account.withPersonActionClient(decide, { surface: 'coreAction' });
+              };
+              const result = await executeWithApproval(actionId, input, approve, context);
+              return await consumeDeferredCliApprovalResult(result, {
+                onApprovalRequested: approve,
+                execute,
+                token: cliCredentials.token,
+                serverHttpBaseUrl: actionServerApiUrl,
+                context: { signal: context.signal },
+              });
+            },
+          };
         }
         const account = { name, auth, terminal, credentials,
+          ...await createCliActions(credentials),
           uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }),
+          /** Use the real terminal sign-in of this Account's selected paired profile. */
+          async actionsFromEnrolledCli(machine: Readonly<{ homeDir: string; cliServerId: string;
+            target: Readonly<{ serverId: string; machineId: string }> }>) {
+            if (machine.target.serverId !== serverId) throw new Error('Enrolled CLI belongs to another Home');
+            const { serversDir } = resolveCliHomeStoragePaths(machine.homeDir);
+            const credentialFile = join(serversDir, machine.cliServerId, 'access.key');
+            const cliCredentials = await readFile(credentialFile, 'utf8')
+              .then(value => decodeStoredCredentials(JSON.parse(value))).catch(() => null);
+            if (!cliCredentials || readAccountIdFromToken(cliCredentials.token) !== accountId) {
+              throw new Error('Enrolled CLI credentials unavailable for this Account');
+            }
+            return await createCliActions(cliCredentials);
+          },
           async readProjectOrganizationRevision(project: Omit<Extract<ProjectAccountRowKeyV1, { kind: 'project-organization' }>, 'kind'>) {
             const key = { kind: 'project-organization' as const, ...project };
             const response = await fetchJson<unknown>(new URL(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, actionServerApiUrl).href, {
@@ -248,10 +288,6 @@ export async function startProjectDaemonFixture(params: Readonly<{
               || result.row.key.projectKey !== key.projectKey) throw new Error('Project organization read returned another row');
             return result.row.revision;
           },
-          async replayApprovedApprovalRequest(artifactId: string) {
-            await ensureSettingsCurrent();
-            return await executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' });
-          },
           readSessionMetadata(sessionId: string) {
             return fetchSessionMetadataV2({ baseUrl: server.baseUrl, token: auth.token, sessionId,
               machineKeys: [auth.accountMachineKey] });
@@ -261,29 +297,6 @@ export async function startProjectDaemonFixture(params: Readonly<{
             const ui = await connectUiPersonActionClient({ ...personActionConnection, accountSecret: auth.accountSigningSeed });
             try { return await ui.executeVoiceSpawn(input, randomUUID()); }
             finally { await ui.close(); }
-          },
-          execute,
-          executeWithApproval,
-          /** This fixture person approves the real Inbox request through the UI
-           * person client, as in the app; the terminal credential is automation
-           * and never a reviewer (isApprovalDecisionReviewerBindingV1). The retained
-           * execution, including any child Ask, supplies the final typed result. */
-          async executeReviewed(actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {},
-            executeAsPerson?: ExecuteProjectPersonAction) {
-            const approve = (artifactId: string, signal: AbortSignal) => {
-              const decide = (executeAction: ExecuteProjectPersonAction) =>
-                executeAction('approval.request.decide', { artifactId, decision: 'approve' }, { signal });
-              return executeAsPerson ? decide(executeAsPerson)
-                : account.withPersonActionClient(decide, { surface: 'coreAction' });
-            };
-            const result = await executeWithApproval(actionId, input, approve, context);
-            return await consumeDeferredCliApprovalResult(result, {
-              onApprovalRequested: approve,
-              execute,
-              token: credentials.token,
-              serverHttpBaseUrl: actionServerApiUrl,
-              context: { signal: context.signal },
-            });
           },
           async withPersonActionClient<T>(run: (execute: ExecuteProjectPersonAction) => Promise<T>,
             options: Readonly<{ presentation?: Readonly<{ action: PluginContributionIdentityV1; machineId: string }>;

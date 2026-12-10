@@ -24,11 +24,30 @@ export const PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1 = {
 export const CAPTURED_DATABASE_FINDING_EVENT_REF_V1 = {
     pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: 'database-finding-captured',
 } as const;
+export const CAPTURED_DATABASE_FINDING_SUBSCRIPTION_LOCAL_ID_V1 = 'watch-captured-database-finding';
+export const DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1 = {
+    pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: 'capture/finding/checkpoint',
+} as const;
+const DatabaseFindingCheckpointSourceV1Schema = defineProtocolObject({
+    environmentId: defineProtocolString({ minLength: 1 }),
+    traceId: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
+export const DatabaseFindingCheckpointInputV1Schema = defineProtocolObject({
+    source: DatabaseFindingCheckpointSourceV1Schema,
+    sourceScope: DatabaseFindingSourceScopeV1ProtocolSchema,
+    findingId: defineProtocolString({ minLength: 1 }),
+    // Omit the terminal observation time to read the existing checkpoint.
+    at: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
+}, { policy: 'closed' });
+export const DatabaseFindingCheckpointResultV1Schema = defineProtocolObject({
+    kind: defineProtocolUnion([defineProtocolLiteral('seen'), defineProtocolLiteral('unseen')]),
+}, { policy: 'closed' });
 export const CapturedDatabaseFindingV1Schema = defineProtocolObject({
     observation: DatabaseFindingObservationV1ProtocolSchema,
     subject: AutomationDatabaseFindingSubjectV1ProtocolSchema,
     observationReceivedAt: defineProtocolNumber({ integer: true, minimum: 0 }),
     observedDelta: defineProtocolLiteral(1),
+    checkpointSource: DatabaseFindingCheckpointSourceV1Schema.optional(),
 }, { policy: 'closed' });
 export type CapturedDatabaseFindingV1 = ReturnType<typeof CapturedDatabaseFindingV1Schema.parse>;
 

@@ -4,7 +4,8 @@ import { AutomationDatabaseFindingSubjectV1ProtocolSchema, automationSubjectKeyV
 import { admitCheckpointedPluginEventObservationForSourcesV1,
     createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
-import { DATABASE_FINDING_SOURCE_CONTRACT_VERSION } from '@happier-dev/database-protocol';
+import { DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+    DatabaseFindingCheckpointResultV1Schema, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
 import {
     DatabaseFindingObservationV1ProtocolSchema,
     type DatabaseFindingObservationV1,
@@ -66,7 +67,7 @@ export async function emitDatabaseFindingObservation(input: Readonly<{
 } & (
     | { observation: DatabaseFindingObservationV1 }
     | { sourceScope: DatabaseFindingObservationV1['sourceScope']; projectObservation: () => DatabaseFindingObservationV1 }
-)>, context: PluginInvocationContext): Promise<Readonly<{ code: string }> | undefined> {
+)>, context: PluginInvocationContext, checkpoint?: () => Promise<unknown>): Promise<Readonly<{ code: string }> | undefined> {
     const { subject } = input;
     // The Capture subscriber parsed both fields at ingress. Native projection
     // builds its observation on demand and validates it before publishing.
@@ -93,6 +94,28 @@ export async function emitDatabaseFindingObservation(input: Readonly<{
                 subjectContexts: [{ role: 'operand', subject }],
             };
         },
-    }, context);
+    }, context, checkpoint && { checkpointOnOccurrenceConflict: true });
     if (disposition.kind === 'unsettled') return disposition.failure ?? { code: 'action_failed' };
+    // No matching definition is safe for ordinary source cursors, but has no Home disposition to retain.
+    if (checkpoint && disposition.admissions?.length) {
+        context.signal.throwIfAborted();
+        await checkpoint();
+    }
+}
+
+export async function emitCapturedDatabaseFinding(finding: CapturedDatabaseFindingV1, context: PluginInvocationContext) {
+    const { checkpointSource: source, observation } = finding;
+    if (source === undefined) return emitDatabaseFindingObservation(finding, context);
+    const identity = { source, sourceScope: observation.sourceScope, findingId: observation.evidenceIdentity };
+    const options = { signal: context.signal };
+    // The local subscription is serialized, but copies accepted before the write can be queued behind it.
+    const checkpoint = DatabaseFindingCheckpointResultV1Schema.parse(
+        await context.services.actions.execute(DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1, identity, options),
+    );
+    if (checkpoint.kind === 'seen') return;
+    return emitDatabaseFindingObservation(finding, context, async () => DatabaseFindingCheckpointResultV1Schema.parse(
+        await context.services.actions.execute(DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1, {
+            ...identity, at: observation.observedWindow.toMs,
+        }, options),
+    ));
 }

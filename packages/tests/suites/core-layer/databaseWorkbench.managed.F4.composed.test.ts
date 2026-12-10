@@ -31,7 +31,8 @@ import { AutomationV3RunListResponseSchema, buildAccountStoredContentCompatibili
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventActionHttpPathsV1,
-  AutomationEventAdmitHttpRequestV1Schema, AutomationEventStoredDefinitionsReadHttpRequestV1Schema } from '@happier-dev/protocol/automations/event';
+  AutomationEventAdmitHttpRequestV1Schema, AutomationEventAdmitHttpResultV1Schema,
+  AutomationEventStoredDefinitionsReadHttpRequestV1Schema } from '@happier-dev/protocol/automations/event';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, MachineRolesGetResultV1Schema } from '@happier-dev/protocol/machines/roles/machineRolesV1';
@@ -103,6 +104,9 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
   const sessionReadAdmissions: { sessionId: string; target: unknown; statusCode: number | null }[] = [];
   const collectorReadStatus = new Map<string, number | null>();
   const admittedFindings: string[] = [];
+  let interruptNextFindingAdmission = false;
+  let interruptedFindingAdmissions = 0;
+  let holdNextFindingAdmission: Promise<void> | undefined;
   let databaseSourceReads = 0;
   const providerBoundary = {
     seedManagedProjects: true,
@@ -140,6 +144,20 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
       advertiseRequestObservationEndpoint: provider === 'neon',
       captureRequestBody: request => request.path === eventAdmitPath || request.path === eventSourcePath
         || observeSessionReads && request.path === actionAdmissionPath,
+      captureResponseBody: request => request.path === eventAdmitPath,
+      async beforeHttpRequest(request) {
+        if (request.path !== eventAdmitPath) return;
+        if (interruptNextFindingAdmission) {
+          interruptNextFindingAdmission = false;
+          interruptedFindingAdmissions++;
+          throw new Error('Finding admission transport unavailable');
+        }
+        if (holdNextFindingAdmission) {
+          const heldAdmission = holdNextFindingAdmission;
+          holdNextFindingAdmission = undefined;
+          await heldAdmission;
+        }
+      },
       beforeForwardResponse(request) {
         if (request.method === 'GET' && /^\/v1\/deployments\/environments\/[^/?]+(?:\?|$)/.test(request.path)) {
           const id = request.path.split('/').at(-1)?.split('?')[0];
@@ -167,13 +185,13 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
         }
       },
     });
-    const account = await fixture.createAccount(`${provider}-fresh-owner`);
-    const accountId = readAccountIdFromToken(account.credentials.token);
-    const recipientContentPublicKey = nacl.box.keyPair.fromSecretKey(account.auth.accountMachineKey).publicKey;
-    expect(await account.execute('machines.list', { serverId: fixture.serverId })).toMatchObject({ ok: true, result: { items: [] } });
+    const owner = await fixture.createAccount(`${provider}-fresh-owner`);
+    const accountId = readAccountIdFromToken(owner.credentials.token);
+    const recipientContentPublicKey = nacl.box.keyPair.fromSecretKey(owner.auth.accountMachineKey).publicKey;
+    expect(await owner.execute('machines.list', { serverId: fixture.serverId })).toMatchObject({ ok: true, result: { items: [] } });
     expect(await fixture.postgres.sql('happier', 'SELECT count(*) FROM "ProjectSource"')).toBe('0');
     expect(await fixture.postgres.sql('happier', 'SELECT count(*) FROM "Machine"')).toBe('0');
-    await fixture.claimHomeOwner(account);
+    await fixture.claimHomeOwner(owner);
     expect((await fetchJson(`${fixture.server.baseUrl}/health`)).status, 'Plan 85 Home READY').toBe(200);
     const requesterVendor = mode === 'session' ? await createIsolatedFakeClaudeControlShim({
       testDir: join(testDir, 'requester-claude'), captureEnvironmentKeys: [], logFullStdin: false,
@@ -184,7 +202,8 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
       ...(requesterVendor ? { HAPPIER_CLAUDE_PATH: requesterVendor.executablePath } : {}),
       HAPPIER_DEPLOYED_TELEMETRY_PORT: String(collectorPort),
       NODE_OPTIONS: `${fixture.sourceOptions} --import ${providerHttpPreload}` } };
-    const machine = await fixture.enrollDaemon(account, managedDaemonOptions);
+    const machine = await fixture.enrollDaemon(owner, managedDaemonOptions);
+    const account = { ...owner, ...await owner.actionsFromEnrolledCli(machine) };
     await writeFile(join(testDir, 'runtime.json'), JSON.stringify({ homeId: fixture.serverId,
       serverPid: fixture.server.proc.child.pid, daemonPid: machine.daemon.state.pid,
       machineId: machine.target.machineId, sourceRuntime: true }));
@@ -516,7 +535,8 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
           await installDatabaseCapturePluginFixture({ testDir, daemonPort: machine.daemon.state.httpPort, controlToken: machine.daemon.state.controlToken });
           const otherAccount = await fixture.createAccount('plan85-unshared-owner');
           const otherMachine = await fixture.enrollDaemon(otherAccount);
-          const refused = await otherAccount.executeReviewed('deployments.environments.create', {
+          const otherCli = await otherAccount.actionsFromEnrolledCli(otherMachine);
+          const refused = await otherCli.executeReviewed('deployments.environments.create', {
             serverId: address.serverId, name: 'Unshared collector control', requestKey: randomUUID(),
             newProject: { name: 'Plan 85 private', requestKey: randomUUID(), owner: {
               kind: 'account', accountId: readAccountIdFromToken(otherAccount.credentials.token),
@@ -608,6 +628,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
             expect(await response.json()).not.toHaveProperty('partialSuccess');
           }
           const first = trace(database);
+          interruptNextFindingAdmission = true;
           try {
             await waitFor(async () => {
               await emit(selectedToken, first);
@@ -627,36 +648,85 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
             if (selected === 200 && [403, 404].includes(refused ?? 0)) return true;
             throw new Error(`Collector binding read statuses ${selected ?? 'missing'} / ${refused ?? 'missing'}`);
           }, { context: 'Home must admit collector binding reads only for the selected Environment after workload traffic' });
+          await waitFor(() => interruptedFindingAdmissions === 1,
+            { context: 'The first finding admission fails before reaching Home' });
+          expect(await runs(armed.set.automationId)).toEqual([]);
+          const released = Promise.withResolvers<void>();
+          holdNextFindingAdmission = released.promise;
+          try {
+            await emit(selectedToken, trace(database));
+            await waitFor(() => holdNextFindingAdmission === undefined,
+              { context: 'Repeated finding reaches the blocked Home listener' });
+            // Hold the first listener while the collector receives the burst so this exercises
+            // both already-queued findings and findings received after terminal settlement.
+            for (let sent = 0; sent < 300; sent += 50) {
+              await emit(selectedToken, ...Array.from({ length: 50 }, () => trace(database)));
+            }
+          } finally {
+            released.resolve();
+          }
           await waitFor(async () => (await runs(armed.set.automationId)).some(run => run.state === 'succeeded'),
-            { timeoutMs: 90_000, context: 'Configured installed Workbench finding completes real Workflow Run' });
+            { timeoutMs: 90_000, context: 'Repeated finding after an unsettled first admission completes a real Workflow Run' });
           expect(await runs(armed.set.automationId)).toHaveLength(1);
-          await emit(selectedToken, first);
           await emit(selectedToken, trace(`${database}_neighbor`));
           await emit(selectedToken, trace());
           // Export distinct application requests in the same batches the OTLP receiver accepts in production.
-          const remaining = 999;
+          const remaining = 699;
           const requestsPerExport = 50;
           for (let sent = 0; sent < remaining; sent += requestsPerExport) {
             const requests = Array.from({ length: Math.min(requestsPerExport, remaining - sent) }, () => trace(database));
             await emit(selectedToken, ...requests);
           }
-          expect(admittedFindings).toHaveLength(1);
-          expect(await runs(armed.set.automationId)).toHaveLength(1);
+          const repeatedRuns = await runs(armed.set.automationId);
           await emit(selectedToken, trace(database, 'SELECT $1::integer AS plan85_control_id'));
           await waitFor(async () => (await runs(armed.set.automationId)).filter(run => run.state === 'succeeded').length === 2,
             { timeoutMs: 90_000, context: 'A distinct SQL shape on the same binding completes one more Run' });
           expect(await runs(neighboring.set.automationId)).toEqual([]);
-          expect(admittedFindings.length).toBe(2);
+          const proxy = fixture.requestProxy;
+          if (!proxy) throw new Error('Plan 85 Home request recorder unavailable');
+          const eventRequests = () => proxy.entries().filter(request => request.path === eventAdmitPath);
+          await waitFor(() => eventRequests().every(request => request.endedAtMs !== null),
+            { context: 'Home Event-admit responses finish recording' });
+          const admissions = eventRequests().flatMap(request => {
+            if (!request.body?.complete || request.body.truncated) return [];
+            const admission = AutomationEventAdmitHttpRequestV1Schema.parse(JSON.parse(request.body.text));
+            const operand = 'input' in admission ? admission.input : admission.hostEvidence;
+            if (operand.eventRef.pluginId !== DATABASE_FINDING_EVENT_REF.pluginId
+              || operand.eventRef.localId !== DATABASE_FINDING_EVENT_REF.localId) return [];
+            const definitionIndex = operand.definitions.findIndex(definition => definition.automationId === armed.set.automationId
+              && definition.triggerId === armed.triggerId);
+            if (definitionIndex < 0) return [];
+            const occurrenceKey = 'input' in admission ? admission.input.occurrenceId
+              : admission.hostEvidence.definitions[definitionIndex]!.occurrenceKey;
+            return [{ request, definitionIndex, occurrenceKey }];
+          });
+          const repeatedRequests = admissions.filter(entry => entry.occurrenceKey === admissions[0]?.occurrenceKey);
+          const repeatedAdmissions = repeatedRequests.flatMap(({ request, definitionIndex }) => {
+            if (request.statusCode !== 200) return [];
+            if (!request.responseBody?.complete || request.responseBody.truncated) throw new Error('Plan 85 Home admission receipt unavailable');
+            const receipt = AutomationEventAdmitHttpResultV1Schema.parse(JSON.parse(request.responseBody.text));
+            const result = receipt.results[definitionIndex];
+            return result?.kind === 'admitted' ? [result] : [];
+          });
+          console.info('Plan 85 repeated database finding counts', {
+            attempts: repeatedRequests.length + interruptedFindingAdmissions,
+            homeRequests: repeatedRequests.length, events: repeatedAdmissions.length, runs: repeatedRuns.length,
+          });
+          expect(repeatedRequests, 'Queued copies of a settled shape skip Home admission').toHaveLength(1);
+          expect(repeatedAdmissions).toHaveLength(1);
+          expect(repeatedRuns).toHaveLength(1);
+          expect(repeatedAdmissions[0]?.runId).toBe(repeatedRuns[0]?.id);
           const privateValues = [direct.href, JSON.stringify(direct.password), 'plan85_id', JSON.stringify(database)];
           expect(admittedFindings.some(request => privateValues.some(value => request.includes(value)))).toBe(false);
           const readsBefore = databaseSourceReads;
+          const admissionsBeforeDisable = admittedFindings.length;
           const disabled = WorkflowTriggerWriteResultV1Schema.parse(await invoke('workflow.trigger.update', {
             automationId: armed.set.automationId,
             expectedRevision: armed.set.revision, patch: { enabled: false } }));
           expect(disabled.set.enabled).toBe(false);
           await emit(selectedToken, trace(database, 'SELECT $1::integer AS plan85_disabled_id'));
           await waitFor(() => databaseSourceReads > readsBefore, { context: 'Installed Workbench reloads the source catalog after disable' });
-          expect(admittedFindings.length).toBe(2);
+          expect(admittedFindings).toHaveLength(admissionsBeforeDisable);
           expect(await runs(armed.set.automationId)).toHaveLength(2);
           await invoke('workflow.trigger.remove', { automationId: armed.set.automationId, triggerId: armed.triggerId });
           await invoke('workflow.trigger.remove', { automationId: neighboring.set.automationId, triggerId: neighboring.triggerId });

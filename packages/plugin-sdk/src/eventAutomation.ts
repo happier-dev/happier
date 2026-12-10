@@ -599,12 +599,15 @@ export async function admitCheckpointedPluginEventObservationV1(
  * source instance IDs in a single revision-stable catalog query. When no
  * triggers match any of the addressed sources, `buildObservation` is not
  * invoked so payload construction and schema parsing are skipped completely.
+ * A grouped source may checkpoint an occurrence conflict when all observations
+ * with the same occurrence identity represent the same source outcome.
  */
 export async function admitCheckpointedPluginEventObservationForSourcesV1(
     input: PluginEventMultiSourceObservationV1,
     context: PluginInvocationContext,
+    options?: Readonly<{ checkpointOnOccurrenceConflict?: true }>,
 ): Promise<PluginEventDispositionV1> {
-    return admitPluginEventObservationForSourcesUnderScopeV1(input, context, { kind: 'checkpointedPull' });
+    return admitPluginEventObservationForSourcesUnderScopeV1(input, context, { kind: 'checkpointedPull' }, undefined, options);
 }
 
 /**

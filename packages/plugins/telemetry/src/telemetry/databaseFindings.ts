@@ -1,14 +1,19 @@
-import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, type DeploymentTelemetryServiceV1 } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput,
+    type DeploymentTelemetryServiceV1, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { RepeatedQueryEvidence } from '../analysis/requests.js';
 import { automationSubjectKeyV1, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
-import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
+import { PluginError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, databaseEndpointKey, type CapturedDatabaseFindingV1,
+import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CAPTURED_DATABASE_FINDING_SUBSCRIPTION_LOCAL_ID_V1,
+    DATABASE_PLUGIN_ID_V1, DatabaseFindingCheckpointInputV1Schema, DatabaseFindingCheckpointResultV1Schema,
+    databaseEndpointKey, type CapturedDatabaseFindingV1,
     type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { projectCaptureFindings, readCaptureFindingEndpointKey } from '../analysis/findings.js';
 import { analyzeCaptureQueryRepetitions, analyzeCaptureWorktreeRepetitions, type createCaptureReader } from '../read.js';
 import type { CaptureRuntime } from '../runtime.js';
+import type { createCaptureBackgroundOwner } from '../background.js';
 import { telemetryPartition, TELEMETRY_PARTITION_PREFIX } from './assignments.js';
 
 type BindingSource = NonNullable<DeploymentTelemetryServiceV1['databaseBindings']>;
@@ -20,6 +25,56 @@ type BindingSnapshot = {
 type FindingTrace = Awaited<ReturnType<ReturnType<typeof createCaptureReader>['trace']>>;
 type FindingEvidence = Pick<FindingTrace, 'summaries' | 'repeatedQueries'> & Partial<Pick<FindingTrace, 'worktreeRepetitions'>>;
 export type WorktreeFindingSubjects = ReadonlyMap<string, AutomationDatabaseFindingSubjectV1>;
+
+// Rows written by older collectors establish broker acceptance only.
+export const terminalFindingKey = (findingId: string) => `terminal:${findingId}`;
+
+export function createDatabaseFindingCheckpointAction(
+    acquireRuntime: ReturnType<typeof createCaptureBackgroundOwner>['acquireRuntime'],
+): PluginActionDefinition {
+    return {
+        title: 'Checkpoint a captured database finding', execution: { target: 'daemon' },
+        scopes: ['global'], surfaces: ['plugin'], readOnly: false, dangerLevel: 'writesLocal',
+        inputSchema: DatabaseFindingCheckpointInputV1Schema,
+        resultSchema: DatabaseFindingCheckpointResultV1Schema,
+        async run(rawInput: JsonValue, context: PluginInvocationContext) {
+            const input = rawInput as ReturnType<typeof DatabaseFindingCheckpointInputV1Schema.parse>;
+            const { caller } = context;
+            if (caller?.kind !== 'plugin' || caller.pluginId !== DATABASE_PLUGIN_ID_V1
+                || caller.contribution.qualifiedId !== `${DATABASE_PLUGIN_ID_V1}/events/${CAPTURED_DATABASE_FINDING_SUBSCRIPTION_LOCAL_ID_V1}`
+                || caller.materialization?.machineId !== input.sourceScope.machineId) {
+                throw new PluginError({ code: 'capture_source_unavailable' });
+            }
+            const { runtime, release } = await acquireRuntime(context);
+            try {
+                const partition = telemetryPartition(input.source.environmentId);
+                const findingId = terminalFindingKey(input.findingId);
+                const { at } = input;
+                return await runtime.ingest.exclusive(async () => {
+                    context.signal.throwIfAborted();
+                    if (at === undefined) {
+                        const seen = await runtime.store.existingDatabaseFindings(partition, [findingId]);
+                        return { kind: seen.has(findingId) ? 'seen' : 'unseen' };
+                    }
+                    // Clear or collector withdrawal may have removed the captured evidence during Home admission.
+                    if (!(await runtime.store.traceDatabaseMemberKeys(partition, input.source.traceId, 'otlp')).size) {
+                        return { kind: 'unseen' };
+                    }
+                    context.signal.throwIfAborted();
+                    await runtime.store.retainDatabaseFindings(partition, [{ findingId, at }]);
+                    return { kind: 'seen' };
+                });
+            } finally {
+                try { await release(); }
+                catch (error) {
+                    context.services.logger.warn('Database finding checkpoint cleanup failed', {
+                        code: readUnexpectedActionErrorDiagnosticV1(error).errorCode,
+                    });
+                }
+            }
+        },
+    };
+}
 
 export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context: Pick<BackgroundServiceContext, 'signal'> & {
     services: {
@@ -40,7 +95,7 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
         const observationReceivedAt = Date.now();
         const stillActive = () => !context.signal.aborted && isCurrent?.() !== false;
         const pageSize = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-        async function project(trace: FindingEvidence, endpointKeys?: ReadonlyMap<string, string>) {
+        async function project(trace: FindingEvidence, traceId: string, endpointKeys?: ReadonlyMap<string, string>) {
             const result: { finding: CapturedDatabaseFindingV1; evidenceIds: readonly string[] }[] = [];
             if (!stillActive()) return result;
             const selected = await input.selectSubjects(trace, endpointKeys);
@@ -57,6 +112,7 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                         ]);
                     result.push({ evidenceIds: repetition.observationIds,
                         finding: { subject, observationReceivedAt, observedDelta: 1,
+                            ...(source.kind === 'environment' ? { checkpointSource: { environmentId: source.environmentId, traceId } } : {}),
                             observation: { v, sourceRef, sourceScope, evidenceIdentity, kind: repetition.kind, observedWindow, coverage, summary } } });
                 });
             return result;
@@ -67,42 +123,15 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                 ? projected.filter(({ evidenceIds }) => evidenceIds.every(id => retained.has(id)))
                 : projected;
             if (eligible.length === 0) return;
-            if (source.kind === 'worktree') {
-                for (const { finding } of eligible) {
+            const seen = source.kind === 'worktree' ? undefined : await runtime.store.existingDatabaseFindings(
+                partition,
+                eligible.map(({ finding }) => terminalFindingKey(finding.observation.evidenceIdentity)),
+            );
+            for (const { finding } of eligible) {
+                if (!seen?.has(terminalFindingKey(finding.observation.evidenceIdentity))) {
                     await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
                 }
-                return;
             }
-            // Batch marker reads and writes within the store's database limits.
-            const seen = new Set(await runtime.store.existingDatabaseFindings(
-                partition,
-                eligible.map(({ finding }) => finding.observation.evidenceIdentity),
-            ));
-            const toRetain: Array<{ findingId: string; at: number }> = [];
-            const retainMarkers = () => runtime.store.retainDatabaseFindings(partition, toRetain);
-            try {
-                for (const { finding } of eligible) {
-                    const { evidenceIdentity, observedWindow } = finding.observation;
-                    // The ingest writer serializes first observation with both replay and Clear.
-                    // Workbench forwards the stable identity to Home for Event and Run dedupe.
-                    if (!seen.has(evidenceIdentity)) {
-                        await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
-                        seen.add(evidenceIdentity);
-                    }
-                    toRetain.push({ findingId: evidenceIdentity, at: observedWindow.toMs });
-                }
-            } catch (emissionError) {
-                try {
-                    await retainMarkers();
-                } catch (retentionError) {
-                    context.services.logger.warn('Database Capture finding markers could not be retained', {
-                        code: readUnexpectedActionErrorDiagnosticV1(retentionError).errorCode,
-                    });
-                } finally {
-                    throw emissionError;
-                }
-            }
-            await retainMarkers();
         }
         // A newly arrived parent can complete a trace whose query spans were committed earlier.
         const querySource = source.kind === 'environment' ? 'otlp' : 'wire';
@@ -112,7 +141,7 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
             const evidence = querySource === 'wire'
                 ? { repeatedQueries: [], worktreeRepetitions: analyzeCaptureWorktreeRepetitions(trace.summaries, trace.endpointKeys) }
                 : { repeatedQueries: analyzeCaptureQueryRepetitions(trace.summaries) };
-            const projected = await project({ summaries: trace.summaries, ...evidence }, trace.endpointKeys);
+            const projected = await project({ summaries: trace.summaries, ...evidence }, trace.traceId, trace.endpointKeys);
             if (!projected.length) continue;
             await runtime.ingest.exclusive(async () => {
                 if (!stillActive()) return;

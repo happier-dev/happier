@@ -34,8 +34,9 @@ import { openWorkbenchActions } from './ui/surface/openWorkbench.js';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID, databaseFindingEvent,
     databaseFindingEventSetupAction } from './insights/events.js';
 import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseInsightSourceContributionProtocolV1 } from '@happier-dev/database-protocol/v1';
-import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
-import { emitDatabaseFindingObservation } from './insights/events.js';
+import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CAPTURED_DATABASE_FINDING_SUBSCRIPTION_LOCAL_ID_V1,
+    CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
+import { emitCapturedDatabaseFinding } from './insights/events.js';
 import {
     ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_FILE_RENDERER_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_RENDERER_ID, WORKBENCH_PAGE_VIEW_ID,
     WORKBENCH_PANEL_ARTIFACT_ID, WORKBENCH_PANEL_RENDERER_ID, WORKBENCH_PANEL_VIEW_ID,
@@ -208,10 +209,10 @@ export const plugin = definePlugin({
     },
     events: {
         [DATABASE_FINDING_EVENT_REF.localId]: databaseFindingEvent,
-        'watch-captured-database-finding': {
+        [CAPTURED_DATABASE_FINDING_SUBSCRIPTION_LOCAL_ID_V1]: {
             declaration: { kind: 'subscription', target: { kind: 'plugin', event: CAPTURED_DATABASE_FINDING_EVENT_REF_V1, optional: true } },
             handler: async (payload, context) => {
-                const unsettled = await emitDatabaseFindingObservation(CapturedDatabaseFindingV1Schema.parse(payload), context);
+                const unsettled = await emitCapturedDatabaseFinding(CapturedDatabaseFindingV1Schema.parse(payload), context);
                 if (unsettled) context.services.logger.warn('Database finding observation was not emitted', { code: unsettled.code });
             },
         },

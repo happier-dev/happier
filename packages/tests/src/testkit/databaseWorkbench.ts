@@ -101,6 +101,8 @@ export async function startDatabaseWorkbenchFixture(params: Readonly<{
   serverPreloadModules?: Parameters<typeof import('./teamSetupF').startTeamSetupFFixture>[0]['serverPreloadModules'];
   advertiseRequestObservationEndpoint?: boolean;
   captureRequestBody?: (request: RecordedHttpProxyRequest) => boolean;
+  captureResponseBody?: (request: RecordedHttpProxyRequest) => boolean;
+  beforeHttpRequest?: (request: RecordedHttpProxyRequest) => void | Promise<void>;
   beforeForwardResponse?: (request: RecordedHttpProxyRequest) => void | Promise<void>;
 }>) {
   // Load the CLI composition only when starting it, under the composed runner's
@@ -114,7 +116,9 @@ export async function startDatabaseWorkbenchFixture(params: Readonly<{
       guestReachableHome: params.guestReachableHome,
       serverPreloadModules: params.serverPreloadModules,
       advertiseRequestObservationEndpoint: params.advertiseRequestObservationEndpoint,
-      captureRequestBody: params.captureRequestBody, beforeForwardResponse: params.beforeForwardResponse,
+      beforeHttpRequest: params.beforeHttpRequest,
+      captureRequestBody: params.captureRequestBody, captureResponseBody: params.captureResponseBody,
+      beforeForwardResponse: params.beforeForwardResponse,
       serverEnv: { NODE_ENV: process.env.NODE_ENV, ...params.serverEnv, DATABASE_URL: postgres.homeDatabaseUrl } });
     return { ...composition, postgres,
       async stop() {

@@ -12112,6 +12112,17 @@ input and persisted formats keep their shapes. Older callers can omit the
 baseline. Earlier strict Brief readers require a matching Workbench SDK and
 bundled declaration when the field is supplied.
 
+In unreleased 0.3, the daemon-local captured database finding Event can carry
+the retained Capture trace address. The Database Workbench subscription uses
+it to check the existing Capture checkpoint before Home admission and retain
+the checkpoint after Home settles. Queued copies of that finding then skip
+Home admission.
+Only that subscription can invoke the Telemetry checkpoint Action on the
+collector Machine. Both bundled plugins need matching declarations when the
+address is supplied. The Home Event, selected binding, and occurrence
+identity keep their shapes. Earlier queue-acceptance markers are ignored by
+the terminal check and expire under ordinary Capture retention.
+
 In unreleased 0.3, the configured Triage Session handoff accepts a closed
 `databaseFinding` context and evidence arm. It carries the existing Database
 Brief Action's typed input and optional explicit workspace address. Triage

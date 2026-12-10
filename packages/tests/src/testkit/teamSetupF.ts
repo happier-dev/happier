@@ -33,6 +33,7 @@ export async function startTeamSetupFFixture(params: Readonly<{
   beforeHttpRequest?: (request: RecordedHttpProxyRequest) => void | Promise<void>;
   beforeForwardResponse?: (request: RecordedHttpProxyRequest) => void | Promise<void>;
   captureRequestBody?: (request: RecordedHttpProxyRequest) => boolean;
+  captureResponseBody?: (request: RecordedHttpProxyRequest) => boolean;
   requestBodyMaxBytes?: number;
   serverEnv?: Parameters<typeof startProjectDaemonFixture>[0]['serverEnv'];
   serverPreloadModules?: Parameters<typeof startProjectDaemonFixture>[0]['serverPreloadModules'];
@@ -43,7 +44,7 @@ export async function startTeamSetupFFixture(params: Readonly<{
     advertiseRequestObservationEndpoint: params.advertiseRequestObservationEndpoint,
     dbProvider: params.dbProvider, guestReachableHome: params.guestReachableHome, serverEnv: params.serverEnv,
     serverPreloadModules: params.serverPreloadModules,
-    ...((params.observeActionRequests || params.observeSavedHealthSourceSelections || params.observeAutomationWriteFailures || params.beforeHttpRequest || params.beforeForwardResponse || params.captureRequestBody)
+    ...((params.observeActionRequests || params.observeSavedHealthSourceSelections || params.observeAutomationWriteFailures || params.beforeHttpRequest || params.beforeForwardResponse || params.captureRequestBody || params.captureResponseBody)
       ? { requestObservation: {
         onRequestStart: params.beforeHttpRequest,
         beforeForwardResponse: params.beforeForwardResponse,
@@ -51,7 +52,8 @@ export async function startTeamSetupFFixture(params: Readonly<{
         captureRequestBody: (request: RecordedHttpProxyRequest) => request.path === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1
           || (params.observeSavedHealthSourceSelections === true && request.path === '/v3/automations/query')
           || params.captureRequestBody?.(request) === true,
-        captureResponseBody: params.observeSavedHealthSourceSelections === true || params.observeAutomationWriteFailures === true,
+        captureResponseBody: params.observeSavedHealthSourceSelections === true || params.observeAutomationWriteFailures === true
+          ? true : params.captureResponseBody,
       } } : {}),
   });
   const { server, serverId, sourceOptions, requestProxy } = core;
