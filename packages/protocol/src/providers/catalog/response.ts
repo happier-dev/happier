@@ -35,12 +35,6 @@ function normalizeModels(models: readonly ProviderCatalogProbeModelV1[]): readon
   return parsed;
 }
 
-function readCatalogListCapability(value: unknown, marker: string): 'supported' | 'unsupported' | undefined {
-  if (!Array.isArray(value) || value.length === 0
-    || !value.every((item: unknown) => typeof item === 'string' && item.trim() !== '')) return undefined;
-  return value.includes(marker) ? 'supported' : 'unsupported';
-}
-
 function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
   const rows = providerCatalogFields.array(providerCatalogFields.requiredData(input, 'data'), 'OpenAI model list');
   return {
@@ -62,8 +56,8 @@ function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
         ? ProviderCatalogProbeModelV1Schema.shape.connectedAccountPurposes.parse(purposeProperty.value)
         : undefined;
       const architecture = providerCatalogFields.optionalData(row, 'architecture');
-      const imageInput = readCatalogListCapability(providerCatalogFields.optionalData(architecture, 'input_modalities'), 'image');
-      const toolRoundTrips = readCatalogListCapability(providerCatalogFields.optionalData(row, 'supported_parameters'), 'tools');
+      const imageInput = providerCatalogFields.listCapability(providerCatalogFields.optionalData(architecture, 'input_modalities'), 'image');
+      const toolRoundTrips = providerCatalogFields.listCapability(providerCatalogFields.optionalData(row, 'supported_parameters'), 'tools');
       const modelOptions = readProviderCatalogReasoningModelOptions(providerCatalogFields.optionalData(row, 'reasoning'));
       const reasoningControls = modelOptions.length > 0 ? 'supported' as const : undefined;
       const capabilities = {

@@ -15,10 +15,14 @@ export const parseDeepSeekModels: ProviderCatalogParser = (body) => {
     models: models.map((model, index) => {
       const row = rows[index];
       const contextWindow = providerCatalogFields.contextWindowTokens(row, 'context_window', 'reject');
+      const imageInput = providerCatalogFields.listCapability(providerCatalogFields.optionalData(row, 'input_modalities'), 'image');
+      const facts = {
+        ...model,
+        ...(contextWindow === undefined ? {} : { contextWindowTokens: contextWindow }),
+        ...(imageInput === undefined ? {} : { capabilities: { ...model.capabilities, imageInput } }),
+      };
       const effort = providerCatalogFields.optionalData(row, 'effort');
-      if (effort === undefined) {
-        return { ...model, ...(contextWindow === undefined ? {} : { contextWindowTokens: contextWindow }) };
-      }
+      if (effort === undefined) return facts;
       const levels = providerCatalogFields.array(providerCatalogFields.requiredData(effort, 'supported_levels'), 'DeepSeek model effort levels');
       const defaultLevel = providerCatalogFields.optionalString(effort, 'default_level');
       if (levels.some(level => typeof level !== 'string')) {
@@ -30,10 +34,9 @@ export const parseDeepSeekModels: ProviderCatalogParser = (body) => {
         defaultEffort: supportedLevels.find(level => level === defaultLevel),
       });
       return {
-        ...model,
-        ...(contextWindow === undefined ? {} : { contextWindowTokens: contextWindow }),
+        ...facts,
         ...(modelOptions.length === 0 ? {} : {
-          capabilities: { ...model.capabilities, reasoningControls: 'supported' },
+          capabilities: { ...facts.capabilities, reasoningControls: 'supported' },
           modelOptions,
         }),
       };

@@ -49,5 +49,11 @@ function contextWindowTokens(value: unknown, key: string, invalid: 'omit' | 'rej
   return undefined;
 }
 
+function listCapability(value: unknown, marker: string): 'supported' | 'unsupported' | undefined {
+  if (!Array.isArray(value) || value.length === 0
+    || !value.every((item: unknown) => typeof item === 'string' && item.trim() !== '')) return undefined;
+  return value.includes(marker) ? 'supported' : 'unsupported';
+}
+
 /** Read decoded Provider catalog fields without reading inherited or accessor properties. */
-export const providerCatalogFields = { requiredData, array, optionalData, optionalString, requiredString, contextWindowTokens } as const;
+export const providerCatalogFields = { requiredData, array, optionalData, optionalString, requiredString, contextWindowTokens, listCapability } as const;

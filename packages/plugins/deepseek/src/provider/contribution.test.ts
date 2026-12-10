@@ -18,26 +18,31 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
       if (!parse) throw new Error('Missing DeepSeek model parser');
       const inventory = parse({ object: 'list', data: [
         { id: 'deepseek-flash', object: 'model', owned_by: 'deepseek', name: 'DeepSeek-V4.1-Flash', context_window: 1048576,
-          max_output_tokens: 393216, effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' } },
+          max_output_tokens: 393216, input_modalities: ['text', 'image'],
+          effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' } },
+        { id: 'deepseek-v4-pro', object: 'model', owned_by: 'deepseek', input_modalities: ['text'] },
         { id: 'deepseek-new', object: 'model', owned_by: 'deepseek' },
       ] });
       expect(inventory.models).toEqual([
         expect.objectContaining({ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindowTokens: 1048576,
-          capabilities: { reasoningControls: 'supported' }, modelOptions: [expect.objectContaining({
+          capabilities: { imageInput: 'supported', reasoningControls: 'supported' }, modelOptions: [expect.objectContaining({
             id: 'reasoning_effort', currentValue: 'high', options: [
               { value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'max', name: 'Max' },
             ],
           })] }),
+        { id: 'deepseek-v4-pro', capabilities: { imageInput: 'unsupported' } },
         { id: 'deepseek-new' },
       ]);
       const { rows } = mergeProviderCatalogV1({ staticModels: catalog.staticModels, manualModels: [],
         probeState: { snapshot: { models: inventory.models, observedAt: 20, stale: false }, staleProbeModels: [] } });
       expect(rows.find(({ descriptor }) => descriptor.id === 'deepseek-flash')?.descriptor).toMatchObject({
-        name: 'DeepSeek V4.1 Flash', capabilities: { reasoningControls: 'supported' },
+        name: 'DeepSeek V4.1 Flash', capabilities: { imageInput: 'supported', reasoningControls: 'supported' },
         modelOptions: inventory.models[0]?.modelOptions,
       });
       expect(rows.find(({ descriptor }) => descriptor.id === 'deepseek-v4-pro')?.descriptor.inlineCompletion)
         .toMatchObject({ operationId: 'native-fim', maxOutputTokens: 4096 });
+      expect(rows.find(({ descriptor }) => descriptor.id === 'deepseek-v4-pro')?.descriptor.capabilities?.imageInput)
+        .toBe('unsupported');
     } finally { await kit.dispose(); }
   });
 
@@ -49,8 +54,10 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
       const model = Object.defineProperties({ id: 'deepseek-flash' }, {
         context_window: { value: 1048576 },
         effort: { value: { supported_levels: ['max'], default_level: 'max' } },
+        input_modalities: { value: ['image'] },
       });
-      expect(parse({ data: [model] }).models).toEqual([{ id: 'deepseek-flash' }]);
+      expect(parse({ data: [model, { id: 'empty', input_modalities: [] }, { id: 'malformed', input_modalities: [true] }] }).models)
+        .toEqual([{ id: 'deepseek-flash' }, { id: 'empty' }, { id: 'malformed' }]);
       expect(() => parse({ data: [{ id: 'deepseek-flash', context_window: 100_000_001 }] })).toThrow(TypeError);
     } finally { await kit.dispose(); }
   });
