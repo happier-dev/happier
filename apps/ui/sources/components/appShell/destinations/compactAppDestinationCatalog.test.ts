@@ -544,6 +544,7 @@ describe('resolveCompactAppDestinations', () => {
             ['machines', { kind: 'rail', region: 'account' }],
             ['settings', { kind: 'rail', region: 'account' }],
             ['personalize', { kind: 'rail', region: 'account' }],
+            ['captured-file', { kind: 'rail', region: 'account' }],
             ['bot-template', { kind: 'rail', region: 'account' }],
             ['team-setup', { kind: 'rail', region: 'account' }],
         ]);
@@ -555,11 +556,13 @@ describe('resolveCompactAppDestinations', () => {
         expect(destinations.find((destination) => destination.id === 'boards')).toMatchObject({ column: 'boards', routePath: '/boards' });
         expect(destinations.find((destination) => destination.id === 'artifacts')).toMatchObject({ routePath: '/artifacts', activation: 'navigate' });
         expect(destinations.find((destination) => destination.id === 'artifacts')).not.toHaveProperty('column');
+        expect(destinations.find((destination) => destination.id === 'captured-file'))
+            .toMatchObject({ routePath: '/files/captured', visibility: 'hidden' });
         expect(destinations.find((destination) => destination.id === 'reviews'))
             .toMatchObject({ routePath: '/reviews', activation: 'navigate', band: 'library', column: 'reviews' });
         // Feature-disabled built-ins are omitted, including the Bots roster.
         expect(ids(resolveCompactAppDestinations({ builtins: CORE_BUILTINS, pages: [] })))
-            .toEqual(['sessions', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'bot-template', 'team-setup']);
+            .toEqual(['sessions', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'captured-file', 'bot-template', 'team-setup']);
         const everything = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [pageWith('notes', { requestedPlacement: { kind: 'rail' } })] });
         expect(everything.filter(destination => destination.placement.kind === 'rail')
             .map(destination => [destination.id, resolveAppRailBand(destination)])).toEqual([
@@ -567,7 +570,7 @@ describe('resolveCompactAppDestinations', () => {
             ['discussions', 'together'], ['friends', 'together'], ['bots', 'together'],
             ['deployments', 'library'], ['monitoring', 'library'], ['boards', 'library'], ['artifacts', 'library'], ['reviews', 'library'],
             ['plugins', 'plugins'], ['plugin:acme.notes:notes', 'plugins'],
-            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['bot-template', 'account'], ['team-setup', 'account'],
+            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['captured-file', 'account'], ['bot-template', 'account'], ['team-setup', 'account'],
         ]);
     });
 
@@ -1175,8 +1178,13 @@ describe('useCompactAppDestinations', () => {
     it('shares catalog construction across consumers and performs no traversal while unchanged consumers render', async () => {
         const placement = createProjectedAppPage();
         let traversals = 0;
-        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
-            get surfacePlacementsById() { traversals += 1; return { [placement.id]: placement }; } };
+        const surfacePlacementsById = new Proxy({ [placement.id]: placement }, {
+            ownKeys(placements) {
+                traversals += 1;
+                return Reflect.ownKeys(placements);
+            },
+        });
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, surfacePlacementsById };
         const value = {
             interactionEnabled: true, pluginBrowserProjection: null, phase: 'current' as const,
             machineId: 'machine-a', serverId: 'home-a', platform: 'web' as const, accountLifetime: null,
