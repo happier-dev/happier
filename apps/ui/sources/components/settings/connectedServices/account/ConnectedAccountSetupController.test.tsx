@@ -1798,12 +1798,12 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 screen.changeTextByTestId(json, incompleteJson);
             });
             await screen.pressByTestIdAsync(submit);
-            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:primary')).not.toBeNull());
             expect(screen.findHostByTestId(json)).toBeNull();
             expect(screen.getTextContent()).toContain(t('common.edit'));
             await screen.pressByTestIdAsync('connected-account:error-details-toggle');
             expect(screen.findHostByTestId('connected-account:error-details-code')?.props.children).toContain('gemini_service_account_invalid');
-            await screen.pressByTestIdAsync('connected-account:error:retry');
+            await screen.pressByTestIdAsync('connected-account:error:primary');
             await vi.waitFor(() => expect(screen.findHostByTestId(json)).not.toBeNull());
             expect(screen.findHostByTestId(name)?.props.value).toBe(' Gemini work account ');
             expect(screen.findHostByTestId(json)?.props.value).toBe(incompleteJson);
@@ -2803,13 +2803,15 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const screen = await manualScreen();
         await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'sk-ant-qa-fake'));
         await screen.pressByTestIdAsync('connected-account-manual:submit');
-        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:primary')).not.toBeNull());
         expect(screen.getTextContent()).toContain('The provider rejected this token.');
         expect(screen.getTextContent()).not.toContain('connectedServices.errors.generic');
-        expect(screen.findHostByTestId('connected-account:error:retry')!.props.accessibilityLabel).toBe('common.edit');
+        // A refused key is fixed by editing it: the sheet's footer carries that one way on, so the error line has no second Edit (REREVIEW-H P2-3).
+        expect(screen.findHostByTestId('connected-account:error:retry')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('common.edit'));
         expect(authenticationCommands.filter(command => command.operation === 'read' || command.operation === 'pollDevice')).toEqual([]);
         expect(onConnected).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync('connected-account:error:retry');
+        await screen.pressByTestIdAsync('connected-account:error:primary');
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
         expect(screen.findHostByTestId('connected-account-manual:token')!.props.editable).toBe(true);
         expect(screen.findHostByTestId('connected-account-manual:token')!.props.value).toBe('');
@@ -2839,8 +2841,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } } });
         await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'captured-token'));
         await screen.pressByTestIdAsync('connected-account-manual:submit');
-        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
-        await screen.pressByTestIdAsync('connected-account:error:retry');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:primary')).not.toBeNull());
+        await screen.pressByTestIdAsync('connected-account:error:primary');
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:apiKey')).not.toBeNull());
         expect(screen.findHostByTestId('connected-account-manual:token')).toBeNull();
         expect(attemptsBegun).toBe(2);

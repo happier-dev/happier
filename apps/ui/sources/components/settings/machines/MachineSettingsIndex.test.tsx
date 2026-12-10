@@ -1395,6 +1395,10 @@ describe('All machines (the Settings door index)', () => {
     // F7: an empty fleet has no "0 Machines · 0 sessions working" line and no view switch with nothing to switch.
     expect(tree.findAll((node) => node.props?.testID === 'machines.index.header:count')).toHaveLength(0);
     expect(tree.findAll((node) => typeof node.props?.testIDPrefix === 'string' && node.props.testIDPrefix === 'machines.index.view')).toHaveLength(0);
+    // REREVIEW-H P3-2: with no machine there are no columns to head, so the collection is not the table (no "Machine / Status" over nothing).
+    const collection = tree.findAll((node) => node.props?.testID === 'machines.index.collection' && node.props.presentation !== undefined);
+    expect(collection.length).toBeGreaterThan(0);
+    expect(collection.map((node) => node.props.presentation)).toEqual(collection.map(() => 'grid'));
     expect(addMenuItemIds(tree)).toEqual(['machine', 'preset', 'pool']);
     const menu = tree.findByType('DropdownMenu' as never) as unknown as {
       props: { onSelect: (id: string) => void };
