@@ -1,4 +1,6 @@
+import { resolveAgentRoutingId, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type { UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeAccountingEvidence, UsageRequestAttribution } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readUsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import {
@@ -108,6 +110,11 @@ export function buildUsageEventIngestRequest(params: Readonly<{
         ...(observation.key ? { observationKey: observation.key } : {}),
         ...(params.metadata ?? {}),
     };
+    const nativeAgent = params.subject?.agent;
+    // The SDK allows a local id inside this registered contribution. Home uses host routing ids.
+    const agentId = nativeAgent && resolveAgentRoutingId(observation.provider, [{ id: nativeAgent.localId, identity: nativeAgent }])
+        ? resolveBundledAgentIdFromContributionIdentity(nativeAgent) ?? buildQualifiedPluginContributionKey(nativeAgent)
+        : observation.provider;
 
     return {
         ...(params.subject ? { subject: params.subject } : { sessionId: sessionId! }),
@@ -115,7 +122,7 @@ export function buildUsageEventIngestRequest(params: Readonly<{
         ...(params.subject && params.accounting ? { accounting: params.accounting } : {}),
         ...(!params.subject && params.attribution && observation.scope === 'turn_delta' && params.turnId === params.attribution.turnId ? { attribution: params.attribution } : {}),
         observedAt: Math.max(0, Math.trunc(params.observedAt)),
-        agentId: observation.provider,
+        agentId,
         backendMode: asNullableTrimmedString(params.backendMode),
         modelId: asNullableTrimmedString(observation.modelId),
         projectKey: asNullableTrimmedString(params.projectKey),

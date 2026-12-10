@@ -97,6 +97,32 @@ describe('buildUsageEventIngestRequest', () => {
         expect(request).not.toHaveProperty('sessionId');
         expect(request?.metadata).toBeUndefined();
     });
+
+    it.each([
+        { provider: 'fixture', admitted: true },
+        { provider: 'example.native-accounting/fixture', admitted: true },
+        { provider: 'another.native-accounting/fixture', admitted: false },
+        { provider: 'source-label', admitted: false },
+    ])('enforces native Agent binding for $provider', ({ provider, admitted }) => {
+        const request = buildUsageEventIngestRequest({
+            subject: { kind: 'native', machineId: 'machine-1',
+                agent: { pluginId: 'example.native-accounting', localId: 'fixture' },
+                sourceRootKey: 'opaque-root', nativeSessionKey: 'opaque-session' },
+            observedAt: 10, externalKey: 'opaque-inference',
+            observation: { provider, source: 'source-label', scope: 'turn_delta', tokens: { total: 12 },
+                key: null, modelId: null, cost: null, contextUsedTokens: null, contextWindowTokens: null },
+        });
+
+        const parsed = UsageEventIngestRequestSchema.safeParse(request);
+        if (admitted) {
+            expect(parsed).toMatchObject({ success: true, data: {
+                agentId: 'example.native-accounting/fixture', tokens: { total: 12 },
+            } });
+        } else {
+            expect(parsed).toMatchObject({ success: false, error: { issues: [{ path: ['agentId'] }] } });
+        }
+    });
+
     it('maps canonical usage observations into protocol usage events', () => {
         const request = buildUsageEventIngestRequest({
             sessionId: 'session-1',
