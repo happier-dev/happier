@@ -235,6 +235,24 @@ describe('serverProfiles', () => {
             .toBe(useCanonical ? canonicalServerUrl : enteredUrl);
     });
 
+    it('keeps a saved Keep for a web link that names the canonical address', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        stubWebRuntime('https://ui.example.test');
+        const enteredUrl = 'https://entered-home.example.test';
+        const canonicalServerUrl = 'https://canonical-home.example.test';
+        const serverIdentityId = 'srv_keep_canonical_link';
+        const home = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+            source: 'url',
+            addressSelection: { serverIdentityId, enteredUrl, canonicalServerUrl, useCanonical: false },
+        });
+        Object.assign(window.location, { href: `https://ui.example.test/?server=${encodeURIComponent(canonicalServerUrl)}` });
+        await profiles.setActiveServerId(home.id, { scope: 'tab' });
+        const snapshot = profiles.getActiveServerSnapshot();
+        expect(snapshot.runtimeOrigin ?? snapshot.serverUrl).toBe(enteredUrl);
+        expect(profiles.getSavedHomeConnectionAddress({ serverIdentityId, canonicalServerUrl })).toBe(enteredUrl);
+    });
+
     it('retains an admitted URL connection when the first authenticated descriptor establishes a different canonical audience', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const enteredUrl = 'http://192.0.2.55:3035';

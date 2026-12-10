@@ -227,6 +227,15 @@ describe('exact invoking-surface continuation', () => {
             ['continuation-relink', 'relink'],
             ['continuation-open', 'open'],
         ] as const;
+        // The Home the choose frame lists first is saved here with Keep: the published command
+        // describes it by the address this device uses, as the visible row does.
+        const studioAdvertised = 'https://studio-home.invalid';
+        const studioKept = 'http://127.0.0.1:53288';
+        await adoptHomeProfile({
+            descriptor: { serverUrl: studioAdvertised, canonicalServerUrl: studioAdvertised, homeServerIdentityId: 'srv_fixture_studio_home' },
+            source: 'url',
+            addressSelection: { serverIdentityId: 'srv_fixture_studio_home', enteredUrl: studioKept, canonicalServerUrl: studioAdvertised, useCanonical: false },
+        });
         let retained: ReturnType<NonNullable<typeof currentReader>['resolveCurrentUiCommand']> = null;
         for (const [frame, operation] of cases) {
             if (!screen) screen = await renderFixtureScreen(tree(frame));
@@ -249,6 +258,8 @@ describe('exact invoking-surface continuation', () => {
             });
             retained = descriptor ? currentReader?.resolveCurrentUiCommand(descriptor.id) ?? null : null;
             expect(retained?.command).toMatchObject({ kind: 'accountHomeContinuation', operation });
+            if (operation === 'choose') expect(descriptor?.description).toContain(studioKept);
+            if (operation === 'choose') expect(descriptor?.description).not.toContain(studioAdvertised);
         }
     });
 

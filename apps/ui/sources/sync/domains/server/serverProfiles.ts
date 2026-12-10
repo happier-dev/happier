@@ -1970,9 +1970,9 @@ function resolveWebServerEntryOrigin(
 ): string | null {
     if (supplied) {
         if (!serverProfileMatchesUrlKey(profile, comparableUrlKey(supplied.serverUrl), true)) return null;
+        // A saved answer to the address question names the origin whichever alias the link carries.
         const choice = readHomeAddressSelection(profile);
-        return choice?.enteredUrl === supplied.serverUrl && choice.useCanonical
-            ? choice.canonicalServerUrl : supplied.serverUrl;
+        return choice ? (choice.useCanonical ? choice.canonicalServerUrl : choice.enteredUrl) : supplied.serverUrl;
     }
     return admittedWebServerEntry?.profileId === profile.id ? admittedWebServerEntry.serverUrl : null;
 }

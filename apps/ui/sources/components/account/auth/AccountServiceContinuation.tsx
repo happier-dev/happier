@@ -245,7 +245,8 @@ export function AccountServiceContinuation(props: Readonly<{
         };
         if (props.result.kind === 'choose_home') {
             for (const home of props.result.homes) add(home.label,
-                { operation: 'choose', homeServerIdentityId: home.homeServerIdentityId }, home.canonicalServerUrl);
+                { operation: 'choose', homeServerIdentityId: home.homeServerIdentityId },
+                resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl));
         }
         if (restartable || noHomes) add(t('common.refresh'), { operation: 'refresh' });
         else if (canRetry) add(t('common.retry'), { operation: 'retry' });

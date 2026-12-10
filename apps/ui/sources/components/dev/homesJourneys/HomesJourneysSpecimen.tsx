@@ -238,8 +238,8 @@ function createContinuationResult(
     switch (frame) {
         case 'continuation-choose':
             return { kind: 'choose_home', homes: [
-                createFixtureHome('fixture-studio-home', 'Studio Home', 'https://studio-home.invalid', true),
-                createFixtureHome('fixture-travel-home', 'Travel Home', 'https://travel-home.invalid', false),
+                createFixtureHome('srv_fixture_studio_home', 'Studio Home', 'https://studio-home.invalid', true),
+                createFixtureHome('srv_fixture_travel_home', 'Travel Home', 'https://travel-home.invalid', false),
             ] };
         case 'continuation-retry':
             return { kind: 'failure', stage: 'refresh', code: { source: 'directory', code: 'account-disabled' },

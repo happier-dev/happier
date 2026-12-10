@@ -531,8 +531,17 @@ describe('connectHomeAtAddress', () => {
         expect(confirmCanonicalUrl).toHaveBeenCalledTimes(1);
         expect(result.kind).toBe('connected');
         const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
-        expect(result.kind === 'connected' && result.profile.serverIdentityId).toBeFalsy();
-        expect(result.kind === 'connected' && resolveHomeConnectionAddress(result.profile)).toBe(enteredUrl);
+        if (result.kind !== 'connected') throw new Error('expected a connected Home');
+        expect(result.profile.serverIdentityId).toBeFalsy();
+        // Two facts survive: this device connects at the entered address, and the advertised
+        // canonical address stays the Home's canonical (shared) one.
+        expect(resolveHomeConnectionAddress(result.profile)).toBe(enteredUrl);
+        expect(result.profile.canonicalServerUrl).toBe(canonicalUrl);
+        vi.resetModules();
+        const reloaded = await owner();
+        const saved = reloaded.profiles.listServerProfiles().find((profile) => profile.id === result.profile.id)!;
+        expect(saved.canonicalServerUrl).toBe(canonicalUrl);
+        expect((await import('@/sync/domains/server/homeAddressSelection')).resolveHomeConnectionAddress(saved)).toBe(enteredUrl);
     });
 
     it('asks the Keep/Use question with the address entered and the address the Home advertises', async () => {
