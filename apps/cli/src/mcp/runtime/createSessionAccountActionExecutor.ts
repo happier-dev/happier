@@ -2,8 +2,9 @@ import { actionTargetUnavailable as sessionActionTargetUnavailable } from '@happ
 import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, isPluginDevLoopActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { isHostExternalSessionActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
@@ -140,10 +141,12 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       const sessionRead = executionPlacement === 'session' && !boundRead && spec?.sideEffectClass === 'read';
       // These effects use the daemon's Session transport or live Session custody.
       // The credentialed executor retains current-Session scope and approval policy.
+      const daemonExternalSessionAction = builtIn.success && isHostExternalSessionActionId(builtIn.data)
+        && (context?.surface === 'mcp' ? spec?.surfaces.mcp : spec?.surfaces.agent);
       const daemonSessionEffect = executionPlacement === 'session'
         && (actionId === 'session.stop' || actionId === 'session.archive' || actionId === 'session.unarchive'
           || actionId === 'session.fork' || actionId === 'session.open' || actionId === SECRET_REQUEST_ACTION_ID_V1
-          || actionId === EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID);
+          || daemonExternalSessionAction);
       // Persisted readers are Machine-placed so an offline Session does not need
       // its original runner. Keep their established credentialed implementation.
       const persistedRead = executionPlacement === 'machine'
