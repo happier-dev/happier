@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { ExpoRoot } from 'expo-router/build/ExpoRoot';
 import { getMockContext } from 'expo-router/build/testing-library/mock-config';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Href } from 'expo-router';
 import { resolveHref } from 'expo-router/build/link/href';
 
@@ -92,6 +92,14 @@ const lookupState = vi.hoisted(() => ({
 }));
 
 describe('ordinary session route layout', () => {
+    beforeEach(() => {
+        // ExpoRoot uses the browser history port in Vitest. The Home fixture
+        // still reads native persistence in this document-free renderer.
+        vi.stubGlobal('window', Object.assign(new EventTarget(), {
+            location: new URL('https://happier.test/'),
+            history: { state: null, replaceState() {}, pushState() {}, go() {} },
+        }));
+    });
     afterEach(() => {
         standardCleanup();
         fixtureSeeded = false;
