@@ -20,6 +20,7 @@ import { createMachineFixture, flushHookEffects, pressTestInstanceAsync, renderH
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWriters';
 import { useLocalSettingMutable, useSettingMutable } from '@/sync/store/hooks';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
@@ -161,7 +162,8 @@ describe('declared setting Action writer', () => {
         try {
             routeParams.current = { poolId: 'work' };
             const { WorkspaceRouteBody } = await import('@/app/(app)/settings/connected-services/pools');
-            const screen = await renderScreen(<WorkspaceRouteBody />);
+            const { AuthProvider } = await import('@/auth/context/AuthContext');
+            const screen = await renderScreen(<AuthProvider initialCredentials={account.credentials}><WorkspaceRouteBody /></AuthProvider>);
             expect(screen.findByTestId('multi-provider-pool:name')?.props.value).toBe('Work routes');
             expect(screen.findByTestId('multi-provider-pool:default-picker')).not.toBeNull();
         } finally {
@@ -667,7 +669,8 @@ describe('declared setting Action writer', () => {
     it('reopens the Connected services view after its mutable hook commits through Settings policy', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: {
             v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } },
-        } }) });
+        } }), handleRequest: async path => path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1
+            ? Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] })) : null });
         let view: ReturnType<typeof useLocalSettingMutable<'connectedServicesIndexViewV1'>> | undefined;
         function Probe() {
             view = useLocalSettingMutable('connectedServicesIndexViewV1');
