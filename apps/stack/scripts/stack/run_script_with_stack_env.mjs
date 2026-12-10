@@ -796,7 +796,7 @@ async function assertOccupiedRecoveryAuxiliaryPortOwnedByStack({
   );
 }
 
-async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env, runtimeMode, prepareLocalServer },
+async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env, runtimeMode, prepareLocalDev },
   { runCaptureResult: capture, runProcess }) {
   const targetsEnabled = !args.includes('--no-dev-targets');
   const sourceDir = getRepoDir(rootDir, env);
@@ -836,19 +836,19 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
   const { flags, kv } = parseArgs(args);
   const connection = resolveDevServerConnection({ flags, kv, env,
     resolvedLocalUrls: { internalServerUrl: '', publicServerUrl: '' } });
+  const borrowedExpo = isBorrowedExpoConsumer({ consumerStackName: stackName,
+    producerStackName: env.HAPPIER_STACK_EXPO_SOURCE_STACK });
+  const requested = { server: connection.startServer,
+    daemon: resolveStackDaemonStartRequested({ env, noDaemon: flags.has('--no-daemon') }),
+    expo: !borrowedExpo && (!flags.has('--no-ui') || isMobileRequestedForDevScript({ args, env })) };
   if (!targetsEnabled) {
-    if (connection.startServer) await prepareLocalServer(kv);
+    await prepareLocalDev(requested, kv);
     return;
   }
   const { config } = await loadDevTargetsConfig({ stackName, env, allowMissing: true });
   const policy = resolveDevTargetExecutionPolicy(config, { serverRequested: connection.startServer });
-  const borrowedExpo = isBorrowedExpoConsumer({ consumerStackName: stackName,
-    producerStackName: env.HAPPIER_STACK_EXPO_SOURCE_STACK });
-  const plans = resolveDevTargetServicePlans({ targets: config.targets, policy,
-    requested: { server: connection.startServer,
-      daemon: resolveStackDaemonStartRequested({ env, noDaemon: flags.has('--no-daemon') }),
-      expo: !borrowedExpo && (!flags.has('--no-ui') || isMobileRequestedForDevScript({ args, env })) } });
-  if (plans.local.server) await prepareLocalServer(kv);
+  const plans = resolveDevTargetServicePlans({ targets: config.targets, policy, requested });
+  await prepareLocalDev(plans.local, kv);
   await flushRequiredTargets(config.targets,
     plans.targets.filter(plan => Object.values(plan.services).some(Boolean)).map(plan => plan.target));
 }
@@ -1029,8 +1029,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
       let pendingDevSource;
       let preparedRestartRunner;
       let preparedRestartLogPath;
-      delete env.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY;
-      delete env.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST;
+      delete env.HAPPIER_STACK_DEV_PREPARED_RESTART;
       let restartIdentityDaemons = [];
       const skippedIdentityDaemons = [];
 
@@ -1056,7 +1055,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
 
         // Restart semantics (stack mode):
         // - Non-watch source starts preflight before stopping the old stack.
-        // - The local repo-dev producer prepares its current server bundle before retiring the old stack.
+        // - The local repo-dev producer prepares its requested components before retirement.
         // - Recheck current placement/sync readiness after preparation, before retiring the incumbent.
         // - Stop only stack-owned processes (runner, daemon, Expo, etc.)
         // - Never kill arbitrary port listeners
@@ -1105,22 +1104,52 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           if (isTrueRestart) {
             // Keep the incumbent serving through dependency, source and target preparation.
             await waitForStackRuntimeDependencies(runtimeStatePath, { env });
-            let preparedDevServer;
+            let preparedLocalDev;
             const ownsDevRestart = scriptPath === 'dev.mjs' && isRepoStackIdentityName(stackName)
               && resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
                 createRepoIdentityIfMissing: false }).producerStackName === stackName;
-            const prepareLocalServer = async kv => {
-              if (!ownsDevRestart || !wasRunning) return;
+            const prepareLocalDev = async (local, kv) => {
+              if (!ownsDevRestart || !Object.values(local).some(Boolean)) return;
               const repoDir = getRepoDir(rootDir, env);
               pendingDevSource = await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir });
-              const serverComponentName = getServerComponentName({ kv, env });
-              const { prepareDevServerRestartSource } = await import('../utils/dev/server.mjs');
-              preparedDevServer = await prepareDevServerRestartSource({ repoDir, stackBaseDir: baseDir,
-                serverComponentName, serverDir: getComponentDir(rootDir, serverComponentName, env),
-                env, pending: pendingDevSource });
+              const { signal } = pendingDevSource;
+              const preparationEnv = { ...env, HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1' };
+              const { ensureDepsInstalled } = await import('../utils/proc/pm.mjs');
+              await ensureDepsInstalled(repoDir, 'development stack', { env: preparationEnv, signal,
+                prepareComponentOutputs: false });
+              const components = {};
+              let server;
+              const { buildSourceRuntimeBundle, admitSourceRuntimeReload, activatePreparedSourceRuntimeSelection } =
+                await import('../build/build_source_runtime.mjs');
+              if (local.expo) {
+                const { prepareDevExpoRestartWorkspace } = await import('../utils/dev/expo_dev.mjs');
+                await prepareDevExpoRestartWorkspace({ uiDir: expectedUiDir, stackBaseDir: baseDir, env: preparationEnv, signal });
+              }
+              if (local.daemon) {
+                components.daemon = await buildSourceRuntimeBundle({ repoDir, stackBaseDir: baseDir,
+                  component: 'daemon', env: preparationEnv, devStartup: true, pending: pendingDevSource });
+              }
+              if (local.server) {
+                const serverComponentName = getServerComponentName({ kv, env });
+                const { prepareDevServerRestartSource } = await import('../utils/dev/server.mjs');
+                server = await prepareDevServerRestartSource({ repoDir, stackBaseDir: baseDir,
+                  serverComponentName, serverDir: getComponentDir(rootDir, serverComponentName, env),
+                  env: preparationEnv, pending: pendingDevSource });
+                components.server = server.built;
+              }
+              // The scratch health check has no MySQL backend. Its bundle and
+              // migration preparation still use the same restart boundary.
+              const checkedComponents = components.server?.dbProvider === 'mysql' ? { daemon: components.daemon } : components;
+              await pendingDevSource.setPhase({ phase: 'checking' });
+              const admitted = await admitSourceRuntimeReload({ stackBaseDir: baseDir,
+                components: checkedComponents, pending: pendingDevSource, env: { ...preparationEnv, HAPPIER_STACK_REPO_DIR: repoDir } });
+              const serverMigrations = await server?.preflightMigrations();
+              preparedLocalDev = { components, expo: local.expo, serverMigrations,
+                activate: checkedComponents === components ? admitted.activate
+                  : () => activatePreparedSourceRuntimeSelection({ stackBaseDir: baseDir, components, pending: pendingDevSource }) };
             };
             await preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env,
-              runtimeMode: runtimeLaunchContext.runtimeMode, prepareLocalServer }, { runCaptureResult: capture, runProcess });
+              runtimeMode: runtimeLaunchContext.runtimeMode, prepareLocalDev }, { runCaptureResult: capture, runProcess });
             if (ownsDevRestart) {
               pendingDevSource ??= await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir: getRepoDir(rootDir, env) });
               // Attach the actual successor before retirement. Its existing
@@ -1154,6 +1183,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             });
             retiredForSourceReload = scriptPath === 'run.mjs' && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
             restartDeferredBrowserCleanup = true;
+            if (preparedLocalDev) console.log(`[stack] ${stackName}: prepared local development components; retiring incumbent`);
             const stopResult = await stopObservedStackForRestart({
               rootDir,
               stackName,
@@ -1167,13 +1197,13 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             stoppedDaemonForRestart ||= daemonStopConfirmed(stopResult);
             preservedDaemonForRestart = preserveDaemonForRestart
               && stopResult?.stopAuthorization?.authorized === true;
-            if (preparedDevServer) {
+            if (preparedLocalDev) {
               if (stopResult?.stopAuthorization?.authorized !== true) throw supersededError('Dev restart lost its incumbent');
-              const { activatePreparedSourceRuntimeSelection } = await import('../build/build_source_runtime.mjs');
-              await activatePreparedSourceRuntimeSelection({ stackBaseDir: baseDir,
-                components: { server: preparedDevServer }, pending: pendingDevSource });
-              env.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY = preparedDevServer.identity;
-              env.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST = pendingDevSource.requestId;
+              const { components, expo, serverMigrations } = preparedLocalDev;
+              await preparedLocalDev.activate();
+              env.HAPPIER_STACK_DEV_PREPARED_RESTART = JSON.stringify({ requestId: pendingDevSource.requestId,
+                serverIdentity: components.server?.identity, serverMigrations,
+                daemonIdentity: components.daemon?.identity, expo });
             }
           }
         }

@@ -20,6 +20,7 @@ import {
 } from '../stack/runtime_daemon_state.mjs';
 import { isPidAlive, readStackRuntimeStateFile } from '../stack/runtime_state.mjs';
 import { resolveHappyCliRuntimeInputGroups } from '../proc/cli_runtime_inputs.mjs';
+import { readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
 
 const inFlightDevDaemonStarts = new Map();
 
@@ -49,21 +50,19 @@ export async function prepareDevDaemonSourceRuntime({
   sourceRuntimeOptions,
   env = process.env,
   reuseSelected = false,
+  preparedSourceIdentity,
 }, {
   buildSourceRuntimeBundleImpl = async (options) => (
     await import('../../build/build_source_runtime.mjs')
   ).buildSourceRuntimeBundle(options),
   logger = console,
 } = {}) {
-  logger.log(`[local] daemon: preparing ${reuseSelected ? 'retained' : 'current'} source generation`);
-  const built = await buildSourceRuntimeBundleImpl({
-    ...sourceRuntimeOptions,
-    component: 'daemon',
-    env,
-    devStartup: true,
-    reuseSelected,
-    waitForSourceChanges: false,
-  });
+  if (!preparedSourceIdentity) logger.log(`[local] daemon: preparing ${reuseSelected ? 'retained' : 'current'} source generation`);
+  const built = preparedSourceIdentity
+    ? await readSelectedSourceRuntimeRecord({ stackBaseDir: sourceRuntimeOptions.stackBaseDir,
+      component: 'daemon', expectedIdentity: preparedSourceIdentity })
+    : await buildSourceRuntimeBundleImpl({ ...sourceRuntimeOptions, component: 'daemon', env,
+      devStartup: true, reuseSelected, waitForSourceChanges: false });
   logger.log(`[local] daemon: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} ready`);
   return {
     launch: { entrypoint: built.entrypoint, cliDir: built.cliDir, env: built.env ?? {} },
@@ -242,6 +241,7 @@ export async function startDevDaemon({
   stackName = null,
   cliIdentity = 'default',
   sourceRuntimeOptions,
+  preparedSourceIdentity,
 }, {
   prepareDevDaemonSourceRuntimeImpl = prepareDevDaemonSourceRuntime,
   startLocalDaemonWithAuthImpl = startLocalDaemonWithAuth,
@@ -260,6 +260,7 @@ export async function startDevDaemon({
           const sourceRuntimeLaunchUpdate = await prepareDevDaemonSourceRuntimeImpl({
             sourceRuntimeOptions,
             env,
+            ...(preparedSourceIdentity && { preparedSourceIdentity }),
             reuseSelected: !restart && (preserveExistingRunning ? 'recovery' : true),
           });
           return await withDevDaemonLaunchRetention(sourceRuntimeOptions, () => startLocalDaemonWithAuthImpl({

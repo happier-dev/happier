@@ -273,6 +273,18 @@ export function buildExpoDevEnv({
   return env;
 }
 
+export async function prepareDevExpoRestartWorkspace({ uiDir, stackBaseDir, env: baseEnv, signal }) {
+  const paths = getExpoStatePaths({ baseDir: stackBaseDir, kind: 'expo-dev',
+    projectDir: uiDir, stateFileName: 'expo.state.json' });
+  const env = { ...baseEnv, HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1',
+    HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: join(paths.stateDir, 'plugin-ui', 'inventory.js') };
+  await ensureDepsInstalled(uiDir, 'happier-ui', { env, signal });
+  await withExpoPreparationEnv(env, preparationEnv => ensureExpoWorkspacePrepared({
+    projectDir: uiDir, env: preparationEnv, startup: true,
+  }));
+  signal?.throwIfAborted();
+}
+
 export async function ensureDevExpoServer(options = {}) {
   const publishesRuntime = options.stackMode && options.runtimeStatePath && (options.startUi || options.startMobile);
   const publishStatus = async status => {
@@ -309,6 +321,7 @@ async function startDevExpoServer({
   expoTailscale = false,
   isShuttingDown = () => false,
   quiet = false,
+  workspacePrepared = false,
   prepareExpoWorkspace = ensureExpoWorkspacePrepared,
   hasUsableWorkspaceLastGreen = hasUsableExpoWorkspaceLastGreen,
 } = {}) {
@@ -388,7 +401,7 @@ async function startDevExpoServer({
   const tmpDir = resolveExpoTmpDir({ env, defaultTmpDir: paths.tmpDir, kind: 'expo-dev', projectDir });
   await ensureExpoIsolationEnv({ env, stateDir: paths.stateDir, expoHomeDir: paths.expoHomeDir, tmpDir });
   env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY = join(paths.stateDir, 'plugin-ui', 'inventory.js');
-  await retryStartup(() => ensureDepsInstalled(uiDir, 'happier-ui', { env, quiet }));
+  if (!workspacePrepared) await retryStartup(() => ensureDepsInstalled(uiDir, 'happier-ui', { env, quiet }));
   const running = await isStateProcessRunning(paths.statePath);
   const alreadyRunning = Boolean(running.running);
   let metroConfigInspection = null;
@@ -419,7 +432,7 @@ async function startDevExpoServer({
   }
   // Cold preparation and dependency repair belong to this same launch owner.
   // A failed attempt must not abandon Expo until another source edit arrives.
-  await retryStartup(prepareWorkspaceForAvailability);
+  if (!workspacePrepared) await retryStartup(prepareWorkspaceForAvailability);
 
   // Starters wait for an installer already writing the tree. Running Metro
   // never holds custody or delays a subsequent installer.

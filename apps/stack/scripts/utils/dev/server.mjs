@@ -46,6 +46,7 @@ import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_serve
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { runServerRuntimeMigration } from '../../runtime/launch/runServerRuntimeMigration.mjs';
 import { preflightSourceRuntimeMigrations } from '../../runtime/launch/preflightSourceRuntimeMigrations.mjs';
+import { readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
 import { assertSharedDatabaseMigrationsApplied } from '../server/shared_database_migration_gate.mjs';
 import {
   readDevReloadWatchChangeSignature as readDevServerWatchChangeSignature,
@@ -652,8 +653,20 @@ export async function prepareDevServerRestartSource({ repoDir, stackBaseDir, ser
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
   applyDevServerLightDatabaseEnv({ serverComponentName, baseDir: stackBaseDir, serverDir, serverEnv, dbProvider });
   const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
-  return await buildSourceRuntimeBundle({ repoDir, stackBaseDir, pending, component: 'server',
+  const built = await buildSourceRuntimeBundle({ repoDir, stackBaseDir, pending, component: 'server',
     serverComponent: serverComponentName, dbProvider, env: serverEnv, devStartup: true });
+  return {
+    built,
+    async preflightMigrations() {
+      // PGlite's data lock and full-server managed infrastructure are released
+      // and reacquired by the lifecycle owner during cutover.
+      if (dbProvider === 'pglite'
+        || (serverComponentName === 'happier-server' && serverEnv.HAPPIER_STACK_MANAGED_INFRA !== '0')) return false;
+      await preflightSourceRuntimeMigrations({ server: built, env: serverEnv, stackBaseDir, signal: pending.signal,
+        currentServerDir: serverDir });
+      return true;
+    },
+  };
 }
 
 function applyDevServerLightDatabaseEnv({ serverComponentName, baseDir, serverDir, serverEnv, dbProvider }) {
@@ -663,26 +676,29 @@ function applyDevServerLightDatabaseEnv({ serverComponentName, baseDir, serverDi
 }
 
 async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv, reuseSelected = false,
-  currentServerDir, preparedIdentity }) {
+  currentServerDir, preparedIdentity, preparedMigrations }) {
   const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
   const logger = sourceRuntimeOptions.logger ?? console;
-  const selection = preparedIdentity ? true : reuseSelected;
-  if (!preparedIdentity) logger.log(`[local] server: preparing ${selection ? 'retained' : 'current'} source generation (${serverComponentName}/${dbProvider})`);
-  const built = await buildSourceRuntimeBundle({ ...sourceRuntimeOptions, component: 'server',
-    serverComponent: serverComponentName, dbProvider,
-    env: serverEnv, devStartup: !preparedIdentity, reuseSelected: selection,
-    waitForSourceChanges: selection === 'if-available' });
-  if (preparedIdentity && built.identity !== preparedIdentity) {
+  if (!preparedIdentity) logger.log(`[local] server: preparing ${reuseSelected ? 'retained' : 'current'} source generation (${serverComponentName}/${dbProvider})`);
+  const built = preparedIdentity
+    ? await readSelectedSourceRuntimeRecord({ stackBaseDir: sourceRuntimeOptions.stackBaseDir,
+      component: 'server', expectedIdentity: preparedIdentity })
+    : await buildSourceRuntimeBundle({ ...sourceRuntimeOptions, component: 'server',
+      serverComponent: serverComponentName, dbProvider,
+      env: serverEnv, devStartup: true, reuseSelected, waitForSourceChanges: reuseSelected === 'if-available' });
+  if (preparedIdentity && (built.serverComponent !== serverComponentName || built.dbProvider !== dbProvider)) {
     throw Object.assign(new Error('[local] selected server source changed after restart preparation'),
       { code: 'source_bundle_unavailable' });
   }
   logger.log(`[local] server: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} ready`);
   const launchSpec = { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: built,
-    migrationsEnabled: resolveServerMigrationsEnabled(serverEnv), env: serverEnv,
+    migrationsEnabled: !preparedMigrations && resolveServerMigrationsEnabled(serverEnv), env: serverEnv,
     stackBaseDir: sourceRuntimeOptions.stackBaseDir }), source: 'runtime' };
-  await preflightSourceRuntimeMigrations({ server: built, env: serverEnv,
-    stackBaseDir: sourceRuntimeOptions.stackBaseDir, signal: sourceRuntimeOptions.signal, currentServerDir });
+  if (!preparedMigrations) {
+    await preflightSourceRuntimeMigrations({ server: built, env: serverEnv,
+      stackBaseDir: sourceRuntimeOptions.stackBaseDir, signal: sourceRuntimeOptions.signal, currentServerDir });
+  }
   return launchSpec;
 }
 
@@ -789,6 +805,7 @@ export async function startDevServer({
   priorRuntimeServerLaunchSpec = null,
   sourceRuntimeOptions = null,
   preparedSourceIdentity,
+  preparedSourceMigrations = false,
   children,
   spawnOptions = {},
   quiet = false,
@@ -808,8 +825,10 @@ export async function startDevServer({
   killProcessGroupOwnedByStackImpl = killProcessGroupOwnedByStack,
   killSpawnedChildImpl = killProcessTree,
   spawnPriorRuntimeServerImpl = async ({ launchSpec, env, options }) => {
-    await runServerRuntimeMigration({ serverLaunchSpec: launchSpec, sourceServerDir: serverDir, env, children,
-      isCancellationRequested: () => sourceRuntimeOptions?.signal?.aborted === true });
+    if (!preparedSourceMigrations) {
+      await runServerRuntimeMigration({ serverLaunchSpec: launchSpec, sourceServerDir: serverDir, env, children,
+        isCancellationRequested: () => sourceRuntimeOptions?.signal?.aborted === true });
+    }
     return spawnProc('server', launchSpec.command, Array.isArray(launchSpec.args) ? launchSpec.args : [],
       env, { ...options, cwd: launchSpec.serverDir });
   },
@@ -885,7 +904,7 @@ export async function startDevServer({
     if (sourceRuntimeOptions) {
       sourceRuntimeLaunchSpec = await prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv,
         reuseSelected: admitPriorBuildsImmediately ? 'if-available' : false, currentServerDir: restart ? serverDir : undefined,
-        preparedIdentity: preparedSourceIdentity });
+        preparedIdentity: preparedSourceIdentity, preparedMigrations: preparedSourceMigrations });
       return;
     }
     try {
@@ -1064,7 +1083,7 @@ export async function startDevServer({
   try {
     provisioned = await provisionServer();
   } catch (error) {
-    if (!admitPriorBuildsImmediately || error?.code === 'ESERVERPROVISIONINGCLEANUPINCOMPLETE') {
+    if (preparedSourceIdentity || !admitPriorBuildsImmediately || error?.code === 'ESERVERPROVISIONINGCLEANUPINCOMPLETE') {
       throw error;
     }
     const failureMessage = error instanceof Error ? error.message : String(error);

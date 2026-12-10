@@ -297,7 +297,7 @@ async function reclaimLegacyDevTargetTunnels({
 
 async function requestLifecycleOwnerShutdown(
   pid,
-  { stackName, envPath, cliHomeDir, json, serverShutdownGraceMs, processInstanceFingerprint },
+  { stackName, baseDir, envPath, cliHomeDir, json, serverShutdownGraceMs, processInstanceFingerprint },
 ) {
   return await killPidOwnedByStack(pid, {
     stackName,
@@ -308,6 +308,7 @@ async function requestLifecycleOwnerShutdown(
     signal: 'SIGTERM',
     graceMs: serverShutdownGraceMs,
     processInstanceFingerprint,
+    sourceRestartStackBaseDir: baseDir,
   });
 }
 
@@ -741,6 +742,7 @@ async function stopStackWithEnvInternal({
   })) {
     const res = await requestLifecycleOwnerShutdownImpl(runnerPid, {
       stackName,
+      baseDir,
       envPath,
       cliHomeDir,
       json,

@@ -265,10 +265,9 @@ async function main() {
     baseEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE ?? '',
   ).trim() === '1';
   delete baseEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE;
-  const preparedServerIdentity = String(baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY ?? '').trim();
-  const preparedServerRequest = String(baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST ?? '').trim();
-  delete baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY;
-  delete baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST;
+  const preparedRestart = JSON.parse(baseEnv.HAPPIER_STACK_DEV_PREPARED_RESTART ?? 'null');
+  delete baseEnv.HAPPIER_STACK_DEV_PREPARED_RESTART;
+  delete process.env.HAPPIER_STACK_DEV_PREPARED_RESTART;
   const stackCtx = resolveStackContext({ env: baseEnv, autostart });
   const { stackMode, runtimeStatePath, stackName, envPath, ephemeral } = stackCtx;
   const borrowedExpoProducerStackName = String(baseEnv.HAPPIER_STACK_EXPO_SOURCE_STACK ?? '').trim();
@@ -497,9 +496,11 @@ async function main() {
   };
   // Admit dependencies before observing an incumbent's Metro inputs. The
   // no-watch adopted-runtime decision must also see any initial refresh.
-  await ensureDepsInstalled(repoDir, 'development stack', {
-    env: baseEnv, prepareComponentOutputs: false,
-  }).catch(error => reportStartupFailure('dependencies', error));
+  if (!preparedRestart) {
+    await ensureDepsInstalled(repoDir, 'development stack', {
+      env: baseEnv, prepareComponentOutputs: false,
+    }).catch(error => reportStartupFailure('dependencies', error));
+  }
 
   const expoPaths = getExpoStatePaths({
     baseDir: autostart.baseDir,
@@ -640,8 +641,11 @@ async function main() {
   // before the source server proves a replacement is buildable. Keep that
   // independently available boundary ahead of server and daemon source work.
   let expoResEarly = null;
+  let expoWorkspacePrepared = preparedRestart?.expo === true;
   const ensureExpoAvailable = async () => {
     if (expoResEarly) return expoResEarly;
+    const workspacePrepared = expoWorkspacePrepared;
+    expoWorkspacePrepared = false;
     await requireDir('happier-ui', uiDir);
     expoResEarly = await prepareDevComponent({
       enabled: watchEnabled,
@@ -672,6 +676,7 @@ async function main() {
         stackName,
         envPath,
         children,
+        workspacePrepared,
         ...(wantsAuthFlow && startUi
           ? { spawnOptions: { stdio: ['ignore', 'ignore', 'ignore'] } }
           : {}),
@@ -732,8 +737,8 @@ async function main() {
         assertServerPrismaProviderMatches({ serverComponentName, serverDir });
         await requireDir(serverComponentName, serverDir);
       }
-      const preparedSource = preparedServerRequest && await beginPendingSourceStart({ repoDir,
-        stackBaseDir: autostart.baseDir, requestId: preparedServerRequest, activation: true, env: baseEnv });
+      const preparedSource = preparedRestart?.serverIdentity && await beginPendingSourceStart({ repoDir,
+        stackBaseDir: autostart.baseDir, requestId: preparedRestart.requestId, activation: true, env: baseEnv });
       try {
         return await startDevServer({
           serverComponentName,
@@ -755,7 +760,8 @@ async function main() {
           restart,
           admitPriorBuildsImmediately: true,
           sourceRuntimeOptions,
-          preparedSourceIdentity: preparedServerIdentity,
+          preparedSourceIdentity: preparedRestart?.serverIdentity,
+          preparedSourceMigrations: preparedRestart?.serverMigrations,
           priorRuntimeServerLaunchSpec: priorRuntimeServer.admitted
             ? priorRuntimeServer.launchSpec
             : null,
@@ -823,6 +829,7 @@ async function main() {
       ? accountProbe.accountCount
       : null;
   const autoSeedEnabled = resolveAutoCopyFromMainEnabled({ env: baseEnv, stackName, isInteractive });
+  let preparedDaemonIdentity = preparedRestart?.daemonIdentity;
 
   if (startServer) {
     await maybeRunInteractiveStackAuthSetup({
@@ -888,7 +895,9 @@ async function main() {
         env: baseEnv,
         stackName,
         sourceRuntimeOptions,
+        preparedSourceIdentity: preparedDaemonIdentity,
       });
+      preparedDaemonIdentity = undefined;
     }
   }
 
@@ -926,6 +935,8 @@ async function main() {
         return serverHealth.ready === true;
       },
       recover: async () => {
+        const preparedSourceIdentity = preparedDaemonIdentity;
+        preparedDaemonIdentity = undefined;
         return await startDevDaemon({
           startDaemon: true,
           cliBin,
@@ -939,6 +950,7 @@ async function main() {
           env: baseEnv,
           stackName,
           sourceRuntimeOptions,
+          preparedSourceIdentity,
         });
       },
     });

@@ -44,14 +44,15 @@ export async function readSourceRuntimeBundleRecord(entrypoint) {
     : null;
 }
 
-export async function readSelectedSourceRuntimeRecord({ stackBaseDir, component, required = true }) {
+export async function readSelectedSourceRuntimeRecord({ stackBaseDir, component, required = true, expectedIdentity }) {
   const selected = await readOptionalJson(join(stackBaseDir, 'source-runtime', `selected-${component}.json`));
   if (!selected && !required) return null;
   const record = await readSourceRuntimeBundleRecord(selected?.entrypoint);
   // A stopped Stack's selection no longer pins its bundle; optional readers
   // select again once retention reclaimed it.
   if (!record && !required) return null;
-  if (!record?.identity || record.entrypoint !== selected?.entrypoint || !existsSync(record.entrypoint)) {
+  if (!record?.identity || record.entrypoint !== selected?.entrypoint || !existsSync(record.entrypoint)
+    || (expectedIdentity && record.identity !== expectedIdentity)) {
     throw Object.assign(
       new Error(`[source-bundle] selected source ${component} bundle is unavailable; explicitly restart the Stack to select current source`),
       { code: 'source_bundle_unavailable' },

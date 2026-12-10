@@ -423,7 +423,7 @@ export async function getProcessGroupId(pid) {
 
 export async function resolvePidStackOwnership(
   pid,
-  { stackName, envPath, cliHomeDir } = {},
+  { stackName, envPath, cliHomeDir, sourceRestartStackBaseDir } = {},
   {
     observePsEnvLineImpl = observePsEnvLine,
     platform = process.platform,
@@ -455,6 +455,16 @@ export async function resolvePidStackOwnership(
   // and stack stop/restart must never treat that inheritance as kill ownership.
   if (readStackProcessKindFromEnvLine(line) === 'session') {
     return { status: 'not_owned', owned: false, reason: 'session_process_kind' };
+  }
+
+  // The source restart runner receives its Stack environment through IPC, so
+  // the OS still sees its pre-activation environment. Only the recorded
+  // lifecycle owner can use its launch arguments as ownership evidence.
+  if (sourceRestartStackBaseDir) {
+    const stackArgument = `source_restart_runner.mjs {"stackBaseDir":${JSON.stringify(sourceRestartStackBaseDir)},"requestId":"`;
+    if (line.includes(stackArgument)) {
+      return { status: 'owned', owned: true, reason: 'recorded_source_restart_runner' };
+    }
   }
 
   const sn = String(stackName ?? '').trim();
@@ -511,6 +521,7 @@ async function resolveOwnedProcessIncarnation(pid, {
   cliHomeDir,
   platform = process.platform,
   processInstanceFingerprint = null,
+  sourceRestartStackBaseDir = null,
   recordedStartedAt = null,
   resolvePidStackOwnershipImpl = resolvePidStackOwnership,
   readProcessInstanceFingerprintSyncImpl = readProcessInstanceFingerprintSync,
@@ -558,7 +569,11 @@ async function resolveOwnedProcessIncarnation(pid, {
     return { owned: true, processInstanceFingerprint: expectedFingerprint };
   }
 
-  const ownership = await resolvePidStackOwnershipImpl(pid, { stackName, envPath, cliHomeDir });
+  const ownership = await resolvePidStackOwnershipImpl(pid, { stackName, envPath, cliHomeDir,
+    ...(sourceRestartStackBaseDir && suppliedFingerprint && beforeFingerprint === suppliedFingerprint
+      ? { sourceRestartStackBaseDir }
+      : {}),
+  });
   if (!ownership.owned) {
     const alreadyExited = resolveAlreadyExitedCleanup(ownership);
     return alreadyExited
@@ -601,6 +616,7 @@ export async function killPidOwnedByStack(pid, {
   graceMs = 800,
   platform = process.platform,
   processInstanceFingerprint = null,
+  sourceRestartStackBaseDir = null,
   recordedStartedAt = null,
   resolvePidStackOwnershipImpl = resolvePidStackOwnership,
   readProcessInstanceFingerprintSyncImpl = readProcessInstanceFingerprintSync,
@@ -613,6 +629,7 @@ export async function killPidOwnedByStack(pid, {
     cliHomeDir,
     platform,
     processInstanceFingerprint,
+    sourceRestartStackBaseDir,
     recordedStartedAt,
     resolvePidStackOwnershipImpl,
     readProcessInstanceFingerprintSyncImpl,
