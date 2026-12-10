@@ -14,6 +14,7 @@ import { answerDiscussionThreadForTests, createHomeGovernanceHarness, installHom
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
+import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 
 const route = vi.hoisted(() => ({ params: {} as Record<string, string | string[] | undefined> }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
@@ -89,13 +90,15 @@ describe('Doc collaboration data through the real Actions and Discussion reposit
         expect(homes.requestsFor(`/v1/artifacts/${artifactId}/revision/1/1`).filter(row => row.method === 'DELETE')).toHaveLength(1);
         // 38e2096ca47 preserves the typed delete refusal behind deliberate disclosure.
         expect(Modal.alert).toHaveBeenLastCalledWith(t('approvals.transientFailureTitle'), t('approvals.transientFailure'), [
-            { text: t('approvals.technicalDetails'), onPress: expect.any(Function) },
+            { text: t('approvals.technicalDetails'), quiet: true, onPress: expect.any(Function) },
             { text: t('common.ok'), style: 'cancel' },
         ]);
         const details = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.[0];
         if (!details?.onPress) throw new Error('Expected deliberate failure details');
         details.onPress();
-        expect(Modal.alert).toHaveBeenLastCalledWith(t('approvals.technicalDetails'), 'database_transaction_conflict_exhausted');
+        const [title, body] = vi.mocked(Modal.alert).mock.calls.at(-1) ?? [];
+        expect(title).toBe(t('approvals.technicalDetails'));
+        expect(readActionFailureDetails(body)).toMatchObject({ code: 'database_transaction_conflict_exhausted' });
         expect(onDeleted).not.toHaveBeenCalled();
         expect(storage.getState().artifacts[artifactId]).toBeDefined();
         refuse = false;
@@ -272,7 +275,9 @@ describe('Doc collaboration data through the real Actions and Discussion reposit
                 const draftSubmission = draft.getCurrent().captureSubmittedCurrentness({ kind: 'post',
                     discussionId: discussionRef.discussionId, localId: 'retained-redo', replyTarget }, { content });
                 expect(await repository.post({ discussionId: discussionRef.discussionId, localId: 'retained-redo',
-                    content, replyTarget, draftSubmission })).toEqual({ kind: 'failed', errorCode: 'doc_passage_mismatch' });
+                    content, replyTarget, draftSubmission })).toEqual({
+                    kind: 'failed', errorCode: 'doc_passage_mismatch', requestId: expect.any(String),
+                });
             });
             expect(repository.getSnapshot().mutations['retained-redo']).toMatchObject({ status: 'failed', recovery: 'dismiss' });
             await draft.unmount();

@@ -1,4 +1,4 @@
-import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import type {
@@ -31,6 +31,7 @@ import { createPluginEntityDragDropBinding } from '../surfaces/entityDragDrop/pl
 import { createHostedEntityDragDropHandlers } from './hostedEntityDragDrop';
 import { createPluginSurfaceActionControls } from '../surfaces/pluginSurfaceActionControls';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceResourceReadHandler } from '@/components/plugins/surfaces/pluginSurfaceResourceRead';
 
@@ -305,7 +306,7 @@ describe('outward-effect settlement across the React Native and hosted-web carri
             details: { operationId: 'original-operation' } };
         // Authenticated Project transport is the external boundary; control,
         // canonical executor, policy and both physical adapters remain real.
-        const projectAction = vi.fn(async () => execution);
+        const projectAction = vi.fn(async (_request: { context: ActionExecutorContext }) => execution);
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({ projectAction }));
         const lifetime = new AbortController();
         const controls = createPluginSurfaceActionControls({ pluginId: surface.pluginId, surfaceId: surface.surfaceId,
@@ -326,7 +327,9 @@ describe('outward-effect settlement across the React Native and hosted-web carri
             expect(prepare).toHaveBeenCalledTimes(1);
             expect(projectAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId: 'projects.compute.exec', input: preparedInput,
                 context: expect.objectContaining({ surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }) }));
-            expect(onSettled).toHaveBeenCalledExactlyOnceWith(execution);
+            const requestId = projectAction.mock.calls[0]?.[0].context.actionRequestId;
+            expect(requestId).toBeTruthy();
+            expect(onSettled).toHaveBeenCalledExactlyOnceWith({ ...execution, requestId });
             await control.update({ title: 'Run again', disabled: true });
             expect(controls.getSnapshot()[0]?.presentation).toEqual({ title: 'Run again', disabled: true });
             await controls.press(controls.getSnapshot()[0]!.id);
@@ -369,12 +372,12 @@ describe('outward-effect settlement across the React Native and hosted-web carri
     it.each(['native', 'hosted'] as const)('invalidates %s preparation on authority change while retaining the control for a fresh press', async kind => {
         const execution = { ok: false as const, errorCode: 'action_outcome_unknown', error: 'Acceptance unknown',
             details: { operationId: 'original-operation' } };
-        const projectAction = vi.fn(async () => execution);
+        const projectAction = vi.fn(async (_request: { context: ActionExecutorContext }) => execution);
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({ projectAction }));
         const lifetime = new AbortController();
         let authority = 'machine-one';
         const controls = createPluginSurfaceActionControls({ pluginId: surface.pluginId, surfaceId: surface.surfaceId,
-            hostAction: { execute: executor.execute, context: {} }, signal: lifetime.signal,
+            hostAction: { execute: executor.execute, context: { serverId: 'home', runtimeAccountId: 'account' } }, signal: lifetime.signal,
             isCurrent: () => mount.isCurrent(), captureCurrentBinding: () => {
                 const captured = authority;
                 return () => mount.isCurrent() && authority === captured;
@@ -412,7 +415,9 @@ describe('outward-effect settlement across the React Native and hosted-web carri
             expect(projectAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: expect.objectContaining({
                 workspace: expect.objectContaining({ machineId: 'machine-two' }),
             }) }));
-            expect(onSettled).toHaveBeenNthCalledWith(2, execution);
+            const requestId = projectAction.mock.calls[0]?.[0].context.actionRequestId;
+            expect(requestId).toBeTruthy();
+            expect(onSettled).toHaveBeenNthCalledWith(2, { ...execution, requestId });
             await control.dispose();
         } finally {
             lifetime.abort(); carrier.dispose(); mount.host.dispose?.();
@@ -948,7 +953,9 @@ describe('Action failure presentation through plugin UI carriers', () => {
             expect(carrier.api.version().methods).toContain('presentActionFailure');
             const failure = ActionExecuteFailureSchema.parse({ ok: false as const, errorCode: 'mode_none', error: 'mode_none', requestId: 'failed-action-1',
                 details: { reasonCode: 'administrator_required', token: 'private-token' },
-                failureCause: projectActionFailureCauseV1(Object.assign(new Error('private provider text'), { code: 'not_preauthorized', status: 403 }), 'dispatch') });
+                failureCause: ActionFailureCauseV1Schema.parse({
+                    phase: 'dispatch', errorClass: 'Error', errorCode: 'not_preauthorized', httpStatus: 403,
+                }) });
             const presentation = await carrier.api.presentActionFailure!(failure);
             expect(presentation.reason).toBe(resolveActionExecutionFailureMessage(failure, t('common.requestFailed')));
             expect(presentation.nextStep).toBeNull();
