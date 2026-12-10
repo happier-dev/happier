@@ -823,8 +823,8 @@ importers:
         specifier: ^1.22.0
         version: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       chalk:
-        specifier: ^5.6.2
-        version: 5.6.2
+        specifier: 6.0.1
+        version: 6.0.1
       cross-spawn:
         specifier: 7.1.2
         version: 7.1.2
@@ -1231,8 +1231,8 @@ importers:
         specifier: ^1.22.0
         version: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       chalk:
-        specifier: 4.1.2
-        version: 4.1.2
+        specifier: 6.0.1
+        version: 6.0.1
       cron-parser:
         specifier: ^5.10.5
         version: 5.10.5
@@ -2408,8 +2408,8 @@ importers:
         specifier: 0.0.0
         version: link:../release-runtime
       chalk:
-        specifier: ^5.6.2
-        version: 5.6.2
+        specifier: 6.0.1
+        version: 6.0.1
       proper-lockfile:
         specifier: ^4.1.2
         version: 4.1.2
@@ -12328,6 +12328,10 @@ packages:
 
   chalk@6.0.0:
     resolution: {integrity: sha512-2uNTXIuTTxk7ciZgAU1BQcgnchcG0xXnrs6jzkQfj9SsRa9M2s5zE8WT96hS6KmG4MzWHSrvH43DF1m4XRkrFg==}
+    engines: {node: '>=22'}
+
+  chalk@6.0.1:
+    resolution: {integrity: sha512-/Ce6KNm3vIbWdMlNna6RVIZ/ICQxnJxCicet5LBKK9ZffBkqzDw0xh9EiKSljdRtiIQ1S1z4YgcscUUGzNCWrA==}
     engines: {node: '>=22'}
 
   character-entities-html4@2.1.0:
@@ -25502,7 +25506,7 @@ snapshots:
 
   '@types/chalk@2.2.4':
     dependencies:
-      chalk: 4.1.2
+      chalk: 6.0.1
 
   '@types/connect@3.4.38':
     dependencies:
@@ -26772,6 +26776,8 @@ snapshots:
   chalk@5.6.2: {}
 
   chalk@6.0.0: {}
+
+  chalk@6.0.1: {}
 
   character-entities-html4@2.1.0: {}
 
