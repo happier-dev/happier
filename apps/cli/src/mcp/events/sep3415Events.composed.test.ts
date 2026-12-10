@@ -1527,9 +1527,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           name: 'deploy.ready',
           arguments: { env: 'prod' },
           delivery: {
-            type: 'webhook',
+            mode: 'webhook',
             url: 'https://home.example.test/v1/plugins/webhooks/opaque-1',
-            signingSecret: 'whsec_dGVzdA==',
+            secret: 'whsec_dGVzdA==',
           },
           ttlMs: 3_600_000,
         },
@@ -1860,6 +1860,129 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(checkpointStore.cursors.get('sub-hb-order')).toBe('cur-0');
     } finally {
       await manager.dispose();
+    }
+  });
+
+  it('AUDIT-W8B-W3B: aligns events/subscribe, events/unsubscribe, nullable refreshBefore, and nested error/terminated envelopes with published Events Beta', async () => {
+    const {
+      McpEventsErrorNotificationSchema,
+      McpEventsTerminatedNotificationSchema,
+      MCP_SUBSCRIPTION_ID_META_KEY,
+    } = await import('@happier-dev/protocol/mcp/protocol2026V1');
+    const capturedRequests: Array<Record<string, unknown>> = [];
+    const notificationHandlers = new Map<string, (notification: { method: string; params?: unknown }) => void>();
+    const fakeClient = {
+      async request(message: Record<string, unknown>) {
+        capturedRequests.push(message);
+        if (message.method === 'events/subscribe') {
+          return { resultType: 'complete', id: 'sub_audit', refreshBefore: null };
+        }
+        if (message.method === 'events/stream') {
+          return await new Promise(() => {});
+        }
+        return { resultType: 'complete' };
+      },
+      setNotificationHandler(schema: { shape?: { method?: { value?: string } } }, handler: (n: { method: string; params?: unknown }) => void) {
+        const method = schema.shape?.method?.value;
+        if (method) notificationHandlers.set(method, handler);
+      },
+      _requestMessageId: 101,
+    } as unknown as Client;
+
+    const transport = createMcpClientSep3415Transport(fakeClient);
+    const signingSecret = 'whsec_' + Buffer.alloc(32, 1).toString('base64');
+
+    // 1. subscribeWebhook emits delivery.mode + delivery.secret and accepts refreshBefore: null
+    const subRes = await transport.subscribeWebhook!({
+      name: 'incident.created',
+      arguments: { severity: 'P1' },
+      callbackUrl: 'https://audit.invalid/hook',
+      signingSecret,
+    });
+    expect(subRes.id).toBe('sub_audit');
+    expect(subRes.refreshBefore).toBeNull();
+    expect(capturedRequests[0]).toEqual({
+      method: 'events/subscribe',
+      params: {
+        name: 'incident.created',
+        arguments: { severity: 'P1' },
+        delivery: {
+          mode: 'webhook',
+          url: 'https://audit.invalid/hook',
+          secret: signingSecret,
+        },
+      },
+    });
+
+    // 2. unsubscribeWebhook emits { name, arguments, delivery: { mode: 'webhook', url } }
+    await transport.unsubscribeWebhook!({
+      name: 'incident.created',
+      arguments: { severity: 'P1' },
+      callbackUrl: 'https://audit.invalid/hook',
+    } as unknown as Parameters<NonNullable<typeof transport.unsubscribeWebhook>>[0]);
+    expect(capturedRequests[1]).toEqual({
+      method: 'events/unsubscribe',
+      params: {
+        name: 'incident.created',
+        arguments: { severity: 'P1' },
+        delivery: {
+          mode: 'webhook',
+          url: 'https://audit.invalid/hook',
+        },
+      },
+    });
+
+    // 3. Published nested error:{code,message,data} is preserved in both schemas and forwarded to observer callbacks
+    const meta = { [MCP_SUBSCRIPTION_ID_META_KEY]: 101 };
+    const parsedErr = McpEventsErrorNotificationSchema.parse({
+      method: 'notifications/events/error',
+      params: {
+        error: { code: -32603, message: 'UpstreamError', data: { reason: 'Gmail API 503' } },
+        _meta: meta,
+      },
+    });
+    expect((parsedErr.params as { error?: unknown })?.error).toEqual({
+      code: -32603,
+      message: 'UpstreamError',
+      data: { reason: 'Gmail API 503' },
+    });
+
+    const parsedTerm = McpEventsTerminatedNotificationSchema.parse({
+      method: 'notifications/events/terminated',
+      params: {
+        error: { code: -32023, message: 'NotFound', data: { kind: 'event' } },
+        _meta: meta,
+      },
+    });
+    expect((parsedTerm.params as { error?: unknown })?.error).toEqual({
+      code: -32023,
+      message: 'NotFound',
+      data: { kind: 'event' },
+    });
+
+    // Verify transport forwards nested error fields to onRecoverableError and onTerminated
+    const recoverableErrors: Array<unknown> = [];
+    const terminations: Array<string | undefined> = [];
+    const streamController = new AbortController();
+    const handle = await transport.openEventStream!(
+      { name: 'incident.created' },
+      {
+        onEvent: () => {},
+        onRecoverableError: (err) => recoverableErrors.push(err),
+        onTerminated: (reason) => terminations.push(reason),
+      },
+      streamController.signal,
+    );
+    try {
+      notificationHandlers.get('notifications/events/error')?.(parsedErr);
+      expect(recoverableErrors).toEqual([
+        { code: -32603, message: 'UpstreamError', data: { reason: 'Gmail API 503' } },
+      ]);
+      notificationHandlers.get('notifications/events/terminated')?.(parsedTerm);
+      expect(terminations).toEqual(['NotFound']);
+    } finally {
+      await handle.close();
+      streamController.abort();
     }
   });
 });

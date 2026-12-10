@@ -294,18 +294,26 @@ export const McpEventsSubscribeRequestSchema = z.object({
 export const McpEventsSubscribeResultSchema = z.object({
   // Published Beta fields
   id: z.optional(z.string().check(z.minLength(1))),
-  refreshBefore: z.optional(z.string()),
+  refreshBefore: z.optional(z.nullable(z.string())),
   cursor: z.optional(z.nullable(z.string())),
   truncated: z.optional(z.boolean()),
   // Transitional fields
   subscriptionId: z.optional(z.string().check(z.minLength(1))),
-  expiresAt: z.optional(z.string()),
+  expiresAt: z.optional(z.nullable(z.string())),
 });
 export type McpEventsSubscribeResult = z.infer<typeof McpEventsSubscribeResultSchema>;
 
 export const McpEventsUnsubscribeRequestSchema = z.object({
   method: mcpMethodLiteral('events/unsubscribe'),
   params: z.object({
+    // Published Beta fields
+    name: z.optional(z.string().check(z.minLength(1))),
+    arguments: z.optional(z.record(z.string(), z.unknown())),
+    delivery: z.optional(z.object({
+      mode: z.literal('webhook'),
+      url: z.string().check(z.url()),
+    })),
+    // Transitional fields
     id: z.optional(z.string().check(z.minLength(1))),
     subscriptionId: z.optional(z.string().check(z.minLength(1))),
   }),
@@ -343,9 +351,17 @@ export const McpEventsHeartbeatNotificationSchema = z.object({
   })),
 });
 
+export const McpEventNestedErrorV1Schema = z.object({
+  code: z.optional(z.union([z.string(), z.number()])),
+  message: z.optional(z.string()),
+  data: z.optional(z.unknown()),
+});
+export type McpEventNestedErrorV1 = z.infer<typeof McpEventNestedErrorV1Schema>;
+
 export const McpEventsErrorNotificationSchema = z.object({
   method: mcpMethodLiteral('notifications/events/error'),
   params: z.optional(z.object({
+    error: z.optional(McpEventNestedErrorV1Schema),
     code: z.optional(z.union([z.string(), z.number()])),
     message: z.optional(z.string()),
     data: z.optional(z.unknown()),
@@ -356,6 +372,7 @@ export const McpEventsErrorNotificationSchema = z.object({
 export const McpEventsTerminatedNotificationSchema = z.object({
   method: mcpMethodLiteral('notifications/events/terminated'),
   params: z.optional(z.object({
+    error: z.optional(McpEventNestedErrorV1Schema),
     reason: z.optional(z.string()),
     cursor: z.optional(z.nullable(z.string())),
     ...McpEventsCorrelationMetaParamsShape,

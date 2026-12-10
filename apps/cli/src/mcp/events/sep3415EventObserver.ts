@@ -103,7 +103,11 @@ export type Sep3415ClientTransport = Readonly<{
     signal?: AbortSignal,
   ): Promise<McpEventsSubscribeResult>;
   unsubscribeWebhook?(
-    params: Readonly<{ subscriptionId: string }>,
+    params: Readonly<{
+      name: string;
+      arguments?: Record<string, unknown>;
+      callbackUrl: string;
+    }>,
     signal?: AbortSignal,
   ): Promise<void>;
   onListChanged?(listener: () => void): () => void;
@@ -228,10 +232,11 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
       if (stream) {
         // Per published MCP Events Beta `events.mdx`, `notifications/events/error`
         // reports a recoverable per-event/stream error and is NOT subscription termination.
+        const nested = notification.params?.error;
         stream.onRecoverableError?.({
-          code: notification.params?.code,
-          message: notification.params?.message,
-          data: notification.params?.data,
+          code: nested?.code ?? notification.params?.code,
+          message: nested?.message ?? notification.params?.message,
+          data: nested?.data !== undefined ? nested.data : notification.params?.data,
         });
       }
     });
@@ -240,10 +245,14 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
       const { stream } = findCorrelatedStream(notification.params);
       if (stream) {
         stream.cleanup();
+        const nested = notification.params?.error;
+        const reason = notification.params?.reason
+          ?? nested?.message
+          ?? (nested?.code !== undefined ? String(nested.code) : undefined);
         if (stream.onTerminated) {
-          stream.onTerminated(notification.params?.reason);
+          stream.onTerminated(reason);
         } else {
-          stream.onError?.(new Error(notification.params?.reason ?? 'MCP event stream terminated'));
+          stream.onError?.(new Error(reason ?? 'MCP event stream terminated'));
         }
       }
     });
@@ -422,9 +431,9 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
             name: params.name,
             ...(params.arguments ? { arguments: params.arguments } : {}),
             delivery: {
-              type: 'webhook',
+              mode: 'webhook',
               url: params.callbackUrl,
-              signingSecret: params.signingSecret,
+              secret: params.signingSecret,
             },
             ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
           },
@@ -440,8 +449,12 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         {
           method: 'events/unsubscribe',
           params: {
-            id: params.subscriptionId,
-            subscriptionId: params.subscriptionId,
+            name: params.name,
+            ...(params.arguments ? { arguments: params.arguments } : {}),
+            delivery: {
+              mode: 'webhook',
+              url: params.callbackUrl,
+            },
           },
         },
         McpEventsStreamAckSchema as unknown as Parameters<Client['request']>[1],

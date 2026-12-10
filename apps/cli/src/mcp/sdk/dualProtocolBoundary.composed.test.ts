@@ -243,8 +243,8 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       if (!text || text.type !== 'text') throw new Error('Expected watch result text');
       const uri = JSON.parse(text.text).resourceUri as string;
 
-      // 2026-07-28 subscriptions/listen (resourceSubscriptions) -> notifications/subscriptions/acknowledged
-      // -> notifications/resources/updated (with _meta["io.modelcontextprotocol/subscriptionId"]) -> subscriptions/unlisten
+      // 2026-07-28 subscriptions/listen (long-lived request correlated by requestId)
+      // -> notifications/subscriptions/acknowledged -> notifications/resources/updated -> notifications/cancelled
       const acknowledged: Array<{ uris?: string[]; subId?: unknown }> = [];
       const sub2026Updates: Array<{ uri: string; subId?: unknown }> = [];
       client.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, (n) => {
@@ -259,24 +259,23 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
           subId: n.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY],
         });
       });
-      const listenRes = await client.request(
+      const listenAbort = new AbortController();
+      const listenPromise = client.request(
         { method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: [uri] } } },
         z.looseObject({}),
+        { signal: listenAbort.signal },
       );
-      expect(listenRes.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
-      const subscriptionId = (listenRes._meta as Record<string, unknown> | undefined)?.[MCP_SUBSCRIPTION_ID_META_KEY];
-      expect(typeof subscriptionId).toBe('string');
-      await expect.poll(() => acknowledged).toEqual([{ uris: [uri], subId: subscriptionId }]);
+      listenPromise.catch(() => undefined);
+      await expect.poll(() => acknowledged.length).toBe(1);
+      const subscriptionId = acknowledged[0]?.subId;
+      expect(typeof subscriptionId === 'number' || typeof subscriptionId === 'string').toBe(true);
+      expect(acknowledged).toEqual([{ uris: [uri], subId: subscriptionId }]);
       await expect.poll(() => listeners.size).toBe(1);
       active = false;
       revision++;
       for (const wake of [...listeners]) wake();
       await expect.poll(() => sub2026Updates).toEqual([{ uri, subId: subscriptionId }]);
-      const unlistenRes = await client.request(
-        { method: 'subscriptions/unlisten', params: { subscriptionId: String(subscriptionId) } },
-        z.looseObject({}),
-      );
-      expect(unlistenRes.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+      listenAbort.abort();
       await expect.poll(() => listeners.size).toBe(0);
 
       // 2025-11-25 resources/subscribe -> notifications/resources/updated -> resources/unsubscribe
@@ -447,14 +446,16 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       });
 
       // 1) List-change-only subscription (no resourceSubscriptions URIs).
-      const listOnlyRes = await client.request(
+      const listOnlyAbort = new AbortController();
+      const listOnlyPromise = client.request(
         { method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true, resourcesListChanged: true } } },
         z.looseObject({}),
+        { signal: listOnlyAbort.signal },
       );
-      expect(listOnlyRes.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
-      const listOnlySubId = (listOnlyRes._meta as Record<string, unknown> | undefined)?.[MCP_SUBSCRIPTION_ID_META_KEY];
-      expect(typeof listOnlySubId).toBe('string');
+      listOnlyPromise.catch(() => undefined);
       await expect.poll(() => acks.length).toBe(1);
+      const listOnlySubId = (acks[0]?._meta as Record<string, unknown> | undefined)?.[MCP_SUBSCRIPTION_ID_META_KEY];
+      expect(typeof listOnlySubId === 'number' || typeof listOnlySubId === 'string').toBe(true);
       expect(acks[0]).toMatchObject({
         notifications: { toolsListChanged: true, resourcesListChanged: true },
         toolsListChanged: true,
@@ -471,16 +472,19 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       if (!text || text.type !== 'text') throw new Error('Expected watch result text');
       const uri = JSON.parse(text.text).resourceUri as string;
 
-      const combinedRes = await client.request(
+      const combinedAbort = new AbortController();
+      const combinedPromise = client.request(
         {
           method: 'subscriptions/listen',
           params: { notifications: { resourceSubscriptions: [uri], promptsListChanged: true, toolsListChanged: true } },
         },
         z.looseObject({}),
+        { signal: combinedAbort.signal },
       );
-      expect(combinedRes.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
-      const combinedSubId = (combinedRes._meta as Record<string, unknown> | undefined)?.[MCP_SUBSCRIPTION_ID_META_KEY];
+      combinedPromise.catch(() => undefined);
       await expect.poll(() => acks.length).toBe(2);
+      const combinedSubId = (acks[1]?._meta as Record<string, unknown> | undefined)?.[MCP_SUBSCRIPTION_ID_META_KEY];
+      expect(typeof combinedSubId === 'number' || typeof combinedSubId === 'string').toBe(true);
       expect(acks[1]).toMatchObject({
         notifications: { resourceSubscriptions: [uri], promptsListChanged: true, toolsListChanged: true },
         resourceSubscriptions: [uri],
@@ -489,14 +493,8 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
         _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: combinedSubId },
       });
 
-      await client.request(
-        { method: 'subscriptions/unlisten', params: { subscriptionId: String(listOnlySubId) } },
-        z.looseObject({}),
-      );
-      await client.request(
-        { method: 'subscriptions/unlisten', params: { subscriptionId: String(combinedSubId) } },
-        z.looseObject({}),
-      );
+      listOnlyAbort.abort();
+      combinedAbort.abort();
     } finally {
       await client.close();
       await server.close();
@@ -574,12 +572,21 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       });
     }
 
+    const acksA: Array<unknown> = [];
+    clientA.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, (n) => {
+      acksA.push(n.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]);
+    });
+
     try {
-      const subRes = await clientA.request(
+      const subAbort = new AbortController();
+      const subPromise = clientA.request(
         { method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true, resourcesListChanged: true } } },
         z.looseObject({}),
+        { signal: subAbort.signal },
       );
-      const subId = String((subRes._meta as Record<string, unknown>)[MCP_SUBSCRIPTION_ID_META_KEY]);
+      subPromise.catch(() => undefined);
+      await expect.poll(() => acksA.length).toBe(1);
+      const subId = acksA[0];
 
       // Notify all three list-change kinds on both sessions.
       await subscribedSession.notifyListChanged?.('tools');
@@ -603,11 +610,9 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       // Unsubscribed session MUST receive zero list-change notifications.
       expect(receivedB).toEqual([]);
 
-      // After unlisten, subsequent list-change notifications are no longer delivered.
-      await clientA.request(
-        { method: 'subscriptions/unlisten', params: { subscriptionId: subId } },
-        z.looseObject({}),
-      );
+      // After standard cancellation, subsequent list-change notifications are no longer delivered.
+      subAbort.abort();
+      await new Promise((r) => setTimeout(r, 20));
       receivedA.length = 0;
       await subscribedSession.notifyListChanged?.('tools');
       await new Promise((r) => setTimeout(r, 20));
@@ -707,13 +712,22 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       receivedLegacy.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
     });
 
+    const acks2026: Array<unknown> = [];
+    client2026.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, (n) => {
+      acks2026.push(n.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]);
+    });
+
     try {
-      // 1. 2026-07-28 client subscribes then unlistens (emptying both subscription maps).
-      const subRes = await client2026.request(
+      // 1. 2026-07-28 client subscribes then cancels (emptying both subscription maps).
+      const subAbort = new AbortController();
+      const subPromise = client2026.request(
         { method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true } } },
         z.looseObject({}),
+        { signal: subAbort.signal },
       );
-      const subId = String((subRes._meta as Record<string, unknown>)[MCP_SUBSCRIPTION_ID_META_KEY]);
+      subPromise.catch(() => undefined);
+      await expect.poll(() => acks2026.length).toBe(1);
+      const subId = acks2026[0];
       await server2026.server.notification({ method: 'notifications/tools/list_changed' });
       await expect.poll(() => received2026.length).toBe(1);
       expect(received2026[0]).toEqual({
@@ -721,10 +735,8 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
         params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subId } },
       });
 
-      await client2026.request(
-        { method: 'subscriptions/unlisten', params: { subscriptionId: subId } },
-        z.looseObject({}),
-      );
+      subAbort.abort();
+      await new Promise((r) => setTimeout(r, 20));
       received2026.length = 0;
 
       // 2. Emit through the REAL SDK notification wrapper (`server.server.notification`) on all three servers.
@@ -748,6 +760,90 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       await server2026NeverSub.close();
       await clientLegacy.close();
       await serverLegacy.close();
+    }
+  });
+
+  it('AUDIT-W8B-W3A: correlates subscriptions/listen with numeric and string JSON-RPC requestId, keeps request pending while active, and stops delivering immediately on notifications/cancelled', async () => {
+    const { registerMcpWatchSubscriptions } = await import('@/mcp/resources/watchSubscriptions');
+    const server = new McpServer(
+      { name: 'w8b-wire-probe', version: '1' },
+      { capabilities: { resources: { subscribe: true }, tools: { listChanged: true } } },
+    );
+    registerMcpWatchSubscriptions({
+      server,
+      defaultSessionId: 'unused',
+      execute: async () => {
+        throw new Error('Unexpected Action execution: wire-only list notification probe');
+      },
+    });
+    const [serverTransport, peer] = InMemoryTransport.createLinkedPair();
+    const messages: Array<Record<string, unknown>> = [];
+    peer.onmessage = (message) => {
+      messages.push(message as unknown as Record<string, unknown>);
+    };
+    await server.connect(serverTransport);
+    await peer.start();
+
+    const flush = async () => {
+      for (let i = 0; i < 5; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+
+    try {
+      for (const requestId of [101, 'sub-str-202'] as const) {
+        messages.length = 0;
+        await peer.send({
+          jsonrpc: '2.0',
+          id: requestId,
+          method: 'subscriptions/listen',
+          params: {
+            notifications: { toolsListChanged: true },
+            _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
+          },
+        });
+        await flush();
+        await server.server.notification({ method: 'notifications/tools/list_changed' });
+        await flush();
+
+        // Must NOT have completed with a JSON-RPC result while active.
+        expect(messages.some((m) => 'result' in m && m.id === requestId)).toBe(false);
+        expect(messages).toEqual([
+          {
+            jsonrpc: '2.0',
+            method: 'notifications/subscriptions/acknowledged',
+            params: {
+              notifications: { toolsListChanged: true },
+              toolsListChanged: true,
+              _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: requestId },
+            },
+          },
+          {
+            jsonrpc: '2.0',
+            method: 'notifications/tools/list_changed',
+            params: {
+              _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: requestId },
+            },
+          },
+        ]);
+
+        // Cancel using standard JSON-RPC notifications/cancelled with originating requestId.
+        messages.length = 0;
+        await peer.send({
+          jsonrpc: '2.0',
+          method: 'notifications/cancelled',
+          params: { requestId },
+        });
+        await flush();
+        await server.server.notification({ method: 'notifications/tools/list_changed' });
+        await flush();
+
+        // Zero notifications delivered after cancellation.
+        expect(messages).toEqual([]);
+      }
+    } finally {
+      await server.close();
+      await peer.close();
     }
   });
 });

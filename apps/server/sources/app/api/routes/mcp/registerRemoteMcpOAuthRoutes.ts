@@ -23,7 +23,7 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encry
 import { readPrivateLabelRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { readRequestHomeEnv, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { normalizeHttpUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { normalizeHttpUrl, resolveConfiguredPublicServerUrl, resolveEffectiveWebappBaseUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
@@ -373,9 +373,13 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
     resource: string;
     consentEndpoint: string;
     consentToken?: string;
+    signInUrl?: string;
 }>): string {
     const hiddenField = (name: string, value: string | undefined) =>
         value === undefined ? "" : `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`;
+    const signInBridge = params.signInUrl === undefined
+        ? ""
+        : `\n  <section data-auth-required="true">\n    <p>Sign in to your Happier account to authorize this connection.</p>\n    <p><a href="${escapeHtml(params.signInUrl)}" rel="noopener">Sign in to Happier</a></p>\n  </section>`;
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -385,7 +389,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
 </head>
 <body>
 <main>
-  <h1>Authorize ${escapeHtml(params.clientName)}</h1>
+  <h1>Authorize ${escapeHtml(params.clientName)}</h1>${signInBridge}
   <p>Client ID: <code>${escapeHtml(params.clientId)}</code></p>
   <p>Requested scope: <code>${escapeHtml(params.scope)}</code></p>
   <p>Resource: <code>${escapeHtml(params.resource)}</code></p>
@@ -464,6 +468,21 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                         }
                     }
                 }
+                let signInUrl: string | undefined;
+                if (!consentToken) {
+                    const authorizeReturnUrl = appendQueryParams(`${publicBaseUrl}${MCP_OAUTH_AUTHORIZE_PATH}`, {
+                        response_type: "code",
+                        client_id: query.client_id,
+                        redirect_uri: query.redirect_uri,
+                        code_challenge: query.code_challenge,
+                        code_challenge_method: "S256",
+                        scope: effectiveScope,
+                        resource: effectiveResource,
+                        ...(query.state !== undefined ? { state: query.state } : {}),
+                    });
+                    const webappBaseUrl = resolveEffectiveWebappBaseUrl(await readRequestHomeEnv(request));
+                    signInUrl = appendQueryParams(webappBaseUrl, { returnTo: authorizeReturnUrl });
+                }
                 const html = renderMcpOAuthConsentHtml({
                     clientId: query.client_id,
                     clientName: cimd.clientName,
@@ -474,6 +493,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                     resource: effectiveResource,
                     consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH,
                     ...(consentToken !== undefined ? { consentToken } : {}),
+                    ...(signInUrl !== undefined ? { signInUrl } : {}),
                 });
                 if (mintedSessionCookie) {
                     reply.header("set-cookie", mintedSessionCookie);

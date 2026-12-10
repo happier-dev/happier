@@ -1206,4 +1206,76 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             await app.close();
         }
     });
+
+    it("AUDIT-W8B-W5: renders a Happier web sign-in redirect bridge returning to /oauth/mcp/authorize when an unauthenticated browser hits HTML authorize, and omits it once authenticated", async () => {
+        const account = await db.account.create({
+            data: { publicKey: `pk-oauth-w8b-w5-${Date.now()}` },
+        });
+        const userSessionToken = await auth.createToken(account.id, undefined, {
+            signIn: "new",
+            kind: "account",
+            authority: "present_user",
+        });
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        await app.ready();
+        try {
+            const { codeChallenge } = createPkcePair();
+            const authorizeParams = new URLSearchParams({
+                response_type: "code",
+                client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI,
+                code_challenge: codeChallenge,
+                code_challenge_method: "S256",
+                state: "w8b-signin-bridge-state",
+                scope: "mcp:tools",
+                resource: "https://home.happier.example/mcp",
+            });
+
+            // 1. Unauthenticated browser GET receives sign-in bridge link preserving exact authorize returnTo URL
+            const unauthGet = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${authorizeParams.toString()}`,
+                headers: { accept: "text/html,application/xhtml+xml" },
+            });
+            expect(unauthGet.statusCode).toBe(200);
+            expect(unauthGet.body).toContain('data-auth-required="true"');
+            expect(unauthGet.body).not.toMatch(/name="consent_token"/u);
+            const hrefMatch = unauthGet.body.match(/<a\s+href="([^"]+)"/u);
+            expect(hrefMatch?.[1]).toBeTruthy();
+            const decodedHref = hrefMatch![1]!
+                .replace(/&amp;/gu, "&")
+                .replace(/&quot;/gu, '"')
+                .replace(/&#39;/gu, "'");
+            const signInUrl = new URL(decodedHref);
+            const returnToRaw = signInUrl.searchParams.get("returnTo");
+            expect(returnToRaw).toBeTruthy();
+            const returnToUrl = new URL(returnToRaw!);
+            expect(returnToUrl.origin).toBe("https://home.happier.example");
+            expect(returnToUrl.pathname).toBe("/oauth/mcp/authorize");
+            expect(returnToUrl.searchParams.get("response_type")).toBe("code");
+            expect(returnToUrl.searchParams.get("client_id")).toBe(VALID_CLIENT_ID);
+            expect(returnToUrl.searchParams.get("redirect_uri")).toBe(VALID_REDIRECT_URI);
+            expect(returnToUrl.searchParams.get("code_challenge")).toBe(codeChallenge);
+            expect(returnToUrl.searchParams.get("code_challenge_method")).toBe("S256");
+            expect(returnToUrl.searchParams.get("state")).toBe("w8b-signin-bridge-state");
+            expect(returnToUrl.searchParams.get("scope")).toBe("mcp:tools");
+            expect(returnToUrl.searchParams.get("resource")).toBe("https://home.happier.example/mcp");
+
+            // 2. Once authenticated via cookie, consent_token is minted and sign-in bridge is omitted
+            const authGet = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${authorizeParams.toString()}`,
+                headers: {
+                    accept: "text/html,application/xhtml+xml",
+                    cookie: `happier_mcp_oauth_session=${encodeURIComponent(userSessionToken)}`,
+                },
+            });
+            expect(authGet.statusCode).toBe(200);
+            expect(authGet.body).not.toContain('data-auth-required="true"');
+            expect(authGet.body).toMatch(/name="consent_token"\s+value="[^"]+"/u);
+        } finally {
+            await app.close();
+        }
+    });
 });

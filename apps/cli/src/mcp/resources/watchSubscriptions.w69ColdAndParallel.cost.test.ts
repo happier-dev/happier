@@ -5,9 +5,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
-  MCP_RESULT_TYPE_COMPLETE,
+  McpSubscriptionAcknowledgedNotificationSchema,
   McpSubscriptionsListenRequestSchema,
-  McpSubscriptionsUnlistenRequestSchema,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { WAIT_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/wait';
 import { createMcpWatchSession, registerMcpWatchSubscriptions } from './watchSubscriptions';
@@ -67,27 +66,28 @@ describe('W69 watchSubscriptions cold-import cut & parallel subscription cost co
     await client.connect(b);
 
     try {
+      let acknowledged = false;
+      client.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, () => {
+        acknowledged = true;
+      });
       const uris = ['s1', 's2', 's3', 's4'].map(encodeWatchUri);
-      const listenRes = await client.request(
+      const listenAbort = new AbortController();
+      const listenPromise = client.request(
         {
           method: 'subscriptions/listen',
           params: { notifications: { resourceSubscriptions: uris, toolsListChanged: true } },
         } as unknown as Parameters<Client['request']>[0],
         McpSubscriptionsListenRequestSchema.shape ? (await import('zod/v4')).z.any() : (await import('zod')).z.any(),
+        { signal: listenAbort.signal },
       );
-      expect((listenRes as { resultType?: string }).resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+      listenPromise.catch(() => undefined);
+      await expect.poll(() => acknowledged).toBe(true);
       // Before fix: 4 URIs subscribed serially (peakBaselines === 1).
       // After fix: all 4 URIs subscribe concurrently (peakBaselines === 4).
       expect(peakBaselines).toBe(4);
 
-      const unlistenRes = await client.request(
-        {
-          method: 'subscriptions/unlisten',
-          params: { notifications: { resourceSubscriptions: uris } },
-        } as unknown as Parameters<Client['request']>[0],
-        McpSubscriptionsUnlistenRequestSchema.shape ? (await import('zod/v4')).z.any() : (await import('zod')).z.any(),
-      );
-      expect((unlistenRes as { resultType?: string }).resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+      listenAbort.abort();
+      await expect.poll(() => peakAborts).toBe(4);
       // Before fix: 4 URIs unsubscribed serially (peakAborts === 1).
       // After fix: all 4 URIs unsubscribe concurrently (peakAborts === 4).
       expect(peakAborts).toBe(4);

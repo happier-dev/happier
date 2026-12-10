@@ -300,6 +300,7 @@ import { readAdmittedAgentCatalogSnapshotForRequest } from '@/agent/catalog/snap
 import { resolveLegacyPluginGenerationRoot } from '@/plugins/store/pathLayout';
 import type { DaemonPluginChangeOwner } from '@/plugins/daemon/changeService';
 import { createDaemonPluginRuntimeOwner, createDaemonPluginTransferRpcResolver } from '@/plugins/daemon/runtimeOwner';
+import { createDaemonMcpEventActivationOwner } from './automation/mcpEventActivation';
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
 import { createAgentIsolationNativeReadinessQualification } from './agentIsolation/agentIsolationReadiness';
 import { isHostAgentIsolationPolicyUnread } from './agentIsolation/agentIsolationLaunchPolicy';
@@ -2092,6 +2093,7 @@ export async function startDaemon(
         });
       }
     };
+    const mcpEventActivation = createDaemonMcpEventActivationOwner();
     let localInference: Promise<import('@/daemon/inference/createLocalInferenceService').DaemonLocalInferenceService> | undefined;
     const loadLocalInference = () => localInference ??= import('./inference/createLocalInferenceService')
       .then(({ createLocalInferenceService }) => createLocalInferenceService(() => machineBootstrapRuntime?.readInferenceWorker() ?? null));
@@ -4881,6 +4883,7 @@ export async function startDaemon(
         } } : {}),
         mcpServers: {
           readCredentials: async () => credentials,
+          mcpEventActivation,
           requestAuth: { materializationBaseDir: connectedServicesMaterializationBaseDir,
             registry: connectedAccountRequestAuthRegistry, getHttpPort: readConnectedAccountRequestAuthHttpPort },
           issueRequestAuth: createDaemonMcpRequestAuthForTest({ credentials, materializationBaseDir: connectedServicesMaterializationBaseDir,
@@ -5373,6 +5376,7 @@ export async function startDaemon(
       publicProfileRefreshHandle,
       apiMachine,
       closeDaemonMutationCustody: async () => {
+        await mcpEventActivation.dispose().catch(() => undefined);
         connectedAccountDaemonRuntime.dispose();
         await daemonSessionMutationCustody.close();
       },

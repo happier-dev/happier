@@ -55,6 +55,10 @@ import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity,
   type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from '@/mcp/servers/prepareRequesterMcpTestOperation';
+import {
+  mcpServerAdvertisesEventsExtension,
+  type DaemonMcpEventActivationOwner,
+} from '@/daemon/automation/mcpEventActivation';
 import { logger } from '@/ui/logger';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 
@@ -64,6 +68,9 @@ function redactErrorText(raw: unknown): string {
 
 async function probeMcpRemoteServerTools(params: Readonly<{
   config: RemoteBridgeConfig;
+  serverId?: string;
+  serverTitle?: string;
+  mcpEventActivation?: DaemonMcpEventActivationOwner;
   signal?: AbortSignal;
   assertCurrent?: () => Promise<void>;
 }>): Promise<McpServerProbeResult> {
@@ -111,6 +118,15 @@ async function probeMcpRemoteServerTools(params: Readonly<{
     const server = client.getServerVersion();
     const instructions = client.getInstructions();
     const transportProtocolVersion = (client.transport as { protocolVersion?: string } | undefined)?.protocolVersion;
+    if (params.mcpEventActivation && params.serverId && mcpServerAdvertisesEventsExtension(client)) {
+      const activated = await params.mcpEventActivation.activateConnectedServer({
+        serverId: params.serverId,
+        ...(params.serverTitle ? { serverTitle: params.serverTitle } : {}),
+        client,
+        ...(params.signal ? { signal: params.signal } : {}),
+      }).catch(() => null);
+      activated?.unregister();
+    }
     await client.close().catch(() => undefined);
     client = undefined;
     params.signal?.throwIfAborted();
@@ -193,6 +209,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
     nativeOperationRuntime?: Pick<import('@/api/apiMachine').ApiMachineClient, 'prepareNativeOperation'>;
     agentIsolation?: Pick<HostAgentIsolationLaunchContext, 'read'>;
     requestAuth?: Parameters<typeof prepareRequesterMcpTestOperation>[0]['requestAuth'];
+    mcpEventActivation?: DaemonMcpEventActivationOwner;
     /** Installed host composition only; never an RPC-supplied material override. */
     prepareRequesterTest?: (input: Readonly<{
       requesterIdentity: Exclude<HostRequesterExecutionIdentity, { kind: 'unknown' }> & { homeServerIdentityId: string };
@@ -495,6 +512,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             : mcpConfig.remoteConfig
               ? await probeMcpRemoteServerTools({
                   config: mcpConfig.remoteConfig,
+                  ...(request.t === 'byId' ? { serverId: request.serverId } : {}),
+                  serverTitle: serverName,
+                  ...(params.deps?.mcpEventActivation ? { mcpEventActivation: params.deps.mcpEventActivation } : {}),
                   signal: context?.signal,
                   assertCurrent,
                 })
