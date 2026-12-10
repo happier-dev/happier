@@ -10,6 +10,11 @@ import { readAppRailArrival } from '@/sync/domains/state/appRailArrivalsUiState'
 import { readSessionOrganizationWorkspaceLabel } from '@/sync/domains/session/organization/viewState';
 import { requireSessionOrganizationMutationScope, writeSessionOrganizationWorkspaceLabels } from '@/sync/ops/sessionOrganization';
 import { registerSyncRuntime } from './sync';
+import {
+    hydrateAuthoringMemoryProjection as hydrateCanonicalAuthoringMemoryProjection,
+    hydrateLocalSyncState,
+    hydrateWarmCachesForServer,
+} from './localHydration';
 import { ViewDemandSync, type PeripheralFeed } from './engine/viewDemandSync';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { readCurrentRouteAddress } from '@/components/appShell/workspace/currentRouteLocation';
@@ -3300,40 +3305,16 @@ class Sync {
      * `preserveFetchedState` guard keeps either call from overwriting fetched rows.
      */
     public hydrateLocalState(credentials: AuthCredentials, target?: SyncServerTarget): void {
-        let accountId: string | null = null;
-        try {
-            accountId = parseToken(credentials.token);
-        } catch {
-            return;
-        }
-        const serverId = String(target?.serverId ?? getActiveServerSnapshot().serverId ?? '').trim();
-        if (!serverId || !accountId) return;
-        const settingsScope = createAccountSettingsScope(serverId, accountId);
-        if (settingsScope) {
-            if (!areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) {
-                this.authoringMemoryRuntime = null;
-                this.projectAccountRowsRuntime = null;
-                storage.getState().activateProjectAccountRowsScope(settingsScope);
-            }
-            this.hydrateAuthoringMemoryProjection(settingsScope);
-        }
-        setWarmCacheAccountScope(accountId);
-        this.hydrateWarmCachesForActiveServer({ serverId, accountId, preserveFetchedState: true });
-        if (settingsScope) {
-            const profile = loadAccountProfile(settingsScope);
-            const persisted = loadAccountSettings(settingsScope);
-            if (profile.id === accountId && persisted.version !== null) {
-                const settings = settingsParse(persisted.settings);
-                activateLocalAccountPresentation({
-                    target: target ?? getActiveServerSnapshot(),
-                    settingsScope,
-                    profileScope: settingsScope,
-                    settings: { tabBarSize: settings.tabBarSize, tabBarShowLabels: settings.tabBarShowLabels },
-                    profile: { id: profile.id, avatarThumbhash: profile.avatar?.thumbhash,
-                        displayName: formatAccountDisplayName(profile) },
-                }, credentials);
-            }
-        }
+        hydrateLocalSyncState(credentials, target, {
+            onAccountScopeSelected: (settingsScope) => {
+                if (!areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) {
+                    this.authoringMemoryRuntime = null;
+                    this.projectAccountRowsRuntime = null;
+                    storage.getState().activateProjectAccountRowsScope(settingsScope);
+                }
+            },
+            hasFetchedSessionsSnapshot: this.hasFetchedSessionsSnapshotForActiveServer,
+        });
     }
 
     private hydrateWarmCachesForActiveServer(options?: Readonly<{
@@ -3341,40 +3322,14 @@ class Sync {
         accountId?: string;
         preserveFetchedState?: boolean;
     }>): void {
-        const serverId = options?.serverId
-            ?? this.getAppliedTransportTarget()?.serverId
-            ?? String(getActiveServerSnapshot().serverId ?? '').trim();
-        const accountId = options?.accountId ?? resolveWarmCacheAccountScope(loadPersistedProfile().id);
-        if (!serverId || !accountId) return;
-
-        preparePluginUiProjectionWarmCacheEntries(serverId, accountId);
-        const currentState = storage.getState();
-        const shouldHydrateMachineDisplays = options?.preserveFetchedState !== true
-            || Object.keys(currentState.machineDisplayById).length === 0;
-        if (shouldHydrateMachineDisplays) {
-            const machineDisplays = readWarmMachineDisplays({ profile: getServerProfileById(serverId),
-                serverIdentityId: serverId, accountId, loadWarmEntries: loadMachineDisplayWarmCacheEntries });
-            if (machineDisplays.length > 0) storage.getState().replaceMachineDisplays([...machineDisplays]);
-        }
-
-        const shouldHydrateSessionList = options?.preserveFetchedState !== true
-            || (
-                !this.hasFetchedSessionsSnapshotForActiveServer
-                && Object.keys(storage.getState().sessionListRowsByServerId[serverId] ?? {}).length === 0
-            );
-        if (shouldHydrateSessionList) {
-            const sessionEntries = loadSessionListWarmCacheEntries(serverId, accountId);
-            if (Object.keys(sessionEntries).length > 0) {
-                storage.getState().applyServerScopedSessionListRows(
-                    serverId,
-                    Object.values(sessionEntries).map((entry) => buildSessionListRenderableFromCacheEntry(entry)),
-                    { source: 'ordinary', mode: 'replace' },
-                );
-            }
-        }
-        // Strict-query corpora the store does not hold yet come back as last-known membership
-        // over the rows above; fetched memberships are never overwritten.
-        storage.getState().restoreSessionListQueryMemberships(serverId, accountId);
+        hydrateWarmCachesForServer({
+            serverId: options?.serverId
+                ?? this.getAppliedTransportTarget()?.serverId
+                ?? String(getActiveServerSnapshot().serverId ?? '').trim(),
+            accountId: options?.accountId,
+            preserveFetchedState: options?.preserveFetchedState,
+            hasFetchedSessionsSnapshot: this.hasFetchedSessionsSnapshotForActiveServer,
+        });
     }
 
     /** Read only the already-bound exact-Home projection; this never acquires transport. */
@@ -11503,9 +11458,7 @@ class Sync {
 
     /** One runtime per applied Account/Home; frame credentials never gain Account memory access. */
     private hydrateAuthoringMemoryProjection(scope: AccountSettingsScope): void {
-        const projection = loadAuthoringMemoryProjection(scope);
-        if (projection) storage.getState().applyAuthoringMemory(projection);
-        else storage.getState().resetAuthoringMemory();
+        hydrateCanonicalAuthoringMemoryProjection(scope);
     }
 
     private ensureAuthoringMemoryRuntime(): Promise<ReturnType<typeof createAuthoringMemorySync>> {

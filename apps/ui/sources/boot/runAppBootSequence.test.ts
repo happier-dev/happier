@@ -47,7 +47,7 @@ describe('runAppBootSequence', () => {
         });
         try {
             await flushMicrotasks();
-            expect(events).toEqual(['signed-out']);
+            expect(events).toEqual(['signed-out', 'translations']);
             drafts.resolve();
             await flushMicrotasks();
             expect(events).toEqual(['signed-out', 'translations']);
@@ -184,7 +184,7 @@ describe('runAppBootSequence', () => {
         expect(events).toEqual(['fonts']);
         expect(ready).toEqual([{ credentials: null }]);
     });
-    it.each(['authenticated', 'signed-out', 'deferred'] as const)('waits for authoritative drafts before restore or first paint: %s', async (mode) => {
+    it.each(['authenticated', 'signed-out', 'deferred'] as const)('waits for authoritative drafts before first paint while starting credential-resolved restore without waiting for drafts: %s', async (mode) => {
         const drafts = createDeferred<void>();
         const credentials = createDeferred<AuthCredentials | null>();
         const events: string[] = [];
@@ -199,7 +199,9 @@ describe('runAppBootSequence', () => {
             onReady: () => { events.push('ready'); },
         });
         await vi.runAllTimersAsync();
-        expect(events).toEqual([]);
+        // Credential-resolved restore starts immediately; deferred credentials never start restore early;
+        // first paint always waits for authoritative drafts.
+        expect(events).toEqual(mode === 'authenticated' ? ['restore'] : []);
         drafts.resolve();
         await flushMicrotasks();
         if (mode === 'deferred') credentials.resolve(CREDENTIALS);

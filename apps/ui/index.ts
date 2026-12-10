@@ -109,9 +109,18 @@ if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
 } else if (process.env.EXPO_OS === 'web') {
     // Thin Tauri presenter overlays (/desktop/{activity-overlay,pet-overlay,capture,capture-selection,opening})
     // render without SyncEngine; configure Unistyles only before mounting Router.
-    webRuntimeBoot = resolveDesktopWindowContext().role === 'presenter'
-        ? import('./sources/unistyles')
-        : import('./sources/boot/bootWebRuntime');
+    if (resolveDesktopWindowContext().role === 'presenter') {
+        webRuntimeBoot = import('./sources/unistyles');
+    } else {
+        webRuntimeBoot = import('./sources/boot/bootWebRuntime');
+        // Load SyncEngine in parallel with Unistyles + Router mount so expo-router/entry
+        // never blocks behind the full sync engine graph.
+        void import('./sources/sync/syncEngine').catch((error: unknown) => {
+            void import('./sources/sync/sync').then(({ notifySyncRuntimeLoadFailure }) => {
+                notifySyncRuntimeLoadFailure(error);
+            }).catch(() => {});
+        });
+    }
 } else {
     require('./sources/unistyles');
     require('./sources/sync/syncEngine');

@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isSyncRuntimeLoading, whenSyncRuntimeReady } from '@/sync/sync';
 
 export type AppBootReadyState = Readonly<{
     credentials: AuthCredentials | null;
@@ -99,6 +100,24 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
         sequence.onReady({ credentials: null });
         return;
     }
+    // Mandatory prerequisites start together with credential resolution and warm-cache preparation.
+    // Neither IndexedDB draft scanning nor crypto initialization may delay credential-resolved restore
+    // or translation loading, while failures in either still abort boot before first paint.
+    let prerequisiteFailed = false;
+    const draftsPrepared = start(sequence.prepareSessionDrafts).catch((error: unknown) => {
+        prerequisiteFailed = true;
+        throw error;
+    });
+    const sodiumReady = Promise.resolve(sequence.sodiumReady).catch((error: unknown) => {
+        prerequisiteFailed = true;
+        sequence.onPhase?.('crypto');
+        throw error;
+    });
+    // Attach early rejection handlers so a fast failure never triggers an unhandled rejection
+    // while the other parallel boot legs settle.
+    void draftsPrepared.catch(() => {});
+    void sodiumReady.catch(() => {});
+
     // Thin desktop presenters dispatch Account work to the main realm. Reading its
     // credential here enters the Home mutation lock and can prevent the presenter
     // from mounting while another realm holds that lock.
@@ -120,28 +139,35 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
             console.info('[warm-cache] Preparation failed; continuing with a cold restore.');
         })
         : undefined;
-    const sodiumReady = Promise.resolve(sequence.sodiumReady).catch((error: unknown) => {
-        sequence.onPhase?.('crypto');
-        throw error;
-    });
-
-    // Unlike the disposable warm cache, drafts cannot degrade to an empty snapshot on failure.
-    // Attach this await immediately so a rejected storage open reaches the boot recovery owner.
-    sequence.onPhase?.('session-drafts');
-    // Both prerequisites are mandatory. Observe crypto immediately: an early
-    // rejection must reach recovery even if authoritative storage is still opening.
-    await Promise.all([start(sequence.prepareSessionDrafts), sodiumReady]);
 
     sequence.onPhase?.('credentials');
-    const initialCredentials = (await credentialsResolved).credentials;
-    sequence.onPhase?.('crypto');
+    // Strictly gate credential-dependent restore on credentialsResolved, then overlap
+    // local restore + translations with pending draft storage and crypto readiness.
+    const authAndTranslations = (async (): Promise<AuthCredentials | null> => {
+        const initialCredentials = (await credentialsResolved).credentials;
+        if (prerequisiteFailed) return initialCredentials;
+        if (initialCredentials) {
+            if (sequence.waitForWarmCache) await warmCachePrepared;
+            if (prerequisiteFailed) return initialCredentials;
+            startSyncRestore(sequence, initialCredentials);
+        }
+        if (prerequisiteFailed) return initialCredentials;
+        sequence.onPhase?.('translations');
+        await start(sequence.prepareTranslations);
+        return initialCredentials;
+    })();
 
-    if (initialCredentials) {
-        if (sequence.waitForWarmCache) await warmCachePrepared;
-        startSyncRestore(sequence, initialCredentials);
-    }
-    sequence.onPhase?.('translations');
-    await start(sequence.prepareTranslations);
+    const syncRuntimeReady = sequence.restoreSync !== null && isSyncRuntimeLoading()
+        ? whenSyncRuntimeReady()
+        : undefined;
+
+    const [initialCredentials] = await Promise.all([
+        authAndTranslations,
+        draftsPrepared,
+        sodiumReady,
+        ...(syncRuntimeReady ? [syncRuntimeReady] : []),
+    ]);
+
     sequence.onPhase?.('ready');
     sequence.onReady(sequence.context === 'demo'
         ? { credentials: null, authenticatedDisplay: true }
