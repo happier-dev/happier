@@ -74,6 +74,7 @@ function buildActionSettingsVirtualizedSegments(params: Readonly<{
     sections: ReturnType<typeof groupActionSettingsEntriesByFamily>;
     entries: readonly ActionSettingsEntry[];
     settings: ActionsSettingsV1;
+    account: ActionsSettingsV1;
     scmRemoteConfirmPolicy: unknown;
     target: ActionSettingsTarget;
     profile: ApprovalProfileV1 | null;
@@ -84,12 +85,13 @@ function buildActionSettingsVirtualizedSegments(params: Readonly<{
 }>): readonly ActionSettingsVirtualizedSegment[] {
     const entriesById = new Map(params.entries.map((entry) => [entry.actionId, entry]));
     const isProfile = params.target.kind === 'profile';
+    const profilePreview = params.profile ? { account: params.account, profile: params.profile } : undefined;
     return params.sections.flatMap((section) => {
         const items: ActionSettingsVirtualizedItem[] = section.entries.map((entry) => ({
             kind: 'action',
             entry,
             statusText: presentTargetStatus(
-                getActionSettingsEntryStatusText(entry, params.settings, params.scmRemoteConfirmPolicy),
+                getActionSettingsEntryStatusText(entry, params.settings, params.scmRemoteConfirmPolicy, profilePreview),
                 params.target,
                 params.profile,
                 entry.actionId,
@@ -321,9 +323,11 @@ function getActionSettingsEntryStatusText(
     entry: ActionSettingsEntry,
     settings: ActionsSettingsV1,
     scmRemoteConfirmPolicy: unknown,
+    profilePreview: Parameters<typeof resolveActionSettingsEntryStatusSummary>[0]['profilePreview'],
 ): string {
     const statusSummary = resolveActionSettingsEntryStatusSummary({
         settings,
+        profilePreview,
         actionId: entry.actionId,
         targets: entry.targets,
         scmRemoteConfirmPolicy,
@@ -381,7 +385,7 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
             : []
     ), [daemonMergedProjection.inputs, executionTarget]);
 
-    const settings = targetSettings.settings;
+    const { settings, account } = targetSettings;
     const availability = useActionSettingsAvailability();
 
     const entries = React.useMemo(() => buildActionSettingsEntries({
@@ -409,6 +413,7 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
             sections: familySections,
             entries,
             settings,
+            account,
             scmRemoteConfirmPolicy,
             target,
             profile,
@@ -417,7 +422,7 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
             serverId: executionTarget?.serverId,
             narrowLayout,
         }),
-        [entries, executionTarget?.machine.id, executionTarget?.serverId, familySections, installedPackagesById, narrowLayout, profile, scmRemoteConfirmPolicy, settings, target],
+        [account, entries, executionTarget?.machine.id, executionTarget?.serverId, familySections, installedPackagesById, narrowLayout, profile, scmRemoteConfirmPolicy, settings, target],
     );
 
     const handleActionEnabledChange = useEventCallback((actionId: ActionSettingsActionId, enabled: boolean) => {

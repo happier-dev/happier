@@ -13879,6 +13879,8 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
           `Fragt zuerst, weil „${setting}“ in den Quellcodeverwaltungs-Einstellungen aktiv ist.`,
         managedTargetPlacementAsks: 'Agents fragen zuerst, bevor sie eine Sitzung in einem deiner Container platzieren. Wähle „Erlaubt“, damit sie es ohne Nachfrage tun.',
         loosening: {
+          databaseAccessMcpTitle: 'Externe MCP-Clients können den Datenbankzugriff ändern',
+          databaseAccessMcpBody: 'Externe MCP-Clients können die Einstellung für den Datenbankzugriff ohne Rückfrage ändern. Agenten benötigen weiterhin deine Genehmigung.',
             title: 'Agenten können jetzt ihre eigenen Grenzen lockern',
             body: 'Wenn das erlaubt ist, kann ein Agent Freigabeeinstellungen, Administratorzugriff und Agenten-Isolierung ändern, ohne dich zu fragen, und so auch seine anderen Grenzen lockern.',
             keepAskFirst: 'Bei „Erst fragen“ bleiben',

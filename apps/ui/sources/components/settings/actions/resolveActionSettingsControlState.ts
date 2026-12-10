@@ -3,8 +3,9 @@ import {
     type ActionsSettingsV1,
 } from '@happier-dev/protocol/actions/actionSettings';
 import type { ActionApprovalPolicyScopeV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { applyActionPolicyMutation } from '@happier-dev/protocol/actions/actionAudiencePolicy';
+import { applyActionPolicyMutation, setApprovalProfileActionPolicyV1 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { ActionPolicyInputSchemas, type ActionPolicySetInput } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
+import { DATABASE_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionPermissionChangingV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionApprovalScopeV1, ActionPolicyAudienceV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -16,6 +17,7 @@ import {
     isActionSettingsApprovalAction,
     resolveActionSettingsApprovalSurface,
     setActionTargetApprovalRequired,
+    type ActionApprovalProfilePreview,
 } from './actionSettingsTargetApproval';
 import { resolveActionSettingsTargetDefinition, type ActionSettingsTargetDefinition, type ActionSettingsTargetId } from './actionSettingsTargetDefinitions';
 
@@ -23,7 +25,7 @@ export type ActionSettingsApprovalControlValue = 'off' | 'default' | 'ask_first'
 export type ActionSettingsBooleanControlValue = 'off' | 'on';
 export type ActionSettingsTargetControlKind = 'approval' | 'switch' | 'unavailable';
 
-export type ActionApprovalLooseningNoticeData = Readonly<{ keepAskFirst: ActionPolicySetInput }>;
+export type ActionApprovalLooseningNoticeData = Readonly<{ keepAskFirst: ActionPolicySetInput; copy?: 'databaseAccessMcp' }>;
 
 /** Settings, Machine and Environment presenters share metadata and exact-key revert DATA. */
 export function resolveActionApprovalLooseningNoticeData(params: Readonly<{
@@ -40,9 +42,14 @@ export function resolveActionApprovalLooseningNoticeData(params: Readonly<{
 }>): ActionApprovalLooseningNoticeData | undefined {
     if (params.mode !== 'allowed' || params.approvalRequiredByPolicy || !params.approvalWaivable
         || !resolveActionPermissionChangingV1(params.spec, params.admittedInput)) return undefined;
-    return { keepAskFirst: params.keepAskFirst ?? ActionPolicyInputSchemas['actions.policy.set'].parse({
-        actionId: params.actionId, audience: params.audience,
-        ...(params.scope ? { scope: params.scope } : {}), mode: 'ask_first' }) };
+    return {
+        ...(params.actionId === DATABASE_ACCESS_SET_ACTION_ID_V1 && params.audience === 'mcp'
+            ? { copy: 'databaseAccessMcp' as const } : {}),
+        keepAskFirst: params.keepAskFirst ?? ActionPolicyInputSchemas['actions.policy.set'].parse({
+            actionId: params.actionId, audience: params.audience,
+            ...(params.scope ? { scope: params.scope } : {}), mode: 'ask_first',
+        }),
+    };
 }
 
 export type ActionSettingsTargetControlState =
@@ -87,6 +94,7 @@ type ResolveActionSettingsTargetControlStateParams = Readonly<{
     /** Scope comes from the admitted subject, never the ambient selected Machine. */
     scope?: ActionApprovalScopeV1;
     approvalScope?: ActionApprovalPolicyScopeV1;
+    profilePreview?: ActionApprovalProfilePreview;
     actionId: ActionSettingsActionId;
     targetId: ActionSettingsTargetId;
     target?: ActionSettingsTargetDefinition;
@@ -97,6 +105,7 @@ type ResolveActionSettingsTargetControlStateParams = Readonly<{
 
 type ApplyActionSettingsTargetControlStateParams = Readonly<{
     settings: ActionsSettingsV1;
+    profilePreview?: ActionApprovalProfilePreview;
     scope?: ActionApprovalScopeV1;
     actionId: ActionSettingsActionId;
     targetId: ActionSettingsTargetId;
@@ -149,6 +158,7 @@ export function resolveActionSettingsTargetControlState(
         settings: params.settings,
         scope: params.scope,
         approvalScope: params.approvalScope,
+        profilePreview: params.profilePreview,
         actionId: params.actionId,
         targetId: params.targetId,
         ...(params.target ? { target: params.target } : {}),
@@ -205,8 +215,13 @@ export function resolveActionSettingsTargetControlState(
 export function resolveActionSettingsTargetPolicyInput(params: ApplyActionSettingsTargetControlStateParams): ActionPolicySetInput {
     let value = params.value;
     if (params.targetId !== 'foreign_session_html' && (value === 'ask_first' || value === 'allowed')) {
-        const inheritedSettings = setActionTargetApprovalRequired({ ...params, approvalRequired: null });
-        const inheritedPolicy = getActionTargetApprovalPolicy({ ...params, settings: inheritedSettings });
+        const profilePreview = params.profilePreview;
+        const surface = resolveActionSettingsApprovalSurface(params.actionId, params.targetId, params.target);
+        const inheritedPolicy = getActionTargetApprovalPolicy(profilePreview && surface && surface !== 'foreign_session_html'
+            ? { ...params, profilePreview: { ...profilePreview, profile: setApprovalProfileActionPolicyV1(
+                profilePreview.account, profilePreview.profile, params.actionId, surface, 'default',
+            ) } }
+            : { ...params, settings: setActionTargetApprovalRequired({ ...params, approvalRequired: null }) });
         // Choosing a constant inherited answer restores inheritance, including after a waiver.
         // An explicit choice for an input-dependent default stays explicit.
         if ((value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy

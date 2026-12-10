@@ -7,7 +7,7 @@ import {
 } from './actionSettingsTargets';
 import type { ActionSettingsTargetState } from './buildActionSettingsEntries';
 import type { ActionSettingsTargetDefinition } from './actionSettingsTargetDefinitions';
-import { getActionTargetApprovalPolicy } from './actionSettingsTargetApproval';
+import { getActionTargetApprovalPolicy, type ActionApprovalProfilePreview } from './actionSettingsTargetApproval';
 import { getActionSettingsTargetDefaultSelected } from './actionSettingsTargetSelection';
 
 export type ActionSettingsEntryStatusTarget = Readonly<{
@@ -44,6 +44,7 @@ export type ActionSettingsEntryStatusPart = Readonly<{
 
 export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
     settings: ActionsSettingsV1;
+    profilePreview?: ActionApprovalProfilePreview;
     actionId: ActionSettingsActionId;
     targets: readonly ActionSettingsEntryStatusTarget[];
     scmRemoteConfirmPolicy?: unknown;
@@ -68,6 +69,7 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
 
         const controlState = resolveActionSettingsTargetControlState({
             settings: params.settings,
+            profilePreview: params.profilePreview,
             actionId: params.actionId,
             targetId: target.id,
             target: target.definition,
@@ -81,7 +83,7 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
         // approval owner maps the target and retains its manifest facts.
         const approvalRequired = controlState.kind === 'approval' ? controlState.approvalRequiredByPolicy
             : getActionTargetApprovalPolicy({
-                settings: params.settings, actionId: params.actionId, targetId: target.id,
+                settings: params.settings, profilePreview: params.profilePreview, actionId: params.actionId, targetId: target.id,
                 target: target.definition, scmRemoteConfirmPolicy: params.scmRemoteConfirmPolicy,
             }).approvalRequiredByPolicy;
         const key = params.settings.actions[params.actionId]?.enabled === false || controlState.value === 'off'

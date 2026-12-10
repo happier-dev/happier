@@ -1,6 +1,7 @@
 import { pluginActionRequiresPresentUserIntent, pluginActionConfirmationDependsOnInput } from '@happier-dev/protocol/plugins/actions/invocation';
 import { hasInputDependentAgentApprovalDefaultV1, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { setActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
+import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { setActionAudiencePolicy, setApprovalProfileActionPolicyV1 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { readScopedActionApprovalPreference, setScopedActionApprovalPreference, setActionApprovalOverride,
     actionPolicyAudienceContextV1, type ActionApprovalScopeV1, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -71,6 +72,8 @@ export function getActionTargetApprovalRequired(params: Readonly<{
     return getActionTargetApprovalPolicy(params).approvalRequiredByPolicy;
 }
 
+export type ActionApprovalProfilePreview = Readonly<{ account: ActionsSettingsV1; profile: ApprovalProfileV1 }>;
+
 /**
  * Projects effective confirmation and whether a waiver can change it from the shared policy. The Source
  * Control preference (`scmRemoteConfirmPolicy`) is the UI default of remote pull and push, so it is part of
@@ -82,13 +85,15 @@ export function getActionTargetApprovalPolicy(params: Readonly<{
     settings: ActionsSettingsV1;
     scope?: ActionApprovalScopeV1;
     approvalScope?: ActionApprovalPolicyScopeV1;
+    profilePreview?: ActionApprovalProfilePreview;
     actionId: ActionSettingsActionId;
     targetId: ActionSettingsTargetId;
     target?: ActionSettingsTargetDefinition;
     scmRemoteConfirmPolicy?: unknown;
 }>): Readonly<{ approvalRequiredByPolicy: boolean; approvalWaivable: boolean; approvalAskedBySourceControl: boolean;
     approvalAskedForInput?: true }> {
-    const normalizedSettings = params.settings;
+    const accountSettings = params.profilePreview?.account ?? params.settings;
+    const profile = params.profilePreview?.profile;
     const surface = resolveActionSettingsExecutionSurface(params.actionId, params.targetId, params.target);
     const foreign = params.targetId === 'foreign_session_html';
     const context: NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']> = {
@@ -100,20 +105,24 @@ export function getActionTargetApprovalPolicy(params: Readonly<{
     const contributedApprovalDefault = params.target?.contributedAction
         ? pluginActionRequiresPresentUserIntent(params.target.contributedAction, surface, undefined, context.authority)
         : undefined;
-    const waivedSettings = foreign ? setActionAudiencePolicy(normalizedSettings, params.actionId,
+    const waivedSettings = profile ? accountSettings : foreign ? setActionAudiencePolicy(accountSettings, params.actionId,
         'foreign_session_html', 'allowed') : params.scope ? setScopedActionApprovalPreference({
-        settings: normalizedSettings, actionId: params.actionId, surface, scope: params.scope, mode: 'waived',
+        settings: accountSettings, actionId: params.actionId, surface, scope: params.scope, mode: 'waived',
     }) : setActionApprovalOverride({
-        settings: normalizedSettings,
+        settings: accountSettings,
         actionId: params.actionId,
         surface,
         approvalRequired: false,
     });
     const hostId = ActionIdSchema.safeParse(params.actionId);
     const spec = getActionSpec(hostId.success ? hostId.data : 'action.invoke');
-    const requiredBy = (actionsSettingsV1: ActionsSettingsV1, scmRemoteConfirmPolicy: unknown) => {
+    const waivedProfile = profile ? setApprovalProfileActionPolicyV1(accountSettings, profile, params.actionId, surface, 'allowed') : undefined;
+    const requiredBy = (actionsSettingsV1: ActionsSettingsV1, scmRemoteConfirmPolicy: unknown, previewProfile = profile) => {
         const routing = resolveActionApprovalRouting({
-            actionId: spec.id, profileActionId: params.actionId, spec, settings: actionsSettingsV1, context,
+            actionId: spec.id, profileActionId: params.actionId, spec, settings: actionsSettingsV1,
+            context: previewProfile ? { ...context, approvalProfile: {
+                profile: previewProfile, resolution: { status: 'available', requestedId: previewProfile.id },
+            } } : context,
             approvalScope: params.approvalScope ?? params.scope,
             ...(contributedApprovalDefault === undefined ? {} : {
                 defaultConfirmation: contributedApprovalDefault, defaultUiConfirmation: contributedApprovalDefault,
@@ -122,11 +131,11 @@ export function getActionTargetApprovalPolicy(params: Readonly<{
         return routing.required || routing.uiConfirmationRequired === true
             || scmRemotePreferenceAsks(params.actionId, { actionsSettingsV1, scmRemoteConfirmPolicy: normalizeScmRemoteConfirmPolicy(scmRemoteConfirmPolicy) }, context);
     };
-    const approvalRequiredByPolicy = requiredBy(normalizedSettings, params.scmRemoteConfirmPolicy);
+    const approvalRequiredByPolicy = requiredBy(accountSettings, params.scmRemoteConfirmPolicy);
     return {
         approvalRequiredByPolicy,
-        approvalWaivable: !requiredBy(waivedSettings, params.scmRemoteConfirmPolicy),
-        approvalAskedBySourceControl: approvalRequiredByPolicy && !requiredBy(normalizedSettings, 'never'),
+        approvalWaivable: !requiredBy(waivedSettings, params.scmRemoteConfirmPolicy, waivedProfile),
+        approvalAskedBySourceControl: approvalRequiredByPolicy && !requiredBy(accountSettings, 'never'),
         // Input-dependent defaults cannot represent an explicit Ask or Allowed choice.
         ...(hasInputDependentAgentApprovalDefaultV1(params.actionId, context)
             || surface === 'ui' && spec.approvalPolicy?.uiConfirmationForInput !== undefined

@@ -13831,6 +13831,8 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
           `Najpierw pyta, bo w ustawieniach kontroli wersji włączono „${setting}”.`,
         managedTargetPlacementAsks: 'Agenci najpierw pytają, zanim umieszczą sesję w jednym z Twoich kontenerów. Wybierz „Dozwolone”, aby robili to bez pytania.',
         loosening: {
+          databaseAccessMcpTitle: 'Zewnętrzni klienci MCP mogą zmieniać dostęp do bazy danych',
+          databaseAccessMcpBody: 'Zewnętrzni klienci MCP mogą zmieniać ustawienie dostępu do bazy danych bez pytania. Agenci nadal potrzebują Twojej zgody.',
             title: 'Agenci mogą teraz luzować własne ograniczenia',
             body: 'Gdy to jest dozwolone, agent może bez pytania zmienić ustawienia zatwierdzania, dostęp administratora i izolację agentów, a więc poluzować też inne swoje ograniczenia.',
             keepAskFirst: 'Zostaw Najpierw zapytaj',

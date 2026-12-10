@@ -14115,6 +14115,8 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
           `Pergunta primeiro porque “${setting}” está ativado nas configurações de controle de código.`,
         managedTargetPlacementAsks: 'Os agentes perguntam primeiro antes de colocar uma sessão num dos seus contêineres. Escolha Permitido para que façam isso sem perguntar.',
         loosening: {
+          databaseAccessMcpTitle: 'Clientes MCP externos podem alterar o acesso ao banco de dados',
+          databaseAccessMcpBody: 'Clientes MCP externos podem alterar a configuração de acesso ao banco de dados sem perguntar. Os agentes ainda precisam da sua aprovação.',
             title: 'Agora os agentes podem afrouxar os próprios limites',
             body: 'Com isto permitido, um agente pode alterar as configurações de aprovação, o acesso de administrador e o isolamento de agentes sem perguntar, então também pode afrouxar seus outros limites.',
             keepAskFirst: 'Manter Perguntar primeiro',

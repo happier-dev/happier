@@ -15286,6 +15286,8 @@ const enSettingsActions = {
     `Asks first because “${setting}” is on in Source Control settings.`,
   managedTargetPlacementAsks: 'Agents ask first before placing a session in one of your containers. Choose Allowed to let them do it without asking.',
   loosening: {
+    databaseAccessMcpTitle: 'External MCP callers can change database access',
+    databaseAccessMcpBody: 'This lets external MCP callers change the database access setting without asking you. Agents still need your approval.',
     title: 'Agents can now loosen their own limits',
     body: 'With this allowed, an agent can change approval settings, administrator access and agent isolation without asking you, so it can loosen its other limits too.',
     keepAskFirst: 'Keep Ask first',

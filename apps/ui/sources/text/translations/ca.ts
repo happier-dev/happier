@@ -13186,6 +13186,8 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
           `Demana primer perquè «${setting}» està activat a la configuració de control de codi.`,
         managedTargetPlacementAsks: 'Els agents demanen primer abans de col·locar una sessió en un dels teus contenidors. Tria Permès perquè ho facin sense demanar-ho.',
         loosening: {
+          databaseAccessMcpTitle: 'Els clients MCP externs poden canviar l’accés a la base de dades',
+          databaseAccessMcpBody: 'Els clients MCP externs poden canviar la configuració d’accés a la base de dades sense demanar-t’ho. Els agents encara necessiten la teva aprovació.',
             title: 'Ara els agents poden afluixar els seus propis límits',
             body: 'Amb això permès, un agent pot canviar la configuració d’aprovació, l’accés d’administrador i l’aïllament d’agents sense preguntar-te, així que també pot afluixar els seus altres límits.',
             keepAskFirst: 'Mantén Demana primer',

@@ -13836,6 +13836,8 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
           `Demande d’abord, car « ${setting} » est activé dans les réglages du contrôle de code source.`,
         managedTargetPlacementAsks: 'Les agents demandent d’abord avant de placer une session dans l’un de vos conteneurs. Choisissez Autorisé pour qu’ils le fassent sans demander.',
         loosening: {
+          databaseAccessMcpTitle: 'Les clients MCP externes peuvent modifier l’accès à la base de données',
+          databaseAccessMcpBody: 'Les clients MCP externes peuvent modifier le réglage d’accès à la base de données sans te demander. Les agents ont toujours besoin de ton approbation.',
             title: 'Les agents peuvent désormais assouplir leurs propres limites',
             body: 'Avec cette autorisation, un agent peut modifier les réglages d’approbation, l’accès administrateur et l’isolation des agents sans vous demander, et donc assouplir aussi ses autres limites.',
             keepAskFirst: 'Garder Demander d’abord',

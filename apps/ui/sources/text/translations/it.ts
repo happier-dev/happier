@@ -14223,6 +14223,8 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
           `Chiede prima perché “${setting}” è attivo nelle impostazioni del controllo del codice sorgente.`,
         managedTargetPlacementAsks: 'Gli agenti chiedono prima di collocare una sessione in uno dei tuoi container. Scegli Consentito per farlo senza chiedere.',
         loosening: {
+          databaseAccessMcpTitle: 'I client MCP esterni possono modificare l’accesso al database',
+          databaseAccessMcpBody: 'I client MCP esterni possono modificare l’impostazione di accesso al database senza chiedertelo. Gli agenti devono comunque ottenere la tua approvazione.',
             title: 'Ora gli agenti possono allentare i propri limiti',
             body: 'Con questo consentito, un agente può cambiare le impostazioni di approvazione, l’accesso da amministratore e l’isolamento degli agenti senza chiedertelo, e quindi allentare anche gli altri suoi limiti.',
             keepAskFirst: 'Mantieni Chiedi prima',

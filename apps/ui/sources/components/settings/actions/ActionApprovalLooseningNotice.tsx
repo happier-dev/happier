@@ -9,8 +9,8 @@ import { useActionPolicyWriter } from './useActionPolicyWriter';
 import type { ActionSettingsTarget } from './actionSettingsTarget';
 
 /**
- * The one warning shown when a permission-changing Action is Allowed on a surface or scope: agents
- * could then loosen their own limits without asking. Settings → Actions, Environment Permissions and
+ * The shared warning shown when a permission-changing Action is Allowed on a surface or scope.
+ * Settings → Actions, Environment Permissions and
  * Machine scoped preferences all render this component, at the top of the section that holds the
  * Allowed choice, so the warning reads the same everywhere (R23).
  *
@@ -34,7 +34,8 @@ export const ActionApprovalLooseningNotice = React.memo(
   ) {
     const writePolicy = useActionPolicyWriter(props.target);
     const [reverting, setReverting] = React.useState(false);
-    const { keepAskFirst } = props.notice;
+    const { keepAskFirst, copy } = props.notice;
+    const databaseAccessMcp = copy === 'databaseAccessMcp';
     const handleKeepAskFirst = React.useCallback(() => {
       setReverting(true);
       void writePolicy(keepAskFirst).finally(() => setReverting(false));
@@ -46,8 +47,8 @@ export const ActionApprovalLooseningNotice = React.memo(
           testID={props.testID}
           placement="inline"
           tone="warning"
-          title={t('settingsActions.loosening.title')}
-          description={props.description ?? t('settingsActions.loosening.body')}
+          title={t(databaseAccessMcp ? 'settingsActions.loosening.databaseAccessMcpTitle' : 'settingsActions.loosening.title')}
+          description={props.description ?? t(databaseAccessMcp ? 'settingsActions.loosening.databaseAccessMcpBody' : 'settingsActions.loosening.body')}
           accessibilityLiveRegion="polite"
           action={{
             label: t('settingsActions.loosening.keepAskFirst'),

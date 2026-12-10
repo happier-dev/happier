@@ -212,7 +212,8 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
     const agentStart = inProfile ? undefined : readAgentStartActionV1(props.actionId);
     const rawSpawnPolicy = useSetting('sessionAgentSpawnPolicyV1');
     const rawAllowLists = useSetting('sessionAgentStartAllowListsV1');
-    const settings = targetSettings.settings;
+    const { account, settings } = targetSettings;
+    const profilePreview = React.useMemo(() => profile ? { account, profile } : undefined, [account, profile]);
     const voiceSettings = useSetting('voice') as Readonly<{ privacy?: { shareDeviceInventory?: boolean } }> | null;
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
     const memorySearchEnabled = useFeatureEnabled('memory.search');
@@ -323,13 +324,14 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
     ) => {
         void writePolicy(resolveActionSettingsTargetPolicyInput({
             settings,
+            profilePreview,
             actionId: props.actionId,
             targetId: target.id,
             target: target.definition,
             value,
             scmRemoteConfirmPolicy,
         }));
-    }, [writePolicy, settings, props.actionId, scmRemoteConfirmPolicy]);
+    }, [writePolicy, settings, profilePreview, props.actionId, scmRemoteConfirmPolicy]);
 
     const handleToolExposureChange = React.useCallback((
         target: ActionSettingsTargetEntry,
@@ -414,6 +416,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                         testIDPrefix: `settings-actions:action:${entry.actionId}:target:${target.id}`,
                         controlState: resolveActionSettingsTargetControlState({
                             settings,
+                            profilePreview,
                             actionId: entry.actionId,
                             targetId: target.id,
                             target: target.definition,

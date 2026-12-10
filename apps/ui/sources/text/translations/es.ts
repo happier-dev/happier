@@ -13998,6 +13998,8 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
           `Pregunta primero porque “${setting}” está activado en los ajustes de control de código.`,
         managedTargetPlacementAsks: 'Los agentes preguntan primero antes de colocar una sesión en uno de tus contenedores. Elige Permitido para que lo hagan sin preguntar.',
         loosening: {
+          databaseAccessMcpTitle: 'Los clientes MCP externos pueden cambiar el acceso a la base de datos',
+          databaseAccessMcpBody: 'Los clientes MCP externos pueden cambiar la configuración de acceso a la base de datos sin pedirte permiso. Los agentes siguen necesitando tu aprobación.',
             title: 'Ahora los agentes pueden relajar sus propios límites',
             body: 'Con esto permitido, un agente puede cambiar los ajustes de aprobación, el acceso de administrador y el aislamiento de agentes sin preguntarte, así que también puede relajar sus otros límites.',
             keepAskFirst: 'Mantener Preguntar primero',
