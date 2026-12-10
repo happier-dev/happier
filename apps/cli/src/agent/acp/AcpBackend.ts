@@ -304,6 +304,15 @@ export type AcpNegotiatedSessionCapabilities = Readonly<{
   deleteSession: boolean;
 }>;
 
+const NO_NEGOTIATED_SESSION_CAPABILITIES: AcpNegotiatedSessionCapabilities = Object.freeze({
+  loadSession: false,
+  resumeSession: false,
+  listSessions: false,
+  forkSession: false,
+  closeSession: false,
+  deleteSession: false,
+});
+
 function requireForkedSessionId(value: unknown, sourceSessionId: SessionId): SessionId {
   const childSessionId = readDistinctNativeForkChildSessionId(value, sourceSessionId);
   if (!childSessionId) {
@@ -524,14 +533,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private acpSessionId: string | null = null;
   private acceptsImageInput = false;
   private negotiatedAgentVersion: string | undefined;
-  private negotiatedSessionCapabilities: AcpNegotiatedSessionCapabilities = Object.freeze({
-    loadSession: false,
-    resumeSession: false,
-    listSessions: false,
-    forkSession: false,
-    closeSession: false,
-    deleteSession: false,
-  });
+  private negotiatedSessionCapabilities = NO_NEGOTIATED_SESSION_CAPABILITIES;
   private disposed = false;
   private replayCapture: Readonly<{ sessionId: SessionId; capture: AcpReplayCapture }> | null = null;
   /** Sole legacy ACP tool lifecycle owner. */
@@ -966,13 +968,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.acceptsImageInput = false;
     this.agentInitializationMetadata = null;
     this.negotiatedAgentVersion = undefined;
-    this.negotiatedSessionCapabilities = Object.freeze({
-      loadSession: false,
-      listSessions: false,
-      forkSession: false,
-      closeSession: false,
-      deleteSession: false,
-    });
+    this.negotiatedSessionCapabilities = NO_NEGOTIATED_SESSION_CAPABILITIES;
 
     connection?.close(undefined, { timeoutMs: params.graceMs });
     closeNetworkTransport?.();
