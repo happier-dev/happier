@@ -7,6 +7,8 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
+// Resolve the lazy Changes graph before cases assert the tab's first frame (cold transforms outlast one press).
+await import('../ReviewChangesHost');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); fixture = undefined; });
 
@@ -121,4 +123,64 @@ it('opens the latest Review while its collection title headers are still pending
         expect(reviewReads).toEqual(['?includeContentArtifact=true']);
         expect(artifactReads.filter(input => (input as { projection?: string })?.projection !== 'headers')).toEqual([]);
     } finally { headers.resolve(); await screen.unmount(); }
+});
+
+/** `/reviews` opening its latest Review in place from the bundled detail, with its comments presented. */
+async function renderLatestOpened(artifact: Extract<DecryptedArtifact, { isDecrypted: true }>, comments: readonly unknown[],
+    stored: readonly Extract<DecryptedArtifact, { isDecrypted: true }>[] = [artifact]) {
+    const headerReads: string[] = [];
+    fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/artifacts/read') {
+            headerReads.push(...((typeof init?.body === 'string' ? JSON.parse(init.body) : {}) as { artifactIds?: string[] }).artifactIds ?? []);
+        }
+        const response = detailResponse(artifact);
+        if (path === '/v1/reviews/list') return Response.json({ items: [{ ...response.review, needsYou: response.human.needsYou }], cursor: null });
+        if (path === '/v1/reviews/get') return Response.json(response);
+        if (path === '/v1/reviews/comments') return Response.json({ items: comments, cursor: null });
+        return null;
+    } });
+    for (const row of stored) fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(row, 'alice'));
+    const { ReviewsListHost } = await import('../ReviewsListHost');
+    const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+    const screen = await fixture.render(<PluginSurfaceFocusEligibilityProvider active presentationActive>
+        <AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}><ReviewsListHost /></AppShellColumnContext.Provider>
+    </PluginSurfaceFocusEligibilityProvider>);
+    const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { readReviewRunComments } = await import('@/sync/domains/reviews/comments/reviewRunComments');
+    await waitForHomeGovernance(() => expect(readReviewRunComments({ scope, reviewId: artifact.id }).status).toBe('loaded'));
+    return { screen, scope, headerReads };
+}
+
+it('lends a Review\'s bundled codec only to its own comment list, never to another Review or another Account', async () => {
+    const artifact = reviewArtifact('lent-codec-review');
+    const other = reviewArtifact('lent-codec-other');
+    const { buildReviewCommentFixture, storePlainReviewCommentFixture } = await import('@/dev/testkit/fixtures/reviewComments');
+    const listed = storePlainReviewCommentFixture(buildReviewCommentFixture({ id: 'bundled-comment', reviewId: artifact.id,
+        accountId: 'alice', body: 'Opened with the bundled codec.' }));
+    const { screen, scope, headerReads } = await renderLatestOpened(artifact, [listed], [artifact, other]);
+    try {
+        const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
+        const opened = getReviewDetailSnapshot(reviewDetailKey(scope, artifact.id)).data?.openedContent;
+        // Minted for exactly this Review under exactly this Account.
+        expect(opened && { artifactId: opened.artifactId, scope: opened.scope }).toEqual({ artifactId: artifact.id, scope });
+        let lentReads = 0;
+        const borrowCounting = (projection: NonNullable<typeof opened>) => ({ ...projection,
+            read: async (signal?: AbortSignal) => { lentReads += 1; return await projection.read(signal); } });
+        const { createReviewCommentExecutor } = await import('@/sync/domains/reviews/comments/reviewRunComments');
+        const list = async (projection: NonNullable<typeof opened>, reviewId: string) => await createReviewCommentExecutor(scope,
+            borrowCounting(projection))('reviews.comments.list', { reviewId, limit: 1 }) as { items: readonly { body: string }[] };
+        // Its own Review: the comment opens and lists through the bundled codec, with no header read.
+        const readsBefore = headerReads.length;
+        expect((await list(opened!, artifact.id)).items.map(comment => comment.body)).toEqual(['Opened with the bundled codec.']);
+        expect({ lentReads, headerReads: headerReads.slice(readsBefore) }).toEqual({ lentReads: 1, headerReads: [] });
+        // Another Review, and the same Review under another Account, never borrow it: each resolves its
+        // own material through the canonical header owner instead.
+        // (This fixture lists the first Review's comment for any id; only the read path is asserted here.)
+        await list(opened!, other.id).catch(() => undefined);
+        await list({ ...opened!, scope: { ...scope, accountId: 'mallory' } }, artifact.id);
+        expect({ lentReads, headerReads: headerReads.slice(readsBefore) }).toEqual({ lentReads: 1, headerReads: [other.id, artifact.id] });
+    } finally { await screen.unmount(); }
 });

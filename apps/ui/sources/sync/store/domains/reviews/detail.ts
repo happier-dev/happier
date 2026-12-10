@@ -6,6 +6,7 @@ import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharin
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 
 export type ReviewDetailData = Readonly<{
     review: ReviewListItemV1;
@@ -15,6 +16,8 @@ export type ReviewDetailData = Readonly<{
     record?: ReviewArtifactV1 | null;
     /** The same opened record's authenticated Artifact authority, for its detail controls. */
     artifact?: DecryptedArtifact | null;
+    /** The same opened record's codec, minted for this Review under this Account, for its comment reads. */
+    openedContent?: OpenedArtifactViewContent;
 }>;
 
 export type ReviewDetailSnapshot = Readonly<{

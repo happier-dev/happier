@@ -64,8 +64,15 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
             : (content === null ? null : undefined);
         const partialRound = record?.rounds.find(round => round.ordinal === value.review.currentRoundOrdinal
             && round.state === 'partial');
+        // The opened record already carries this Review's associated-content codec; its comment
+        // reads take it from here instead of reading the Artifact header a second time.
+        const openedContent: OpenedArtifactViewContent | undefined = includeRecord && content?.openAssociatedContent
+            && content.sealAssociatedContent ? { scope, artifactId: reviewId, read: async (readSignal) => {
+                readSignal?.throwIfAborted();
+                return content;
+            } } : undefined;
         return { kind: 'completed', value: { ...value, human, ...(partialRound ? { partialRound } : {}),
-            ...(includeRecord ? { record, artifact: content?.artifact ?? null } : {}) } };
+            ...(includeRecord ? { record, artifact: content?.artifact ?? null, ...(openedContent ? { openedContent } : {}) } : {}) } };
     } catch (error) {
         return { kind: 'failed', failure: homeDomainFailureFromActionFailure(
             normalizeActionExecutorThrownError(error), 'review.get',

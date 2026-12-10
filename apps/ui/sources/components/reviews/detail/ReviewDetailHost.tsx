@@ -422,7 +422,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   ], [round]);
   const activeTab = tabs.some(item => item.id === tab) ? tab : tabs[0]!.id;
   const presented = useLayoutPresentationActive();
-  const comments = useReviewComments({ scope, reviewId: record?.reviewId ?? null, openedContent: props.openedContent,
+  const comments = useReviewComments({ scope, reviewId: record?.reviewId ?? null,
+    openedContent: props.openedContent ?? detail.data?.openedContent,
     enabled: presented && activeTab !== 'runs' });
   const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
   // Share and Delete are the Artifact owner's operations, as on every other Artifact page (plan 04 D parity).
