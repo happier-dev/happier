@@ -201,8 +201,10 @@ const pendingReadKeys = new Set<string>();
 
 function resolveSameHomeReadKey(cacheKey: string): string {
     if (pendingReadKeys.has(cacheKey)) return cacheKey;
+    const targetUrl = publicSnapshotServerUrl(cacheKey);
     for (const key of pendingReadKeys) {
         if (areServerProfileIdentifiersEquivalent(key, cacheKey)) return key;
+        if (targetUrl && publicSnapshotServerUrl(key) === targetUrl) return key;
     }
     return cacheKey;
 }

@@ -10,7 +10,12 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
 import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
+
+const followRulesReads = createScopedResolutionSingleFlight<SessionFollowRulesReadResult>();
+const followRuleCensusReads = createScopedResolutionSingleFlight<readonly OpenedSessionFollowRule[]>();
 
 export type OpenedSessionFollowRule = OpenedSessionFollowRuleV1;
 export type SessionFollowRulesSnapshot = Readonly<{ status: 'ready'; accountId?: string; rules: readonly OpenedSessionFollowRule[];
@@ -75,6 +80,31 @@ async function acquireSessionFollowRules(serverId: string, signal: AbortSignal |
 ): Promise<SessionFollowRulesReadResult> {
     if (options?.rules?.status === 'unavailable') return options.rules;
     if (isEmbedWindowContext()) return { status: 'unavailable', reason: 'unreachable' };
+    if (!options?.rules) {
+        const scopeServerId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
+        const readKey = JSON.stringify([
+            'session-follow-rules-v1',
+            scopeServerId,
+            options?.expectedAccountId ?? null,
+            readHomeAccountReadRevision(serverId),
+            includeDefaultPreferences,
+        ]);
+        try {
+            return await followRulesReads.run(
+                readKey,
+                (sharedSignal) => runAcquireSessionFollowRules(serverId, sharedSignal, options, includeDefaultPreferences),
+                { scope: 'session-follow-rules', signal },
+            );
+        } catch (error) {
+            return { status: 'unavailable', reason: classifyAccountStorageReadFailure(error, signal) };
+        }
+    }
+    return await runAcquireSessionFollowRules(serverId, signal, options, includeDefaultPreferences);
+}
+
+async function runAcquireSessionFollowRules(serverId: string, signal: AbortSignal | undefined,
+    options: SessionFollowRuleReadOptions | undefined, includeDefaultPreferences: boolean,
+): Promise<SessionFollowRulesReadResult> {
     try {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const context = await captureLazyActionAccountContext(serverId, signal);
@@ -99,11 +129,21 @@ async function acquireSessionFollowRules(serverId: string, signal: AbortSignal |
                     : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
                 return SessionAutoFollowPreferencesResponseSchema.parse(await response.json());
             };
-            const [rules, defaultPreferences] = await Promise.all([options?.rules?.status === 'ready' ? options.rules.rules : readSessionFollowRuleCensus({
-                mode: account.mode,
-                material: account.material,
-                request: context.request, assertCurrent: context.assertCurrent, signal,
-            }), readDefaults()]);
+            const censusScopeKey = JSON.stringify([
+                'session-follow-rule-census-v1',
+                resolveServerProfileScopeIdForIdentifier(context.serverId) || context.serverId,
+                context.accountId,
+                provenance.credentialScopeKey,
+                account.mode,
+                readHomeAccountReadRevision(context.serverId),
+            ]);
+            const [rules, defaultPreferences] = await Promise.all([options?.rules?.status === 'ready'
+                ? options.rules.rules
+                : followRuleCensusReads.run(censusScopeKey, (sharedSignal) => readSessionFollowRuleCensus({
+                    mode: account.mode,
+                    material: account.material,
+                    request: context.request, assertCurrent: context.assertCurrent, signal: sharedSignal,
+                }), { scope: 'session-follow-rule-census', signal }), readDefaults()]);
             context.assertCurrent();
             const current = await readAdmission();
             context.assertCurrent();

@@ -20,6 +20,8 @@ export type CapturedServerReadTransport = Readonly<{
     scope?: object;
     /** Snapshot once per acquisition; a Home wake separates later demand from incumbent reads. */
     key: string;
+    /** Canonical Home+Account+endpoint key shared across prepared and profile transports when no per-request proof is attached. */
+    readonly sharedReadKey?: string;
     read<T>(path: string, init: RequestInit | undefined, options: ServerFetchOptions | undefined,
         consumeResponse: (response: Response) => Promise<T>): Promise<T>;
 }>;
@@ -58,16 +60,27 @@ export function createCapturedServerReadTransport(params: Readonly<{
         const prepared = params.prepared;
         // The prepared request already owns the incumbent carrier and its
         // configuration retirement fence. Never resolve a staged profile here.
+        const canonicalEndpoint = canonicalizeServerUrl(prepared.endpointUrl);
+        const credScopeKey = resolveAuthCredentialsScopeKey(params.credentials);
         const bindingKey = createCanonicalJsonSigningInput([
             'prepared', serverId,
-            canonicalizeServerUrl(prepared.endpointUrl), prepared.runtimeOrigin ?? null,
+            canonicalEndpoint, prepared.runtimeOrigin ?? null,
             prepared.carrier ?? null, prepared.homeCarrier?.endpointId ?? null,
-            prepared.generation, resolveAuthCredentialsScopeKey(params.credentials),
+            prepared.generation, credScopeKey,
         ]);
+        const sharedBindingKey = !params.prepareRequest
+            ? createCanonicalJsonSigningInput([
+                'home-read-v1', serverId, canonicalEndpoint,
+                prepared.homeCarrier?.endpointId ?? null, credScopeKey,
+            ])
+            : null;
         return {
             serverId,
             ...(params.prepareRequest ? { scope: params } : prepared.scope ? { scope: prepared.scope } : {}),
             get key() { return JSON.stringify([bindingKey, readHomeAccountReadRevision(params.serverId)]); },
+            ...(sharedBindingKey
+                ? { get sharedReadKey() { return JSON.stringify([sharedBindingKey, readHomeAccountReadRevision(params.serverId)]); } }
+                : {}),
             async read(path, init, options, consumeResponse) {
                 throwIfAborted(init?.signal ?? undefined);
                 const requestInit = params.prepareRequest ? await params.prepareRequest(path, init) : init;
@@ -80,18 +93,29 @@ export function createCapturedServerReadTransport(params: Readonly<{
         canonicalServerUrl: params.profile.canonicalServerUrl,
         homeConnectionDescriptor: params.profile.homeConnectionDescriptor,
     };
+    const canonicalEndpoint = canonicalizeServerUrl(profile.canonicalServerUrl ?? profile.serverUrl);
+    const credScopeKey = resolveAuthCredentialsScopeKey(params.credentials);
     const bindingKey = createCanonicalJsonSigningInput([
         serverId,
-        canonicalizeServerUrl(profile.canonicalServerUrl ?? profile.serverUrl),
+        canonicalEndpoint,
         profile.homeConnectionDescriptor ?? null,
-        resolveAuthCredentialsScopeKey(params.credentials),
+        credScopeKey,
     ]);
+    const sharedBindingKey = !params.prepareRequest
+        ? createCanonicalJsonSigningInput([
+            'home-read-v1', serverId, canonicalEndpoint,
+            null, credScopeKey,
+        ])
+        : null;
     return {
         serverId,
         ...(params.prepareRequest ? { scope: params } : {}),
         get key() {
             return JSON.stringify([bindingKey, readHomeAccountReadRevision(params.serverId)]);
         },
+        ...(sharedBindingKey
+            ? { get sharedReadKey() { return JSON.stringify([sharedBindingKey, readHomeAccountReadRevision(params.serverId)]); } }
+            : {}),
         async read(path, init, options, consumeResponse) {
             throwIfAborted(init?.signal ?? undefined);
             const requestInit = params.prepareRequest ? await params.prepareRequest(path, init) : init;

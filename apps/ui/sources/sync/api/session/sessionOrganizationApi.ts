@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { serverFetch } from '@/sync/http/client';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import { HappyError } from '@/utils/errors/errors';
@@ -11,6 +12,7 @@ import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/proto
 import { SetSessionAppearanceRequestSchema, SetSessionAppearanceResponseSchema, type SetSessionAppearanceRequest, type SetSessionAppearanceResponse } from '@happier-dev/protocol/sessions/organization/appearances';
 
 const SESSION_ORGANIZATION_ROUTE = '/v2/session-organization';
+const sessionOrganizationSnapshotReads = createScopedResolutionSingleFlight<Readonly<{ response: SessionOrganizationSnapshotResponse; observed: boolean }>>();
 
 function normalizeServerUrl(serverUrl: string | null | undefined): string {
     return String(serverUrl ?? '').trim().replace(/\/+$/, '');
@@ -160,23 +162,34 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
     /** Transport admission only: missing-route compatibility data is not an observed snapshot. */
     onSnapshotReceived?: () => void;
 }>): Promise<SessionOrganizationSnapshotResponse> {
-    const response = await fetchSessionOrganizationRoute({
-        credentials: params.credentials,
-        serverUrl: params.serverUrl,
-        requestAtEndpoint: params.requestAtEndpoint,
-        path: `${SESSION_ORGANIZATION_ROUTE}${buildSessionOrganizationSnapshotQuery(params.request)}`,
-        init: { headers: authHeaders(params.credentials) },
-    });
-    const raw = await readJsonBody(response);
-    if (!response.ok) {
-        if (looksLikeMissingSessionOrganizationRoute(response.status, raw)) {
-            return emptySessionOrganizationSnapshotResponse();
+    const path = `${SESSION_ORGANIZATION_ROUTE}${buildSessionOrganizationSnapshotQuery(params.request)}`;
+    const execute = async (): Promise<Readonly<{ response: SessionOrganizationSnapshotResponse; observed: boolean }>> => {
+        const response = await fetchSessionOrganizationRoute({
+            credentials: params.credentials,
+            serverUrl: params.serverUrl,
+            requestAtEndpoint: params.requestAtEndpoint,
+            path,
+            init: { headers: authHeaders(params.credentials) },
+        });
+        const raw = await readJsonBody(response);
+        if (!response.ok) {
+            if (looksLikeMissingSessionOrganizationRoute(response.status, raw)) {
+                return { response: emptySessionOrganizationSnapshotResponse(), observed: false };
+            }
+            throw new HappyError(readErrorMessage(raw, 'Failed to fetch session organization snapshot'), false);
         }
-        throw new HappyError(readErrorMessage(raw, 'Failed to fetch session organization snapshot'), false);
-    }
-    const parsed = parseJsonBody(raw, SessionOrganizationSnapshotResponseSchema, 'Failed to fetch session organization snapshot');
-    params.onSnapshotReceived?.();
-    return parsed;
+        const parsed = parseJsonBody(raw, SessionOrganizationSnapshotResponseSchema, 'Failed to fetch session organization snapshot');
+        return { response: parsed, observed: true };
+    };
+    const settled = params.requestAtEndpoint
+        ? await execute()
+        : await sessionOrganizationSnapshotReads.run(
+            JSON.stringify(['session-org-snapshot-v1', normalizeServerUrl(params.serverUrl), params.credentials.token, path]),
+            () => execute(),
+            { scope: normalizeServerUrl(params.serverUrl) || 'active' },
+        );
+    if (settled.observed) params.onSnapshotReceived?.();
+    return settled.response;
 }
 
 export async function importLegacySessionOrganization(params: Readonly<{

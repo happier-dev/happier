@@ -3,6 +3,9 @@ import { buildRetryLaterProbeResultFromResponse, type ReadinessProbeResult } fro
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+
+const authPingProbes = createScopedResolutionSingleFlight<AuthenticatedServerAuthPingProbeResult>();
 
 export type AuthenticatedServerAuthPingProbeResult =
     | Extract<ReadinessProbeResult, { status: 'ready' }>
@@ -55,56 +58,66 @@ export async function probeAuthenticatedServerAuthPingEndpoint(params: Readonly<
     homeCarrier?: HomeCarrier;
 }>): Promise<AuthenticatedServerAuthPingProbeResult> {
     const endpoint = normalizeBaseUrl(params.endpoint) ?? String(params.endpoint ?? '').replace(/\/+$/, '');
+    const key = JSON.stringify(['auth-ping-v1', endpoint, params.token, params.homeCarrier?.endpointId ?? null]);
 
     try {
-        const probeUrl = joinBaseAndPath(endpoint, '/v1/auth/ping');
-        const probeInit: RequestInit = {
-            method: 'GET',
-            signal: params.signal,
-            headers: {
-                Accept: 'application/json',
-                Authorization: `Bearer ${params.token}`,
-            },
-        };
-        const authResponse = await fetchWithCredentialRedirectRefusal(probeUrl, probeInit,
-            params.homeCarrier ? (url, init) => params.homeCarrier!.request(String(url), init ?? {}) : runtimeFetchManualResponse);
+        return await authPingProbes.run(key, async (sharedSignal): Promise<AuthenticatedServerAuthPingProbeResult> => {
+            try {
+                const probeUrl = joinBaseAndPath(endpoint, '/v1/auth/ping');
+                const probeInit: RequestInit = {
+                    method: 'GET',
+                    signal: sharedSignal,
+                    headers: {
+                        Accept: 'application/json',
+                        Authorization: `Bearer ${params.token}`,
+                    },
+                };
+                const authResponse = await fetchWithCredentialRedirectRefusal(probeUrl, probeInit,
+                    params.homeCarrier ? (url, init) => params.homeCarrier!.request(String(url), init ?? {}) : runtimeFetchManualResponse);
 
-        if (authResponse.status === 401 || authResponse.status === 403) {
-            return {
-                status: 'auth_failed',
-                statusCode: authResponse.status,
-                errorMessage: `Authenticated probe returned ${authResponse.status}`,
-            };
-        }
+                if (authResponse.status === 401 || authResponse.status === 403) {
+                    return {
+                        status: 'auth_failed',
+                        statusCode: authResponse.status,
+                        errorMessage: `Authenticated probe returned ${authResponse.status}`,
+                    };
+                }
 
-        if (authResponse.status === 429 || authResponse.status >= 500) {
-            return buildRetryLaterProbeResultFromResponse(authResponse, `Authenticated probe returned ${authResponse.status}`);
-        }
+                if (authResponse.status === 429 || authResponse.status >= 500) {
+                    return buildRetryLaterProbeResultFromResponse(authResponse, `Authenticated probe returned ${authResponse.status}`);
+                }
 
-        // Readiness needs positive evidence that this server answered this route. Anything else — a 404 from a
-        // host that does not serve it, a redirect, an interception page — is not reachability, and treating it as
-        // ready sends the socket into a connect/fail/re-probe loop against a server that will never accept it.
-        // This matches the sibling readiness probe (`createEndpointReadinessProbe`), which already required 200.
-        if (authResponse.status !== 200) {
-            return {
-                status: 'server_unreachable',
-                errorMessage: `Authenticated probe returned ${authResponse.status}`,
-            };
-        }
+                // Readiness needs positive evidence that this server answered this route. Anything else — a 404 from a
+                // host that does not serve it, a redirect, an interception page — is not reachability, and treating it as
+                // ready sends the socket into a connect/fail/re-probe loop against a server that will never accept it.
+                // This matches the sibling readiness probe (`createEndpointReadinessProbe`), which already required 200.
+                if (authResponse.status !== 200) {
+                    return {
+                        status: 'server_unreachable',
+                        errorMessage: `Authenticated probe returned ${authResponse.status}`,
+                    };
+                }
 
-        if (isInterceptedHtmlResponse(authResponse)) {
-            return {
-                status: 'server_unreachable',
-                errorMessage: 'Authenticated probe was answered with an HTML document',
-            };
-        }
+                if (isInterceptedHtmlResponse(authResponse)) {
+                    return {
+                        status: 'server_unreachable',
+                        errorMessage: 'Authenticated probe was answered with an HTML document',
+                    };
+                }
 
-        return { status: 'ready' };
+                return { status: 'ready' };
+            } catch (error) {
+                if (error instanceof CredentialRequestRedirectError) return {
+                    status: 'server_unreachable', errorMessage: error.message,
+                    failure: { code: error.code, retryable: false, status: error.status },
+                };
+                return {
+                    status: 'server_unreachable',
+                    errorMessage: error instanceof Error ? error.message : String(error),
+                };
+            }
+        }, { scope: params.homeCarrier ?? 'default', signal: params.signal });
     } catch (error) {
-        if (error instanceof CredentialRequestRedirectError) return {
-            status: 'server_unreachable', errorMessage: error.message,
-            failure: { code: error.code, retryable: false, status: error.status },
-        };
         return {
             status: 'server_unreachable',
             errorMessage: error instanceof Error ? error.message : String(error),

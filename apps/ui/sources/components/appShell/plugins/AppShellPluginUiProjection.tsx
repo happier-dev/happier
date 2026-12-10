@@ -55,7 +55,6 @@ import {
     readPluginAccountAvailability,
     useActivePluginAccountUiProjectionInputs,
     usePluginAccountAvailabilityDemand,
-    useActivePluginAccountAvailabilityReleaseClassifier,
 } from '@/sync/domains/plugins/availability/projection';
 import { sync } from '@/sync/sync';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -1131,12 +1130,10 @@ const AppShellPluginExecutionOriginSelection = React.memo(function AppShellPlugi
         loading: boolean,
     ) => void;
 }>): null {
-    const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier(props.pluginId);
     const selection = usePluginMachineExecutionOriginSelection({
         pluginId: props.pluginId,
         includeMachineCandidates: false,
         observeOriginsOnly: true,
-        classifyRelease,
         ...props.facts,
         readSourceCandidates: React.useCallback(() => readCurrentAppShellPluginUiExecutionOriginCandidates(props.pluginId).sourceCandidates, [props.pluginId]),
         readMachineRejections: React.useCallback(() => readCurrentAppShellPluginUiExecutionOriginCandidates(props.pluginId).machineRejections, [props.pluginId]),
@@ -1147,9 +1144,18 @@ const AppShellPluginExecutionOriginSelection = React.memo(function AppShellPlugi
     // Administration and each supply's currentness still own executable admission.
     const origin = selection.selectedOrigin;
     const hasStoredTarget = Boolean(selection.storedTarget);
-    const selectableOrigins = React.useMemo(() => Object.freeze(selection.candidates
-        .filter(isPluginMachineExecutionOriginCandidateSelectable)
-        .map(getPluginExecutionOriginCandidateOrigin)), [selection.candidates]);
+    const selectableOriginsRef = React.useRef<readonly PluginMachineExecutionOriginV1[]>(Object.freeze([]));
+    const selectableOrigins = React.useMemo(() => {
+        const next = Object.freeze(selection.candidates
+            .filter(isPluginMachineExecutionOriginCandidateSelectable)
+            .map(getPluginExecutionOriginCandidateOrigin));
+        const previous = selectableOriginsRef.current;
+        if (previous.length === next.length && previous.every((entry, index) => entry === next[index])) {
+            return previous;
+        }
+        selectableOriginsRef.current = next;
+        return next;
+    }, [selection.candidates]);
     React.useEffect(() => {
         props.onOrigin(props.pluginId, props.accountLifetime, origin, selectableOrigins, hasStoredTarget, selection.loading);
     }, [origin, selectableOrigins, hasStoredTarget, selection.loading, props.accountLifetime, props.onOrigin, props.pluginId]);

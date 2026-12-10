@@ -3,6 +3,7 @@ import { decodeBase64 } from '@/encryption/base64';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { backoff, backoffForever } from '@/utils/timing/time';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
@@ -332,20 +333,39 @@ async function readPendingAccountEncryptionCurrentness(
     credentials: AuthCredentials,
     { request, readTransport, signal }: AccountEncryptionIdentityReadOptions,
 ): Promise<AccountEncryptionCurrentnessResponse> {
+    const credScopeKey = resolveAuthCredentialsScopeKey(credentials);
     if (!readTransport && !request) {
         const target = getActiveServerSnapshot();
         const revision = getAccountEncryptionModeCacheRevision(target.serverId);
         const home = readAccountEncryptionHomeBinding(target.serverId);
+        const homeScopeId = home?.portableIdentity ?? home?.profileId ?? target.serverId;
+        const profile = getServerProfileById(target.serverId);
+        const canonicalEndpoint = canonicalizeServerUrl(profile?.canonicalServerUrl ?? profile?.serverUrl ?? target.serverUrl);
         return await accountEncryptionIdentityReads.run(
-            JSON.stringify(['ambient', getAccountEncryptionModeScopeKey(credentials, target), revision]),
+            JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey, revision]),
             physicalSignal => readAccountEncryptionCurrentness(credentials, { signal: physicalSignal }, 'identity'),
-            { scope: home?.profileId ?? target.serverId, signal },
+            { scope: homeScopeId, signal },
         );
     }
     // The physical binding distinguishes Homes, endpoints and any invocation-local
-    // preparation. An opaque request can only share within its own lifetime.
+    // preparation. When a captured read transport targets the exact canonical
+    // endpoint of a known Home with no separate opaque request, share one
+    // in-flight identity currentness read across ambient, prepared and profile callers.
     const transportKey = readTransport?.key;
     const revision = getAccountEncryptionModeCacheRevision(readTransport?.serverId);
+    const transportHome = readTransport?.serverId ? readAccountEncryptionHomeBinding(readTransport.serverId) : null;
+    const transportProfile = readTransport?.serverId ? getServerProfileById(readTransport.serverId) : null;
+    const canonicalEndpoint = transportProfile
+        ? canonicalizeServerUrl(transportProfile.canonicalServerUrl ?? transportProfile.serverUrl)
+        : '';
+    const sharesCanonicalHomeRead = Boolean(
+        !request
+        && readTransport
+        && transportHome
+        && canonicalEndpoint
+        && transportKey?.includes(canonicalEndpoint),
+    );
+    const homeScopeId = transportHome?.portableIdentity ?? transportHome?.profileId ?? readTransport?.serverId ?? '';
     const physicalRequest: AccountEncryptionCurrentnessReadOptions['request'] = readTransport
         ? (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, async response =>
             new Response(response.body === null ? null : await response.arrayBuffer(), {
@@ -353,9 +373,11 @@ async function readPendingAccountEncryptionCurrentness(
             }))
         : request;
     return await accountEncryptionIdentityReads.run(
-        JSON.stringify([transportKey, resolveAuthCredentialsScopeKey(credentials), revision]),
+        sharesCanonicalHomeRead
+            ? JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey, revision])
+            : JSON.stringify([transportKey, credScopeKey, revision]),
         physicalSignal => readAccountEncryptionCurrentness(credentials, { request: physicalRequest, signal: physicalSignal }, 'identity'),
-        { scope: readTransport?.scope ?? transportKey ?? request, signal },
+        { scope: sharesCanonicalHomeRead ? homeScopeId : (readTransport?.scope ?? transportKey ?? request), signal },
     );
 }
 

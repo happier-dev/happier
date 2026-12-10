@@ -277,8 +277,11 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
     const appAccountRef = React.useRef(appAccountIdentity);
     appAccountRef.current = appAccountIdentity;
     const readRelayStatus = relay.readStatus;
+    const inFlightFactsRef = React.useRef<Promise<PersonalHomeFacts> | null>(null);
 
     const readFacts = React.useCallback(async (): Promise<PersonalHomeFacts> => {
+        if (inFlightFactsRef.current) return await inFlightFactsRef.current;
+        const run = (async (): Promise<PersonalHomeFacts> => {
         const authoritativeRelayStatus = await readRelayStatus();
         const profiles = listServerProfiles();
         const localUrl = normalizeUrl(authoritativeRelayStatus?.relayUrl);
@@ -423,6 +426,13 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
             daemon: daemonFacts,
             activeTask: activeTaskRef.current,
         });
+        })();
+        inFlightFactsRef.current = run;
+        try {
+            return await run;
+        } finally {
+            if (inFlightFactsRef.current === run) inFlightFactsRef.current = null;
+        }
     }, [
         readDaemonStatus,
         readRelayStatus,
@@ -433,6 +443,8 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
         existingRuntimeDisposition?: PersonalHomeExistingRuntimeDisposition,
         trigger: 'automatic' | 'retry' | 'manual' = 'manual',
     ): Promise<void> => {
+        inFlightFactsRef.current = null;
+        try {
         const result = await runPersonalHomeBootstrapFromSystemTasks({
             ...(existingRuntimeDisposition ? { existingRuntimeDisposition } : {}),
             ...(trigger === 'retry' ? { allowErasedRuntimeRecreate: true } : {}),
@@ -603,6 +615,9 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
         // selected Home. The profile owner activates the first local Home only while selection
         // remains implicit; an explicit device or tab selection stays unchanged.
         await getCurrentAuth()?.refreshFromActiveServer();
+        } finally {
+            inFlightFactsRef.current = null;
+        }
     }, [runRelayTaskAndWait]);
     const runBootstrap = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (
         _facts,
@@ -623,6 +638,7 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
         facts,
         context: PersonalHomeBootstrapOperationContext = { trigger: 'manual' },
     ) => {
+        inFlightFactsRef.current = null;
         const runner = getDefaultSystemTaskRunner();
         const localUrl = resolveLocalUrl();
         if (!localUrl) {

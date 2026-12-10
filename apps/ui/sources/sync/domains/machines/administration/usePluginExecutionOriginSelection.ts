@@ -12,8 +12,8 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { captureServerProfileScopeResolver, getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { classifyUnavailablePluginRelease, useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import {
@@ -80,6 +80,40 @@ const EMPTY_EXECUTION_ORIGIN_MATERIALIZATIONS: readonly PluginMachineMaterializa
 const EMPTY_EXECUTION_ORIGIN_SOURCES: readonly PluginMachineSourceExecutionOriginCandidateV1[] = Object.freeze([]);
 const EMPTY_PLUGIN_EXECUTION_CANDIDATES: readonly PluginExecutionOriginCandidateV1[] = Object.freeze([]);
 const EMPTY_PLUGIN_EXECUTION_STATE: PluginMachineExecutionOriginStateV1 = Object.freeze({ kind: 'selectionRequired', candidates: EMPTY_PLUGIN_EXECUTION_CANDIDATES });
+const EMPTY_MACHINE_CANDIDATES: readonly MachineAdministrationCandidateV1[] = Object.freeze([]);
+const EMPTY_RELEVANT_HOMES: readonly (string | null | undefined)[] = Object.freeze([]);
+const EMPTY_BINDING_LIFETIMES: readonly ServerCredentialAccountScopeBinding[] = Object.freeze([]);
+
+function areStoredTargetsEqual(
+    left: MachineAdministrationTargetV1 | null,
+    right: MachineAdministrationTargetV1 | null,
+): boolean {
+    return left?.serverIdentityId === right?.serverIdentityId && left?.machineId === right?.machineId;
+}
+
+function sameStringList(left: readonly (string | null | undefined)[], right: readonly (string | null | undefined)[]): boolean {
+    return left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
+}
+
+function sameAccountScopeMap(
+    left: ReadonlyMap<string, Readonly<{ serverId: string; accountId: string }>>,
+    right: ReadonlyMap<string, Readonly<{ serverId: string; accountId: string }>>,
+): boolean {
+    if (left === right) return true;
+    if (left.size !== right.size) return false;
+    for (const [key, value] of left) {
+        const other = right.get(key);
+        if (!other || other.serverId !== value.serverId || other.accountId !== value.accountId) return false;
+    }
+    return true;
+}
+
+function sameBindingLifetimes(
+    left: readonly ServerCredentialAccountScopeBinding[],
+    right: readonly ServerCredentialAccountScopeBinding[],
+): boolean {
+    return left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
+}
 
 type StorageState = ReturnType<typeof storage.getState>;
 
@@ -121,20 +155,30 @@ function usePluginExecutionOriginMachineSnapshots(params: Readonly<{
     // execution. Unrelated credential resolutions must not wake every reporter.
     // The active Home already uses Sync's admitted Account below.
     const rememberedHome = readPluginMachineExecutionTargetPreference(storage.getState().settings.machineAdministrationTargetsLocalV1, params.pluginId)?.serverIdentityId;
+    const relevantHomesRef = React.useRef<readonly (string | null | undefined)[]>(EMPTY_RELEVANT_HOMES);
     const relevantHomes = React.useMemo(() => {
+        if (!params.enabled) {
+            relevantHomesRef.current = EMPTY_RELEVANT_HOMES;
+            return EMPTY_RELEVANT_HOMES;
+        }
         const relevantServerIdentityIds = new Set([
-        params.readinessServerIdentityId
-            ?? rememberedHome
-            ?? getServerProfileById(activeServerId)?.serverIdentityId,
-        ...readPluginMachineMaterializations(params.materializations, params.pluginId).map(entry => entry.serverIdentityId),
-        ...params.sources.filter(entry => getPluginMachineExecutionOriginRef(entry.source.origin).pluginId === params.pluginId).map(entry => entry.source.origin.serverIdentityId),
+            params.readinessServerIdentityId
+                ?? rememberedHome
+                ?? getServerProfileById(activeServerId)?.serverIdentityId,
+            ...readPluginMachineMaterializations(params.materializations, params.pluginId).map(entry => entry.serverIdentityId),
+            ...params.sources.filter(entry => getPluginMachineExecutionOriginRef(entry.source.origin).pluginId === params.pluginId).map(entry => entry.source.origin.serverIdentityId),
         ]);
-        return params.enabled ? profiles
-        .filter(profile => profile.serverIdentityId !== activeHome && relevantServerIdentityIds.has(profile.serverIdentityId))
-        .map(profile => profile.serverIdentityId) : [];
+        const next = profiles
+            .filter(profile => profile.serverIdentityId !== activeHome && relevantServerIdentityIds.has(profile.serverIdentityId))
+            .map(profile => profile.serverIdentityId);
+        const normalized = next.length === 0 ? EMPTY_RELEVANT_HOMES : next;
+        if (sameStringList(relevantHomesRef.current, normalized)) return relevantHomesRef.current;
+        relevantHomesRef.current = normalized;
+        return normalized;
     }, [params.enabled, params.pluginId, params.readinessServerIdentityId, params.materializations, params.sources,
         rememberedHome, activeServerId, activeHome, profiles]);
     const bindings = useServerCredentialAccountScopeBindings(relevantHomes);
+    const accountScopesRef = React.useRef<Map<string, Readonly<{ serverId: string; accountId: string }>>>(new Map());
     const accountScopesByServerId = React.useMemo(() => {
         const scopes = new Map([...bindings].flatMap(([serverId, binding]) =>
             binding.isCurrent() ? [[serverId, binding.scope] as const] : []));
@@ -142,12 +186,20 @@ function usePluginExecutionOriginMachineSnapshots(params: Readonly<{
         // uses it. A page remount must not withdraw that authority while its
         // separate credential/picker readers initialize. Other Homes still
         // require their own current credential bindings.
-        const activeHome = activeAccountScope && getServerProfileById(activeAccountScope.serverId)?.serverIdentityId;
-        if (activeAccountScope && activeHome) scopes.set(activeHome, { serverId: activeHome, accountId: activeAccountScope.accountId });
+        const currentActiveHome = activeAccountScope && getServerProfileById(activeAccountScope.serverId)?.serverIdentityId;
+        if (activeAccountScope && currentActiveHome) scopes.set(currentActiveHome, { serverId: currentActiveHome, accountId: activeAccountScope.accountId });
+        if (sameAccountScopeMap(accountScopesRef.current, scopes)) return accountScopesRef.current;
+        accountScopesRef.current = scopes;
         return scopes;
     }, [activeAccountScope, bindings, profiles]);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const bindingLifetimes = React.useMemo(() => [...bindings.values()], [bindings]);
+    const bindingLifetimesRef = React.useRef<readonly ServerCredentialAccountScopeBinding[]>(EMPTY_BINDING_LIFETIMES);
+    const bindingLifetimes = React.useMemo(() => {
+        const next = bindings.size === 0 ? EMPTY_BINDING_LIFETIMES : [...bindings.values()];
+        if (sameBindingLifetimes(bindingLifetimesRef.current, next)) return bindingLifetimesRef.current;
+        bindingLifetimesRef.current = next;
+        return next;
+    }, [bindings]);
     const snapshots = React.useMemo(() => {
         let connection: ExecutionOriginMachineSnapshotConnection | null = null;
         const listeners = new Set<() => void>();
@@ -347,7 +399,7 @@ export type PluginExecutionOriginPreferenceApproval = Readonly<{
  */
 export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     pluginId: string;
-    classifyRelease: (materialization: PluginMachineMaterializationV1) => PluginMachineReleaseClassificationV1;
+    classifyRelease?: (materialization: PluginMachineMaterializationV1) => PluginMachineReleaseClassificationV1;
     enabled?: boolean;
     sourceCandidates?: readonly PluginMachineSourceExecutionOriginCandidateV1[];
     readSourceCandidates?: () => readonly PluginMachineSourceExecutionOriginCandidateV1[];
@@ -366,7 +418,9 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
 }>): PluginMachineExecutionOriginSelectionV1 {
     const enabled = params.enabled !== false;
+    const observeOriginsOnly = params.observeOriginsOnly === true;
     const reader = useActivePluginAccountAvailabilityReader(params.pluginId, { enabled, exact: true });
+    const classifyRelease = params.classifyRelease ?? reader?.classifyRelease ?? classifyUnavailablePluginRelease;
     const availabilityRevision = reader?.getObservationSnapshot(params.pluginId) ?? null;
     const materializationAdmission = React.useMemo(
         () => enabled ? reader?.readMaterializations(params.pluginId) ?? null : null,
@@ -381,15 +435,20 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     const presentationMachineSnapshots = useAllProfileMachineInventorySnapshots(enabled && includeMachineCandidates);
     const machineCandidates = React.useMemo(() => enabled && includeMachineCandidates
         ? buildMachineAdministrationCandidatesFromSnapshots({ snapshots: presentationMachineSnapshots })
-        : Object.freeze([]), [enabled, includeMachineCandidates, presentationMachineSnapshots]);
+        : EMPTY_MACHINE_CANDIDATES, [enabled, includeMachineCandidates, presentationMachineSnapshots]);
     const selectStoredTarget = React.useCallback((state: StorageState) => params.contextualTarget !== undefined ? null
         : readPluginMachineExecutionTargetPreference(state.settings.machineAdministrationTargetsLocalV1, params.pluginId),
     [params.pluginId, params.contextualTarget !== undefined]);
-    const storedTarget = useStorage(selectStoredTarget, { settings: ['machineAdministrationTargetsLocalV1'] },
-        (left, right) => left?.serverIdentityId === right?.serverIdentityId && left?.machineId === right?.machineId);
+    const storedTarget = useStorage(selectStoredTarget, { settings: ['machineAdministrationTargetsLocalV1'] }, areStoredTargetsEqual);
     const expectedSettingsScope = useAccountSettingsScope();
     const expectedAccountLifetime = captureActiveServerAccountScopeLifetime();
-    const lastUsedTarget = useMachineAdministrationTargetObservation(enabled ? expectedSettingsScope : null, `plugin.lastRunOn:${params.pluginId}`);
+    // `pluginExecutionOriginMachineSnapshots` already subscribes to `plugin.lastRunOn:${pluginId}`
+    // and filters through `sameObservedOrigins`. Origins-only reporters never read `canExecute`
+    // and must not re-render on last-used-target writes that leave observed origins unchanged.
+    const lastUsedTarget = useMachineAdministrationTargetObservation(
+        enabled && !observeOriginsOnly ? expectedSettingsScope : null,
+        `plugin.lastRunOn:${params.pluginId}`,
+    );
     const localRunner = getSystemTasksRunner();
     const localStatus = React.useSyncExternalStore(
         React.useCallback(listener => enabled ? subscribeLocalDaemonSharedState(localRunner, listener) : () => {}, [enabled, localRunner]),
@@ -427,13 +486,14 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         storedOrigin,
         storedTarget,
     );
+    const installedPlugins = React.useMemo(() => reader?.readInstalledPlugins(), [reader, availabilityRevision]);
     const descriptiveInputs = React.useMemo<PluginExecutionOriginDescriptiveInputs>(() => ({
-        availabilityRevision, installedPlugins: reader?.readInstalledPlugins(), classifyRelease: params.classifyRelease, storedOrigin, contextualTarget,
+        availabilityRevision, installedPlugins, classifyRelease, storedOrigin, contextualTarget,
         homeServerIdentityId: getServerProfileById(expectedSettingsScope?.serverId ?? '')?.serverIdentityId,
         machineRejections: params.machineRejections, declaredDefaultOrigins: params.declaredDefaultOrigins,
         establishingTargets: params.establishingTargets, autoPick: params.autoPick, renderedVersion: params.renderedVersion,
         availabilityNotLoaded, localStatus,
-    }), [availabilityRevision, reader, params.classifyRelease, storedOrigin, contextualTarget, expectedSettingsScope,
+    }), [availabilityRevision, installedPlugins, classifyRelease, storedOrigin, contextualTarget, expectedSettingsScope,
         params.machineRejections, params.declaredDefaultOrigins, params.establishingTargets, params.autoPick,
         params.renderedVersion, availabilityNotLoaded, localStatus]);
     const semanticMachineSelection = usePluginExecutionOriginMachineSnapshots({ enabled, pluginId: params.pluginId,
@@ -446,8 +506,8 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     const loading = enabled && (semanticMachineSelection.selection?.loading ?? true);
     const currentParamsRef = React.useRef(params);
     currentParamsRef.current = params;
-    const contextualFacts = React.useRef({ params, enabled, reader, expectedAccountLifetime, expectedSettingsScope });
-    contextualFacts.current = { params, enabled, reader, expectedAccountLifetime, expectedSettingsScope };
+    const contextualFacts = React.useRef({ params, enabled, reader, classifyRelease, expectedAccountLifetime, expectedSettingsScope });
+    contextualFacts.current = { params, enabled, reader, classifyRelease, expectedAccountLifetime, expectedSettingsScope };
     const contextualCommand = React.useMemo<CurrentUiContextPluginExecutionOriginCommand | null>(() => {
         const target = params.contextualTarget;
         const account = expectedAccountLifetime;
@@ -460,7 +520,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
                 || latest.params.contextualTarget?.serverIdentityId !== target.serverIdentityId
                 || latest.params.contextualTarget?.machineId !== target.machineId
                 || !areAccountSettingsScopesEqual(latest.expectedSettingsScope, storage.getState().settingsScope)) return null;
-            return { pluginId: params.pluginId, origin: null, reader: latest.reader, classifyRelease: latest.params.classifyRelease,
+            return { pluginId: params.pluginId, origin: null, reader: latest.reader, classifyRelease: latest.classifyRelease,
                 sourceCandidates: latest.params.readSourceCandidates?.() ?? latest.params.sourceCandidates,
                 machineRejections: latest.params.readMachineRejections?.() ?? latest.params.machineRejections,
                 declaredDefaultOrigins: latest.params.readDeclaredDefaultOrigins?.() ?? latest.params.declaredDefaultOrigins,
@@ -550,7 +610,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
             origin,
             storedTarget: target,
             reader,
-            classifyRelease: params.classifyRelease,
+            classifyRelease,
             sourceCandidates: currentParamsRef.current.readSourceCandidates?.() ?? currentParamsRef.current.sourceCandidates,
             machineRejections: currentParamsRef.current.readMachineRejections?.() ?? currentParamsRef.current.machineRejections,
             declaredDefaultOrigins: currentParamsRef.current.readDeclaredDefaultOrigins?.() ?? currentParamsRef.current.declaredDefaultOrigins,
@@ -574,7 +634,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
                 ...resolved,
                 selectionRevision: selectionRevisionRef.current.revision,
             });
-    }, [enabled, expectedAccountLifetime, expectedSettingsScope, contextualTarget, params.contextualTarget, params.classifyRelease, params.pluginId, reader, storedOrigin]);
+    }, [enabled, expectedAccountLifetime, expectedSettingsScope, contextualTarget, params.contextualTarget, classifyRelease, params.pluginId, reader, storedOrigin]);
     const admittedOriginRef = React.useRef<Readonly<{ inputs: readonly unknown[]; resolved: FreshPluginMachineExecutionOriginV1 }> | null>(null);
 
     // The app shell consumes candidates/origin without asking to execute.
@@ -588,14 +648,14 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
             origin: storedOrigin,
             storedTarget,
             reader,
-            classifyRelease: params.classifyRelease,
+            classifyRelease,
             sourceCandidates: params.sourceCandidates,
             machineRejections: params.machineRejections,
             declaredDefaultOrigins: params.declaredDefaultOrigins,
             autoPick: params.autoPick, renderedVersion: params.renderedVersion,
             contextualTarget,
         }) !== null;
-    }, [enabled, machineFactsKey, params.classifyRelease, params.pluginId, params.sourceCandidates, params.machineRejections,
+    }, [enabled, machineFactsKey, classifyRelease, params.pluginId, params.sourceCandidates, params.machineRejections,
         contextualTarget, params.declaredDefaultOrigins, params.autoPick, params.renderedVersion, lastUsedTarget, localStatus, reader, storedOrigin, storedTarget]);
 
     return React.useMemo(() => ({

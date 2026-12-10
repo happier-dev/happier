@@ -22,6 +22,12 @@ import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { hasCurrentMachineContent, readObservedMachineDaemonStateVersion } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { readMachineCensus, readMachineRows } from '@/sync/api/machines/machineRowsApi';
+import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
+import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -99,9 +105,20 @@ function fetchMachineCensus(params: MachineCensusRequest, validator?: string) {
         params.request
         ?? ((path: string, init: RequestInit) =>
             serverFetch(path, init, { includeAuth: false }));
+    let sharedScopeKey: string | undefined;
+    if (!params.readTransport && !params.request) {
+        const active = getActiveServerSnapshot();
+        const serverId = resolveServerProfileScopeIdForIdentifier(active.serverId);
+        const homeCarrier = getActiveServerHomeCarrier();
+        const bindingKey = createCanonicalJsonSigningInput([
+            'home-read-v1', serverId, canonicalizeServerUrl(active.serverUrl),
+            homeCarrier?.endpointId ?? null, resolveAuthCredentialsScopeKey(params.credentials),
+        ]);
+        sharedScopeKey = JSON.stringify([bindingKey, readHomeAccountReadRevision(active.serverId)]);
+    }
     // Sync also supplies retained Session/recent-path replacement identity. The
     // visible Machine selectors still exclude revoked rows from discovery.
-    return readMachineCensus({ request, readTransport: params.readTransport, signal: params.signal, fresh: params.fresh, compactRevoked: params.compactRevoked, daemonStateScope: params.daemonStateScope, validator,
+    return readMachineCensus({ request, readTransport: params.readTransport, sharedScopeKey, signal: params.signal, fresh: params.fresh, compactRevoked: params.compactRevoked, daemonStateScope: params.daemonStateScope, validator,
         headers: {
             'Authorization': `Bearer ${params.credentials.token}`,
             'Content-Type': 'application/json',

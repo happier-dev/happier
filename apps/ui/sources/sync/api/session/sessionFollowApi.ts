@@ -25,7 +25,11 @@ import { FollowReceiverRefV1Schema, FollowSourceRefV1Schema, type FollowDelivery
 import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
+
+const accountDeliveryMuteReads = createScopedResolutionSingleFlight<readonly FollowDeliveryMuteScopeV1[] | null>();
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -320,9 +324,28 @@ export async function readAccountSessionDeliveryMutedScopes(
     signal?: AbortSignal,
 ): Promise<readonly FollowDeliveryMuteScopeV1[] | null> {
     if (!scope.accountId.trim()) return null;
+    const serverScopeId = resolveServerProfileScopeIdForIdentifier(scope.serverId) || scope.serverId;
+    const key = JSON.stringify([
+        'account-delivery-mutes-v1',
+        serverScopeId,
+        scope.accountId,
+        readHomeAccountReadRevision(scope.serverId),
+    ]);
     try {
-        const result = await executeSessionFollowAction({ actionId: 'session.delivery.mute.list', input: { receiver: { kind: 'account' } }, serverId: scope.serverId, signal, expectedAccountId: scope.accountId });
-        return result.kind === 'ok' ? result.value.scopes : null;
+        return await accountDeliveryMuteReads.run(key, async (sharedSignal) => {
+            try {
+                const result = await executeSessionFollowAction({
+                    actionId: 'session.delivery.mute.list',
+                    input: { receiver: { kind: 'account' } },
+                    serverId: scope.serverId,
+                    signal: sharedSignal,
+                    expectedAccountId: scope.accountId,
+                });
+                return result.kind === 'ok' ? result.value.scopes : null;
+            } catch {
+                return null;
+            }
+        }, { scope: 'account-delivery-mutes', signal });
     } catch {
         return null;
     }

@@ -1,4 +1,5 @@
 import {
+    getMachineContributionRegistryProjectionAuthorityRevision,
     getMachineContributionRegistryProjectionRevision,
     machineContributionRegistryProjectionDescribe,
     type MachineContributionRegistryProjectionFailureReason,
@@ -11,7 +12,7 @@ import {
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { readHomeAccountDepartures } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
     forgetPluginUiProjectionAdmissionSnapshot,
     pluginUiProjectionAdmissionTargetKey,
@@ -36,7 +37,7 @@ import { getPreferredLanguage } from '@/text';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { isPluginProjectedActionExecutable } from '@/sync/domains/plugins/ui/projection';
 import { mergeProjectionSections } from './mergeProjectionSections';
-import { entryIsFresh, matchesProjectionCurrentness } from './projectionCurrentness';
+import { areProjectionAccountScopesEquivalent, entryIsFresh, matchesProjectionCurrentness } from './projectionCurrentness';
 import {
     PROJECTION_CACHE,
     PROJECTION_SECTION_POOLS,
@@ -338,6 +339,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         serverId: normalizeKeyPart(params.serverId) || null,
     };
     const requestRevision = getMachineContributionRegistryProjectionRevision(projectionScope);
+    const requestAuthorityRevision = getMachineContributionRegistryProjectionAuthorityRevision(projectionScope);
     const accountScope = accountLifetime?.scope ?? null;
     // Section sets hydrate the same Account/Machine/locale answer. Join its
     // admission first; a reader missing coverage then hydrates the held manifest.
@@ -346,7 +348,10 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     const isRoutedToLifetime = accountLifetime !== null
         && (!params.serverId || areServerProfileIdentifiersEquivalent(accountLifetime.scope.serverId, params.serverId));
     const issuedDepartures = readHomeAccountDepartures(params.serverId);
-    const requestKey = JSON.stringify([cacheKey, accountScope?.serverId ?? null, accountScope?.accountId ?? null, locale,
+    const canonicalAccountServerId = accountScope?.serverId
+        ? resolveServerProfileScopeIdForIdentifier(accountScope.serverId) || accountScope.serverId
+        : null;
+    const requestKey = JSON.stringify([cacheKey, canonicalAccountServerId, accountScope?.accountId ?? null, locale,
         selected ? questionKey : null, isRoutedToLifetime ? null : issuedDepartures]);
     const matchesRequest = (entry: ProjectionCacheEntry) => entry.questionKey === questionKey
         && matchesProjectionCurrentness(entry, { projectionRevision: requestRevision, locale, accountScope });
@@ -359,8 +364,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         incumbentRequest?.revision === requestRevision
         && incumbentRequest.questionKey === questionKey
         && incumbentRequest.locale === locale
-        && (incumbentRequest.accountScope === accountScope
-            || areServerAccountScopesEqual(incumbentRequest.accountScope, accountScope))
+        && areProjectionAccountScopesEquivalent(incumbentRequest.accountScope, accountScope)
     ) {
         const manifest = full ? await incumbentRequest.manifest(accountLifetime, params.signal) : null;
         if (params.signal?.aborted || (accountLifetime && !accountLifetime.isCurrent())) return null;
@@ -375,8 +379,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             return await loadDaemonMergedProjectionCacheEntry({ ...params, accountLifetime, reuseFreshReady: true });
         }
     }
-    if (!inFlightManifest && incumbentRequest && (incumbentRequest.accountScope === accountScope
-        || areServerAccountScopesEqual(incumbentRequest.accountScope, accountScope))) {
+    if (!inFlightManifest && incumbentRequest && areProjectionAccountScopesEquivalent(incumbentRequest.accountScope, accountScope)) {
         // A newer revision needs its own fresh answer, but not a second
         // full body queued behind the first. Finish the issued read, then let
         // all waiting readers share one request for the latest facts.
@@ -467,7 +470,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     // Every answer is published tagged with the revision it answered, unless a
     // newer one is already cached. A read never waits on a newer read: when the
     // daemon's state keeps advancing, waiting would never settle.
-    const publish = (entry: ProjectionCacheResult & Readonly<{ projectionRevision: number; projectionDigest?: string;
+    const publish = (entry: ProjectionCacheResult & Readonly<{ projectionRevision: number; authorityRevision?: number; projectionDigest?: string;
         deferredProjection?: DeferredDaemonProjection;
         sectionHolding?: ProjectionSectionHolding }>): ProjectionCacheEntry => {
         const current = currentProjectionCacheEntry(cacheKey);
@@ -541,8 +544,11 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             const sameCoverage = previousSections === nextSections || (previousSections && nextSections
                 && previousSections.length === nextSections.length
                 && previousSections.every(section => nextSections.includes(section)));
+            const sameScopeAndLocale = current?.locale === published.locale
+                && areProjectionAccountScopesEquivalent(current?.accountScope ?? null, published.accountScope ?? null);
+            const sameAuthority = (current?.authorityRevision ?? 0) === (published.authorityRevision ?? 0);
             const sameReadyFacts = current?.kind === 'ready' && published.kind === 'ready'
-                && inputs === previousInputs && matchesProjectionCurrentness(current, published)
+                && inputs === previousInputs && sameScopeAndLocale && sameAuthority
                 && current.questionKey === published.questionKey && current.projectionDigest === published.projectionDigest
                 && current.deferredHydrationRejection === published.deferredHydrationRejection && sameCoverage;
             // Freshness and held bytes renew above; unchanged published facts
@@ -591,7 +597,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             ...(heldInputs.automationEligibleEvents === undefined ? {} : { automationEligibleEvents: heldInputs.automationEligibleEvents }) }
         : undefined;
     const request = (async (): Promise<ProjectionCacheEntry | null> => {
-        const poolKey = routedAccount && full ? JSON.stringify([routedAccount.scope.serverId, routedAccount.scope.accountId, locale]) : null;
+        const poolKey = routedAccount && full ? JSON.stringify([resolveServerProfileScopeIdForIdentifier(routedAccount.scope.serverId) || routedAccount.scope.serverId, routedAccount.scope.accountId, locale]) : null;
         let sectionPool = poolKey ? PROJECTION_SECTION_POOLS.get(poolKey) : undefined;
         if (!sectionPool && poolKey) {
             sectionPool = { key: poolKey, bodies: new Map(), pendingReads: new Map(), references: new Map(), pending: 0 };
@@ -730,6 +736,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         return publish({
             kind: 'ready',
             projectionRevision: requestRevision,
+            authorityRevision: requestAuthorityRevision,
             ...(res.deferredHydrationRejection ? { deferredHydrationRejection: res.deferredHydrationRejection } : {}),
             ...(res.projectionDigest === undefined ? {} : { projectionDigest: res.projectionDigest }),
             ...(res.deferredProjection ? { deferredProjection: res.deferredProjection } : {}),
@@ -796,7 +803,10 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         manifest: (reader: ActiveServerAccountScopeLifetime | null, signal?: AbortSignal) => hold(reader, signal,
             Promise.race([manifestSeen, request.then(() => null, () => null)])),
     });
-    LATEST_PROJECTION_REQUEST.set(requestKey, requestOwner);
+    const existingOwner = LATEST_PROJECTION_REQUEST.get(requestKey);
+    if (!existingOwner || existingOwner.revision !== requestRevision || sections === undefined || existingOwner.sections !== undefined) {
+        LATEST_PROJECTION_REQUEST.set(requestKey, requestOwner);
+    }
     void request.then(forget, forget);
     return await requestOwner.wait(accountLifetime, params.signal);
 }
@@ -840,8 +850,10 @@ export async function loadDaemonMergedProjectionInputs(params: Readonly<{
         machineId,
         signal: params.signal,
         sections: params.sections,
-        reuseFreshReady: readReusableDaemonMergedProjectionCacheEntry({ machineId, serverId: serverId || null,
-            accountLifetime: params.accountLifetime, staleMs, sections: [] }) !== null,
+        reuseFreshReady: staleMs === undefined
+            ? true
+            : readReusableDaemonMergedProjectionCacheEntry({ machineId, serverId: serverId || null,
+                accountLifetime: params.accountLifetime, staleMs, sections: [] }) !== null,
         ...(serverId ? { serverId } : {}),
         ...(params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}),
     });

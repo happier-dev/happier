@@ -360,6 +360,16 @@ function projectionReadAdmission(
         getMachineContributionRegistryProjectionRevision(scope), payload]);
 }
 
+type InFlightProjectionDescribe = {
+    readonly promise: Promise<MachineContributionRegistryProjectionDescribeResult>;
+    readonly manifestObservers: Set<(manifest: DaemonProjectionDeferredSectionsResponse) => void>;
+    seenManifest?: DaemonProjectionDeferredSectionsResponse;
+    waiters: number;
+    settled: boolean;
+    readonly abort: AbortController;
+};
+
+const IN_FLIGHT_PROJECTION_DESCRIBES = new Map<string, InFlightProjectionDescribe>();
 
 /**
  * The machine-wide projection transport uses the RPC owner's connection/setup
@@ -402,8 +412,79 @@ export async function machineContributionRegistryProjectionDescribe(
         machineId: payload.machineId,
         serverId: opts?.serverId ?? null,
     } satisfies MachineContributionRegistryProjectionScope;
+    const revision = getMachineContributionRegistryProjectionRevision(scope);
+    const inFlightKey = !opts?.reuseManifest && !opts?.deferredProjection && !opts?.knownProjection && !opts?.onManifest && !opts?.sectionCache && !opts?.sectionStore
+        ? JSON.stringify([
+            machineContributionRegistryProjectionScopeKey(scope),
+            revision,
+            opts?.accountLifetime?.scope.accountId ?? null,
+            payload,
+            opts?.sections ?? null,
+            Boolean(opts?.deferSectionWork),
+        ])
+        : null;
+    if (inFlightKey) {
+        const existing = IN_FLIGHT_PROJECTION_DESCRIBES.get(inFlightKey);
+        if (existing) {
+            if (opts?.onManifest) {
+                if (existing.seenManifest) opts.onManifest(existing.seenManifest);
+                else existing.manifestObservers.add(opts.onManifest);
+            }
+            existing.waiters += 1;
+            let released = false;
+            const release = () => {
+                if (released) return;
+                released = true;
+                if (opts?.onManifest) existing.manifestObservers.delete(opts.onManifest);
+                existing.waiters -= 1;
+                if (existing.waiters === 0 && !existing.settled) {
+                    if (IN_FLIGHT_PROJECTION_DESCRIBES.get(inFlightKey) === existing) {
+                        IN_FLIGHT_PROJECTION_DESCRIBES.delete(inFlightKey);
+                    }
+                    existing.abort.abort();
+                }
+            };
+            const signal = opts?.signal;
+            if (signal?.aborted) {
+                release();
+                return { supported: false, reason: 'aborted' };
+            }
+            return await new Promise<MachineContributionRegistryProjectionDescribeResult>((resolve) => {
+                const onAbort = () => {
+                    release();
+                    resolve({ supported: false, reason: 'aborted' });
+                };
+                signal?.addEventListener('abort', onAbort, { once: true });
+                void existing.promise.then((result) => {
+                    signal?.removeEventListener('abort', onAbort);
+                    release();
+                    resolve(result);
+                });
+            });
+        }
+    }
+    const sharedEntry: InFlightProjectionDescribe | null = inFlightKey
+        ? {
+            promise: Promise.resolve({ supported: false, reason: 'aborted' }),
+            manifestObservers: new Set(opts?.onManifest ? [opts.onManifest] : []),
+            waiters: 1,
+            settled: false,
+            abort: new AbortController(),
+        }
+        : null;
+    const effectiveSignal = sharedEntry ? sharedEntry.abort.signal : opts?.signal;
+    const notifyManifest = (manifest: DaemonProjectionDeferredSectionsResponse) => {
+        if (sharedEntry) {
+            sharedEntry.seenManifest = manifest;
+            for (const observer of [...sharedEntry.manifestObservers]) observer(manifest);
+            sharedEntry.manifestObservers.clear();
+        } else {
+            opts?.onManifest?.(manifest);
+        }
+    };
+    const executeDescribe = async (): Promise<MachineContributionRegistryProjectionDescribeResult> => {
     try {
-            const invoke = (request: typeof payload, signal = opts?.signal) => machineRpcWithServerScope<unknown, typeof payload>({
+            const invoke = (request: typeof payload, signal = effectiveSignal) => machineRpcWithServerScope<unknown, typeof payload>({
                 machineId: payload.machineId,
                 serverId: opts?.serverId,
                 accountId: opts?.accountLifetime?.scope.accountId,
@@ -428,8 +509,8 @@ export async function machineContributionRegistryProjectionDescribe(
                 const abort = new AbortController();
                 const cancel = () => abort.abort();
                 const fetched = opts?.sectionCache?.retainVerifiedOnAbort ? new Map<string, readonly string[]>() : undefined;
-                opts?.signal?.addEventListener('abort', cancel, { once: true });
-                if (opts?.signal?.aborted) cancel();
+                effectiveSignal?.addEventListener('abort', cancel, { once: true });
+                if (effectiveSignal?.aborted) cancel();
                 try {
                     const held = opts?.deferredProjection;
                     const known = opts?.knownProjection;
@@ -461,19 +542,19 @@ export async function machineContributionRegistryProjectionDescribe(
                     cancel();
                     throw error;
                 } finally {
-                    opts?.signal?.removeEventListener('abort', cancel);
-                    if (opts?.signal?.aborted && fetched?.size) {
-                        opts.sectionCache?.retainVerifiedOnAbort?.(manifest.projectionDigest, fetched);
+                    effectiveSignal?.removeEventListener('abort', cancel);
+                    if (effectiveSignal?.aborted && fetched?.size) {
+                        opts?.sectionCache?.retainVerifiedOnAbort?.(manifest.projectionDigest, fetched);
                     }
                 }
             };
             const hydrateResult = async (initialManifest: DaemonProjectionDeferredSectionsResponse): Promise<MachineContributionRegistryProjectionDescribeResult> => {
                 let manifest = initialManifest;
-                opts?.onManifest?.(manifest);
+                notifyManifest(manifest);
                 try {
                     try { return { supported: true, ...await hydrate(manifest) }; }
                     catch (error) {
-                        if (opts?.signal?.aborted || readRpcErrorCode(error) !== DAEMON_PROJECTION_SECTION_STALE_CODE) throw error;
+                        if (effectiveSignal?.aborted || readRpcErrorCode(error) !== DAEMON_PROJECTION_SECTION_STALE_CODE) throw error;
                         if (payload.selection !== undefined) throw error;
                         // A live authority/activation change can replace the build
                         // without advancing registry generation. Re-establish once
@@ -486,7 +567,7 @@ export async function machineContributionRegistryProjectionDescribe(
                     }
                 }
                 catch (error) {
-                    if (opts?.signal?.aborted) return { supported: false, reason: 'aborted' };
+                    if (effectiveSignal?.aborted) return { supported: false, reason: 'aborted' };
                     if (error instanceof InvalidDaemonProjectionSection) {
                         return { supported: false, reason: 'invalid-response', deferredHydrationRejection: error.reason };
                     }
@@ -541,6 +622,48 @@ export async function machineContributionRegistryProjectionDescribe(
             }
             return { supported: false, reason: classifyMachineProjectionReadError(error) };
         }
+    };
+    if (!sharedEntry || !inFlightKey) {
+        return await executeDescribe();
+    }
+    const runPromise = executeDescribe().finally(() => {
+        sharedEntry.settled = true;
+        if (IN_FLIGHT_PROJECTION_DESCRIBES.get(inFlightKey) === sharedEntry) {
+            IN_FLIGHT_PROJECTION_DESCRIBES.delete(inFlightKey);
+        }
+    });
+    (sharedEntry as { promise: Promise<MachineContributionRegistryProjectionDescribeResult> }).promise = runPromise;
+    IN_FLIGHT_PROJECTION_DESCRIBES.set(inFlightKey, sharedEntry);
+    const callerSignal = opts?.signal;
+    let released = false;
+    const release = () => {
+        if (released) return;
+        released = true;
+        if (opts?.onManifest) sharedEntry.manifestObservers.delete(opts.onManifest);
+        sharedEntry.waiters -= 1;
+        if (sharedEntry.waiters === 0 && !sharedEntry.settled) {
+            if (IN_FLIGHT_PROJECTION_DESCRIBES.get(inFlightKey) === sharedEntry) {
+                IN_FLIGHT_PROJECTION_DESCRIBES.delete(inFlightKey);
+            }
+            sharedEntry.abort.abort();
+        }
+    };
+    if (callerSignal?.aborted) {
+        release();
+        return { supported: false, reason: 'aborted' };
+    }
+    return await new Promise<MachineContributionRegistryProjectionDescribeResult>((resolve) => {
+        const onAbort = () => {
+            release();
+            resolve({ supported: false, reason: 'aborted' });
+        };
+        callerSignal?.addEventListener('abort', onAbort, { once: true });
+        void runPromise.then((result) => {
+            callerSignal?.removeEventListener('abort', onAbort);
+            release();
+            resolve(result);
+        });
+    });
 }
 
 type SourceDeclarationsAnswer = Extract<NonNullable<ReturnType<typeof parseDaemonPluginUiTargetedContributionsReadResponse>>, Readonly<{ status: 'sourceDeclarations' }>>;

@@ -20,6 +20,11 @@ import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAcc
 import { executeBeforeDefaultActionCapture, withDefaultActionExecuteContext } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storage';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
+
+const machinePoolListRefreshes = createScopedResolutionSingleFlight<readonly MachinePoolViewV1[]>();
 import {
     createMachinePoolPrivateLabelClientForAccount,
     openMachinePoolPrivateViewV1,
@@ -151,29 +156,33 @@ export type MachinePoolUpdateDraftV1 = Omit<MachinePoolUpdateInputV1, 'name' | '
 export async function refreshMachinePools(serverId: string): Promise<readonly MachinePoolViewV1[]> {
     const normalizedServerId = serverId.trim();
     if (!normalizedServerId) return [];
-    let baseline: readonly MachinePoolViewV1[] = [];
-    try {
-        return await executeMachinePoolAction(normalizedServerId, 'machines.pools.list', {}, async (result, context) => {
-            const pools = result.pools;
-            context.assertCurrent();
-            storage.getState().replaceMachinePools(pools, {
-                sourceServerId: context.sourceServerId,
-                sourceAccountId: context.sourceAccountId,
-                baseline,
+    const scopeId = resolveServerProfileScopeIdForIdentifier(normalizedServerId) || normalizedServerId;
+    const key = JSON.stringify(['machine-pools-list-v1', scopeId, readHomeAccountReadRevision(normalizedServerId)]);
+    return await machinePoolListRefreshes.run(key, async () => {
+        let baseline: readonly MachinePoolViewV1[] = [];
+        try {
+            return await executeMachinePoolAction(normalizedServerId, 'machines.pools.list', {}, async (result, context) => {
+                const pools = result.pools;
+                context.assertCurrent();
+                storage.getState().replaceMachinePools(pools, {
+                    sourceServerId: context.sourceServerId,
+                    sourceAccountId: context.sourceAccountId,
+                    baseline,
+                });
+                return pools;
+            }, (sourceServerId) => {
+                storage.getState().setMachinePoolListStatus(sourceServerId, 'loading');
+                baseline = storage.getState().machinePoolListByServerId[sourceServerId] ?? [];
             });
-            return pools;
-        }, (sourceServerId) => {
-            storage.getState().setMachinePoolListStatus(sourceServerId, 'loading');
-            baseline = storage.getState().machinePoolListByServerId[sourceServerId] ?? [];
-        });
-    } catch (error) {
-        if (isActionAccountScopeChangedError(error)) throw error;
-        storage.getState().setMachinePoolListStatus(
-            normalizedServerId,
-            String((error as Error)?.message) === 'action_home_signed_out' ? 'signedOut' : 'error',
-        );
-        throw error;
-    }
+        } catch (error) {
+            if (isActionAccountScopeChangedError(error)) throw error;
+            storage.getState().setMachinePoolListStatus(
+                normalizedServerId,
+                String((error as Error)?.message) === 'action_home_signed_out' ? 'signedOut' : 'error',
+            );
+            throw error;
+        }
+    }, { scope: 'machine-pools-list' });
 }
 
 /** Reads the server admission owner's decision without changing the saved Pool projection. */

@@ -198,6 +198,8 @@ export async function readMachineCensus(params: Readonly<{
     validator?: string;
     compactRevoked?: true;
     daemonStateScope?: 'active';
+    /** Shared Home+Account key for coalescing ambient census reads when no captured readTransport is supplied. */
+    sharedScopeKey?: string;
 }>): Promise<MachineCensus> {
     const query = new URLSearchParams({ includeRevoked: 'true' });
     if (params.compactRevoked) query.set('revokedProjection', 'compact');
@@ -228,12 +230,20 @@ export async function readMachineCensus(params: Readonly<{
         headers.set(name, value);
     }
     if (params.validator) headers.set('If-None-Match', params.validator);
-    if (!params.readTransport) return consume(await params.request(path, { headers, signal: params.signal }));
+    if (!params.readTransport) {
+        if (!params.sharedScopeKey) return consume(await params.request(path, { headers, signal: params.signal }));
+        return censusReads.run(
+            JSON.stringify(['machine-census-include-revoked-v1', path, params.sharedScopeKey, params.validator]),
+            signal => params.request(path, { headers, signal }).then(consume),
+            { scope: 'shared-home-read', signal: params.signal, fresh: params.fresh },
+        );
+    }
     headers.delete('Authorization');
-    const transportKey = params.readTransport.key;
+    const sharedKey = params.readTransport.sharedReadKey;
+    const transportKey = sharedKey ?? params.readTransport.key;
     return censusReads.run(JSON.stringify(['machine-census-include-revoked-v1', path, transportKey, params.validator]), signal => params.readTransport!.read(path,
         { method: 'GET', headers, signal }, undefined, consume),
-    { scope: params.readTransport.scope ?? transportKey, signal: params.signal, fresh: params.fresh });
+    { scope: sharedKey ? 'shared-home-read' : (params.readTransport.scope ?? transportKey), signal: params.signal, fresh: params.fresh });
 }
 
 /** Team discovery is an authoritative server query, separate from the Account census. */

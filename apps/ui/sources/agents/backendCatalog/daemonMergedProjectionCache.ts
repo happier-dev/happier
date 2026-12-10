@@ -47,6 +47,7 @@ export type ProjectionCacheEntry = Readonly<{
     workflowEventCatalog: { current: ProjectionCatalogRead<WorkflowEventsListOutputV1['events']> | null };
     fetchedAtMs: number;
     projectionRevision: number;
+    authorityRevision?: number;
     /** Exact selected caller/Action identities; absent for the complete catalogue. */
     questionKey?: string;
     retirement?: Readonly<{ dispose(): void }>;
