@@ -408,6 +408,24 @@ it('authenticates and completes revision-bound moves in both directions for the 
     expect(blocked.json()).toEqual({ ok: false, error: 'scheduled_posts_pending' });
     expect(await store.readPlacement(siteId)).toEqual({ revision: 3, placement: cloud });
     expect(await store.deleteScheduledSocialPost(pending.id, 1)).toEqual({ ok: true });
+    const activeAutomation = await db.automation.create({ data: {
+        accountId: owner.id, name: 'Active Cloud crawl', templateCiphertext: 'sealed',
+    } });
+    const dueAt = new Date();
+    const activeTrigger = await db.automationTrigger.create({ data: {
+        automationId: activeAutomation.id, kind: 'schedule', scheduleKind: 'once', revision: 1,
+        scheduledAt: dueAt, nextRunAt: dueAt,
+    } });
+    const activeRun = await db.automationRun.create({ data: {
+        accountId: owner.id, automationId: activeAutomation.id, triggerId: activeTrigger.id,
+        causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: 1,
+        causeOccurredAt: dueAt, causeScheduledFor: dueAt, occurrenceKey: randomUUID(),
+        cloudSiteId: siteId, cloudJobKind: 'seo_crawl', state: 'running', scheduledAt: dueAt, dueAt,
+    } });
+    const busy = await post(toMachine, ownerToken);
+    expect(busy.statusCode, busy.body).toBe(409);
+    expect(busy.json()).toEqual({ ok: false, error: 'growth_site_busy' });
+    await db.automationRun.update({ where: { id: activeRun.id }, data: { state: 'succeeded' } });
     expect((await post(toMachine, ownerToken)).json()).toMatchObject({
         ok: true, revision: 4, placement: { kind: 'moving', imported: false },
     });

@@ -41,7 +41,7 @@ export const growthPlacementRevisionSchema = z.number().int().positive();
 export const growthPlacementRecordSchema = z.object({ revision: growthPlacementRevisionSchema, placement: growthPlacementSchema });
 export const growthPlacementRefusalSchema = z.object({
     ok: z.literal(false),
-    error: z.enum(['placement_conflict', 'import_required', 'destination_unavailable', 'scheduled_posts_pending']),
+    error: z.enum(['placement_conflict', 'import_required', 'destination_unavailable', 'scheduled_posts_pending', 'growth_site_busy']),
 });
 export const growthPlacementAdmissionRefusalSchema = z.strictObject({
     ok: z.literal(false),
