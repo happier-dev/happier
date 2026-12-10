@@ -85,6 +85,18 @@ describe('sessionAttentionResolution', () => {
             current: false,
             settlement: { state: 'skipped', reason: 'stale', leaveRequestOpen: false },
         });
+
+        // Missing turnId on candidate when sourceTurnId is specified -> stale (not a match).
+        expect(checkSessionAttentionRequestCurrentnessV1({
+            requestId: 'req-1',
+            sourceTurnId: 'turn-1',
+            pendingRequests: [
+                { requestId: 'req-1', requestKind: 'user_action' },
+            ],
+        })).toEqual({
+            current: false,
+            settlement: { state: 'skipped', reason: 'stale', leaveRequestOpen: false },
+        });
     });
 
     it('maps abstain, step error, and timeout to human fallback without auto-approving or auto-denying', () => {

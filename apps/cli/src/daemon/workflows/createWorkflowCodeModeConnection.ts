@@ -7,6 +7,7 @@ import {
 import {
   ActionApprovalRequestCreatedResultSchema,
   projectActionFailureCauseV1,
+  type ActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -35,6 +36,17 @@ type WorkflowCodeApprovalObserver = (params: Readonly<{
   signal: AbortSignal;
 }>) => Promise<ActionExecuteResult>;
 
+export type WorkflowCodeMcpApprovalRequester = (params: Readonly<{
+  source: string;
+  toolName: string;
+  args: unknown;
+  summary: string;
+  signal: AbortSignal;
+}>) => Promise<
+  | Readonly<{ ok: true }>
+  | Readonly<{ ok: false; errorCode: string; error: string; failureCause?: ActionFailureCauseV1 }>
+>;
+
 export type WorkflowCodeMcpBrokerHandle = Readonly<{
   bridge: SessionMcpCustomToolsBridge;
   close?: () => Promise<void> | void;
@@ -43,6 +55,7 @@ export type WorkflowCodeMcpBrokerHandle = Readonly<{
 export type WorkflowCodeMcpBrokerOpener = (params: Readonly<{
   context: ActionExecutorContext;
   signal: AbortSignal;
+  requestApproval?: WorkflowCodeMcpApprovalRequester;
 }>) => Promise<WorkflowCodeMcpBrokerHandle>;
 
 function toScriptToolResult(result: ActionExecuteResult): ScriptToolResult {
@@ -76,11 +89,112 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
   let openedMcpBrokerPromise: Promise<WorkflowCodeMcpBrokerHandle> | null = null;
   let closed = false;
 
+  const requestMcpApproval: WorkflowCodeMcpApprovalRequester = async ({
+    source,
+    toolName,
+    args,
+    summary,
+    signal,
+  }) => {
+    signal.throwIfAborted();
+    if (!params.observeApproval) {
+      return {
+        ok: false,
+        errorCode: 'approval_required',
+        error: 'MCP tool requires approval, but approval observation is unavailable.',
+      };
+    }
+    const callActionRequestId = typeof params.context.actionRequestId === 'string' && params.context.actionRequestId.length > 0
+      ? `${params.context.actionRequestId}:mcp:${++callSequence}`
+      : undefined;
+    const callContext: ActionExecutorContext = {
+      ...params.context,
+      ...(callActionRequestId ? { actionRequestId: callActionRequestId } : {}),
+      signal,
+    };
+    const normalizedArgs = args && typeof args === 'object' && !Array.isArray(args)
+      ? args as Record<string, unknown>
+      : {};
+    try {
+      const prepared = await params.executor.prepare(
+        'approval.request.create',
+        {
+          actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
+          actionArgs: { source, tool: toolName, args: normalizedArgs },
+          summary,
+          createdBy: { surface: 'cli' as const },
+        },
+        callContext,
+      );
+      const outcome: ActionExecuteResult = prepared.kind === 'settled'
+        ? prepared.result
+        : await prepared.invocation.run();
+      if (!outcome.ok) {
+        return {
+          ok: false,
+          errorCode: outcome.errorCode,
+          error: outcome.error,
+          ...('failureCause' in outcome && outcome.failureCause ? { failureCause: outcome.failureCause } : {}),
+        };
+      }
+      const approvalCreated = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
+      const artifactId = approvalCreated.success
+        ? approvalCreated.data.artifactId
+        : (outcome.result && typeof outcome.result === 'object' && !Array.isArray(outcome.result)
+            && typeof (outcome.result as { artifactId?: unknown }).artifactId === 'string'
+            && (outcome.result as { artifactId: string }).artifactId.length > 0)
+          ? (outcome.result as { artifactId: string }).artifactId
+          : null;
+      if (!artifactId) {
+        return {
+          ok: false,
+          errorCode: 'approval_required',
+          error: 'MCP tool approval request did not return an artifact id.',
+        };
+      }
+      await params.onApprovalStateChange?.('waiting_for_approval');
+      try {
+        const observed = await params.observeApproval({
+          artifactId,
+          actionRequestId: callActionRequestId ?? artifactId,
+          actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
+          signal,
+        });
+        signal.throwIfAborted();
+        if (!observed.ok) {
+          return {
+            ok: false,
+            errorCode: observed.errorCode,
+            error: observed.error,
+            ...('failureCause' in observed && observed.failureCause ? { failureCause: observed.failureCause } : {}),
+          };
+        }
+        return { ok: true };
+      } finally {
+        if (!signal.aborted) {
+          await params.onApprovalStateChange?.('running').catch(() => undefined);
+        }
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      return {
+        ok: false,
+        errorCode: 'approval_failed',
+        error: error instanceof Error ? error.message : String(error),
+        failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1),
+      };
+    }
+  };
+
   const resolveMcpBridge = async (signal: AbortSignal): Promise<SessionMcpCustomToolsBridge | null> => {
     if (params.mcpBridge) return params.mcpBridge;
     if (!params.openMcpBroker) return null;
     if (!openedMcpBrokerPromise) {
-      openedMcpBrokerPromise = params.openMcpBroker({ context: params.context, signal }).catch((error) => {
+      openedMcpBrokerPromise = params.openMcpBroker({
+        context: params.context,
+        signal,
+        requestApproval: requestMcpApproval,
+      }).catch((error) => {
         openedMcpBrokerPromise = null;
         throw error;
       });

@@ -107,9 +107,10 @@ export function checkSessionAttentionRequestCurrentnessV1<
     sourceTurnId: string;
     pendingRequests: readonly TRequest[];
 }>): SessionAttentionCurrentnessCheckV1<TRequest> {
+    const normalizedSourceTurnId = params.sourceTurnId.trim();
     const match = params.pendingRequests.find(
         (candidate) => candidate.requestId === params.requestId
-            && (candidate.turnId === undefined || candidate.turnId === null || candidate.turnId === params.sourceTurnId),
+            && (normalizedSourceTurnId.length === 0 || candidate.turnId === normalizedSourceTurnId),
     );
     if (!match) {
         return {

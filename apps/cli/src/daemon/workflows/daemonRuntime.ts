@@ -520,11 +520,12 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             executor: actionExecutor,
             buildContext: async execution => ({ ...await resolveWorkflowActionContext(execution),
               workflowActionMachineTransport: input.machineActionDirectTargetTransport }),
-            openCodeModeMcpBroker: async ({ directory, context: brokerContext, signal }) =>
+            openCodeModeMcpBroker: async ({ directory, context: brokerContext, signal, requestApproval }) =>
               await openWorkflowCodeModeMcpBroker({
                 directory,
                 context: brokerContext,
                 signal,
+                ...(requestApproval ? { requestApproval } : {}),
                 installedAccountId: params.accountId,
                 installedCredentials: params.credentials,
                 ...(savedSecretOperationContext ? { installedSavedSecretOperationContext: savedSecretOperationContext } : {}),
@@ -849,6 +850,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   directory: string;
   context: ActionExecutorContext;
   signal: AbortSignal;
+  requestApproval?: import('./createWorkflowCodeModeConnection').WorkflowCodeMcpApprovalRequester;
   installedAccountId: string;
   installedCredentials: StoredCredentials;
   installedSavedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
@@ -864,13 +866,17 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     { createSessionCustomMcpClientPool },
     { createSessionMcpCustomToolsBridge },
     { bootstrapAccountSettingsContext },
-    { createSavedSecretOperationContext },
+    { createInvocationSavedSecretOperationContextV1 },
+    { readMcpServersSettingsFromAccountSettings },
+    { isMcpPluginItemIdV1 },
   ] = await Promise.all([
     import('@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext'),
     import('@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool'),
     import('@/mcp/runtime/sessionMcpToolsBridge'),
     import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
     import('@/settings/secrets/savedSecretOperationContext'),
+    import('@/mcp/servers/readMcpServersSettingsFromAccountSettings'),
+    import('@happier-dev/protocol/mcp/servers/settingsV1'),
   ]);
   const requester = readRequesterAccountActionContext(params.context.externalActionExecutionAuthorization);
   const externalRequesterAccountId = params.context.externalActionExecutionAuthorization?.binding.accountId
@@ -886,18 +892,9 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     throw createRequesterAccountContextRetiredError(false);
   }
   const brokerCredentials = requester ? requester.credentials : params.installedCredentials;
-  const operationContext = requester
-    ? requester.savedSecretOperationContext
-    : params.installedSavedSecretOperationContext ?? (() => {
-      const base = resolveServerHttpBaseUrl();
-      return createSavedSecretOperationContext({
-        credentials: params.installedCredentials,
-        serverHttpBaseUrl: base,
-        isCurrent: async () => configuration.activeServerId === params.serverId,
-      });
-    })();
-  let accountSettingsSnapshot = operationContext.readSnapshot()
-    ?? (requester ? requester.accountSettingsContext.snapshot : null);
+  let accountSettingsSnapshot = (requester
+    ? requester.savedSecretOperationContext.readSnapshot() ?? requester.accountSettingsContext.snapshot
+    : params.installedSavedSecretOperationContext?.readSnapshot()) ?? null;
   if (!accountSettingsSnapshot) {
     if (requester) {
       throw createRequesterAccountContextRetiredError(false);
@@ -908,6 +905,14 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       refresh: 'auto',
     });
   }
+  const operationContext = requester
+    ? requester.savedSecretOperationContext
+    : params.installedSavedSecretOperationContext ?? createInvocationSavedSecretOperationContextV1({
+      credentials: params.installedCredentials,
+      snapshot: accountSettingsSnapshot,
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      isCurrent: async () => configuration.activeServerId === params.serverId,
+    });
   const customContext = await resolveCustomHappierToolsContext({
     credentials: brokerCredentials,
     accountSettingsSnapshot,
@@ -927,16 +932,55 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     isCurrent: isBrokerCurrent,
     signal: params.signal,
   });
-  const servers = new Map(Object.entries(customContext.mcpServers).filter(([source]) => source !== 'happier')
+  const baseServers = new Map(Object.entries(customContext.mcpServers).filter(([source]) => source !== 'happier')
     .map(([source, config]) => [source, {
       id: source,
       source,
       connection: customContext.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
       settings: customContext.settingsByName?.[source],
     }]));
+  const readLiveServerSettings = (source: string) => {
+    const baseEntry = baseServers.get(source);
+    if (!baseEntry) return null;
+    const currentSnapshot = operationContext.readSnapshot();
+    if (!currentSnapshot) return null;
+    let currentSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings>;
+    try {
+      currentSettings = readMcpServersSettingsFromAccountSettings(currentSnapshot);
+    } catch {
+      return null;
+    }
+    const baseSettings = baseEntry.settings;
+    const serverId = baseSettings && 'id' in baseSettings && typeof baseSettings.id === 'string'
+      ? baseSettings.id
+      : undefined;
+    if (serverId && isMcpPluginItemIdV1(serverId)) {
+      return currentSettings.pluginServers?.[serverId] ?? null;
+    }
+    const liveServer = serverId
+      ? currentSettings.servers.find((candidate) => candidate.id === serverId)
+      : currentSettings.servers.find((candidate) => candidate.name === source);
+    return liveServer ?? null;
+  };
+  const readServers = () => {
+    const live = new Map<string, {
+      id: string;
+      source: string;
+      connection: typeof baseServers extends Map<string, infer V> ? V['connection'] : never;
+      settings?: ReturnType<typeof readLiveServerSettings> extends infer S ? Exclude<S, null> : never;
+    }>();
+    for (const [source, entry] of baseServers) {
+      const liveSettings = readLiveServerSettings(source);
+      live.set(source, {
+        ...entry,
+        ...(liveSettings ? { settings: liveSettings } : {}),
+      });
+    }
+    return live;
+  };
   const bridge = createSessionMcpCustomToolsBridge({
     pool,
-    readServers: () => servers,
+    readServers,
     isConfined: () => false,
     authorize: async (callInput, callSignal) => {
       callSignal.throwIfAborted();
@@ -952,14 +996,19 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
           return { ok: false, errorCode: 'requester_authority_unavailable', error: 'Workflow authorization is no longer current.' };
         }
       }
-      const serverEntry = servers.get(callInput.source);
+      const liveSettings = readLiveServerSettings(callInput.source);
+      if (!liveSettings) {
+        return { ok: false, errorCode: 'permission_denied', error: 'MCP server policy is unavailable.' };
+      }
       const permissionMode = params.context.actionCaller?.kind === 'workflowRun'
         ? params.context.actionCaller.authorization.admittedPermissionCeiling
         : 'default';
+      const toolAnnotations = ('annotations' in callInput.selectedTool ? callInput.selectedTool.annotations : undefined)
+        ?? liveSettings.toolsSnapshot?.tools.find((candidate) => candidate.name === callInput.toolName)?.annotations;
       const decision = resolveMcpToolDecisionV1({
-        policy: serverEntry?.settings?.tools,
+        policy: liveSettings.tools,
         toolName: callInput.toolName,
-        annotations: callInput.selectedTool.annotations,
+        annotations: toolAnnotations,
         permissionMode,
         appVisibility: callInput.selectedTool.appVisibility,
       });
@@ -967,7 +1016,16 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
         return { ok: false, errorCode: 'permission_denied', error: 'MCP tool is denied by policy.' };
       }
       if (decision.approval === 'ask') {
-        return { ok: false, errorCode: 'approval_required', error: 'MCP tool requires approval.' };
+        if (!params.requestApproval) {
+          return { ok: false, errorCode: 'approval_required', error: 'MCP tool requires approval.' };
+        }
+        return await params.requestApproval({
+          source: callInput.source,
+          toolName: callInput.toolName,
+          args: callInput.args,
+          summary: `Call MCP tool ${callInput.source}/${callInput.toolName}`,
+          signal: callSignal,
+        });
       }
       return { ok: true };
     },
@@ -975,11 +1033,20 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   return {
     bridge,
     close: async () => {
+      let poolError: unknown;
+      let cleanupError: unknown;
       try {
         await pool.dispose();
-      } finally {
-        customContext.cleanup();
+      } catch (error) {
+        poolError = error;
       }
+      try {
+        customContext.cleanup();
+      } catch (error) {
+        cleanupError = error;
+      }
+      if (poolError) throw poolError;
+      if (cleanupError) throw cleanupError;
     },
   };
 }

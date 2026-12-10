@@ -979,6 +979,147 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(brokerClosed).toBe(true);
   });
 
+  it('D1-W2: preserves Code step succeeded result and typed failure when owned broker close() throws (cleanup never replaces result)', async () => {
+    const successStore = createInMemoryWorkflowCoordinatorStore();
+    const successCoordinator = createTestWorkflowCoordinator({
+      store: successStore,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        buildContext: async () => ({
+          surface: 'agent',
+          authority: 'account_automation',
+          expectedAccountId: 'acct-requester',
+        } as never),
+        executor: {
+          prepare: async (actionId: string) => {
+            if (actionId === 'machines.command.run') {
+              return { kind: 'ready', invocation: { run: async () => ({ ok: true, result: null }) } };
+            }
+            return { kind: 'settled', result: { ok: false, errorCode: 'unknown_action', error: actionId } };
+          },
+        } as never,
+        openCodeModeMcpBroker: async () => ({
+          bridge: {
+            list: async () => ({ tools: [], warnings: [] }),
+            call: async () => ({ ok: true, result: { value: 42 } }),
+          },
+          close: async () => {
+            throw new Error('EACCES: unlink runtime config failed');
+          },
+        }),
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+
+    const successOutcome = await successCoordinator.run({
+      runId: 'd1-w2-cleanup-after-success',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'code-success',
+            code: `
+              const res = await mcp.fixture.ping({});
+              return { outcome: 'continue', value: res.value };
+            `,
+            timeoutMs: 10_000,
+            input: [],
+          },
+        ],
+        finalOutput: { kind: 'result', producer: { blockId: 'code-success', scope: { kind: 'current' } }, path: [] },
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(successOutcome.state, JSON.stringify(successOutcome)).toBe('succeeded');
+    expect(successOutcome.finalOutput).toEqual({ outcome: 'continue', value: 42 });
+    const successInvocations = await successStore.listByLifecycle({
+      runId: 'd1-w2-cleanup-after-success',
+      lifecycles: ['completed'],
+    });
+    const successRow = successInvocations.find((row) => row.path.blockId === 'code-success');
+    expect(successRow?.reasonDetails).toMatchObject({
+      cleanupError: expect.stringContaining('EACCES: unlink runtime config failed'),
+    });
+
+    const failureStore = createInMemoryWorkflowCoordinatorStore();
+    const failureCoordinator = createTestWorkflowCoordinator({
+      store: failureStore,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        buildContext: async () => ({
+          surface: 'agent',
+          authority: 'account_automation',
+          expectedAccountId: 'acct-requester',
+        } as never),
+        executor: {
+          prepare: async (actionId: string) => {
+            if (actionId === 'machines.command.run') {
+              return { kind: 'ready', invocation: { run: async () => ({ ok: true, result: null }) } };
+            }
+            return { kind: 'settled', result: { ok: false, errorCode: 'unknown_action', error: actionId } };
+          },
+        } as never,
+        openCodeModeMcpBroker: async () => ({
+          bridge: {
+            list: async () => ({ tools: [], warnings: [] }),
+            call: async () => ({ ok: false, errorCode: 'permission_denied', error: 'Denied by policy' }),
+          },
+          close: async () => {
+            throw new Error('EACCES: unlink runtime config failed');
+          },
+        }),
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+
+    const failureOutcome = await failureCoordinator.run({
+      runId: 'd1-w2-cleanup-after-failure',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'code-fail',
+            code: `
+              await mcp.fixture.ping({});
+              return { outcome: 'continue' };
+            `,
+            timeoutMs: 10_000,
+            input: [],
+          },
+        ],
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(failureOutcome.state, JSON.stringify(failureOutcome)).toBe('failed');
+    const failedInvocations = await failureStore.listByLifecycle({
+      runId: 'd1-w2-cleanup-after-failure',
+      lifecycles: ['failed'],
+    });
+    const failedRow = failedInvocations.find((row) => row.path.blockId === 'code-fail');
+    expect(failedRow?.reason).not.toContain('EACCES');
+    expect(failedRow?.reasonDetails).toMatchObject({
+      cleanupError: expect.stringContaining('EACCES: unlink runtime config failed'),
+    });
+  });
+
   it('D1-R6/R10: resolves outer-scope producers in their owning frame and supports pauseForReview on kind: code', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const reviewsEntered: string[] = [];

@@ -22,7 +22,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
   origin?: WorkflowAcceptedOriginV1;
   automationCause?: AutomationRunCause;
   approvalProfileId?: string | null;
-  workspace?: Readonly<{ machineId: string }>;
+  workspace?: Readonly<{ machineId: string; workspaceRefId?: string }>;
+  sessionAttentionProjectId?: string | null;
   signal?: AbortSignal;
 }>, requesterWorkAttributionV1?: RequesterWorkAttributionV1): ActionExecutorContext {
   const original = execution.authorization.externalActionExecutionAuthorization;
@@ -45,6 +46,11 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
     ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
     : undefined);
+  const sessionAttentionProjectId = execution.sessionAttentionProjectId !== undefined
+    ? execution.sessionAttentionProjectId
+    : typeof execution.workspace?.workspaceRefId === 'string' && execution.workspace.workspaceRefId.trim().length > 0
+      ? execution.workspace.workspaceRefId.trim()
+      : undefined;
   return {
     surface: 'agent' as const,
     authority: 'account_automation' as const,
@@ -74,6 +80,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
     },
     executionRunWorkflowRunId: execution.runId,
     ...(execution.automationCause ? { workflowAutomationCause: execution.automationCause } : {}),
+    ...(sessionAttentionProjectId !== undefined ? { sessionAttentionProjectId } : {}),
     ...(execution.invocationRecordId ? { workflowSessionInput: {
       purpose: 'invocation' as const, runId: execution.runId, invocationRecordId: execution.invocationRecordId,
       ...(execution.workDepth === undefined ? {} : { workDepth: execution.workDepth }),
@@ -94,7 +101,7 @@ export type WorkflowActionPolicyContextFields = Pick<
   ActionExecutorContext,
   'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'
   | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause'
-  | 'agentStartContext' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
+  | 'sessionAttentionProjectId' | 'agentStartContext' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
 >;
 
 export type WorkflowActionPolicyAdmissionContext = Readonly<{
@@ -162,6 +169,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
       callerPermissionMode: policy.callerPermissionMode,
       workflowSessionInput: policy.workflowSessionInput,
       ...(policy.workflowAutomationCause ? { workflowAutomationCause: policy.workflowAutomationCause } : {}),
+      ...(policy.sessionAttentionProjectId !== undefined ? { sessionAttentionProjectId: policy.sessionAttentionProjectId } : {}),
       ...(policy.agentStartContext ? { agentStartContext: policy.agentStartContext } : {}),
       ...(policy.machineDriveReach ? { machineDriveReach: policy.machineDriveReach } : {}),
       ...(policy.machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId: policy.machineDriveReachCallerMachineId } : {}),

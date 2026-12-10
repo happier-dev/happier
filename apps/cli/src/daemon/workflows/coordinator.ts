@@ -41,6 +41,7 @@ import type { ScriptToolConnection } from '@/codeMode/runCodeModeBroker';
 import {
   createWorkflowCodeModeConnection,
   UNAVAILABLE_WORKFLOW_CODE_MODE_CONNECTION,
+  type WorkflowCodeMcpApprovalRequester,
   type WorkflowCodeMcpBrokerHandle,
 } from './createWorkflowCodeModeConnection';
 import {
@@ -382,6 +383,7 @@ export type WorkflowActionExecutor = Readonly<{
     directory: string;
     context: ActionExecutorContext;
     signal: AbortSignal;
+    requestApproval?: WorkflowCodeMcpApprovalRequester;
   }>) => Promise<WorkflowCodeMcpBrokerHandle>;
 }>;
 
@@ -2783,11 +2785,12 @@ async function executeCodeBlock(
         context: actionContext,
         ...(context.deps.action.openCodeModeMcpBroker
           ? {
-              openMcpBroker: async ({ context: brokerContext, signal }) =>
+              openMcpBroker: async ({ context: brokerContext, signal, requestApproval }) =>
                 await context.deps.action!.openCodeModeMcpBroker!({
                   directory: workspace.directory,
                   context: brokerContext,
                   signal,
+                  ...(requestApproval ? { requestApproval } : {}),
                 }),
             }
           : {}),
@@ -2823,6 +2826,7 @@ async function executeCodeBlock(
       : {}),
   });
   let codeResult: Awaited<ReturnType<typeof runWorkflowCodeStep>>;
+  let cleanupErrorMessage: string | undefined;
   try {
     codeResult = await runWorkflowCodeStep({
       code: block.code,
@@ -2837,14 +2841,27 @@ async function executeCodeBlock(
       signal: context.signal,
     });
   } finally {
-    await ownedConnection?.close?.();
+    try {
+      await ownedConnection?.close?.();
+    } catch (error) {
+      cleanupErrorMessage = error instanceof Error ? error.message : String(error);
+      logger.warn('[workflows] Code step broker cleanup failed; preserving step outcome', {
+        runId: context.runId,
+        blockId: block.id,
+        error: cleanupErrorMessage,
+      });
+    }
   }
+  const cleanupReasonDetails = cleanupErrorMessage !== undefined
+    ? { cleanupError: cleanupErrorMessage }
+    : undefined;
   if (!codeResult.ok) {
     await context.deps.store.commitFact({
       key: admitted.key,
       lifecycle: 'failed',
       reason: codeResult.errorCode,
       reasonMessage: codeResult.error,
+      ...(cleanupReasonDetails ? { reasonDetails: cleanupReasonDetails } : {}),
       ...(codeResult.failureCause ? { failureCause: codeResult.failureCause } : {}),
     });
     throw new WorkflowLeafFailure('failed', codeResult.errorCode, true);
@@ -2913,6 +2930,7 @@ async function executeCodeBlock(
     key: admitted.key,
     lifecycle: 'completed',
     result: committedOutput,
+    ...(cleanupReasonDetails ? { reasonDetails: cleanupReasonDetails } : {}),
     ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
   });
 }
@@ -3470,7 +3488,57 @@ async function executeActionBlock(
       ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}) });
   }
   const result = row.result ?? (validated.ok ? validated.value : null);
+  trySettleStaleSessionAttentionPrecheck({
+    actionId,
+    input: row.execution?.kind === 'action' ? row.execution.input : undefined,
+    result,
+    context,
+  });
   return result;
+}
+
+function trySettleStaleSessionAttentionPrecheck(params: Readonly<{
+  actionId: string;
+  input: unknown;
+  result: unknown;
+  context: ExecutionContext;
+}>): void {
+  if (
+    params.actionId !== 'session.status.get'
+    || params.context.automationCause?.kind !== 'trigger'
+    || params.context.automationCause.triggerKind !== 'sessionLifecycle'
+    || params.context.automationCause.evidence.event !== 'userActionRequired'
+  ) {
+    return;
+  }
+  const evidence = params.context.automationCause.evidence;
+  const inputRecord = params.input && typeof params.input === 'object' && !Array.isArray(params.input)
+    ? params.input as Record<string, unknown>
+    : null;
+  if (inputRecord?.sessionId !== evidence.sourceSessionId) {
+    return;
+  }
+  const resultRecord = params.result && typeof params.result === 'object' && !Array.isArray(params.result)
+    ? params.result as Record<string, unknown>
+    : null;
+  if (!resultRecord || !Array.isArray(resultRecord.pendingRequests)) {
+    return;
+  }
+  const pendingRequests = resultRecord.pendingRequests.filter(
+    (candidate): candidate is SessionAttentionPendingRequestRefV1 =>
+      Boolean(candidate) && typeof candidate === 'object' && typeof (candidate as { requestId?: unknown }).requestId === 'string',
+  );
+  const currentness = checkSessionAttentionRequestCurrentnessV1({
+    requestId: evidence.requestId,
+    sourceTurnId: evidence.sourceTurnId,
+    pendingRequests,
+  });
+  if (!currentness.current) {
+    throw new WorkflowFinishNoWorkTermination(
+      currentness.settlement.reason,
+      currentness.settlement.detail ?? 'Session attention request already resolved or superseded',
+    );
+  }
 }
 
 function canAdvanceCompletedFrontier(

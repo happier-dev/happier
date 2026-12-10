@@ -169,7 +169,7 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
       kind: 'code',
       id: 'check',
       name: 'Check whether the decision ask needs triage',
-      code: 'const sourceSessionId = (Array.isArray(input) ? input[0] : undefined) ?? trigger?.sourceSessionId ?? trigger?.sessionId ?? ""; const requestId = (Array.isArray(input) ? input[1] : undefined) ?? trigger?.requestId ?? ""; const sourceTurnId = (Array.isArray(input) ? input[2] : undefined) ?? trigger?.sourceTurnId ?? ""; const status = Array.isArray(input) ? input[3] : undefined; const pending = Array.isArray(status?.pendingRequests) ? status.pendingRequests : []; const matched = pending.find((candidate) => candidate && candidate.requestId === requestId && (!sourceTurnId || !candidate.turnId || candidate.turnId === sourceTurnId)); if (!sourceSessionId || !requestId || !matched) { return { outcome: "no_work", summary: !sourceSessionId || !requestId ? "Missing session or request context" : "Pending decision ask already resolved or superseded" }; } return { outcome: "continue", summary: "Decision ask ready for triage", pendingRequest: matched };',
+      code: 'const sourceSessionId = (Array.isArray(input) ? input[0] : undefined) ?? trigger?.sourceSessionId ?? trigger?.sessionId ?? ""; const requestId = (Array.isArray(input) ? input[1] : undefined) ?? trigger?.requestId ?? ""; const sourceTurnId = (Array.isArray(input) ? input[2] : undefined) ?? trigger?.sourceTurnId ?? ""; const status = Array.isArray(input) ? input[3] : undefined; if (!sourceSessionId || !requestId) { return { outcome: "no_work", summary: "Missing session or request context" }; } const pending = Array.isArray(status?.pendingRequests) ? status.pendingRequests : []; const matched = pending.find((candidate) => candidate && candidate.requestId === requestId && (!sourceTurnId || candidate.turnId === sourceTurnId)); if (!matched) { return { outcome: "stale", summary: "Pending decision ask already resolved or superseded" }; } return { outcome: "continue", summary: "Decision ask ready for triage", pendingRequest: matched };',
       timeoutMs: 30_000,
       input: [input('sourceSessionId'), input('requestId'), input('sourceTurnId'), result('status')],
       output: {
@@ -179,12 +179,33 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
           required: ['outcome', 'summary'],
           additionalProperties: false,
           properties: {
-            outcome: { type: 'string', enum: ['no_work', 'continue'] },
+            outcome: { type: 'string', enum: ['stale', 'no_work', 'continue'] },
             summary: { type: 'string' },
             pendingRequest: { type: 'object', additionalProperties: true },
           },
         },
       },
+    },
+    {
+      kind: 'if',
+      id: 'gate-stale',
+      name: 'If the pending ask is already stale',
+      when: {
+        kind: 'compare',
+        operator: 'eq',
+        left: result('check', ['outcome']),
+        right: literal('stale'),
+      },
+      then: [
+        {
+          kind: 'finish',
+          id: 'finish-stale',
+          name: 'Pending ask already resolved or superseded',
+          outcome: 'stale',
+          summary: { ...result('check', ['summary']), producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } },
+        },
+      ],
+      otherwise: [],
     },
     {
       kind: 'if',
