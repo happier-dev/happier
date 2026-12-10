@@ -6,6 +6,11 @@ import {
   type MachinePoolActionInputV1,
   type MachinePoolActionOutputV1,
 } from '../machines/pools/actionsV1.js';
+import {
+  bindHomeDomainActionHttpRequestV1,
+  isHomeDomainActionIdV1,
+  readHomeDomainActionErrorV1,
+} from './homeDomainActionFamily.js';
 import { ACTION_IDS } from './actionIds.js';
 import {
   PLUGIN_INVOCABLE_ACTION_IDS,
@@ -72,5 +77,30 @@ describe('Machine Pool Action specs', () => {
         'machines.pools.delete': { path: ['machines', 'pools', 'delete'], acceptsServerId: true },
         'machines.pools.resolve': { path: ['machines', 'pools', 'resolve'], acceptsServerId: true },
       });
+  });
+
+  it('registers the family in the canonical Home-domain transport with typed errors and sealed write wire schemas', () => {
+    for (const actionId of MACHINE_POOL_ACTION_IDS_V1) {
+      expect(isHomeDomainActionIdV1(actionId), actionId).toBe(true);
+    }
+    expect(readHomeDomainActionErrorV1({ code: 'pool_not_found' })).toEqual({
+      code: 'pool_not_found',
+      details: { code: 'pool_not_found' },
+    });
+    const poolId = '72ca3a14-59d7-4aef-bcd3-589a84605545';
+    expect(() => bindHomeDomainActionHttpRequestV1('machines.pools.create', {
+      poolId,
+      name: 'Unsealed Pool Name',
+      members: [],
+    })).toThrow();
+    expect(bindHomeDomainActionHttpRequestV1('machines.pools.create', {
+      poolId,
+      name: { content: { t: 'plain', v: 'Sealed Pool Name' }, recipients: [] },
+      members: [],
+    })).toEqual({
+      method: 'POST',
+      path: '/v1/machines/pools/create',
+      body: { poolId, name: { content: { t: 'plain', v: 'Sealed Pool Name' }, recipients: [] }, members: [] },
+    });
   });
 });

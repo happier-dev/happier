@@ -100,6 +100,27 @@ function loadOpenSessionDataKeyModule() {
   return openSessionDataKeyModulePromise;
 }
 
+const MACHINE_POOL_LABEL_OUTPUT_ACTION_IDS = new Set<string>([
+  'machines.pools.list',
+  'machines.pools.get',
+  'machines.pools.create',
+  'machines.pools.update',
+]);
+
+let machinePoolOutputModulesPromise: Promise<readonly [
+  typeof import('@happier-dev/protocol/machines/pools/actionsV1'),
+  typeof import('@happier-dev/protocol/machines/pools/v1'),
+  typeof import('@happier-dev/protocol/crypto/privateLabelV1'),
+]> | undefined;
+function loadMachinePoolOutputModules() {
+  machinePoolOutputModulesPromise ??= Promise.all([
+    import('@happier-dev/protocol/machines/pools/actionsV1'),
+    import('@happier-dev/protocol/machines/pools/v1'),
+    import('@happier-dev/protocol/crypto/privateLabelV1'),
+  ]);
+  return machinePoolOutputModulesPromise;
+}
+
 let actionExecutionResultPromise: Promise<typeof import('@happier-dev/protocol/actions/actionExecutionResult')> | undefined;
 function loadActionExecutionResult() {
   actionExecutionResultPromise ??= import('@happier-dev/protocol/actions/actionExecutionResult');
@@ -1180,9 +1201,58 @@ function createClient(
       // its result through — is what makes the returned value that type, so a
       // response that does not satisfy it fails closed instead of being cast.
       const actionSpec = await ensureActionSpec();
-      const output = isPublicActionSpec(actionSpec)
-        ? getPublicActionOutputSchema(actionSpec).safeParse(externalActionResponse.execution.result)
+      const outputSchema = isPublicActionSpec(actionSpec) ? getPublicActionOutputSchema(actionSpec) : undefined;
+      let output = outputSchema
+        ? outputSchema.safeParse(externalActionResponse.execution.result)
         : { success: false as const };
+      if (!output.success && outputSchema && MACHINE_POOL_LABEL_OUTPUT_ACTION_IDS.has(actionId)) {
+        const [
+          { MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1 },
+          { MachinePoolViewV1Schema },
+          { openPrivateLabelV1 },
+        ] = await loadMachinePoolOutputModules();
+        const wireSchema = MachinePoolWireOutputSchemasV1[actionId as keyof typeof MachinePoolWireOutputSchemasV1];
+        const wire = wireSchema.safeParse(externalActionResponse.execution.result);
+        if (wire.success) {
+          let encryptedUnavailable = false;
+          const opened = await openMachinePoolActionOutputV1(wire.data, (view) => {
+            const readPolicy = view.pool.audience?.kind === 'team'
+              ? { kind: 'team-resource' as const }
+              : { kind: 'account-owned' as const, contentEncryptionMode: 'plain' as const };
+            const openField = (field: 'name' | 'description', projection: typeof view.pool.name): string | null => {
+              if (projection.kind !== 'available') return null;
+              if (projection.label.content.t === 'encrypted') {
+                encryptedUnavailable = true;
+                return null;
+              }
+              return openPrivateLabelV1({
+                binding: { entity: 'machine_pool', field, id: view.pool.id },
+                label: projection.label,
+                readPolicy,
+              });
+            };
+            const name = openField('name', view.pool.name);
+            const description = view.pool.description === null ? null : openField('description', view.pool.description);
+            if (name === null || (view.pool.description !== null && description === null)) return null;
+            const parsedView = MachinePoolViewV1Schema.safeParse({
+              ...view,
+              pool: { ...view.pool, name, description },
+            });
+            return parsedView.success ? parsedView.data : null;
+          });
+          if (opened === null) {
+            throw new HappierActionError(
+              encryptedUnavailable ? 'e2ee_machine_required' : 'private_label_unavailable',
+              encryptedUnavailable
+                ? `The ${actionId} Action returned encrypted Machine Pool labels that cannot be opened without E2EE key material.`
+                : `The ${actionId} Action returned Machine Pool labels that could not be opened.`,
+              undefined,
+              requestId,
+            );
+          }
+          output = outputSchema.safeParse(opened);
+        }
+      }
       if (!output.success) {
         // Protected clients expose only the bounded error vocabulary, never the
         // response content that failed to parse.

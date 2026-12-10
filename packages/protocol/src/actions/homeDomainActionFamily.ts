@@ -13,6 +13,8 @@ import { ACTION_ID_FAMILIES_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SER
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1, MACHINE_MAINTENANCE_SET_ACTION_ID_V1 } from './actionIds.js';
 import { MachineDriveReachFailureV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { MachineMaintenanceFailureV1Schema } from '../machines/maintenanceWindowV1.js';
+import { MACHINE_POOL_ACTION_IDS_V1 } from '../machines/pools/actionIdsV1.js';
+import { MachinePoolErrorV1Schema } from '../machines/pools/v1.js';
 import { HomeMonitorPlacementSetFailureV1Schema } from '../automations/automationApiV3.js';
 import { AlwaysOnAddOnSetFailureV1Schema, AlwaysOnServerEnrollmentSetFailureV1Schema,
   CustomerReferralFailureV1Schema, PlanResetRedeemFailureV1Schema } from '../plans/accountPlanV1.js';
@@ -94,6 +96,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
   ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
   ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
+  ...MACHINE_POOL_ACTION_IDS_V1,
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
   USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
@@ -138,6 +141,7 @@ export type HomeDomainActionIdV1 =
   | typeof MACHINE_DRIVE_REACH_SET_ACTION_ID_V1
   | typeof ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1
   | typeof ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1
+  | typeof MACHINE_POOL_ACTION_IDS_V1[number]
   | typeof HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1
   | typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1
   | typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1
@@ -222,7 +226,8 @@ export type HomeDomainActionErrorCodeV1 =
   | z.infer<typeof ProviderErrorV1Schema>['code']
   | 'session_absent' | 'session_active' | 'session_delete_conflict'
   | z.infer<typeof HostedAnalyticsQueryFailureV1Schema>['code']
-  | z.infer<typeof HostedDataViewActionFailureV1Schema>['code'];
+  | z.infer<typeof HostedDataViewActionFailureV1Schema>['code']
+  | z.infer<typeof MachinePoolErrorV1Schema>['code'];
 
 // The session DELETE route predates typed error codes. Keep its exact released
 // refusals at the same Home error boundary as the other domain envelopes.
@@ -244,6 +249,8 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
   if (hostedDataView.success) return { code: hostedDataView.data.code, details: hostedDataView.data };
   const hostedAnalytics = HostedAnalyticsQueryFailureV1Schema.safeParse(value);
   if (hostedAnalytics.success) return { code: hostedAnalytics.data.code, details: hostedAnalytics.data };
+  const machinePool = MachinePoolErrorV1Schema.safeParse(value);
+  if (machinePool.success) return { code: machinePool.data.code, details: machinePool.data };
   for (const schema of HOME_DOMAIN_ERROR_SCHEMAS_V1) {
     const parsed = schema.safeParse(value);
     if (parsed.success) return {

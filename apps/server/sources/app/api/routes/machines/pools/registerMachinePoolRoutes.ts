@@ -30,15 +30,17 @@ export function registerMachinePoolRoutes(
     deps: Readonly<{ io: MachineDaemonPresenceSocketServer }>,
 ): void {
     const preHandler = [app.authenticate, createServerFeatureGatePreHandler("machines.pools")];
+    const config = { allowAdmittedRemoteMcpAction: true as const };
     const errors = {
         400: MachinePoolErrorV1Schema,
-        403: MachinePoolErrorV1Schema,
+        403: z.union([MachinePoolErrorV1Schema, z.strictObject({ error: z.string() })]),
         404: z.union([MachinePoolErrorV1Schema, z.strictObject({ error: z.literal("not_found") })]),
         409: MachinePoolErrorV1Schema,
     };
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.list"), {
         preHandler,
+        config,
         attachValidation: true,
         schema: { body: MachinePoolListInputV1Schema, response: { 200: MachinePoolListOutputV1Schema, ...errors } },
     }, async (request, reply) => {
@@ -60,6 +62,7 @@ export function registerMachinePoolRoutes(
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.get"), {
         preHandler,
+        config,
         attachValidation: true,
         schema: { body: MachinePoolGetInputV1Schema, response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.get"], ...errors } },
     }, async (request, reply) => {
@@ -70,6 +73,7 @@ export function registerMachinePoolRoutes(
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.create"), {
         preHandler,
+        config,
         attachValidation: true,
         schema: { body: MachinePoolCreateInputV1Schema, response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.create"], ...errors } },
     }, async (request, reply) => {
@@ -80,6 +84,7 @@ export function registerMachinePoolRoutes(
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.update"), {
         preHandler,
+        config,
         attachValidation: true,
         schema: { body: MachinePoolUpdateInputV1Schema, response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.update"], ...errors } },
     }, async (request, reply) => {
@@ -90,6 +95,7 @@ export function registerMachinePoolRoutes(
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.delete"), {
         preHandler,
+        config,
         attachValidation: true,
         schema: { body: MachinePoolWireInputSchemasV1["machines.pools.delete"], response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.delete"], ...errors } },
     }, async (request, reply) => {
@@ -102,6 +108,7 @@ export function registerMachinePoolRoutes(
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.resolve"), {
         preHandler,
+        config,
         attachValidation: true,
         schema: { body: MachinePoolResolveInputV1Schema, response: { 200: MachinePoolResolveResultV1Schema, ...errors } },
     }, async (request, reply) => {
