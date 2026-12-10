@@ -7,37 +7,190 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <main class="popup">
-      <header class="header">
-        <div class="brand">
-          <span class="dot" id="statusDot"></span>
+    <main class="popup" id="popupRoot">
+      <header class="xp-hd">
+        <svg class="xp-brand-mark" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor" />
+          <path d="M8 11.5c1 2.4 7 2.4 8 0" stroke="var(--base)" stroke-width="2" fill="none" stroke-linecap="round" />
+          <path d="M8 3v5M16 3v5" stroke="var(--base)" stroke-width="2" />
+        </svg>
+        <div class="t">
           <h1>Happier</h1>
+          <span class="xp-conn-line">
+            <i class="bx-live-dot off" id="statusDot" aria-hidden="true"></i>
+            <span id="statusText">Connecting…</span>
+          </span>
         </div>
-        <span class="badge" id="statusBadge">Connecting…</span>
+        <div class="xp-more-wrap">
+          <button
+            id="moreMenuBtn"
+            class="ev-cib"
+            type="button"
+            aria-label="More actions"
+            aria-haspopup="menu"
+            aria-expanded="false"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="5.5" cy="12" r="1.3" fill="currentColor" />
+              <circle cx="12" cy="12" r="1.3" fill="currentColor" />
+              <circle cx="18.5" cy="12" r="1.3" fill="currentColor" />
+            </svg>
+          </button>
+          <div id="moreMenu" class="xp-menu" role="menu" hidden>
+            <button id="detachAllBtn" class="xp-menu-item danger" type="button" role="menuitem" hidden>
+              Detach all tabs
+            </button>
+            <button id="disconnectBtn" class="xp-menu-item" type="button" role="menuitem" hidden>
+              Disconnect
+            </button>
+            <button id="refreshStatusBtn" class="xp-menu-item" type="button" role="menuitem">
+              Refresh status
+            </button>
+          </div>
+        </div>
       </header>
 
-      <section class="section">
-        <label class="label" for="destinationSelect">Send capture to</label>
-        <select id="destinationSelect" class="select">
-          <option value="active_session">Active Session</option>
-          <option value="side_chat">New Side Chat</option>
-        </select>
-      </section>
-
-      <section class="actions">
-        <button id="captureTabBtn" class="btn primary" type="button">Send active tab</button>
-        <button id="pickElementBtn" class="btn" type="button">Pick element</button>
-        <button id="captureConsoleBtn" class="btn" type="button">Send console errors</button>
-      </section>
-
-      <section class="sandbox" id="sandboxSection" hidden>
-        <div class="sandbox-row">
-          <span id="sandboxSummary">0 tabs in happier · session</span>
-          <button id="detachAllBtn" class="btn danger" type="button">Detach all</button>
+      <section class="xp-conn" id="connectSection" hidden>
+        <h2>Connect this browser to Happier</h2>
+        <p>A small helper lets the extension reach Happier on this computer. It adds no site access.</p>
+        <div class="xp-steps">
+          <div class="xp-stp">
+            <span class="n" aria-hidden="true">1</span>
+            <div class="t">
+              <b>Install the helper</b>
+              <span>Once per computer · no admin rights</span>
+            </div>
+            <button id="installHelperBtn" class="btn primary sm" type="button">Install</button>
+          </div>
+          <div class="xp-stp">
+            <span class="n" aria-hidden="true">2</span>
+            <div class="t">
+              <b>Open Happier on this computer</b>
+              <span>The extension finds it on its own</span>
+            </div>
+            <span class="w"><span class="rv-spin" aria-hidden="true"></span>Waiting</span>
+          </div>
         </div>
       </section>
 
-      <p class="feedback" id="feedbackText" role="status" aria-live="polite"></p>
+      <section class="xp-sec" id="groupsSection">
+        <div class="xp-st">
+          <span>Tab groups</span>
+          <em id="groupsCount" hidden>0</em>
+        </div>
+
+        <div class="xp-strip" id="noticeStripHost" hidden></div>
+
+        <div class="xp-glist" id="groupsList" hidden></div>
+
+        <div class="xp-hint" id="dragHint" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="9" cy="6" r="1.1" fill="currentColor" />
+            <circle cx="15" cy="6" r="1.1" fill="currentColor" />
+            <circle cx="9" cy="12" r="1.1" fill="currentColor" />
+            <circle cx="15" cy="12" r="1.1" fill="currentColor" />
+            <circle cx="9" cy="18" r="1.1" fill="currentColor" />
+            <circle cx="15" cy="18" r="1.1" fill="currentColor" />
+          </svg>
+          <span>Drag a tab into a group to share it with that session. Drag it out to take it back.</span>
+        </div>
+
+        <div class="xp-empty" id="groupsEmpty" hidden>
+          <b>No tab groups yet</b>
+          <span>When a session needs your signed-in browser, it opens a group here. You can also start one with this tab.</span>
+          <button id="newGroupBtn" class="btn secondary sm" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span>New group from this tab</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="xp-sec" id="captureSection">
+        <div class="xp-st">
+          <span>Send to Happier</span>
+          <em id="captureDisabledHint" hidden>Available once connected</em>
+        </div>
+
+        <div class="xp-to">
+          <div class="seg sm" role="radiogroup" aria-label="Capture destination">
+            <button
+              id="destSessionBtn"
+              class="on"
+              type="button"
+              role="radio"
+              aria-checked="true"
+              data-dest="active_session"
+            >
+              Session
+            </button>
+            <button
+              id="destSideChatBtn"
+              type="button"
+              role="radio"
+              aria-checked="false"
+              data-dest="side_chat"
+            >
+              Side chat
+            </button>
+          </div>
+
+          <div class="xp-dest" id="destinationTargetBox">
+            <svg id="destIconChat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 5h16v11H9l-5 4V5Z" />
+            </svg>
+            <svg id="destIconSideChat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+              <path d="M4 5h11v8H8l-4 3V5Z" />
+              <path d="M18 9h2v9l-3-2h-6v-1" />
+            </svg>
+            <span class="xp-dest-label" id="destinationTargetLabel">Active Session</span>
+            <svg class="xp-dest-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m8 9 4-4 4 4M8 15l4 4 4-4" />
+            </svg>
+            <select id="destinationTargetSelect" class="xp-dest-select" aria-label="Target session">
+              <option value="">Active Session</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="xp-acts">
+          <button id="captureTabBtn" class="xp-act-btn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 19.5V8a2 2 0 0 1 2-2h5.5l2 3H19a2 2 0 0 1 2 2v8.5" />
+              <path d="M2 19.5h20" />
+            </svg>
+            <span>This tab</span>
+          </button>
+
+          <button id="pickElementBtn" class="xp-act-btn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="7" />
+              <path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5" />
+            </svg>
+            <span>Pick element</span>
+          </button>
+
+          <button id="captureConsoleBtn" class="xp-act-btn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4.5" width="18" height="15" rx="2" />
+              <path d="m7 10 3 2-3 2M12.5 15H17" />
+            </svg>
+            <span>Console errors</span>
+            <em id="consoleErrorBadge" hidden>0</em>
+          </button>
+        </div>
+
+        <p class="xp-fb" id="feedbackText" role="status" aria-live="polite" hidden></p>
+      </section>
+
+      <footer class="xp-ft">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z" />
+        </svg>
+        <span id="privacyFooterText">Happier sees only the tabs in its groups.</span>
+        <button id="openHappierBtn" class="xp-ft-link" type="button">Open Happier</button>
+      </footer>
     </main>
     <script type="module" src="popup.js"></script>
   </body>

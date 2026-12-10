@@ -1549,3 +1549,115 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     ).toBe(false);
   });
 });
+
+describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LAB-EXTENSION-POPUP-1210)', () => {
+  it('popup.html and popup.css match the 360px Design Lab structure, tokens, and controls', () => {
+    const html = readFileSync(join(EXTENSION_DIR, 'popup.html'), 'utf8');
+    const css = readFileSync(join(EXTENSION_DIR, 'popup.css'), 'utf8');
+
+    expect(css).toContain('width: 360px;');
+    expect(css).toContain('#191717');
+    expect(css).toContain('#EFEFEF');
+    expect(css).not.toContain('#d97706');
+
+    expect(html).toContain('id="groupsSection"');
+    expect(html).toContain('id="connectSection"');
+    expect(html).toContain('id="captureSection"');
+    expect(html).toContain('id="destSessionBtn"');
+    expect(html).toContain('id="destSideChatBtn"');
+    expect(html).toContain('id="captureTabBtn"');
+    expect(html).toContain('id="pickElementBtn"');
+    expect(html).toContain('id="captureConsoleBtn"');
+    expect(html).toContain('id="privacyFooterText"');
+    expect(html).toContain('id="openHappierBtn"');
+  });
+
+  it('groupAttachedTabs groups tabs by sessionLabel with counts, status, and deterministic swatch colors', async () => {
+    const mod = (await import('../../../../../browser-extension/popup.js')) as Record<string, unknown>;
+    expect(typeof mod.groupAttachedTabs).toBe('function');
+    const groupAttachedTabs = mod.groupAttachedTabs as (
+      tabs: Array<Record<string, unknown>>,
+    ) => Array<{
+      label: string;
+      count: number;
+      color: string;
+      status: string;
+      activity: string;
+      skippedCount: number;
+    }>;
+
+    const groups = groupAttachedTabs([
+      { targetId: 'tab-1', sessionLabel: 'Auth refactor', mine: true, color: 'blue', status: 'working', activity: 'clicking “Sign in”' },
+      { targetId: 'tab-2', sessionLabel: 'Auth refactor', mine: true, color: 'blue', status: 'working', activity: 'clicking “Sign in”' },
+      { targetId: 'tab-3', sessionLabel: 'Billing QA', mine: false, color: 'orange', status: 'idle', activity: 'last step 8 min ago' },
+    ]);
+
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({
+      label: 'Auth refactor',
+      count: 2,
+      color: 'blue',
+      status: 'working',
+      activity: 'clicking “Sign in”',
+      skippedCount: 0,
+    });
+    expect(groups[1]).toMatchObject({
+      label: 'Billing QA',
+      count: 1,
+      color: 'orange',
+      status: 'idle',
+      activity: 'last step 8 min ago',
+      skippedCount: 0,
+    });
+  });
+
+  it('derivePopupViewModel distinguishes connected populated, empty, offline, policy-denied, and Firefox capture-only states', async () => {
+    const mod = (await import('../../../../../browser-extension/popup.js')) as Record<string, unknown>;
+    expect(typeof mod.derivePopupViewModel).toBe('function');
+    const derivePopupViewModel = mod.derivePopupViewModel as (
+      status: Record<string, unknown> | null,
+      ui: { destination: string },
+    ) => {
+      mode: string;
+      connectionText: string;
+      captureDisabled: boolean;
+      privacyText: string;
+      notice: { tone: string; title: string; body: string } | null;
+      groups: Array<Record<string, unknown>>;
+    };
+
+    const offline = derivePopupViewModel({ connected: false, supportsCdpAutomation: true, attachedTabs: [] }, { destination: 'active_session' });
+    expect(offline.mode).toBe('offline');
+    expect(offline.connectionText).toBe('Not connected');
+    expect(offline.captureDisabled).toBe(true);
+    expect(offline.privacyText).toContain('stay in Chrome');
+
+    const empty = derivePopupViewModel({ connected: true, supportsCdpAutomation: true, machineLabel: 'MacBook Pro', attachedTabs: [] }, { destination: 'active_session' });
+    expect(empty.mode).toBe('empty');
+    expect(empty.connectionText).toBe('Connected · MacBook Pro');
+    expect(empty.captureDisabled).toBe(false);
+
+    const errored = derivePopupViewModel(
+      {
+        connected: true,
+        supportsCdpAutomation: true,
+        machineLabel: 'MacBook Pro',
+        policyNotice: {
+          tone: 'error',
+          title: 'Can’t control the Settings tab',
+          body: 'Chrome keeps its own pages off-limits to extensions. The agent skipped it.',
+        },
+        attachedTabs: [{ targetId: 'tab-1', sessionLabel: 'Auth refactor', mine: true, status: 'skipped', skippedCount: 1 }],
+      },
+      { destination: 'side_chat' },
+    );
+    expect(errored.mode).toBe('groups');
+    expect(errored.notice?.tone).toBe('error');
+    expect(errored.notice?.title).toContain('Settings');
+
+    const firefox = derivePopupViewModel({ connected: true, supportsCdpAutomation: false, attachedTabs: [] }, { destination: 'active_session' });
+    expect(firefox.mode).toBe('capture_only');
+    expect(firefox.connectionText).toContain('Capture only');
+    expect(firefox.captureDisabled).toBe(false);
+  });
+});
