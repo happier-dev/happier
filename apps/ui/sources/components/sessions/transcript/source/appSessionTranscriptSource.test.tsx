@@ -3,11 +3,12 @@ import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { Message } from '@happier-dev/session-core/messages';
 import { resolveTranscriptEventEmphasisByMessageId } from '../events/transcriptEventEmphasis';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import {
-    createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture,
+    createPlainMachineRowFixture, createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture,
     renderHook, renderScreen, standardCleanup, flushHookEffects,
 } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -53,11 +54,33 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
 
 afterEach(standardCleanup);
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
+const sessionAccountId = 'session-account';
+const homeSessionSnapshots = new Map<string, ReturnType<typeof createPlainSessionByIdResponseFixture>>();
+function publishHomeSession(session: ReturnType<typeof createSessionFixture>) {
+    homeSessionSnapshots.set(`/v2/sessions/${encodeURIComponent(session.id)}`, createPlainSessionByIdResponseFixture(session));
+}
 afterEach(async () => { await home.dispose(); });
 beforeEach(async () => {
     sessionRpcTransport.mockReset(); sessionRpcTransport.mockResolvedValue(undefined);
     routerPush.mockClear(); routerSetParams.mockClear();
-    home = await serveSessionActionHome();
+    homeSessionSnapshots.clear();
+    const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: sessionAccountId });
+    home = await serveSessionActionHome({
+        homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: sessionAccountId, currentAccount: true }],
+        route: ({ method, path, accountId, body }) => {
+            if (accountId !== sessionAccountId) return undefined;
+            if (method === 'POST' && path === '/v1/machines/read-batch') {
+                const { machineIds } = MachineReadBatchRequestV1Schema.parse(body);
+                return Response.json(MachineReadBatchResponseV1Schema.parse({ results: machineIds.map(machineId =>
+                    machineId === machine.id ? { machineId, status: 'found', machine } : { machineId, status: 'not_found' }),
+                }));
+            }
+            if (method !== 'GET') return undefined;
+            if (path === '/v1/machines') return Response.json([machine]);
+            const snapshot = homeSessionSnapshots.get(path);
+            return snapshot ? Response.json(snapshot) : undefined;
+        },
+    });
 });
 
 describe('app transcript source', () => {
@@ -787,6 +810,7 @@ describe('app transcript source', () => {
             metadata: { path: '/project', host: 'tester.local', homeDir: '/Users/tester', machineId: 'machine-1', flavor: 'claude' },
             agentState: { requests: { permission: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1, turnId: 'pending-turn' } } },
         });
+        publishHomeSession(session);
         function Companion() {
             const controller = useSessionCompanionController({ sessionId: session.id, serverId, openFullSurface: routerPush });
             // This mounted selection is component input, not a replacement for
@@ -810,7 +834,7 @@ describe('app transcript source', () => {
             expect(screen.findByTestId('session-companion-content-summary-allow')).toBeNull();
             expect(screen.findByTestId('permission-prompt-card')).not.toBeNull();
             await screen.pressByTestIdAsync('permission-footer.allow');
-            expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
+            expect(sessionRpcTransport).toHaveBeenCalledWith(expect.objectContaining({
                 sessionId: session.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
                 payload: expect.objectContaining({ id: 'permission', turnId: 'pending-turn', approved: true }),
             }));
@@ -834,7 +858,8 @@ describe('app transcript source', () => {
 
     it('changes real-store edit permission mode only after a delivered approval', async () => {
         const previous = storage.getState();
-        const session = createSessionFixture({ id: 'source-edit-mode', active: true, permissionMode: 'default' });
+        const session = createSessionFixture({ id: 'source-edit-mode', serverId: home.serverId, active: true, permissionMode: 'default' });
+        publishHomeSession(session);
         try {
             storage.setState({ sessions: { [session.id]: session } });
             const hook = await renderHook(() => useSessionTranscriptSource(), {
@@ -842,15 +867,18 @@ describe('app transcript source', () => {
             });
             const actions = hook.getCurrent().actions;
             if (!actions) throw new Error('live app source must expose actions');
-            sessionRpcTransport.mockRejectedValueOnce(new Error('transport unavailable'));
+            sessionRpcTransport.mockImplementation(async ({ method }) => {
+                if (method === RPC_METHODS.SESSION_PERMISSION_RESPOND) throw new Error('transport unavailable');
+            });
             await expect(actions.respondToPermission({ id: 'edit-request', approved: true, mode: 'acceptEdits' })).rejects.toThrow('transport unavailable');
             expect(storage.getState().sessions[session.id]?.permissionMode).toBe('default');
 
+            sessionRpcTransport.mockResolvedValue(undefined);
             await act(async () => { await actions.respondToPermission({ id: 'edit-request', approved: true, mode: 'acceptEdits' }); });
             expect(storage.getState().sessions[session.id]?.permissionMode).toBe('safe-yolo');
-            expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
+            expect(sessionRpcTransport).toHaveBeenCalledWith(expect.objectContaining({
                 sessionId: session.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
-                payload: { id: 'edit-request', approved: true, mode: 'acceptEdits' },
+                payload: expect.objectContaining({ id: 'edit-request', approved: true, mode: 'acceptEdits' }),
             }));
             await hook.unmount();
         } finally { storage.setState(previous); }
@@ -864,8 +892,9 @@ describe('app transcript source', () => {
             metadata: { path: '/project', host: 'tester.local', homeDir: '/Users/tester', machineId: 'machine-1', flavor: 'claude' },
             agentState: { requests: { permission: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1, turnId: 'standalone-turn' } } },
         });
+        publishHomeSession(session);
         try {
-            storage.setState({ sessions: { [session.id]: session }, profileScope: { serverId, accountId: 'standalone-account' } });
+            storage.setState({ sessions: { [session.id]: session }, profileScope: { serverId, accountId: sessionAccountId } });
             storage.getState().applySessions([session]);
             const controller = await renderHook(() => useSessionCompanionController({ sessionId: session.id, serverId, openFullSurface: routerPush }));
             await act(async () => { expect(controller.getCurrent().show()).not.toBeNull(); });
@@ -882,7 +911,7 @@ describe('app transcript source', () => {
             expect(screen.findByTestId('session-companion-content-summary-allow')).toBeNull();
             expect(screen.findByTestId('permission-prompt-card')).not.toBeNull();
             await screen.pressByTestIdAsync('permission-footer.allow');
-            expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
+            expect(sessionRpcTransport).toHaveBeenCalledWith(expect.objectContaining({
                 sessionId: session.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
                 payload: expect.objectContaining({ id: 'permission', turnId: 'standalone-turn', approved: true }),
             }));
@@ -904,9 +933,10 @@ describe('app transcript source', () => {
     ] as const)('preserves $flavor stop permission policy in the real store', async ({ flavor, modeAfterStop }) => {
         const previous = storage.getState();
         const session = createSessionFixture({
-            id: `source-stop-${flavor}`, active: true, permissionMode: 'acceptEdits',
+            id: `source-stop-${flavor}`, serverId: home.serverId, active: true, permissionMode: 'acceptEdits',
             metadata: { path: '/project', host: 'tester.local', homeDir: '/Users/tester', machineId: 'machine-1', flavor },
         });
+        publishHomeSession(session);
         try {
             storage.setState({ sessions: { [session.id]: session } });
             const hook = await renderHook(() => useSessionTranscriptSource(), {

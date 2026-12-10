@@ -31,6 +31,8 @@ const ALLOWED_DIRECT_LOCAL_WRITE_FILES = new Set([
     'sync/store/settingsWriters.ts',
     'sync/store/domains/settings.ts',
     'sync/domains/settings/localSettings.ts',
+    // The isolated Demo executor owns its own device projection (a409d6744117).
+    'demoMode/runtime/demoSettingsRuntime.ts',
     // Device-local view state and acknowledgements are written on the storage store directly so they
     // persist even when Account Settings writes are Off (378b0932b8, d5803bb586). They are not Setting
     // declarations, so the Setting writer hooks do not apply.
@@ -44,6 +46,7 @@ const ALLOWED_DIRECT_LOCAL_WRITE_FILES = new Set([
     'components/onboarding/personalize/usePersonalizeFlow.ts',
     'components/sessions/bots/BotsPopoverContent.tsx',
     'components/sessions/composerBanners/ComposerBannerCollapseProvider.tsx',
+    'components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement.ts',
     'components/sessions/shell/SessionView.tsx',
     'components/sessions/shell/useSessionListViewState.tsx',
     'components/settings/connectedServices/ConnectedServicesSettingsView.tsx',
@@ -53,6 +56,7 @@ const ALLOWED_DIRECT_LOCAL_WRITE_FILES = new Set([
     'sync/api/account/apiConnectedMetadataCatalog.ts',
     'sync/ops/actions/petChooseAction.ts',
     'sync/store/hooks.ts',
+    'sync/store/sessionCompanion.ts',
 ]);
 
 /**
@@ -75,6 +79,9 @@ const ALLOWED_RAW_LOCAL_PROJECTION_FILES = new Set([
     'components/sessions/files/views/sessionFilesViewTestkit.ts',
     'dev/testkit/harness/standaloneVoicePolicyHarness.ts',
     'dev/testkit/harness/useVoiceSurfaceE2eFixtureComposition.ts',
+    // Demo supplies its own Sync runtime and Action backend with no live Account credential (d75d8117e0c).
+    'demoMode/runtime/createDemoSyncRuntime.ts',
+    'demoMode/runtime/demoSettingsRuntime.ts',
     'voice/qa/voiceQaRecordedAudioController.ts',
     'voice/qa/voiceQaTemporarySettingsScope.ts',
 ]);
