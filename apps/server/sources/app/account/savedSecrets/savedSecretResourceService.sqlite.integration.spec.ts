@@ -1737,6 +1737,14 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         await expect(inTx(tx => promoteSavedSecretResourceInTx(tx, input))).resolves.toEqual({
             ok: true, value: { resourceId, settingsVersion: 2 },
         });
+        const ownerEnvelope = input.keyEnvelopes?.[0];
+        if (ownerEnvelope) {
+            const encryptedDataKey = Uint8Array.from(ownerEnvelope.encryptedDataKey);
+            encryptedDataKey[encryptedDataKey.length - 1] ^= 1;
+            await expect(inTx(tx => promoteSavedSecretResourceInTx(tx, {
+                ...input, keyEnvelopes: [{ ...ownerEnvelope, encryptedDataKey }],
+            }))).resolves.toEqual({ ok: false, error: 'resource_changed' });
+        }
         expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.id } })).toMatchObject({ revision: 5, launch: sourceRow.launch });
         await expect(db.savedSecretResource.count({ where: { id: resourceId } })).resolves.toBe(1);
         const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { settingsVersion: true, settings: true } });

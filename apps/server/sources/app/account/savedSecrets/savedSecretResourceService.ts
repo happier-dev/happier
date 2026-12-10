@@ -50,6 +50,7 @@ import { NotificationChannelCatalogMutationV1Schema, readLegacyNotificationChann
     type NotificationChannelCatalogMutationV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { readNotificationChannelCatalogInTx, mutateNotificationChannelCatalogInTx, validateNotificationChannelReferenceCensusInTx } from '@/app/account/notifications/channelRows';
 import type { Prisma } from "@prisma/client";
+import { timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -1844,12 +1845,13 @@ async function writeSavedSecretResourceInTx(
             && hasSameStringSet(existing.accountGrants.map((grant) => grant.accountId), recipients)
             && hasSameStringSet(existing.teamGrants.map((grant) => grant.teamId), teams)
             && hasSameStringSet(existing.groupGrants.map((grant) => grant.teamGroupId), groups)
-            && existing.keyEnvelopes.length === requestedEnvelopes.length
+            && hasSameStringSet([...existingEnvelopesByRecipient.keys()], requestedEnvelopes.map(envelope => envelope.recipientAccountId))
             && requestedEnvelopes.every((requested) => {
                 const persisted = existingEnvelopesByRecipient.get(requested.recipientAccountId);
                 return persisted !== undefined
                     && persisted.recipientContentPublicKeyFingerprint === requested.recipientContentPublicKeyFingerprint
-                    && isDeepStrictEqual(new Uint8Array(persisted.encryptedDataKey), requested.encryptedDataKey);
+                    && persisted.encryptedDataKey.byteLength === requested.encryptedDataKey.byteLength
+                    && timingSafeEqual(persisted.encryptedDataKey, requested.encryptedDataKey);
             });
         return isExactRetry
             ? { ok: true, value: { resourceId: input.resourceId, revision: existing.revision, created: false } }
