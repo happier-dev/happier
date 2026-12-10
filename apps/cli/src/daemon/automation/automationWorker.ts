@@ -64,7 +64,7 @@ export type AutomationWorkerHandle = Readonly<{
   catchUp: (changedRunIds?: readonly string[], changes?: AutomationAssignmentChanges) => Promise<void>;
   handleServerUpdate: (update: Update) => void;
   pause: () => void;
-  resume: () => void;
+  resume: () => void | Promise<void>;
 }>;
 
 function toClaimableRunPayload(claimResult: AutomationClaimRunResponse): ClaimableRunPayload | null {
@@ -1058,7 +1058,11 @@ export function startAutomationWorker(params: {
     else rescheduleClaim('admission-reopened', true);
   });
 
-  const catchUp = async (changedRunIds?: readonly string[], changes?: AutomationAssignmentChanges): Promise<void> => {
+  const catchUp = async (
+    changedRunIds?: readonly string[],
+    changes?: AutomationAssignmentChanges,
+    resumedAssignments?: Promise<void>,
+  ): Promise<void> => {
     if (stopped) return;
     if (changes) await reconcileAssignments(changes.automationIds, changes.definitionIds);
     // Progress from work this worker still owns does not create a new claim.
@@ -1087,10 +1091,12 @@ export function startAutomationWorker(params: {
       hasUnknownQueueDepth = true;
     }
     pendingQueuedWake = true;
-    // A prior empty read is superseded by a real recovery edge. When exact
-    // assignment changes were supplied above, reconcileAssignments already
-    // updated any changed automations; avoid a redundant full assignments read.
-    if (!changes || assignmentReadFailed) {
+    // Resume already started the assignment read on this connection. Exact
+    // feed changes likewise reconcile their own rows. Other recovery edges
+    // supersede an earlier read with a fresh snapshot.
+    if (resumedAssignments) {
+      await resumedAssignments;
+    } else if (!changes || assignmentReadFailed) {
       await refreshAssignments('work-catch-up', 'supersede');
     }
     if (assignmentReadFailed || assignmentRetryAfter > Date.now()) return;
@@ -1128,13 +1134,15 @@ export function startAutomationWorker(params: {
       requesterCustodyObservation = undefined;
       clearClaimTimer();
     },
-    resume: () => {
+    resume: async () => {
       if (stopped || !paused) return;
       paused = false;
       observeRequesterCustody();
       wakeCapacityWaiters();
-      void refreshAssignments('resumed', 'supersede');
+      // Assignment recovery can proceed even when requester custody is unavailable.
+      const resumedAssignments = refreshAssignments('resumed', 'supersede');
       rescheduleClaim('resumed');
+      await catchUp(undefined, undefined, resumedAssignments);
     },
     handleServerUpdate: (update: Update) => {
       if (stopped) return;

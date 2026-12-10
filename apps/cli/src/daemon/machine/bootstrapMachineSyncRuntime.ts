@@ -2431,7 +2431,6 @@ export async function bootstrapMachineSyncRuntime(
 
     daemonConnectivityCoordinator = createDaemonConnectivityCoordinator({
       resources: [
-        ...(machineRpcLifecycleRegistration?.connectivityResources ?? []),
         ...(activeAutomationWorker
           ? [
               {
@@ -2441,12 +2440,16 @@ export async function bootstrapMachineSyncRuntime(
                   automationWorkerHandle.pause();
                 },
                 resume: () => {
-                  const automationWorkerHandle = activeAutomationWorker;
-                  automationWorkerHandle.resume();
+                  // The online transition owns worker recovery. Machine
+                  // publication can finish later on the same connection.
+                  void runMachineReconnectPhase('automation-catch-up', () => activeAutomationWorker.resume()).catch(error => {
+                    logger.warn('[DAEMON RUN] Failed to catch up automation work on machine reconnect', error);
+                  });
                 },
               },
             ]
           : []),
+        ...(machineRpcLifecycleRegistration?.connectivityResources ?? []),
         ...(connectedServiceQuotasLoopHandle
           ? [
               {
@@ -2668,10 +2671,10 @@ export async function bootstrapMachineSyncRuntime(
         logger.warn('[DAEMON RUN] Agent Account settings reconnect application failed', error);
       }
     };
-    const catchUpAutomationWorkAfterConnect = async (): Promise<void> => {
+    const catchUpAutomationWorkAfterHandoff = async (): Promise<void> => {
       if (params.isShuttingDown()) return;
       await runMachineReconnectPhase('automation-catch-up', () => activeAutomationWorker?.catchUp()).catch((error) => {
-        logger.warn('[DAEMON RUN] Failed to catch up automation work on machine reconnect', error);
+        logger.warn('[DAEMON RUN] Failed to catch up automation work after handoff', error);
       });
     };
     const recoverPendingWithEndpointRetry = (endpointPublication: ReturnType<typeof refreshPeerMediationEndpointPublication>) =>
@@ -2691,7 +2694,7 @@ export async function bootstrapMachineSyncRuntime(
         recoverManagerNoticesAfterConnect(),
         recoverUsageLimitWaitsAfterConnect(),
         recoverPendingResetStartsAfterConnect(),
-        catchUpAutomationWorkAfterConnect(),
+        catchUpAutomationWorkAfterHandoff(),
         refreshMachineConnectionPublications(),
       ]);
       if (params.isShuttingDown()) return;
@@ -2723,7 +2726,6 @@ export async function bootstrapMachineSyncRuntime(
         refreshMachineMetadataPublication(),
         // Local Pending admission owns target and runner readiness. Unrelated
         // Automation and Machine publications must not hold requester recovery.
-        catchUpAutomationWorkAfterConnect(),
         refreshMachineConnectionPublications(),
         pendingRecovery,
         recoverFollowReceiversAfterConnect(),

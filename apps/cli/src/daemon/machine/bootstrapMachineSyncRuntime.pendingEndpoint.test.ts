@@ -51,7 +51,15 @@ describe('Pending recovery after Machine endpoint publication', () => {
         directPeer: { featureEnabled: false, serverEnabled: false, bindHost: '127.0.0.1', bindPort: 0, advertisedHosts: [] },
       }) });
       type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
+      let publishOnline: (() => void) | undefined;
       const transport = { ...createApiMachineTransportFixture(),
+        onConnectionStateChange: (listener: Parameters<MachineClient['onConnectionStateChange']>[0]) => {
+          const state = { attempt: 0, nextRetryAt: null, lastConnectedAt: null,
+            lastDisconnectedAt: null, lastErrorMessage: null } as const;
+          if (entry !== 'resume') listener({ ...state, phase: 'idle', reason: null });
+          publishOnline = () => listener({ ...state, phase: 'online', reason: 'initial_connect' });
+          return () => { publishOnline = undefined; };
+        },
         connect: (options: { onConnect?: typeof onConnect }) => { onConnect = options.onConnect; },
         setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {},
         updateDaemonState: async (reduce: Parameters<MachineClient['updateDaemonState']>[0]) => {
@@ -97,6 +105,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
         });
         if (!onConnect) throw new Error('Missing connected edge');
         admissionQuiescing = heldBoundary === 'admission-drain';
+        if (entry !== 'resume') publishOnline?.();
         connecting = entry === 'resume' ? runtime.resumeMachineConnectionPublications() : Promise.resolve(onConnect());
         if (admissionQuiescing) await connecting;
         else await vi.waitFor(() => expect(boundaryEntered).toBe(true));
@@ -123,11 +132,21 @@ describe('Pending recovery after Machine endpoint publication', () => {
         hold.resolve();
         await connecting;
         expect(endpointWrites).toBe(1);
+        if (entry === 'connect' && heldBoundary === 'automation-read') {
+          await vi.waitFor(async () => {
+            log.flushSync();
+            expect(await readFile(log.logFilePath, 'utf8')).toMatch(/"phase":"automation-catch-up","status":"completed"/);
+          });
+        }
         log.flushSync();
         const phases = (await readFile(log.logFilePath, 'utf8')).split('\n')
           .filter(line => line.includes('Machine reconnect phase')).map(line => JSON.parse(line.slice(line.indexOf('{'))));
         const pendingPhases = !admissionQuiescing ? ['entered', 'completed'] : [];
         for (const phase of ['automation-catch-up', 'transfer-publication', 'orphan-settlement', 'endpoint-publication', 'metadata-publication', 'pending-recovery']) {
+          if (phase === 'automation-catch-up' && entry !== 'resume' && heldBoundary !== 'automation-read') {
+            expect(phases.filter(record => record.phase === phase)).toEqual([]);
+            continue;
+          }
           expect(phases.filter(record => record.phase === phase).map(record => record.status)).toEqual(
             phase === 'pending-recovery' ? pendingPhases
               : admissionQuiescing && phase !== 'endpoint-publication' ? [] : ['entered', 'completed']);

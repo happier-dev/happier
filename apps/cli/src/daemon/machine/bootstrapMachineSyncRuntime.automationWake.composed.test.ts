@@ -147,7 +147,13 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
             const reconnectSocket = createApiMachineSocketFixture();
             bindApiMachineSocketSequenceMock(socketIo, [socket, reconnectSocket]);
             let activeSocket = socket;
-            const client = new ApiMachineClient(token, machine);
+            const reconnectMachineRead = createDeferred<void>();
+            const client = new ApiMachineClient(token, machine, undefined, mode === 'reconnect' ? {
+                loadMachine: async () => {
+                    await reconnectMachineRead.promise;
+                    return machine;
+                },
+            } : undefined);
             const shutdownRequests: Array<{ source: Parameters<typeof getDaemonShutdownExitCode>[0]; cause?: string }> = [];
             const phases: string[] = [];
             client.onConnectionStateChange(state => { phases.push(state.phase); });
@@ -352,10 +358,13 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                         socket.connected = false;
                         socket.trigger('disconnect', 'transport close');
                         await vi.waitFor(() => expect(reconnectSocket.connect).toHaveBeenCalledOnce());
+                        // Let the worker recover through the online transition while
+                        // the Machine row read still holds the connect hook.
+                        await vi.waitFor(() => expect(assignmentReads.slice(assignmentReadStart)).toEqual([null]));
+                        reconnectMachineRead.resolve();
                     } else if (mode === 'resume') {
-                        activeWorker.pause();
-                        activeWorker.resume();
                         await bootstrap.resumeMachineConnectionPublications();
+                        expect(assignmentReads.slice(assignmentReadStart)).toEqual([null]);
                     } else {
                         workflowChanges = mode === 'workflow-run changes' || mode === 'interrupted workflow-run changes';
                         automationChanges = mode === 'automation changes';
@@ -370,6 +379,8 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                         await vi.waitFor(() => expect(sourceHints).toEqual(expect.arrayContaining([
                             expect.objectContaining({ payload: { reason: 'reconnect' } }),
                         ])));
+                        await activeWorker.liveWorkProducer.read();
+                        expect(assignmentReads.slice(assignmentReadStart)).toEqual([null]);
                     }
                     if (mode !== 'reconnect') {
                         const checkpoint = mode === 'interrupted workflow-run changes' ? 200 : feedCursor;
@@ -402,6 +413,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                 expect(claims).toBe(1);
             } finally {
                 workerRef.current?.stop();
+                reconnectMachineRead.resolve();
                 heldTail.resolve();
                 try {
                     if (bootstrap) await retireMachineSyncRuntimeAttempt(bootstrap);
