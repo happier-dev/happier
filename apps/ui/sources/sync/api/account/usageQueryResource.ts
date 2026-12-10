@@ -1696,7 +1696,7 @@ function createUsageWorkTargetReader(context: UsageQueryAccountContext, signal?:
                 const authority = await captureServerRequestAuthorityForServerAccountScope({ scope, activeRequest: context.request, signal });
                 try {
                     return await readSessionSnapshotsForAuthority({
-                        authority, sessionIds: missing, includeTurns: false, includeMetadataTupleMutationSnapshot: false,
+                        authority, sessionIds: missing, includeTurns: false, ownerMetadataOnly: true, includeMetadataTupleMutationSnapshot: false,
                         signal, isCurrent: context.accountLifetime.isCurrent,
                     });
                 } finally { await authority.release(); }

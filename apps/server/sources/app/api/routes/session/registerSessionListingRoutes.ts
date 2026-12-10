@@ -118,6 +118,7 @@ async function findV2SessionDetailRowsInTx(tx: Tx, params: Readonly<{
     sessionIds: readonly string[];
     accessProjectionVersion?: number;
     usageProjection?: boolean;
+    ownerMetadataOnly?: boolean;
     finishedTurn?: boolean;
 }> & SessionAccessProjectionContext) {
     const current = createV2SessionListRowSelect(params);
@@ -129,6 +130,11 @@ async function findV2SessionDetailRowsInTx(tx: Tx, params: Readonly<{
             const rows = await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect({ ...select, ownerMetadata: false, metadata: false, agentState: false }) }).then(decodeSessionStoredContent);
             return rows.map(row => ({ ...row, ownerMetadata: null, metadata: '', agentState: null }));
         }
+        if (params.ownerMetadataOnly) {
+            const rows = await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } },
+                select: withSessionContentSelect({ ...select, agentState: false }) }).then(decodeSessionStoredContent);
+            return rows.map(row => ({ ...row, agentState: null }));
+        }
         return tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect(select) }).then(decodeSessionStoredContent);
     };
     const readLegacyRows = async () => {
@@ -136,6 +142,11 @@ async function findV2SessionDetailRowsInTx(tx: Tx, params: Readonly<{
         if (params.usageProjection) {
             const rows = await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect({ ...select, ownerMetadata: false, metadata: false, agentState: false }) }).then(decodeSessionStoredContent);
             return rows.map(row => ({ ...row, ownerMetadata: null, metadata: '', agentState: null }));
+        }
+        if (params.ownerMetadataOnly) {
+            const rows = await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } },
+                select: withSessionContentSelect({ ...select, agentState: false }) }).then(decodeSessionStoredContent);
+            return rows.map(row => ({ ...row, agentState: null }));
         }
         return tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect(select) }).then(decodeSessionStoredContent);
     };
@@ -171,6 +182,8 @@ type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAcce
     includePrivateRuleProjection?: boolean;
     /** Usage consumes projected state facts separately; encrypted documents stay opaque. */
     usageProjection?: boolean;
+    /** A nonpublishing caller opens the admitted metadata and key tuple only. */
+    ownerMetadataOnly?: boolean;
     /**
      * The Session runner's snapshot consumes only shared Session state (metadata, Agent state,
      * organization, archive, pending queue and execution-run targets, latest turn status), so
@@ -199,6 +212,16 @@ type SessionDetailCapture =
     | { kind: 'found'; session: z.infer<typeof V2SessionByIdResponseSchema>['session']; observationCursor?: number }
     | { kind: 'response'; response: SessionDetailResponse }
     | { kind: 'error'; error: unknown };
+
+function assembleSessionOwnerMetadataDetail(row: z.infer<typeof V2SessionByIdResponseSchema>['session']) {
+    const { id, ownerAccountId, seq, createdAt, updatedAt, active, activeAt, encryptionMode,
+        metadata, metadataVersion, metadataLayoutVersion, ownerMetadata, displayProjectionV1,
+        agentState, agentStateVersion, dataEncryptionKey, share, effectiveAccess } = row;
+    return assembleProjectedSessionRecord({ id, ownerAccountId, seq, createdAt, updatedAt,
+        active, activeAt, encryptionMode, metadata, metadataVersion, metadataLayoutVersion,
+        ...(ownerMetadata !== undefined ? { ownerMetadata } : {}), displayProjectionV1,
+        agentState, agentStateVersion, dataEncryptionKey, share, effectiveAccess });
+}
 
 function sessionDetailDenial(status: Exclude<SessionAccessOperationDecision['status'], 'allowed'>): SessionDetailResponse {
     if (status === 'authentication_required') return { status: 403, body: { error: 'team_authentication_required' } };
@@ -393,8 +416,8 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
     s."projectKeyNone",
     s."ownerMetadata",
     s."displayProjectionV1",
-    s."agentState",
-    s."agentStateBytes",
+    CASE WHEN NOT $9::boolean THEN s."agentState" END AS "agentState",
+    CASE WHEN NOT $9::boolean THEN s."agentStateBytes" END AS "agentStateBytes",
     s."agentStateVersion",
     s."pendingPermissionRequestCount",
     s."pendingSharedActionConfirmationCount",
@@ -862,6 +885,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
         includeTurns,
         checkFollowRules,
         FOLLOW_RULE_PREFIX_LIKE,
+        input.ownerMetadataOnly === true,
     );
 
     const rawRows = snapshot?.tx
@@ -985,8 +1009,12 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 latestFailureSequences,
                 hasOtherNamedCollaborator,
                 effectiveAccess: admission.access,
-                omitViewer: false,
+                omitViewer: input.ownerMetadataOnly,
             });
+            if (input.ownerMetadataOnly) {
+                result.set(session.id, { kind: 'found', session: assembleSessionOwnerMetadataDetail(mapped), observationCursor });
+                continue;
+            }
             const isOwner = admission.access.level === 'owner';
             const receivedRuleCount = includeReceivedRuleCount && ruleReceiverCounts !== null && session.accountId === userId
                 ? ruleReceiverCounts.get(session.id) ?? 0
@@ -1177,7 +1205,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const managedIds = await readManagedIds(tx, batch);
                 const verifiedSessionRuntimePrincipal = authentication.sessionRuntimePrincipal !== undefined;
                 // Runtime credentials never acquire their hosting Account's private facts; a runtime snapshot never reads them.
-                const omitViewer = verifiedSessionRuntimePrincipal || input.runtimeSnapshot === true;
+                const omitViewer = verifiedSessionRuntimePrincipal || input.runtimeSnapshot === true || input.ownerMetadataOnly === true;
                 const ruleRows = omitViewer || input.includePrivateRuleProjection === false ? null
                     : await readAccountFollowRuleProjectionRowsInTx(tx, { accountId: userId, authentication });
                 const result = new Map<string, SessionDetailCapture>();
@@ -1216,7 +1244,8 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const latestFailureSequences = omitViewer ? undefined : await loadSessionLatestFailureSequencesInTx(tx, candidates);
                 const ruleReadStates = omitViewer || input.includePrivateRuleProjection === false ? undefined
                     : await loadSessionRuleReadStatesInTx(tx, { accountId: userId, authentication, rows: candidates, ruleRows });
-                const otherNamed = runtimeManagedSubtree || input.runtimeSnapshot ? undefined : await readSessionListOtherNamedCollaboratorFacts(candidates, userId, tx);
+                const otherNamed = runtimeManagedSubtree || input.runtimeSnapshot || input.ownerMetadataOnly
+                    ? undefined : await readSessionListOtherNamedCollaboratorFacts(candidates, userId, tx);
                 const ownerModes = new Map<string, ReturnType<typeof deriveSessionMetadataOwnerAccountMode>>();
                 const mapped = candidates.flatMap(session => {
                     try {
@@ -1233,6 +1262,12 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                                 input.onUsageStateAdmission?.(session.id, descriptor.agentStateDocument === 'omitted') } : {}) })];
                     } catch (error) { result.set(session.id, sessionDetailFailure(error)); return []; }
                 });
+                if (input.ownerMetadataOnly) {
+                    for (const row of mapped) {
+                        result.set(row.id, { kind: 'found', session: assembleSessionOwnerMetadataDetail(row), observationCursor });
+                    }
+                    return result;
+                }
                 const projected = runtimeManagedSubtree ? mapped : await projectSessionManagerForRowsInTx(tx, { ...admissionInput, sessions: mapped,
                     ruleReceiverCounts: projectAccountFollowRuleReceiverCounts(ruleRows), nowMs: Date.now() });
                 const ownerIds = projected.filter(session => {

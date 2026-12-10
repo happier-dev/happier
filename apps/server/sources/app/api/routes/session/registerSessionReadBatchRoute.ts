@@ -1,4 +1,5 @@
 import {
+    SESSION_READ_BATCH_OWNER_METADATA_PROJECTION,
     SessionReadBatchRequestV1Schema,
     SessionReadBatchResponseV1Schema,
     SessionReadBatchTurnsV1Schema,
@@ -67,6 +68,8 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                 underSessionId: request.body.underSessionId,
                 includePrivateRuleProjection: false,
                 runtimeSnapshot: request.query.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
+                ownerMetadataOnly: request.query.projection === SESSION_READ_BATCH_OWNER_METADATA_PROJECTION
+                    && request.body.includeTurns === false && !request.body.includeMessages && request.body.underSessionId === undefined,
                 ...(sharedTurnResults ? { turnResults: sharedTurnResults } : {}),
                 ...(initialTranscriptResults ? { initialTranscriptResults } : {}),
             }, { tx, transcriptAccess })) : undefined;

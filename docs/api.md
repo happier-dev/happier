@@ -1357,6 +1357,12 @@ cursors. At least one demand must be enabled; the application HTTP body limit
 owns request size. Snapshot and message demands can be sent separately so slow
 transcripts do not hold an available snapshot.
 
+In 0.3 development, a reader that only opens owner metadata can add
+`?projection=owner-metadata` to a snapshot-only batch with `includeTurns: false`.
+The detail still uses the normal Session access and stored-content contracts.
+It carries the admitted metadata and key tuple and omits unrelated Session
+state. Older Homes ignore the preference and return ordinary details.
+
 An authenticated cold Session open can add `?initialTranscript=main` to a
 snapshot with turns. On a supporting Home, the existing `messages` component
 then carries the first main-transcript page. Detail, turns and the page share

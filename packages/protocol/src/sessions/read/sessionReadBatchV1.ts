@@ -6,6 +6,9 @@ import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '../cont
 import { SessionMessagesPageV1Schema, type SessionMessagesPageV1 } from '../messages/sessionMessagesPageV1.js';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '../turns/sessionTurnV1.js';
 
+/** Old Homes ignore the query preference and send ordinary admitted Session detail. */
+export const SESSION_READ_BATCH_OWNER_METADATA_PROJECTION = 'owner-metadata';
+
 export type SessionReadBatchRequestV1 = {
   sessionIds: string[];
   accessProjectionVersion?: 1;

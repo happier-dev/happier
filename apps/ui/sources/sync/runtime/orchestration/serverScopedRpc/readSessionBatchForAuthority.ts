@@ -1,6 +1,6 @@
 import type { ServerFetchOptions } from '@/sync/http/client';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
-import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
+import { SESSION_READ_BATCH_OWNER_METADATA_PROJECTION, SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
     type SessionReadBatchResponseV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
@@ -14,6 +14,7 @@ const sessionParts = createScopedBatchResolutionSingleFlight<SessionReadPart>({ 
 type ActiveSessionPartsDemand = Readonly<{
     groupKey: string;
     includeSnapshot: boolean;
+    ownerMetadataOnly: boolean;
     includeTurns: boolean;
     includeMessages: boolean;
     initialTranscript: 'main' | null;
@@ -33,6 +34,7 @@ const activeSessionPartsByScope = new Map<ActiveReadScope, Map<string, Map<strin
 
 function isDemandSatisfiedBy(candidate: ActiveSessionPartsDemand, demand: ActiveSessionPartsDemand): boolean {
     if (demand.includeSnapshot && !candidate.includeSnapshot) return false;
+    if (demand.includeSnapshot && !demand.ownerMetadataOnly && candidate.ownerMetadataOnly) return false;
     if (demand.includeTurns && !candidate.includeTurns) return false;
     if (demand.initialTranscript !== null && candidate.initialTranscript !== demand.initialTranscript) return false;
     if (demand.includeMessages) {
@@ -118,6 +120,8 @@ export type SessionPartsReadOptions = Readonly<{
     sessionIds: readonly string[];
     underSessionId?: string;
     includeSnapshot: boolean;
+    /** A nonpublishing caller needs the admitted metadata and key tuple only. */
+    ownerMetadataOnly?: true;
     includeTurns?: boolean;
     includeMessages: boolean;
     latestMessageOnly?: true;
@@ -156,10 +160,14 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
     const transport = params.readTransport;
     const transportKey = transport?.key;
     const scope = transport?.scope ?? transportKey;
-    const path = params.initialTranscript === 'main' ? '/v2/sessions/read-batch?initialTranscript=main' : '/v2/sessions/read-batch';
+    const ownerMetadataOnly = params.ownerMetadataOnly === true;
+    const path = params.initialTranscript === 'main' ? '/v2/sessions/read-batch?initialTranscript=main'
+        : ownerMetadataOnly ? `/v2/sessions/read-batch?projection=${SESSION_READ_BATCH_OWNER_METADATA_PROJECTION}`
+        : '/v2/sessions/read-batch';
     const frontiersKey = frontiers ? JSON.stringify([...frontiers.entries()].sort()) : null;
     const groupKey = JSON.stringify([transportKey ?? null, params.includeSnapshot, includeTurns, params.includeMessages,
-        params.accessProjectionVersion ?? null, params.retry ?? null, params.underSessionId ?? null, params.initialTranscript ?? null, params.latestMessageOnly ?? null, frontiers ? [...frontiers.entries()].sort() : null]);
+        params.accessProjectionVersion ?? null, params.retry ?? null, params.underSessionId ?? null, params.initialTranscript ?? null,
+        params.latestMessageOnly ?? null, frontiers ? [...frontiers.entries()].sort() : null, ownerMetadataOnly]);
     const compatibilityKey = JSON.stringify([transportKey ?? null, params.accessProjectionVersion ?? null,
         params.retry ?? null, params.underSessionId ?? null]);
     const reservation = sessionParts.reserve(groupKey, { scope, signal: params.signal, fresh: params.fresh || !transport });
@@ -228,6 +236,7 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
     const ownDemand: ActiveSessionPartsDemand = {
         groupKey,
         includeSnapshot: params.includeSnapshot,
+        ownerMetadataOnly,
         includeTurns,
         includeMessages: params.includeMessages,
         initialTranscript: params.initialTranscript ?? null,

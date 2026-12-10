@@ -527,6 +527,42 @@ describe('Session id-batched reads (SQLite integration)', () => {
         }
     });
 
+    it('keeps owner-metadata batch bytes independent of Agent state size and preserves Session admission', async () => {
+        const [owner, stranger] = await Promise.all([0, 1].map(() => db.account.create({
+            data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' },
+        })));
+        const metadata = JSON.stringify({ machineId: 'legacy-machine', path: '/legacy/worktree' });
+        const ownerMetadata = { t: 'plain', v: { v: 1, workspace: { path: '/current/worktree' } } };
+        const [legacy, current] = await Promise.all([
+            db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata, encryptionMode: 'plain' } }),
+            db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{"v":1}',
+                metadataLayoutVersion: 1, ownerMetadata: JSON.stringify(ownerMetadata), encryptionMode: 'plain' } }),
+        ]);
+        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+            const read = (userId: string, projection = '') => app.inject({ method: 'POST',
+                url: '/v2/sessions/read-batch' + projection,
+                headers: { 'x-test-user-id': userId, ...currentAccountStoredContentCompatibilityHeaders },
+                payload: { sessionIds: [legacy.id, current.id], accessProjectionVersion: 1,
+                    includeSnapshot: true, includeTurns: false, includeMessages: false } });
+            const projection = '?projection=owner-metadata';
+            const before = await read(owner.id, projection);
+            const agentState = JSON.stringify({ requests: {}, completedRequests: {}, extension: 'x'.repeat(16_000) });
+            await db.session.updateMany({ where: { id: { in: [legacy.id, current.id] } }, data: { agentState } });
+            const after = await read(owner.id, projection);
+            expect(after.statusCode, after.body).toBe(200);
+            const result = SessionReadBatchResponseV1Schema.parse(after.json()).results;
+            expect(result.map(row => row.detail?.status)).toEqual([200, 200]);
+            expect(result[0]?.detail).toMatchObject({ body: { session: { metadata, metadataVersion: legacy.metadataVersion } } });
+            expect(result[1]?.detail).toMatchObject({ body: { session: { ownerMetadata, metadataVersion: current.metadataVersion } } });
+            expect(Buffer.byteLength(after.body)).toBe(Buffer.byteLength(before.body));
+            const full = await read(owner.id);
+            expect(full.json().results.map((row: { detail: { body: { session: { agentState: string } } } }) => row.detail.body.session.agentState)).toEqual([agentState, agentState]);
+            const refused = await read(stranger.id, projection);
+            expect(refused.json()).toEqual((await read(stranger.id)).json());
+            expect(SessionReadBatchResponseV1Schema.parse(refused.json()).results.map(row => row.detail?.status)).toEqual([404, 404]);
+        });
+    });
+
     it('projects Usage detail at storage without hydrating unused owner cursor bodies', async () => {
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
         const metadata = JSON.stringify(SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: 'Keep shared facts', updatedAt: 1 } }));

@@ -124,6 +124,8 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
     requireTurns?: boolean;
     /** Metadata-only consumers can omit optional turns; required interval evidence still wins. */
     includeTurns?: boolean;
+    /** Caller consumes the opened owner metadata without publishing the partial Session. */
+    ownerMetadataOnly?: true;
     isCurrent?: () => boolean;
     signal?: AbortSignal;
     accountCurrentnessSource?: ReturnType<typeof createOperationAccountCurrentnessSource>;

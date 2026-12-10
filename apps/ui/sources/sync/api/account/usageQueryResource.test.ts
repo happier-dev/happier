@@ -13662,8 +13662,9 @@ describe('usage query Work composition', () => {
         // Home withheld this Work RPC. No failed transport observation should outlive the read.
         expect(readMachineRequestReachabilityObservation(scope, machineId)).toBeNull();
       }
-      const reads = home!.httpRequests.filter(request => request.path === '/v2/sessions/read-batch')
-        .map(request => SessionReadBatchRequestV1Schema.parse(request.body));
+      const readRequests = home!.httpRequests.filter(request => request.path === '/v2/sessions/read-batch');
+      expect(readRequests.map(request => request.url.searchParams.get('projection'))).toEqual(['owner-metadata']);
+      const reads = readRequests.map(request => SessionReadBatchRequestV1Schema.parse(request.body));
       expect(reads).toEqual([expect.objectContaining({
         sessionIds: [sessionId], includeSnapshot: true, includeTurns: false, includeMessages: false,
       })]);

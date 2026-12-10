@@ -164,6 +164,26 @@ describe('W55-D POST /v2/sessions/read-batch cross-projection superset coalescin
         expect(dispatchedIds).toEqual([['s1'], ['s2']]);
     });
 
+    it.each([true, false])('keeps the full snapshot available when owner metadata starts first: %s', async metadataFirst => {
+        const release = createDeferred<void>();
+        const request = vi.fn(async (path: string, init?: RequestInit) => {
+            await release.promise;
+            return responseFor(path, init);
+        });
+        const authority = fixtureAuthority(request);
+        const read = (ownerMetadataOnly: boolean) => readSessionBatchForAuthority({ authority,
+            sessionIds: ['s1'], includeSnapshot: true, includeTurns: false, includeMessages: false,
+            ...(ownerMetadataOnly ? { ownerMetadataOnly: true as const } : {}), assertCurrent: () => {} });
+        const first = read(metadataFirst);
+        await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+        const second = read(!metadataFirst);
+        release.resolve();
+        await Promise.all([first, second]);
+        expect(request.mock.calls.map(([path]) => path)).toEqual(metadataFirst
+            ? ['/v2/sessions/read-batch?projection=owner-metadata', '/v2/sessions/read-batch']
+            : ['/v2/sessions/read-batch']);
+    });
+
     it('never shares across fresh witnesses, distinct Accounts, or distinct underSessionId scopes, and preserves post-settlement freshness', async () => {
         const release = createDeferred<void>();
         const request = vi.fn(async (path: string, init?: RequestInit) => {
