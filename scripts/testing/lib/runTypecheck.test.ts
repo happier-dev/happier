@@ -121,7 +121,9 @@ test('compiler-only typecheck executes compilers after preparation and reports c
   };
   assert.equal(uiPackage.scripts.typecheck, '../stack/bin/hstack-exec --script=typecheck:local');
   assert.equal(uiPackage.scripts['typecheck:local'], 'pnpm --silent run typecheck:source:finite');
-  const [executable, owner, ...compilerArgs] = uiPackage.scripts['typecheck:source:finite'].trim().split(/\s+/u);
+  const [preparation, compilation] = uiPackage.scripts['typecheck:source:finite'].split(/\s*&&\s*/u);
+  assert.equal(preparation, 'node ./scripts/prepareUiBrowserBundles.mjs');
+  const [executable, owner, ...compilerArgs] = compilation.trim().split(/\s+/u);
   assert.equal(executable, 'node');
   assert.equal(resolve('apps/ui', owner), resolve('scripts/workspaces/runTypeScriptCli.mjs'));
   assert.deepEqual(compilerArgs.filter((_, index) => compilerArgs[index - 1] === '--project'), [
