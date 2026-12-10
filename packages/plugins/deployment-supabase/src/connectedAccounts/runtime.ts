@@ -1,25 +1,38 @@
 import { isPluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { ConnectedAccountAuthenticationContext, ConnectedAccountMaterialization, ConnectedAccountPortableRuntime, ConnectedAccountReadContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountAuthCompletionResult, ConnectedAccountAuthenticationContext, ConnectedAccountMaterialization, ConnectedAccountPortableRuntime, ConnectedAccountReadContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { refreshSupabaseOAuth, revokeSupabaseOAuth, supabaseOAuthMode } from './oauth.js';
+import {
+  SUPABASE_API_ORIGIN,
+  connectedSupabaseOrganization,
+  isSupabaseRefusal,
+  listSupabaseOrganizations,
+  selectSupabaseOrganization,
+  supabaseDiagnostic,
+  supabaseOrganizationField,
+} from './organizations.js';
 
-const origin = 'https://api.supabase.com';
+const origin = SUPABASE_API_ORIGIN;
 type Context = ConnectedAccountAuthenticationContext | ConnectedAccountReadContext;
-const diagnostic = (code: string) => ({ code, severity: 'error' as const });
-function supabaseRefusal(body: Uint8Array): boolean {
-  try {
-    const value: unknown = JSON.parse(new TextDecoder().decode(body));
-    return value !== null && typeof value === 'object'
-      && ('missing_permissions' in value && Array.isArray(value.missing_permissions) || 'message' in value && typeof value.message === 'string');
-  } catch { return false; }
-}
+const diagnostic = supabaseDiagnostic;
 const tokenValid = (token: unknown): token is string => typeof token === 'string' && token.length > 0 && !/\s/u.test(token);
 async function probe(token: string, context: Context, signal: AbortSignal) {
   const slug = context.configuration.values.organizationSlug;
   if (typeof slug !== 'string' || !slug.trim()) return { status: 'rejected' as const, diagnostic: diagnostic('supabase_organization_required') };
   const projectRef = context.configuration.values.projectRef;
   if (projectRef !== undefined && (typeof projectRef !== 'string' || !projectRef.trim())) return { status: 'rejected' as const, diagnostic: diagnostic('supabase_project_required') };
-  const url = projectRef ? `${origin}/v1/projects/${encodeURIComponent(String(projectRef))}` : `${origin}/v1/organizations`;
+  if (!projectRef) {
+    const listed = await listSupabaseOrganizations(context, token, signal, {
+      unauthorizedCode: 'supabase_invalid_token',
+      unavailableCode: 'supabase_unavailable',
+      phase: 'supabase.verification',
+    });
+    if (!listed.ok) return listed.failure;
+    const selection = selectSupabaseOrganization(listed.organizations, slug);
+    if (selection.status === 'selected') return connectedSupabaseOrganization(selection.organization, []);
+    return { status: 'rejected' as const, diagnostic: diagnostic(selection.status === 'rejected' ? selection.code : 'supabase_organization_required') };
+  }
+  const url = `${origin}/v1/projects/${encodeURIComponent(String(projectRef))}`;
   signal.throwIfAborted();
   try {
     // Exact-project PATs need no organization-list permission. Organization
@@ -27,20 +40,16 @@ async function probe(token: string, context: Context, signal: AbortSignal) {
     const response = await context.services.http.request({ url, method: 'GET', redirect: 'error',
       headers: { authorization: `Bearer ${token}` } }, { signal });
     signal.throwIfAborted();
-    // Supabase refuses scope with a 403 in its JSON error envelope (`message`, or
-    // `missing_permissions` for a scoped PAT). An opaque 403 settles as unavailable below.
-    // https://supabase.com/blog/scope-your-personal-access-tokens
-    if (response.status === 401 || response.status === 404 || (response.status === 403 && supabaseRefusal(response.body))) return { status: 'rejected' as const, diagnostic: diagnostic(response.status === 401 ? 'supabase_invalid_token' : 'supabase_organization_unavailable') };
+    if (response.status === 401 || response.status === 404 || (response.status === 403 && isSupabaseRefusal(response.body))) return { status: 'rejected' as const, diagnostic: diagnostic(response.status === 401 ? 'supabase_invalid_token' : 'supabase_organization_unavailable') };
     if (response.status !== 200 || response.finalUrl !== url) return { status: 'unavailable' as const, diagnostic: {
       ...diagnostic('supabase_unavailable'), details: {
         failureCause: projectActionFailureCauseV1({ response: { status: response.status } }, 'supabase.verification'),
         ...(response.status === 429 ? { failureClass: 'rateLimit' } : {}),
       },
     } };
-    const body: unknown = JSON.parse(new TextDecoder().decode(response.body));
-    const value: unknown = projectRef ? body : Array.isArray(body) ? body.find((item: unknown) => item !== null && typeof item === 'object' && 'slug' in item && item.slug === slug) : null;
+    const value: unknown = JSON.parse(new TextDecoder().decode(response.body));
     if (!value || typeof value !== 'object' || !('name' in value) || typeof value.name !== 'string'
-      || (projectRef ? !('ref' in value) || value.ref !== projectRef || !('organization_slug' in value) || value.organization_slug !== slug : !('slug' in value) || value.slug !== slug)) return { status: 'rejected' as const, diagnostic: diagnostic('supabase_scope_mismatch') };
+      || !('ref' in value) || value.ref !== projectRef || !('organization_slug' in value) || value.organization_slug !== slug) return { status: 'rejected' as const, diagnostic: diagnostic('supabase_scope_mismatch') };
     return { status: 'connected' as const, displayName: value.name, providerIdentity: { accountId: null, email: null, organizationId: slug }, scopes: [] };
   } catch (error) {
     signal.throwIfAborted();
@@ -49,6 +58,73 @@ async function probe(token: string, context: Context, signal: AbortSignal) {
       ...diagnostic(failureCause.errorCode ?? 'action_failed'), details: { failureCause },
     } }, { phase: 'supabase.verification', causeKind: 'native_failure', error: new Error(failureCause.errorClass) });
   }
+}
+async function stageAttemptToken(context: ConnectedAccountAuthenticationContext, token: string, signal: AbortSignal) {
+  try {
+    await context.attemptCredentials.set('token', token, { signal });
+    return null;
+  } catch {
+    signal.throwIfAborted();
+    return { status: 'unavailable' as const, diagnostic: diagnostic('supabase_credential_storage_unavailable') };
+  }
+}
+async function authenticateToken(
+  token: string,
+  context: ConnectedAccountAuthenticationContext,
+  signal: AbortSignal,
+  options: Readonly<{ stageToken: boolean }>,
+): Promise<ConnectedAccountAuthCompletionResult> {
+  const { organizationSlug, projectRef } = context.configuration.values;
+  if (organizationSlug !== undefined || projectRef !== undefined) {
+    const result = await probe(token, context, signal);
+    if (result.status !== 'connected') return result;
+    if (options.stageToken) {
+      const storageFailure = await stageAttemptToken(context, token, signal);
+      if (storageFailure) return storageFailure;
+    }
+    return result;
+  }
+  const listed = await listSupabaseOrganizations(context, token, signal, {
+    unauthorizedCode: 'supabase_invalid_token',
+    unavailableCode: 'supabase_unavailable',
+    phase: 'supabase.verification',
+  });
+  if (!listed.ok) return listed.failure;
+  const selection = selectSupabaseOrganization(listed.organizations, undefined);
+  if (selection.status === 'rejected') {
+    return { status: 'rejected', diagnostic: diagnostic(selection.code) };
+  }
+  if (selection.status === 'configurationRequired') {
+    if (options.stageToken) {
+      const storageFailure = await stageAttemptToken(context, token, signal);
+      if (storageFailure) return storageFailure;
+    }
+    return selection;
+  }
+  if (!context.stageAccountConfiguration) {
+    if (options.stageToken) {
+      const storageFailure = await stageAttemptToken(context, token, signal);
+      if (storageFailure) return storageFailure;
+    }
+    return { status: 'configurationRequired', fields: [supabaseOrganizationField([selection.organization])] };
+  }
+  try {
+    await context.stageAccountConfiguration({
+      values: { ...context.configuration.values, organizationSlug: selection.organization.slug },
+      fields: [supabaseOrganizationField([selection.organization])],
+    });
+  } catch (error) {
+    signal.throwIfAborted();
+    const failureCause = projectActionFailureCauseV1(error, 'supabase.verification', { allowUnknownErrorCode: isPluginError(error) });
+    return withActionFailureDiagnostic({ status: 'unavailable', diagnostic: {
+      ...diagnostic(failureCause.errorCode ?? 'action_failed'), details: { failureCause },
+    } }, { phase: 'supabase.verification', causeKind: 'native_failure', error: new Error(failureCause.errorClass) });
+  }
+  if (options.stageToken) {
+    const storageFailure = await stageAttemptToken(context, token, signal);
+    if (storageFailure) return storageFailure;
+  }
+  return connectedSupabaseOrganization(selection.organization, []);
 }
 async function health(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }) {
   const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
@@ -93,11 +169,20 @@ export const supabaseConnectedAccountRuntime: ConnectedAccountRuntime = {
     const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
     const token = input.fields.token;
     if (!tokenValid(token)) return { status: 'rejected', diagnostic: diagnostic('supabase_invalid_token') };
-    const result = await probe(token, context, signal);
-    if (result.status !== 'connected') return result;
-    try { await context.attemptCredentials.set('token', token, { signal }); }
-    catch { signal.throwIfAborted(); return { status: 'unavailable', diagnostic: diagnostic('supabase_credential_storage_unavailable') }; }
-    return result;
+    return await authenticateToken(token, context, signal, { stageToken: true });
+  },
+  // Continues after the organization choice, with the token already staged on this attempt.
+  async reconcile(context, options) {
+    const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
+    signal.throwIfAborted();
+    let token: string | null;
+    try { token = await context.attemptCredentials.get('token', { signal }); }
+    catch {
+      signal.throwIfAborted();
+      return { status: 'unavailable', diagnostic: diagnostic('supabase_credential_storage_unavailable') };
+    }
+    if (!tokenValid(token)) return { status: 'rejected', diagnostic: diagnostic('supabase_invalid_token') };
+    return await authenticateToken(token, context, signal, { stageToken: false });
   } }, oauth: supabaseOAuthMode } },
   status: health,
   refresh(context, options) { return context.configuration.target.modeId === 'oauth' ? refreshSupabaseOAuth(context, options) : health(context, options); },

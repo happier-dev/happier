@@ -12,9 +12,17 @@ import type {
   ConnectedAccountMutationContext,
   ConnectedAccountReadContext,
   ConnectedAccountRuntime,
-  PluginConnectedAccountConfigurationFieldV2,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
+import {
+  SUPABASE_API_ORIGIN,
+  type SupabaseOrganization,
+  connectedSupabaseOrganization,
+  listSupabaseOrganizations,
+  selectSupabaseOrganization,
+  supabaseDiagnostic,
+  supabaseOrganizationField,
+} from './organizations.js';
 
 /**
  * Supabase Management API OAuth, checked 2026-11-16:
@@ -26,11 +34,10 @@ import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
  * client secret. The client travels with the grant in the Account
  * configuration because refresh and revoke need it wherever the account runs.
  */
-export const SUPABASE_OAUTH_ISSUER = 'https://api.supabase.com';
+export const SUPABASE_OAUTH_ISSUER = SUPABASE_API_ORIGIN;
 const registrationUrl = `${SUPABASE_OAUTH_ISSUER}/platform/oauth/apps/register`;
 const tokenUrl = `${SUPABASE_OAUTH_ISSUER}/v1/oauth/token`;
 const revokeUrl = `${SUPABASE_OAUTH_ISSUER}/v1/oauth/revoke`;
-const organizationsUrl = `${SUPABASE_OAUTH_ISSUER}/v1/organizations`;
 /** The x-oauth-scope of every Management API endpoint this plugin calls (Management API OpenAPI). */
 export const SUPABASE_OAUTH_SCOPES = [
   'organizations:read',
@@ -54,7 +61,6 @@ type Client = Readonly<{
   clientSecret: string;
   redirectUri: string;
 }>;
-type Organization = Readonly<{ slug: string; name: string }>;
 type Grant = Readonly<{
   token: string;
   refreshToken: string;
@@ -62,7 +68,7 @@ type Grant = Readonly<{
   scopes: string[];
 }>;
 
-const diagnostic = (code: string) => ({ code, severity: 'error' as const });
+const diagnostic = supabaseDiagnostic;
 class OAuthFailure extends Error {
   constructor(readonly result: Failure) {
     super(result.diagnostic.code);
@@ -206,18 +212,6 @@ function clientConfiguration(
     secretValues: { oauthClientSecret: client.clientSecret },
   };
 }
-function organizationField(organizations: readonly Organization[]): PluginConnectedAccountConfigurationFieldV2 {
-  return {
-    id: 'organizationSlug',
-    title: 'Supabase organization',
-    required: true,
-    secret: false,
-    schema: { type: 'string', enum: organizations.map((item) => item.slug) },
-    presentation: {
-      options: organizations.map((item) => ({ value: item.slug, title: item.name })),
-    },
-  };
-}
 /** The client registered at begin, kept on the attempt until it is staged with the grant. */
 async function pendingClient(context: ConnectedAccountAuthenticationContext, signal: AbortSignal, redirectUri?: string): Promise<Client> {
   const raw = await context.attemptCredentials.get(pendingClientKey, { signal });
@@ -235,11 +229,11 @@ async function pendingClient(context: ConnectedAccountAuthenticationContext, sig
  * fields (the attempt owner's OAuth snapshot rule), so it is staged here, after
  * authorization, never while the attempt is starting.
  */
-async function stageClient(context: ConnectedAccountAuthenticationContext, client: Client, organization: Organization, signal: AbortSignal) {
+async function stageClient(context: ConnectedAccountAuthenticationContext, client: Client, organization: SupabaseOrganization, signal: AbortSignal) {
   if (!context.stageAccountConfiguration) throw new OAuthFailure(unavailable());
   await context.stageAccountConfiguration({
     ...clientConfiguration(context, client, { organizationSlug: organization.slug }),
-    fields: [organizationField([organization])],
+    fields: [supabaseOrganizationField([organization])],
   });
   await context.attemptCredentials.delete(pendingClientKey, { signal });
 }
@@ -305,45 +299,6 @@ async function exchange(
     scopes,
   };
 }
-async function organizationsOf(
-  context: Context,
-  token: string,
-  signal: AbortSignal,
-): Promise<Organization[]> {
-  const response = await send(context, organizationsUrl, signal, {
-    method: 'GET',
-    headers: { authorization: `Bearer ${token}` },
-  });
-  if (response.status === 401)
-    throw new OAuthFailure(rejected('supabase_oauth_reconnect_required'));
-  if (response.status === 403)
-    throw new OAuthFailure(rejected('supabase_organization_unavailable'));
-  const body = bodyOf(response);
-  if (response.status !== 200 || !Array.isArray(body))
-    throw new OAuthFailure(unavailable());
-  return body.map((item) => {
-    if (
-      !isObject(item) ||
-      !text(item.slug) ||
-      typeof item.name !== 'string' ||
-      !item.name.trim()
-    )
-      throw new OAuthFailure(unavailable());
-    return { slug: item.slug, name: item.name };
-  });
-}
-function connected(organization: Organization, scopes: readonly string[]) {
-  return {
-    status: 'connected' as const,
-    displayName: organization.name,
-    providerIdentity: {
-      accountId: null,
-      email: null,
-      organizationId: organization.slug,
-    },
-    scopes,
-  };
-}
 async function stageGrant(
   store: ConnectedAccountCredentialStore,
   grant: Grant,
@@ -368,15 +323,6 @@ async function retainedScopes(
   } catch {
     return [];
   }
-}
-function chosen(
-  context: Context,
-  organizations: readonly Organization[],
-): Organization | undefined {
-  const slug = context.configuration.values.organizationSlug;
-  return typeof slug === 'string'
-    ? organizations.find((item) => item.slug === slug)
-    : undefined;
 }
 
 export const supabaseOAuthMode: Extract<
@@ -435,18 +381,25 @@ export const supabaseOAuthMode: Extract<
         signal,
       );
       await stageGrant(context.attemptCredentials, grant, signal);
-      const organizations = await organizationsOf(context, grant.token, signal);
-      const organization =
-        chosen(context, organizations) ??
-        (organizations.length === 1 ? organizations[0] : undefined);
-      if (!organization && organizations.length > 1) {
+      const listed = await listSupabaseOrganizations(context, grant.token, signal, {
+        unauthorizedCode: 'supabase_oauth_reconnect_required',
+        unavailableCode: 'supabase_oauth_unavailable',
+        phase: 'supabase.oauth',
+      });
+      if (!listed.ok) return listed.failure;
+      const selection = selectSupabaseOrganization(
+        listed.organizations,
+        context.configuration.values.organizationSlug,
+      );
+      if (selection.status === 'configurationRequired') {
         // The client stays on the attempt until reconcile stages it with the choice.
-        return { status: 'configurationRequired', fields: [organizationField(organizations)] };
+        return selection;
       }
-      if (!organization)
+      if (selection.status === 'rejected') {
         throw new OAuthFailure(rejected('supabase_organization_unavailable'));
-      await stageClient(context, client, organization, signal);
-      return connected(organization, grant.scopes);
+      }
+      await stageClient(context, client, selection.organization, signal);
+      return connectedSupabaseOrganization(selection.organization, grant.scopes);
     } catch (error) {
       return failure(error, signal);
     }
@@ -466,15 +419,23 @@ export const supabaseOAuthMode: Extract<
       ]);
       if (!text(token))
         throw new OAuthFailure(rejected('supabase_oauth_reconnect_required'));
-      const organization = chosen(
-        context,
-        await organizationsOf(context, token, signal),
+      const listed = await listSupabaseOrganizations(context, token, signal, {
+        unauthorizedCode: 'supabase_oauth_reconnect_required',
+        unavailableCode: 'supabase_oauth_unavailable',
+        phase: 'supabase.oauth',
+      });
+      if (!listed.ok) return listed.failure;
+      const selection = selectSupabaseOrganization(
+        listed.organizations,
+        context.configuration.values.organizationSlug,
       );
-      if (!organization)
+      if (selection.status === 'configurationRequired') return selection;
+      if (selection.status === 'rejected') {
         throw new OAuthFailure(rejected('supabase_organization_unavailable'));
+      }
       if (!pendingClientResult.ok) throw pendingClientResult.error;
-      await stageClient(context, pendingClientResult.value, organization, signal);
-      return connected(organization, scopes);
+      await stageClient(context, pendingClientResult.value, selection.organization, signal);
+      return connectedSupabaseOrganization(selection.organization, scopes);
     } catch (error) {
       return failure(error, signal);
     }

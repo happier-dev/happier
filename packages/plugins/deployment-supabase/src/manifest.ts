@@ -40,14 +40,14 @@ export const plugin = definePlugin({
         browserReachability: 'unreachable',
         setup: {
           url: 'https://supabase.com/dashboard/account/tokens',
-          checklist: ['Create a personal access token in your [Supabase account access-token settings].', 'Choose the organizations, projects, and permissions needed for the actions you want to use.', 'Copy the management token and enter the matching organization slug and optional project reference here.'],
+          checklist: ['Create a personal access token in your [Supabase account access-token settings].', 'Choose the organizations, projects, and permissions needed for the actions you want to use.', 'Copy the management token and paste it here. Leave the organization slug empty to choose from the token’s organizations, or enter a slug and project reference for a project-scoped token.'],
           createKeyTitle: 'Open Supabase access tokens',
         },
         directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         credentialFieldKeys: { token: 'token' },
         fields: [{ id: 'token', title: 'Personal access token', description: 'A management token from your Supabase account, not a project’s anon or service-role key.', secret: true, schema: { type: 'string', minLength: 1 } }],
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
-          { id: 'organizationSlug', title: 'Organization slug', required: true, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'organizationSlug', title: 'Organization slug', required: false, secret: false, schema: { type: 'string', minLength: 1 } },
           { id: 'projectRef', title: 'Project reference', description: 'Only for a project-scoped token, which can’t create new projects.', required: false, secret: false, schema: { type: 'string', minLength: 1 } },
         ] },
       }] } }, runtime: supabaseConnectedAccountRuntime, accountRuntime: supabasePortableRuntime,
