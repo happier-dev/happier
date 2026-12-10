@@ -47,7 +47,7 @@ it('delivers no unused cost-breakdown bytes to Work while conserving every contr
   }));
   const response = { ...batch, results: [{ query, value: { ...value, contributions } }] };
   const deliver = (work: boolean) => [...projectUsageAnalyticsBatchDelivery(response, input, true, work ? 'work' : undefined)]
-    .map(encodeUsageAnalyticsBatchDelivery);
+    .map(chunk => encodeUsageAnalyticsBatchDelivery(chunk));
   const rich = deliver(false);
   const compact = deliver(true);
   const delivered = compact.map(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(JSON.stringify(chunk))))
@@ -70,12 +70,12 @@ it('delivers no unused cost-breakdown bytes to Work while conserving every contr
   expect(allocated.allocations.every(row => row.outcome === null)).toBe(true);
   // Rich exports retain their admitted detail.
   expect(rich.flatMap(chunk => chunk.contributionPages ?? []).every(page =>
-    'values' in page.rows && page.rows.values.some(value => value !== null && typeof value === 'object' && 'breakdown' in value))).toBe(true);
+    !Array.isArray(page.rows) && page.rows.values.some(value => value !== null && typeof value === 'object' && 'breakdown' in value))).toBe(true);
 });
 
 it('shrinks repeated contribution operands within each requested page and preserves every admitted value', () => {
   const original = [...projectUsageAnalyticsBatchDelivery(batch, input, true, 'work')];
-  const encoded = original.map(encodeUsageAnalyticsBatchDelivery);
+  const encoded = original.map(chunk => encodeUsageAnalyticsBatchDelivery(chunk));
   const admitted = encoded.map(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(JSON.stringify(chunk))));
   expect(admitted).toEqual(original);
   expect(admitted.flatMap(chunk => chunk.contributionPages ?? []).flatMap(page => page.rows)).toEqual(rows);
@@ -131,7 +131,11 @@ it('checks and expands each dictionary row in one pass while admitting its full 
   const dictionary = encoded.contributionPages![0]!.rows;
   if (Array.isArray(dictionary)) throw new Error('Expected the dictionary wire encoding');
   let lengthReads = 0;
-  const observed = dictionary.indices.map(row => new Proxy(row, {
+  const indices = dictionary.indices.map(row => {
+    if (!Array.isArray(row)) throw new Error('Expected a dense dictionary row');
+    return row;
+  });
+  const observed = indices.map(row => new Proxy(row, {
     get(target, key, receiver) {
       if (key === 'length') lengthReads++;
       return Reflect.get(target, key, receiver);
@@ -143,11 +147,11 @@ it('checks and expands each dictionary row in one pass while admitting its full 
   expect(JSON.stringify(UsageAnalyticsQueryBatchResponseSchema.parse(withIndices(observed)))).toBe(JSON.stringify(plain));
   expect(lengthReads).toBe(dictionary.indices.length);
   for (const index of [-1, 0.5, dictionary.values.length, undefined, '0', NaN]) {
-    const invalid = Object.assign([...dictionary.indices[0]!], { 0: index });
+    const invalid = Object.assign([...indices[0]!], { 0: index });
     expect(UsageAnalyticsQueryBatchResponseSchema.safeParse(withIndices([invalid])).success).toBe(false);
   }
   expect(UsageAnalyticsQueryBatchResponseSchema.safeParse(withIndices([[]])).success).toBe(false);
-  const sparse = [...dictionary.indices[0]!];
+  const sparse = [...indices[0]!];
   Reflect.deleteProperty(sparse, 0);
   expect(UsageAnalyticsQueryBatchResponseSchema.safeParse(withIndices([sparse])).success).toBe(false);
 });
@@ -159,7 +163,10 @@ it('validates each referenced dictionary value once per field, including during 
   if (Array.isArray(dictionary)) throw new Error('Expected the dictionary wire encoding');
   let tokenReads = 0;
   const sharedTokens = { ...tokens, get total() { tokenReads++; return tokens.total; } };
-  const valueIndex = dictionary.indices[0]![dictionary.fields.indexOf('tokens')]!;
+  const first = dictionary.indices[0];
+  if (!Array.isArray(first)) throw new Error('Expected a dense dictionary row');
+  const valueIndex = first[dictionary.fields.indexOf('tokens')];
+  if (typeof valueIndex !== 'number') throw new Error('Expected a token dictionary reference');
   const values = dictionary.values.map((value, index) => index === valueIndex ? sharedTokens : value);
   const parse = (nextValues: unknown[]) => UsageAnalyticsQueryBatchResponseSchema.safeParse({ ...encoded,
     contributionPages: [{ ...page, rows: { ...dictionary, values: nextValues } }] });
@@ -197,7 +204,7 @@ it.each([0, 1])('preserves the witnessed detail population with %i rows', count 
   const response = { ...batch, results: [{ query, value: { ...value,
     contributions: rows.slice(0, count) } }] };
   const chunks = [...projectUsageAnalyticsBatchDelivery(response, input, true, 'work')];
-  expect(chunks.map(encodeUsageAnalyticsBatchDelivery).map(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(chunk)))
+  expect(chunks.map(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(encodeUsageAnalyticsBatchDelivery(chunk))))
     .toEqual(chunks);
 });
 
