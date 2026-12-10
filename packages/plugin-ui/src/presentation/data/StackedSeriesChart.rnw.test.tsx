@@ -5,7 +5,7 @@ import { createSurfaceContextFixture, SURFACE_CONTEXT_THEME_FIXTURE as theme } f
 import type { StackedSeriesChartProps } from './StackedSeriesChart.js';
 import { HappierUiEnvironmentProvider, HappierUiPlatformProvider } from '../../environment/context.js';
 import { projectHappierUiEnvironment } from '../../environment/projectEnvironment.js';
-import { View } from 'react-native';
+import { Animated, View } from 'react-native';
 import { Path, Svg } from 'react-native-svg';
 import { BurnUpChart, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { formatUsageCost } from '@happier-dev/protocol/usage/usageFormatting';
@@ -985,6 +985,24 @@ describe('neutral series dataset', () => {
       expect(find(mount.container, 'orders-values')).toBeTruthy();
       expect(find(mount.container, 'orders-values').querySelectorAll('button')).toHaveLength(2);
     } finally { mount.unmount(); }
+  });
+  it('mounts each animated bar at its initial height without publishing another frame', () => {
+    const publishHeight = vi.spyOn(Animated.Value.prototype, 'setValue');
+    const commit = vi.fn();
+    const mount = mountThroughReactNativeWeb(<Profiler id="bars" onRender={commit}>
+      <StackedSeriesChart theme={theme} label="Orders" width={200} viewportHeight={100}
+        series={[{ id: 'orders', label: 'Orders', points: [{ id: 'a', x: 'A', y: 10 }, { id: 'b', x: 'B', y: 20 }] }]}
+        variant="bar" barMotion={{ change: { stiffness: 180, damping: 22, mass: 1 } }} reducedMotion={false} testID="orders" />
+    </Profiler>);
+    try {
+      expect(find(mount.container, 'orders-bar-0-0').style.height).toBe('50px');
+      expect(find(mount.container, 'orders-bar-1-0').style.height).toBe('100px');
+      expect(publishHeight).not.toHaveBeenCalled();
+      expect(commit.mock.calls.map(([, phase]) => phase)).toEqual(['mount']);
+    } finally {
+      mount.unmount();
+      publishHeight.mockRestore();
+    }
   });
   it('raises a column as one unit on entrance, never drawing a segment short, and is static with reduced motion', async () => {
     const input = [{ id: 'orders', label: 'Orders', points: [{ id: 'one', x: 1, y: 10 }] }, { id: 'refunds', label: 'Refunds', points: [{ id: 'one', x: 1, y: 5 }] }];

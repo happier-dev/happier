@@ -223,10 +223,8 @@ function AnimatedSeriesBar(props: SeriesBarProps & Readonly<{ change: BarChange;
   useEffect(() => {
     const first = !mounted.current;
     mounted.current = true;
-    if (first && !props.animateOnMount) {
-      animatedHeight.setValue(props.height);
-      return;
-    }
+    // The value already holds the initial height. Publishing it again wakes the web driver.
+    if (first && !props.animateOnMount) return;
     const animation = Animated.spring(animatedHeight, { toValue: props.height, ...props.change, useNativeDriver: false });
     animation.start();
     return () => animation.stop();
