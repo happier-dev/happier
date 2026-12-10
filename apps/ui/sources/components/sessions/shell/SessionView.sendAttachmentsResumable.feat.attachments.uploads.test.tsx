@@ -41,6 +41,7 @@ import { RawRecordSchema } from '@happier-dev/session-core/raw';
 import { SessionDraftDocumentV1Schema } from '@happier-dev/protocol/drafts/sessionDrafts';
 import type { MessageAckResponse } from '@happier-dev/protocol/updates';
 import { SessionSendUserTextInputFieldsSchema } from '@happier-dev/protocol/actions/specs/session/messages';
+import { File as NativeFile } from 'expo-file-system';
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -774,6 +775,12 @@ const refreshSessionMessagesSpy = vi.spyOn(realSyncRuntime, 'refreshSessionMessa
 // An attachment Send reaches the receiving daemon through the Home's Machine relay. The owner never enqueues it
 // locally (syncEngine removes the created Pending row and throws composerAttachmentRuntimeRequiredError on a
 // fallback-safe refusal), so the delivered input is observed where the daemon receives it.
+// A restored native draft reopens its file at the native filesystem boundary (attachmentDraftPersistence restoreFile),
+// so the fixture's file exists there; an absent file is the product's `attachment_source_missing`.
+function nativeAttachmentSource(uri: string, name: string, mimeType: string) {
+    new NativeFile(uri).writeSync('a');
+    return { kind: 'native' as const, uri, name, sizeBytes: 1, mimeType };
+}
 const relayedSends: Array<z.infer<typeof SessionSendUserTextInputFieldsSchema>> = [];
 function expectSingleRelayedSend() {
     expect(relayedSends).toHaveLength(1);
@@ -1411,7 +1418,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         { version: '0.3.0', active: false, delivery: 'pending', issued: true },
         { version: '0.3.0', active: true, delivery: 'pending', issued: true },
         { version: '0.3.0', active: true, delivery: 'pending', issued: false },
-    ] as const)('hydrates recoverable attachment drafts with one admission (CLI: $version, active: $active, route: $delivery, issued: $issued)', async ({ version, active, delivery, issued }) => {
+    ] as const)('hydrates recoverable attachment drafts with one admission (CLI: $version, active: $active, route: $delivery, issued: $issued)', async ({ version, active, issued }) => {
         sessionState.session.active = active;
         sessionState.session.presence = active ? 'online' : 'offline';
         // This is the runtime's CLI semantic version, not the metadata tuple
@@ -1429,7 +1436,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         writeSessionAttachmentDrafts(mainAttachmentDraftScope('srv_session_view'), [{
             id: 'draft-retry',
             source: issued
-                ? { kind: 'native', uri: 'file:///tmp/retry.txt', name: 'retry.txt', sizeBytes: 1, mimeType: 'text/plain' }
+                ? nativeAttachmentSource('file:///tmp/retry.txt', 'retry.txt', 'text/plain')
                 : { kind: 'memory', name: 'retry.txt', bytes: new Uint8Array([97]), mimeType: 'text/plain' },
             status: 'uploaded', uploadedPath: 'p1', uploadedSizeBytes: 1,
             uploadedMimeType: 'text/plain', sha256: 'h1',
@@ -1469,15 +1476,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             if (issued) expect(uploadSpy).not.toHaveBeenCalled();
             else expect(uploadSpy).toHaveBeenCalledTimes(1);
-            if (delivery === 'legacy_direct') {
-                expect(sendMessageSpy).toHaveBeenCalledTimes(1);
-                expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
-                expect(messageAckSpy).toHaveBeenCalledTimes(1);
-                expect(serverPendingRows.size).toBe(0);
-            }
-
-            const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = delivery === 'legacy_direct'
-                ? sendMessageSpy.mock.calls[0] ?? [] : relayedWriterArgs(expectSingleRelayedSend());
+            // The runtime's CLI version no longer selects a direct writer for an attachment Send: the owner delivers it
+            // through the Machine relay (or refuses it with the runtime-required error), never locally.
+            const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = relayedWriterArgs(expectSingleRelayedSend());
             expect(sentSessionId).toBe('s1');
             expect(sentText).toBe('hello');
             expect(sentDisplayText).toBeUndefined();
@@ -2031,7 +2032,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         sessionPendingMessagesState.current = [queuedMessage];
         writeSessionAttachmentDrafts(mainAttachmentDraftScope('srv_session_view'), [{
             id: 'draft-note',
-            source: { kind: 'native', uri: 'file:///tmp/draft-note.txt', name: 'draft-note.txt', sizeBytes: 1, mimeType: 'text/plain' },
+            source: nativeAttachmentSource('file:///tmp/draft-note.txt', 'draft-note.txt', 'text/plain'),
             status: 'pending',
         }]);
         writeSessionDraftValue(
@@ -2296,7 +2297,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         sessionPendingMessagesState.current = [queuedMessage];
         writeSessionAttachmentDrafts(mainAttachmentDraftScope('srv_session_view'), [{
             id: 'draft-note',
-            source: { kind: 'native', uri: 'file:///tmp/draft-note.txt', name: 'draft-note.txt', sizeBytes: 1, mimeType: 'text/plain' },
+            source: nativeAttachmentSource('file:///tmp/draft-note.txt', 'draft-note.txt', 'text/plain'),
             status: 'pending',
         }]);
         writeSessionDraftValue(
@@ -3264,7 +3265,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         sessionPendingMessagesState.current = [queuedMessage];
         writeSessionAttachmentDrafts(mainAttachmentDraftScope('srv_session_view'), [{
             id: 'draft-note',
-            source: { kind: 'native', uri: 'file:///tmp/draft-note.txt', name: 'draft-note.txt', sizeBytes: 1, mimeType: 'text/plain' },
+            source: nativeAttachmentSource('file:///tmp/draft-note.txt', 'draft-note.txt', 'text/plain'),
             status: 'pending',
         }]);
         writeSessionDraftValue(
