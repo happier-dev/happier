@@ -68,6 +68,41 @@ function changedCommitDependencyInputs({ repo, base, tree }) {
     { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').filter(path => DEPENDENCY_INPUT.test(path));
 }
 
+function hasHeaderlessSectionInMultiFilePatch(patch) {
+  let gitSections = 0;
+  let plainSections = 0;
+  let awaitingFileHeader = false;
+  let gitSectionHasNoContent = false;
+  let oldLines = 0;
+  let newLines = 0;
+  const lines = patch.split('\n');
+  for (const [index, line] of lines.entries()) {
+    // Inside a hunk, removed and added lines can look like file headers.
+    if (oldLines || newLines) {
+      if (line.startsWith(' ') || line.startsWith('-')) oldLines--;
+      if (line.startsWith(' ') || line.startsWith('+')) newLines--;
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u.exec(line);
+    if (hunk) {
+      oldLines = Number(hunk[1] ?? 1);
+      newLines = Number(hunk[2] ?? 1);
+    } else if (line.startsWith('diff --git ')) {
+      gitSections++;
+      awaitingFileHeader = true;
+      gitSectionHasNoContent = false;
+    } else if (awaitingFileHeader && /^(?:new mode |rename to |copy to )/u.test(line)) {
+      gitSectionHasNoContent = true;
+    } else if (awaitingFileHeader && line.startsWith('index ')) {
+      gitSectionHasNoContent = false;
+    } else if (line.startsWith('--- ') && lines[index + 1]?.startsWith('+++ ')) {
+      if (!awaitingFileHeader || gitSectionHasNoContent) plainSections++;
+      awaitingFileHeader = false;
+    }
+  }
+  return plainSections > 0 && gitSections + plainSections > 1;
+}
+
 /** Report newly introduced lockfile drift. A frozen check without a verdict must be retried. */
 export function commitLockfile({ repo, base, tree }) {
   const changedInputs = changedCommitDependencyInputs({ repo, base, tree });
@@ -75,6 +110,14 @@ export function commitLockfile({ repo, base, tree }) {
     return { findings: [], note: 'the packet changes no dependency input' };
   }
   const git = args => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 });
+  const patchInputs = changedInputs.filter(path => path.startsWith('patches/') && path.endsWith('.patch'));
+  if (patchInputs.length) {
+    const trackedPatches = git(['--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', tree, '--', ...patchInputs]);
+    const findings = trackedPatches.split('\0').filter(path => path && hasHeaderlessSectionInMultiFilePatch(
+      git(['show', `${tree}:${path}`]),
+    )).map(path => `${path}: every section of a multi-file pnpm patch requires a diff --git header`);
+    if (findings.length) return { findings, note: '' };
+  }
   const untracked = untrackedImporters(git, tree);
   if (untracked.length) {
     const inherited = new Set(untrackedImporters(git, base));

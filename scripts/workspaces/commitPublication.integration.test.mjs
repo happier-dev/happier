@@ -118,6 +118,51 @@ test('a writer supervised before cutover can complete its existing packet', { ti
 });
 
 
+test('publication refuses a multi-file pnpm patch with a missing Git file header', t => {
+  const { base, git, commit, publish } = fixture(t);
+  const candidate = commit('patches/vendor.patch', [
+    'diff --git a/first.js b/first.js',
+    '--- a/first.js',
+    '+++ b/first.js',
+    '@@ -1 +1 @@',
+    '-original',
+    '+changed',
+    '--- a/second.js',
+    '+++ b/second.js',
+    '@@ -1 +1 @@',
+    '-original',
+    '+changed',
+    '',
+  ].join('\n'));
+  const result = publish(candidate);
+  assert.equal(result.status, 10, result.stdout + result.stderr);
+  assert.match(result.stderr, /patches\/vendor\.patch.*diff --git/);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+});
+
+test('publication accepts a single plain patch and Git file headers outside patch hunks', async t => {
+  const patch = [
+    '--- a/first.js',
+    '+++ b/first.js',
+    '@@ -1 +1 @@',
+    '--- old code',
+    '+++ new code',
+    '',
+  ].join('\n');
+  await t.test('single plain patch', t => {
+    const { commit, publish } = fixture(t);
+    const result = publish(commit('patches/vendor.patch', patch));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  });
+  await t.test('multiple Git file sections', t => {
+    const { commit, publish } = fixture(t);
+    const bytes = 'diff --git a/first.js b/first.js\n' + patch
+      + 'diff --git a/second.js b/second.js\nold mode 100644\nnew mode 100755\n';
+    const result = publish(commit('patches/vendor.patch', bytes));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  });
+});
+
 test('a queued lockfile cannot add an importer whose manifest the new parent removed', t => {
   const { repo, git } = fixture(t);
   mkdirSync(join(repo, 'packages', 'leaf'), { recursive: true });
