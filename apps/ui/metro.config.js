@@ -1060,15 +1060,6 @@ const resolveAppRequest = (context, moduleName, platform) => {
   if (moduleName === "event-target-shim/index") {
     resolvedModuleName = "event-target-shim";
   }
-  // Some upstream packages import `@noble/hashes/crypto.js`, but noble-hashes only exports `./crypto`.
-  // Metro can crash when resolution throws inside a large monorepo watch crawl; normalize to the exported subpath.
-  if (moduleName === "@noble/hashes/crypto.js") {
-    resolvedModuleName = "@noble/hashes/crypto";
-  }
-  if (path.normalize(String(moduleName)) === path.resolve(rootNodeModules, "@noble/hashes/crypto.js")) {
-    resolvedModuleName = "@noble/hashes/crypto";
-  }
-
   const bundledPluginUiArtifactAsset = resolveBundledPluginUiArtifactAsset(resolvedModuleName);
   if (bundledPluginUiArtifactAsset) return bundledPluginUiArtifactAsset;
 

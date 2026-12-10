@@ -218,27 +218,17 @@ describe('apps/ui/metro.config.js (Expo resolution fallbacks)', () => {
         }
     });
 
-    it('rewrites @noble/hashes/crypto.js to an exported subpath', () => {
+    it.each([
+        '@noble/hashes/crypto.js',
+        path.resolve(__dirname, '../../../../node_modules/@noble/hashes/crypto.js'),
+    ])('leaves Noble crypto resolution to Metro for %s', (request) => {
         const config = requireFreshMetroConfig();
+        const resolution = { type: 'empty' };
+        const resolveRequest = vi.fn(() => resolution);
+        const originModulePath = path.resolve(__dirname, '../../index.ts');
 
-        expect(() => config.resolver.resolveRequest({}, '@noble/hashes/crypto.js', 'web')).not.toThrow();
-
-        const result = config.resolver.resolveRequest({}, '@noble/hashes/crypto.js', 'web');
-        expect(result?.type).toBe('sourceFile');
-        expect(typeof result?.filePath).toBe('string');
-        expect(fs.existsSync(String(result?.filePath))).toBe(true);
-    });
-
-    it('rewrites absolute @noble/hashes/crypto.js file requests before Metro package export validation', () => {
-        const config = requireFreshMetroConfig();
-        const cryptoJsPath = path.resolve(__dirname, '../../../../node_modules/@noble/hashes/crypto.js');
-
-        expect(() => config.resolver.resolveRequest({}, cryptoJsPath, 'web')).not.toThrow();
-
-        const result = config.resolver.resolveRequest({}, cryptoJsPath, 'web');
-        expect(result?.type).toBe('sourceFile');
-        expect(typeof result?.filePath).toBe('string');
-        expect(fs.existsSync(String(result?.filePath))).toBe(true);
+        expect(config.resolver.resolveRequest({ originModulePath, resolveRequest }, request, 'web')).toBe(resolution);
+        expect(resolveRequest).toHaveBeenCalledWith(expect.anything(), request, 'web');
     });
 
     it('disables Watchman in stack builds (HAPPIER_STACK_STACK set)', () => {
