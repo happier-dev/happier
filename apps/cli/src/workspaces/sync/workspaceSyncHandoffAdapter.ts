@@ -623,7 +623,11 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
       }
       await operation?.fence?.release('commit');
       if (prepared.relationshipId) await registry.bindRelationship(input.operationId, prepared.relationshipId, 'relationship');
-      else if (!operation?.hadPrivateExecution) await registry.release(input.operationId);
+      else if (!operation?.hadPrivateExecution
+        || (!operation.fence && registry.getByOperationId(input.operationId)?.execution.onSourceRootReleased)) {
+        // A no-op handoff has no source fence to retire its finite return stage.
+        await registry.release(input.operationId);
+      }
       preparedOperations.delete(input.operationId);
       return buildSettledResult(input.operationId, prepared, operation?.finalizedStatus ?? prepared.status, operation?.finalizedRoute ?? prepared.traversed);
     },
