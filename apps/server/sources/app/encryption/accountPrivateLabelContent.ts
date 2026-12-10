@@ -15,9 +15,8 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
     readRequiredResourceRecipientEnvelopeRejectionV1,
+    readSavedSecretAudienceRecipientAccountsInTx,
     readTargetOwnerRecipientEnvelopeRejectionV1,
-    resolveSavedSecretAudienceAccountIdsInTx,
-    RESOURCE_RECIPIENT_ACCOUNT_SELECT,
     type ResourceRecipientEnvelopeRow,
 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import type { Tx } from "@/storage/inTx";
@@ -95,20 +94,13 @@ export async function admitAccountPrivateLabelWriteInTx(
     } catch {
         return { kind: "recipient_envelope_rejected" };
     }
-    const expectedRecipientAccountIds = await resolveSavedSecretAudienceAccountIdsInTx(tx, {
+    const { recipientAccountIds, accountsById } = await readSavedSecretAudienceRecipientAccountsInTx(tx, {
         ownerAccountId: params.accountId,
-        accountIds: [],
-        teamIds: [],
-        groupIds: [],
-    });
-    const recipients = await tx.account.findMany({
-        where: { id: { in: [...expectedRecipientAccountIds] } },
-        select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
     });
     const rejection = readRequiredResourceRecipientEnvelopeRejectionV1({
-        expectedRecipientAccountIds,
+        expectedRecipientAccountIds: recipientAccountIds,
         envelopes,
-        recipientsById: new Map(recipients.map((recipient) => [recipient.id, recipient])),
+        recipientsById: accountsById,
     });
     return rejection === null ? validated : { kind: "recipient_envelope_rejected" };
 }

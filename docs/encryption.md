@@ -624,6 +624,8 @@ writes carry the acting Account identity even when key custody is unavailable.
 A missing or mismatched local key refuses its owed envelope. Peer rows use the
 captured Home's admitted bindings. Already prepared envelopes are retained
 for same-DEK repairs.
+Home-generated MCP OAuth token labels use the same sealer with the recipient
+binding admitted by the Home's private-label census.
 
 Personal vault-backed secrets extend the same resource content and envelope.
 The existing `v: 1` inline content remains readable; `v: 2` external content

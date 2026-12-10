@@ -1070,11 +1070,14 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         const { MCP_OAUTH_SESSION_COOKIE_NAME } = await import("./registerRemoteMcpOAuthRoutes");
         const { signAccountContentKeyBindingV1 } = await import("@happier-dev/protocol/crypto/accountContentKeyBindingV1");
         const tweetnacl = (await import("tweetnacl")).default;
-        const { encodeBase64 } = await import("@happier-dev/protocol/crypto/base64");
-        const { PrivateLabelStoredV1Schema } = await import("@happier-dev/protocol/crypto/privateLabelV1");
+        const { PrivateLabelStoredV1Schema, openPrivateLabelV1 } = await import("@happier-dev/protocol/crypto/privateLabelV1");
+        const { pqcWriterActivationEnabled } = await import("@happier-dev/protocol/crypto/pqcWriterActivation");
+        const rotated = pqcWriterActivationEnabled
+            ? await (await import("@/testkit/rotatedAccount")).createRotatedE2eeAccount({ seed: 86 })
+            : null;
         const signingKeyPair = tweetnacl.sign.keyPair();
         const contentKeyPair = tweetnacl.box.keyPair();
-        const account = await db.account.create({
+        const account = rotated ? { id: rotated.accountId } : await db.account.create({
             data: {
                 publicKey: Buffer.from(signingKeyPair.publicKey).toString("hex"),
                 encryptionMode: "e2ee",
@@ -1172,8 +1175,9 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     resource: "https://home.happier.example/mcp",
                 }).toString(),
             });
-            expect(tokenRes.statusCode).toBe(200);
-            const tokenBody = tokenRes.json() as { token_id: string; access_token: string };
+            expect(tokenRes.statusCode, tokenRes.statusCode === 200
+                ? undefined : tokenRes.json<{ error_description?: string }>().error_description).toBe(200);
+            const tokenBody = tokenRes.json<{ token_id: string; access_token: string }>();
             expect(tokenBody.access_token).toBeTruthy();
 
             const storedRow = await db.accountApiToken.findUniqueOrThrow({
@@ -1184,7 +1188,20 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(storedLabel.content.t).toBe("encrypted");
             expect(storedLabel.recipients).toHaveLength(1);
             expect(storedLabel.recipients[0]!.accountId).toBe(account.id);
-            expect(encodeBase64(contentKeyPair.publicKey, "base64").length).toBeGreaterThan(0);
+            if (rotated) {
+                const { decodeBase64 } = await import("@happier-dev/protocol/crypto/base64");
+                const { openEncryptedDataKeyEnvelopeV1 } = await import("@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1");
+                const { loadXWingDraft11 } = await import("@happier-dev/protocol/crypto/xWingDraft11");
+                const dataKey = openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(storedLabel.recipients[0]!.envelope.encryptedDataKey),
+                    purpose: "private-label", recipient: rotated.currentRecipient, kem: await loadXWingDraft11(),
+                });
+                expect(dataKey).toBeInstanceOf(Uint8Array);
+                expect(openPrivateLabelV1({
+                    binding: { entity: "account_api_token", field: "label", id: tokenBody.token_id },
+                    label: storedLabel, readPolicy: { kind: "account-owned", contentEncryptionMode: "e2ee" }, dataKey: dataKey ?? undefined,
+                })).toMatch(/^MCP OAuth: /);
+            }
         } finally {
             await app.close();
         }

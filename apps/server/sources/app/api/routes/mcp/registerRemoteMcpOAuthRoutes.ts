@@ -9,8 +9,10 @@ import {
     sealPrivateLabelV1,
     type PrivateLabelStoredV1,
 } from "@happier-dev/protocol/crypto/privateLabelV1";
-import { prepareSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { AccountRecipientKeyUnavailableError } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -18,8 +20,9 @@ import { requireAccountSecurityMutation } from "@/app/api/utils/requirePresentUs
 import { verifyRequestPrincipal } from "@/app/api/utils/verifyRequestPrincipal";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
-import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
+import { readPrivateLabelRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { readRequestHomeEnv, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { normalizeHttpUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -760,39 +763,57 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                     };
                     const accountRow = await db.account.findUnique({
                         where: { id: pending.accountId },
-                        select: { encryptionMode: true, contentPublicKey: true },
+                        select: { encryptionMode: true },
                     });
                     const encryption = accountRow ? resolveEffectiveAccountEncryptionModeFromAccountRow(accountRow) : null;
                     if (!accountRow || encryption?.status !== "ready") {
                         return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
                     }
                     if (encryption.mode === "e2ee") {
-                        const census = await inTx(
-                            (tx) => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, { ownerAccountId: pending.accountId }),
-                            { readOnly: true },
-                        );
-                        if (census.recipients.length === 0) {
+                        const { recipients, homeId } = await inTx(async tx => ({
+                            recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: pending.accountId }),
+                            homeId: pqcWriterActivationEnabled ? await readCurrentServerIdentityId(process.env, tx) : null,
+                        }), { readOnly: true });
+                        if (recipients.length === 0) {
                             return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
                         }
-                        const dataKey = new Uint8Array(randomBytes(32));
-                        effectiveLabel = sealPrivateLabelV1({
-                            mode: "e2ee",
-                            binding,
-                            value: defaultLabelValue,
-                            dataKey,
-                            recipients: prepareSavedSecretResourceRecipientEnvelopesV1({
-                                recipients: census.recipients,
+                        const random = (length: number) => new Uint8Array(randomBytes(length));
+                        const dataKey = random(32);
+                        try {
+                            const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
+                                recipients,
                                 resourceDataKey: dataKey,
-                                randomBytes: (length) => new Uint8Array(randomBytes(length)),
-                            }).map((recipient) => ({
-                                accountId: recipient.recipientAccountId,
-                                envelope: {
-                                    encryptedDataKey: recipient.encryptedDataKey,
-                                    recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
-                                },
-                            })),
-                            randomBytes: (length) => new Uint8Array(randomBytes(length)),
-                        });
+                                purpose: "private-label",
+                                randomBytes: random,
+                                homeId,
+                                actor: null,
+                                freshKey: true,
+                            });
+                            if (prepared.length !== recipients.length) {
+                                return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
+                            }
+                            effectiveLabel = sealPrivateLabelV1({
+                                mode: "e2ee",
+                                binding,
+                                value: defaultLabelValue,
+                                dataKey,
+                                recipients: prepared.map(recipient => ({
+                                    accountId: recipient.recipientAccountId,
+                                    envelope: {
+                                        encryptedDataKey: recipient.encryptedDataKey,
+                                        recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
+                                    },
+                                })),
+                                randomBytes: random,
+                            });
+                        } catch (error) {
+                            if (error instanceof AccountRecipientKeyUnavailableError) {
+                                return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
+                            }
+                            throw error;
+                        } finally {
+                            dataKey.fill(0);
+                        }
                     } else {
                         effectiveLabel = sealPrivateLabelV1({
                             mode: "plain",
