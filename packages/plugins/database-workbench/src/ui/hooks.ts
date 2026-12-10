@@ -493,7 +493,8 @@ export function useDatabaseActivitySnapshot(targetKey: string, request: Activity
 }
 
 function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, presented: boolean,
-    intervalMs: number | null, refreshOnReveal = true) {
+    configuredIntervalMs: number | null, refreshOnReveal = true) {
+    const intervalMs = configuredIntervalMs ?? 0;
     const instance = useWorkbenchInstance();
     const useActivityMachineOffline = useHostDatabaseWorkbench()?.useActivityMachineOffline ?? useUnknownActivityMachine;
     const selected = useMemo(() => {
@@ -517,12 +518,12 @@ function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, p
         const previous = releaseActivity.current;
         const { value, error } = resource.getSnapshot();
         // Keep the selected read alive while the Account cadence changes.
-        releaseActivity.current = resource.retainAutoRefresh({ intervalMs: intervalMs ?? 0,
+        releaseActivity.current = resource.retainAutoRefresh({ intervalMs,
             ...(previous || (!refreshOnReveal && value !== null && error === null) ? { refreshOnRetain: false } : {}) });
         previous?.();
     }, [resource, offline, intervalMs, refreshOnReveal]);
     return useMemo(() => ({ observation: snapshot.value ?? undefined,
         loading: snapshot.loading, error: snapshot.error,
-        supported: resource !== undefined, offline, autoRefreshEnabled: (intervalMs ?? 0) > 0 && !offline, refresh: () => resource?.refresh() }),
+        supported: resource !== undefined, offline, autoRefreshEnabled: intervalMs > 0 && !offline, refresh: () => resource?.refresh() }),
     [snapshot, resource, intervalMs, offline]);
 }
