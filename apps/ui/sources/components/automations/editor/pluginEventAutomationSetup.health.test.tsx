@@ -2075,4 +2075,263 @@ it.each([
     }
 });
 
+it('handles Telemetry regression Deployment succeeded setup for Home-hosted, multi-Machine unplaced, and zero-Machine environments', async () => {
+    const { InlinePluginEventEditor, PluginEventAutomationEditor } = await import('./PluginEventAutomationEditor');
+    const { TriggerPluginEventRows } = await import('@/components/workflows/triggers/TriggerPluginEventRows');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { subjectStarterEventSeed } = await import('@/components/workflows/triggers/subjectTriggerStarters');
+    const { t } = await import('@/text');
+    const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const disposeLoader = await installRealActionExecutorModuleLoader();
+    const accountId = 'telemetry-regression-deployment-succeeded';
+    const serverIdentityId = 'srv_telemetry_regression_succeeded';
+    const collectorMachineId = 'eadc2422-b42b-478d-97b1-af9b530d5f08';
+    const peerMachineId = '9a09f742-81c9-4e1a-b73e-44d4db9f7602';
+    const http = createHomeHubArtifactHttpBoundary(accountId);
+    let exactIntentRead: unknown = null;
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'https://telemetry-regression-succeeded.test',
+        serverIdentityId,
+        accountId,
+        machineId: collectorMachineId,
+        peerMachineId,
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'] && exactIntentRead) {
+                return Response.json(exactIntentRead);
+            }
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            return http.request(input, init);
+        },
+    });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+    const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    const { readPluginUiExecutionOriginCandidates } = await import('@/sync/domains/plugins/ui/projectionUnion');
+    const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected Telemetry regression Account');
+
+    const collector = healthSetupFixture(connection.serverId, serverIdentityId, false,
+        { eventId: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.localId, actionId: 'deployment-succeeded/setup' },
+        PLUGIN_MANIFEST, collectorMachineId);
+    const peer = healthSetupFixture(connection.serverId, serverIdentityId, false,
+        { eventId: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.localId, actionId: 'deployment-succeeded/setup' },
+        PLUGIN_MANIFEST, peerMachineId);
+    const { pluginId } = collector;
+    const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+    if (!admitted.ok) throw new Error('Expected admitted Machine services declaration');
+    const declarationDigestSha256: `sha256:${string}` = `sha256:${'e'.repeat(64)}`;
+    const guidedIntentRead: PluginAccountAvailabilityIntentReadResponseV1 = {
+        availabilityCursor: 1,
+        hostingCapability: { enabled: false },
+        intent: { pluginId, enabled: true, desiredVersion: null, offlineUiHosting: 'disabled', writableCollections: [], revision: 'telemetry-regression' },
+        release: null,
+        uiArtifacts: [],
+        packageAssets: [],
+        currentDeclaration: null,
+        machineDeclarations: [
+            { machineId: collectorMachineId, machineInstallationId: 'collector-installation', declaration: { declarationDigestSha256 } },
+            { machineId: peerMachineId, machineInstallationId: 'peer-installation', declaration: { declarationDigestSha256 } },
+        ],
+    };
+    exactIntentRead = { ...guidedIntentRead, declarationBodies: [{ declarationDigestSha256, manifest: admitted.manifest }] };
+    replacePluginAccountAvailabilityProjection({
+        scope: lifetime.scope,
+        snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId, response: guidedIntentRead }] },
+    });
+
+    const singleSourceFacts = readPluginUiExecutionOriginCandidates({
+        pluginId,
+        projection: collector.inputs.pluginUiProjection,
+        members: [{
+            machineId: collectorMachineId, serverId: connection.serverId, serverIdentityId,
+            projection: collector.inputs.pluginUiProjection, phase: 'current', interactionEnabled: true,
+        }],
+    });
+    const multiSourceFacts = readPluginUiExecutionOriginCandidates({
+        pluginId,
+        projection: collector.inputs.pluginUiProjection,
+        members: [
+            { machineId: collectorMachineId, serverId: connection.serverId, serverIdentityId,
+                projection: collector.inputs.pluginUiProjection, phase: 'current', interactionEnabled: true },
+            { machineId: peerMachineId, serverId: connection.serverId, serverIdentityId,
+                projection: peer.inputs.pluginUiProjection, phase: 'current', interactionEnabled: true },
+        ],
+    });
+    let disposeProjection = publishCommittedAppShellPluginUiProjection(
+        () => collector.inputs.pluginUiProjection,
+        id => id === pluginId ? singleSourceFacts : null,
+    );
+
+    const setupInput = { v: 1 as const, serverId: connection.serverId, environmentId: 'env-hosted-fa35' };
+    const submitted: unknown[] = [];
+    rpc.respond = request => {
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            const target = request.machineId === peerMachineId ? peer : collector;
+            return { protocolVersion: 1, projection: target.projection, automationEligibleEvents: [target.event] };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+            return { ok: true, inputSchema: collector.event.setupAction.inputSchema };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+            const input = DeploymentReceiptEventSetupV1Schema.parse(Reflect.get(Object(request.payload), 'input'));
+            submitted.push(input);
+            return {
+                ok: true,
+                result: {
+                    v: 1,
+                    sourceInstanceId: `deployment-${input.environmentId}-succeeded`,
+                    sourceContractVersion: 1,
+                    sourceConfig: { ...input, observingSince: 1 },
+                    displayLabel: input.environmentId,
+                },
+            };
+        }
+        return undefined;
+    };
+
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    const press = (id: string) => pressTestInstanceAsync(
+        screen?.findAllByType(RoundButton).find(row => row.props.testID === id)
+            ?? screen?.findAllByType(HappierPressable).find(row => row.props.testID === id),
+        id,
+    );
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        const collectorMachine = createMachineFixture({
+            ...collector.fresh.machineTarget.machine,
+            presenceProtocolVersion: 1,
+            metadata: { host: 'Telemetry Collector', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/collector', homeDir: '/home/collector' },
+        });
+        const peerMachine = createMachineFixture({
+            ...peer.fresh.machineTarget.machine,
+            presenceProtocolVersion: 1,
+            metadata: { host: 'Peer Watcher', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/peer', homeDir: '/home/peer' },
+        });
+        storage.getState().applyMachines([collectorMachine], true, { sourceServerId: connection.serverId });
+        observeMachinePresenceForTest(lifetime.scope, [collectorMachineId]);
+
+        // 1) Home-hosted Environment (`machineId: null` from `/workflows/new`, `monitoringMachineId: collectorMachineId`
+        //    from `useOpenTelemetryRegressionWorkflow`): loads catalog, auto-selects the Machine and Deployment succeeded,
+        //    configures source, and enables Done.
+        const hostedSeed = subjectStarterEventSeed('deploymentSucceeded', {
+            deploymentEnvironment: { serverId: connection.serverId, projectSourceId: 'source-fa35', environmentId: setupInput.environmentId },
+            controllerMachineId: collectorMachineId,
+        });
+        const completed: unknown[] = [];
+        screen = await renderScreen(
+            <TriggerPluginEventRows
+                testID="regression-trigger"
+                when={{ kind: 'pluginEvent', value: null, eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded }}
+                onChange={next => completed.push(next)}
+                machineId={null}
+                serverId={connection.serverId}
+                initialEventSeed={hostedSeed}
+                editing
+            />,
+        );
+        await waitForHomeGovernance(() => {
+            const configure = screen!.findAllByType(HappierPressable).find(row => row.props.testID === 'automation-event-configure-source');
+            expect(configure?.props.disabled).toBe(false);
+        });
+        expect(screen.findAllByTestId('automation-event-catalog-status')).toHaveLength(0);
+        await press('automation-event-configure-source');
+        await waitForHomeGovernance(() => {
+            const done = screen!.findAllByType(RoundButton).find(row => row.props.testID === 'automation-plugin-event-done');
+            expect(done?.props.disabled).toBe(false);
+            expect(screen!.findByType(InlinePluginEventEditor).props.model.createDraft).not.toBeNull();
+        });
+        expect(submitted).toEqual([setupInput]);
+        await press('automation-plugin-event-done');
+        expect(completed).toHaveLength(1);
+        await screen.unmount();
+        screen = undefined;
+
+        // 2) Unplaced multi-Machine case (`authoringMachineId: null`, no `monitoringMachineId`, 2 eligible Machines):
+        //    renders the watcher picker while catalog is idle so choosing one loads the catalog and enables Done.
+        disposeProjection();
+        storage.getState().applyMachines([collectorMachine, peerMachine], true, { sourceServerId: connection.serverId });
+        observeMachinePresenceForTest(lifetime.scope, [collectorMachineId, peerMachineId]);
+        disposeProjection = publishCommittedAppShellPluginUiProjection(
+            () => collector.inputs.pluginUiProjection,
+            id => id === pluginId ? multiSourceFacts : null,
+        );
+        const unplacedSeed = subjectStarterEventSeed('deploymentSucceeded', {
+            deploymentEnvironment: { serverId: connection.serverId, projectSourceId: 'source-fa35', environmentId: setupInput.environmentId },
+        });
+        expect(unplacedSeed?.monitoringMachineId).toBeUndefined();
+        screen = await renderScreen(
+            <PluginEventAutomationEditor
+                automationId="new-regression"
+                clientId="multi-machine"
+                value={null}
+                seed={null}
+                initialEventRef={DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded}
+                initialSetupSeed={unplacedSeed}
+                authoringMachineId={null}
+                serverId={connection.serverId}
+                onComplete={vi.fn()}
+                onCancel={vi.fn()}
+            />,
+        );
+        await waitForHomeGovernance(() => {
+            expect(screen!.findByTestId('automation-event-watcher-picker')).not.toBeNull();
+            expect(screen!.findByType(InlinePluginEventEditor).props.model.watcherCandidates).toHaveLength(2);
+        });
+        expect(screen.findAllByType(RoundButton).find(row => row.props.testID === 'automation-plugin-event-done')?.props.disabled).toBe(true);
+        await act(async () => {
+            const model = screen!.findByType(InlinePluginEventEditor).props.model;
+            model.selectWatcher(model.watcherCandidates[0]!);
+        });
+        await waitForHomeGovernance(() => {
+            const configure = screen!.findAllByType(HappierPressable).find(row => row.props.testID === 'automation-event-configure-source');
+            expect(configure?.props.disabled).toBe(false);
+        });
+        await press('automation-event-configure-source');
+        await waitForHomeGovernance(() => {
+            const done = screen!.findAllByType(RoundButton).find(row => row.props.testID === 'automation-plugin-event-done');
+            expect(done?.props.disabled).toBe(false);
+            expect(screen!.findByType(InlinePluginEventEditor).props.model.createDraft).not.toBeNull();
+        });
+        await screen.unmount();
+        screen = undefined;
+
+        // 3) Zero-Machine case (`authoringMachineId: null`, 0 eligible Machines):
+        //    shows automation-event-catalog-status and keeps Done disabled (fail closed).
+        disposeProjection();
+        storage.getState().applyMachines([], true, { sourceServerId: connection.serverId });
+        disposeProjection = publishCommittedAppShellPluginUiProjection(
+            () => collector.inputs.pluginUiProjection,
+            () => null,
+        );
+        screen = await renderScreen(
+            <PluginEventAutomationEditor
+                automationId="new-regression"
+                clientId="zero-machine"
+                value={null}
+                seed={null}
+                initialEventRef={DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded}
+                initialSetupSeed={unplacedSeed}
+                authoringMachineId={null}
+                serverId={connection.serverId}
+                onComplete={vi.fn()}
+                onCancel={vi.fn()}
+            />,
+        );
+        expect(screen.findByTestId('automation-event-catalog-status')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('automations.form.trigger.eventCatalogNeedsMachine'));
+        expect(screen.findAllByTestId('automation-event-watcher-picker')).toHaveLength(0);
+        expect(screen.findAllByType(RoundButton).find(row => row.props.testID === 'automation-plugin-event-done')?.props.disabled).toBe(true);
+        expect(screen.findByType(InlinePluginEventEditor).props.model.createDraft).toBeNull();
+    } finally {
+        await screen?.unmount();
+        disposeProjection();
+        disposeLoader();
+        clearDaemonMergedProjectionCacheForTests();
+        await connection.dispose();
+    }
+});
+
 });
