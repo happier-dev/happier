@@ -1221,6 +1221,14 @@ replace controller preparation. Unchanged outputs are reused. Source-runtime
 resolution continues to use authored workspace exports independently of this
 finite preparation command.
 
+On a sibling command checkout, the dispatcher publishes its reservation under
+the replica lifecycle lock. After settlement, the last reservation on a
+worker releases the marker-owned command replica. The retirement owner checks
+worker process use and pauses the exact one-way writer before removing the
+replica. A later dispatch rematerializes it and resumes that session through
+the normal synchronization barrier. Service placements, other workers and
+the controller checkout keep their own lifecycles.
+
 Remaining workspace dist consumers share build-mode selection and compiler
 arguments through `packages/cli-common/workspaceChildBuildEnv.mjs`, including the
 generic package emitter and cli-common's atomic compiler. `source-dev` and

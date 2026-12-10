@@ -1413,8 +1413,15 @@ esac
 
 stack_dir=$(dirname -- "$config_path")
 cache_dir="$stack_dir/dev-target-command-load-native"
+replica_retirement="$script_dir/../scripts/utils/dev_targets/command_replica_retirement.mjs"
 if ! mkdir -p -- "$cache_dir" 2>/dev/null \
     || ! (umask 077; probe=$(mktemp "$cache_dir/.write-probe.XXXXXX") && rm -f -- "$probe") 2>/dev/null; then
+  # A sibling's projection and reservations share one authority. A fallback
+  # directory would hide queued commands from that replica's completion owner.
+  if [ -n "$command_repo_root" ]; then
+    printf '[preferred-execution] command replica reservation directory is unavailable: %s\n' "$cache_dir" >&2
+    exit 1
+  fi
   # Sandboxed callers can read the canonical stack projection while being
   # intentionally unable to mutate stack-owned runtime state. Command-load
   # caches are disposable local coordination, so keep remote execution
@@ -2379,9 +2386,17 @@ if [ -n "$reservation_temporary" ] && command -v flock >/dev/null 2>&1; then
     fi
   fi
 fi
+publish_dispatch_reservation() {
+  if [ -z "$command_repo_root" ]; then
+    mv -f -- "$reservation_temporary" "$reservation_path"
+  else
+    node "$replica_retirement" --publish-reservation "$(dirname -- "$command_executor_config_path")" \
+      "$command_repo_root" "$reservation_temporary" "$reservation_path" 8>&-
+  fi
+}
 if [ -z "$reservation_temporary" ] \
     || ! printf '%s\n%s\n%s\n%s\n%s\n' "$$" "$command_class" "$execution_id" "$(heavyweight_process_token "$$")" "$typecheck_affinity_key" > "$reservation_temporary" \
-    || ! mv -f -- "$reservation_temporary" "$reservation_path"; then
+    || ! publish_dispatch_reservation; then
   if [ "$reservation_lock_held" -eq 1 ]; then
     flock -u 8 2>/dev/null || true
     exec 8>&-
@@ -2393,13 +2408,22 @@ if [ -z "$reservation_temporary" ] \
 fi
 release_placement_decision
 release_reservation() {
+  retire_completed_replica=0
   if [ "${reservation_remote_pending-0}" = 0 ]; then
-    rm -f -- "$reservation_path" 2>/dev/null || true
+    if rm -f -- "$reservation_path" 2>/dev/null && [ "${replica_cleanup_armed-0}" = 1 ]; then
+      retire_completed_replica=1
+      replica_cleanup_armed=0
+    fi
   fi
   if [ "$reservation_lock_held" -eq 1 ]; then
     flock -u 8 2>/dev/null || true
     exec 8>&-
     reservation_lock_held=0
+  fi
+  if [ "$retire_completed_replica" = 1 ]; then
+    node "$replica_retirement" "$(dirname -- "$command_executor_config_path")" "$executor_repo_root" \
+      --start-completion "$command_repo_root" "$selected_name" \
+      || printf '[preferred-execution] command replica completion cleanup could not start: %s\n' "$command_repo_root" >&2
   fi
 }
 record_remote_command_completion() {
@@ -2701,6 +2725,7 @@ if [ "${policy_workspaceSync-1}" = 0 ]; then
   # They need neither command custody nor its process/cleanup lifecycle.
   observation_script="$remote_path_setup $remote_script cd -- $(quote_remote "$remote_cwd");$remote_command_environment exec$remote_command_arguments"
   cleanup_probe_tmp
+  [ -z "$command_repo_root" ] || replica_cleanup_armed=1
   trap release_reservation EXIT
   run_remote_ssh_probe "exec bash -lc $(quote_remote "$observation_script")"
   status=$?
@@ -2829,6 +2854,7 @@ handle_selected_command_connection_failure() {
 
 cleanup_probe_tmp
 trap - EXIT HUP INT TERM
+[ -z "$command_repo_root" ] || replica_cleanup_armed=1
 (exec 8>&-; flush_selected_sync "$@") &
 flush_pid=$!
 cancel_selected_flush() {

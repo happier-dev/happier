@@ -4,14 +4,15 @@ import { appendFile, lstat, readdir, readFile, rename, rm, writeFile } from 'nod
 import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { parseDevTargetsConfig } from './config.mjs';
-import { resolveMutagenRepositoryKey } from './mutagen_project.mjs';
+import { parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
+import { resolveMutagenRepositoryKey, resolveMutagenSessionName } from './mutagen_project.mjs';
 import {
   MUTAGEN_SYNC_LIST_JSON_TEMPLATE,
   resolveDevTargetMutagenRuntime,
 } from './mutagen_runtime.mjs';
 import { posixQuote, prependRemotePath, renderCommandReplicaOwner } from './remote_commands.mjs';
 import { runDevTargetControlProcess, withCommandReplicaLifecycleLock, withDevTargetSyncProjectLifecycleLock } from './sync_project.mjs';
+import { resolveDevTargetServicePlans } from './service_placement.mjs';
 import { HISTORICAL_TEMP_RETENTION_MS, observeHistoricalTempProcessReferences } from './historical_temp_roots.mjs';
 
 const COMMAND_STATE_PREFIX = 'commands-';
@@ -48,6 +49,12 @@ function buildRemoteCommandReplicaRemovalCommand(targets, dryRun) {
   return prependRemotePath(targets[0], `node ${posixQuote(entry)} --retire-worker-replicas ${dryRun ? '--dry-run' : '--apply'} <<'HAPPIER_REPLICAS'\n`
     + JSON.stringify(targets.map(({ repoDir, executorRepoDir, idle }) => ({ repoDir, executorRepoDir, idle })))
     + '\nHAPPIER_REPLICAS\n');
+}
+
+async function observeOrRemoveWorkerReplicas(target, replicas, dryRun, env, runProcess) {
+  return await runProcess({ label: `remote:${target.name}`, command: 'ssh', args: [
+    ...(target.sshConfigFile ? ['-F', target.sshConfigFile] : []), '-o', 'BatchMode=yes', target.ssh, 'sh -s',
+  ], input: buildRemoteCommandReplicaRemovalCommand(replicas, dryRun), env });
 }
 
 // The controller owns synchronization lifetime; the worker owns process use.
@@ -176,6 +183,71 @@ export async function withCommandReplicaLifecycle({ stackDir, sourceDirs, env = 
   return await acquire(0);
 }
 
+export async function publishCommandReplicaReservation({ stackDir, sourceDir, temporary, destination }) {
+  await withCommandReplicaLifecycle({ stackDir, sourceDirs: [sourceDir] }, () => rename(temporary, destination));
+}
+
+export async function retireCompletedCommandReplica(
+  { stackDir, executorRepoRoot, sourceDir, targetName, env = process.env },
+  { runProcess = runDevTargetControlProcess } = {},
+) {
+  const executor = resolve(executorRepoRoot);
+  const source = resolve(sourceDir);
+  if (source === executor || dirname(source) !== dirname(executor)) return { state: 'retained' };
+  return await withCommandReplicaLifecycle({ stackDir, sourceDirs: [source], env }, async () => {
+    const stateDir = join(stackDir, `${COMMAND_STATE_PREFIX}${basename(source)}`);
+    const raw = await readJson(join(stateDir, 'dev-targets.json'));
+    if (!raw) return { state: 'retained' };
+    const config = parseDevTargetsConfig(raw);
+    const target = config.targets.find(candidate => candidate.name === targetName);
+    if (!isSiblingReplicaTarget(target, basename(source))) return { state: 'retained' };
+    const plans = resolveDevTargetServicePlans({
+      targets: [target], policy: resolveDevTargetExecutionPolicy(config),
+      requested: { server: true, expo: true, daemon: true },
+    });
+    if (plans.targets.some(plan => Object.values(plan.services).some(Boolean))) return { state: 'retained' };
+
+    // The launcher publishes under this same lock before it can synchronize,
+    // queue at the broker, or read the replica. Unconfirmed transports retain
+    // their reservations until the native cancellation owner settles them.
+    const reservations = await readdir(join(stateDir, 'dev-target-command-load-native'));
+    if (reservations.some(name => name.startsWith(`${targetName}.active.`))) return { state: 'retained' };
+    return await withDevTargetSyncProjectLifecycleLock({ stackBaseDir: stackDir, sourceDir: source, env }, async () => {
+      const observed = await observeOrRemoveWorkerReplicas(target, [target], true, env, runProcess);
+      if (observed?.code !== 0) return { state: 'pending', reason: 'worker observation unavailable' };
+      const observations = (observed.out ?? '').split('\n');
+      if (observations.includes(`absent ${target.repoDir}`)) return { state: 'absent' };
+      if (!observations.includes(`candidate ${target.repoDir}`)) return { state: 'retained' };
+
+      const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: stackDir, sourceDir: source, env });
+      const name = resolveMutagenSessionName(targetName, source);
+      const listed = await runProcess({ label: '', command: 'mutagen',
+        args: ['sync', 'list', name, '--template', MUTAGEN_SYNC_LIST_JSON_TEMPLATE], env: runtime.env });
+      if (listed?.code !== 0) return { state: 'pending', reason: 'synchronization inventory unavailable' };
+      const sessions = JSON.parse(listed.out || '[]');
+      const matches = sessions.filter(session => session.name === name);
+      const [session] = matches;
+      if (matches.length !== 1 || !session.identifier || session.mode !== 'one-way-replica'
+        || !session.labels?.['io.mutagen.project'] || session.alpha?.protocol !== 'local'
+        || resolve(session.alpha.path ?? '') !== source || session.beta?.protocol !== 'ssh'
+        || session.beta.path !== target.repoDir) return { state: 'retained' };
+
+      // Pause just this writer. Retaining the session lets the next cold
+      // preparation resume/reset it without rebuilding a live peer's project.
+      if (!session.paused) {
+        const paused = await runProcess({ label: `sync:${targetName}`, command: 'mutagen',
+          args: ['sync', 'pause', session.identifier], env: runtime.env });
+        if (paused?.code !== 0) return { state: 'pending', reason: 'synchronization pause failed' };
+      }
+      const removed = await observeOrRemoveWorkerReplicas(target, [target], false, env, runProcess);
+      const outcomes = (removed?.out ?? '').split('\n');
+      if (removed?.code === 0 && outcomes.includes(`removed ${target.repoDir}`)) return { state: 'removed' };
+      if (removed?.code === 0 && outcomes.includes(`absent ${target.repoDir}`)) return { state: 'absent' };
+      return { state: 'pending', reason: 'worker removal unconfirmed' };
+    });
+  });
+}
+
 export async function retireRemovedCommandRepositories(options, dependencies = {}) {
   const { stackDir, executorRepoRoot, env = process.env, repositories } = options;
   const executor = resolve(executorRepoRoot);
@@ -283,10 +355,7 @@ async function retireCommandRepositories(
     }
   }
   await Promise.all([...byWorker.values()].map(async ({ target, entries }) => {
-    const result = await runProcess({ label: `remote:${target.name}`, command: 'ssh', args: [
-      ...(target.sshConfigFile ? ['-F', target.sshConfigFile] : []), '-o', 'BatchMode=yes', target.ssh,
-      'sh -s',
-    ], input: buildRemoteCommandReplicaRemovalCommand(entries.map(entry => entry.target), dryRun), env });
+    const result = await observeOrRemoveWorkerReplicas(target, entries.map(entry => entry.target), dryRun, env, runProcess);
     const verified = new Set((result?.out ?? '').split('\n'));
     for (const { repository, target: replica } of entries) {
       if (result?.code === 0) {
@@ -344,7 +413,33 @@ function processAlive(pid) {
   catch (error) { return error.code === 'EPERM'; }
 }
 
-async function main([stackDir, executorRepoRoot, mode]) {
+async function main([stackDir, executorRepoRoot, mode, sourceDir, targetName]) {
+  if (stackDir === '--publish-reservation') {
+    await publishCommandReplicaReservation({ stackDir: executorRepoRoot, sourceDir: mode,
+      temporary: sourceDir, destination: targetName });
+    return;
+  }
+  if (mode === '--start-completion') {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), stackDir,
+      executorRepoRoot, '--complete', sourceDir, targetName],
+    { cwd: stackDir, detached: true, stdio: 'ignore' });
+    await new Promise((resolve, reject) => {
+      child.once('spawn', resolve);
+      child.once('error', reject);
+    });
+    child.unref();
+    return;
+  }
+  if (mode === '--complete') {
+    let result;
+    try { result = await retireCompletedCommandReplica({ stackDir, executorRepoRoot, sourceDir, targetName }); }
+    catch (error) { result = { state: 'pending', reason: error instanceof Error ? error.message : String(error) }; }
+    if (result.state === 'pending' || result.state === 'removed') {
+      await appendFile(join(stackDir, 'command-replica-retirement.log'),
+        `${JSON.stringify({ at: new Date().toISOString(), sourceDir, targetName, ...result })}\n`);
+    }
+    return;
+  }
   if (stackDir === '--retire-worker-replicas') {
     const targets = JSON.parse(await readFile('/dev/stdin', 'utf8'));
     const lines = await retireWorkerCommandReplicas(targets, { dryRun: executorRepoRoot !== '--apply' });
