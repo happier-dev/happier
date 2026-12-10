@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -33,7 +34,8 @@ async function fixture() {
     signal, services: { exec: { spawn, run, systemTools: { resolve } } }, session: { services: {} },
   } as unknown as AgentSessionRuntimeContext;
   const runtime = await registration.factory({ plugin: { id: 'happier.agent.kilo', version: '0.0.0' }, agent: { id: 'kilo' }, signal });
-  return { activation, registration, runtime, context, spawn, resolve, run };
+  assert.ok(runtime.sessions, 'Expected the registered Kilo Session provider');
+  return { activation, registration, sessions: runtime.sessions, context, spawn, resolve, run };
 }
 
 function cliOutput(value: unknown): PluginProcessResult {
@@ -46,8 +48,8 @@ function cliOutput(value: unknown): PluginProcessResult {
 
 describe('Kilo hosted Session through the registered runtime factory', () => {
   it('refuses a configured workspace write restriction before resolving or launching Kilo', async () => {
-    const { activation, runtime, context, spawn, resolve } = await fixture();
-    await expect(runtime.sessions.open({ ...request, configuration: {
+    const { activation, sessions, context, spawn, resolve } = await fixture();
+    await expect(sessions.open({ ...request, configuration: {
       mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
       permissionIntent: { value: 'yolo', updatedAtMs: 0 }, workspaceWrites: 'deny', options: {},
     } }, context)).rejects.toMatchObject({ code: 'cloud_permission_policy_unsupported', data: { effectAttempted: false } });
@@ -57,13 +59,14 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
   });
 
   it('preserves the native vendor credential scope refusal without accepting the input', async () => {
-    const { activation, runtime, context } = await fixture();
+    const { activation, sessions, context } = await fixture();
     const repository = request.runtimeDescriptorV1.agent.repository;
-    const runtimeDescriptorV1 = runtime.sessions.resolveRetainedSourceDescriptor?.({
+    const runtimeDescriptorV1 = sessions.resolveRetainedSourceDescriptor?.({
       kind: 'provider_session.v1', source: 'cloud', repository,
     });
+    assert.ok(runtimeDescriptorV1, 'Expected a Kilo Cloud repository descriptor');
     expect(runtimeDescriptorV1).toEqual(request.runtimeDescriptorV1);
-    const session = await runtime.sessions.open({ ...request, runtimeDescriptorV1 }, context);
+    const session = await sessions.open({ ...request, runtimeDescriptorV1 }, context);
     const observe = vi.fn();
     session.watch(observe);
     await expect(session.send({ inputIds: ['input'], input: { text: 'Read README.md' },
@@ -75,7 +78,7 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
   });
 
   it('streams only the submitted prompt’s assistant output before committing the exact result', async () => {
-    const { activation, runtime, context, run, spawn } = await fixture();
+    const { activation, sessions, context, run, spawn } = await fixture();
     const subscription = Promise.withResolvers<(output: PluginProcessOutput) => void>();
     const exit = Promise.withResolvers<PluginProcessResult>();
     const child = {
@@ -87,7 +90,7 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     spawn.mockResolvedValueOnce(child);
     const receipt = { cloudAgentSessionId: taskId, messageId };
     run.mockResolvedValueOnce(cliOutput({ ...receipt, status: 'completed', assistant: { messageId: assistantId, text: 'Confirmed' } }));
-    const session = await runtime.sessions.open(request, context);
+    const session = await sessions.open(request, context);
     const observe = vi.fn();
     session.watch(observe);
     const turn = session.send({ inputIds: ['input'], input: { text: 'Read README.md' }, delivery: { kind: 'newTurn', turnId: 'turn' } });
@@ -117,15 +120,16 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
   });
 
   it('continues a retained task and requests its exact result only on explicit transcript observation', async () => {
-    const { activation, runtime, context, run, spawn } = await fixture();
+    const { activation, sessions, context, run, spawn } = await fixture();
     const receipt = { cloudAgentSessionId: taskId, messageId };
     run.mockResolvedValueOnce(cliOutput({ ...receipt, status: 'started' }))
       .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'completed', assistant: { messageId: assistantId, text: 'Confirmed' } }));
-    const runtimeDescriptorV1 = runtime.sessions.resolveRetainedSourceDescriptor?.({
+    const runtimeDescriptorV1 = sessions.resolveRetainedSourceDescriptor?.({
       kind: 'provider_session.v1', source: 'cloud', providerSessionId: taskId,
     });
+    assert.ok(runtimeDescriptorV1, 'Expected a retained Kilo Cloud task descriptor');
     expect(runtimeDescriptorV1).toEqual({ v: 1, agentId: 'kilo', agent: { source: 'cloud', providerSessionId: taskId } });
-    const session = await runtime.sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
     await expect(session.send({ inputIds: ['input'], input: { text: 'Read README.md' },
       delivery: { kind: 'newTurn', turnId: 'turn' },
     })).resolves.toEqual({ status: 'admitted' });
@@ -144,7 +148,9 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
   it.each([[null, 'personal'], ['b2c0f838-68cf-4e31-b89c-38ad469e8201', 'organization']])(
     'reports only payer scope from the selected controller profile (%s)', async (organizationId, cloudPayerScope) => {
       const { activation, registration } = await fixture();
-      expect(PLUGIN_MANIFEST.contributes.agents[0]?.runtime.cloud).toBe(true);
+      expect(PLUGIN_MANIFEST.contributes.agents).toContainEqual(expect.objectContaining({
+        id: 'kilo', runtime: expect.objectContaining({ cloud: true }),
+      }));
       expect(await registration.cliAuth?.detectAuthStatus({ sessionSource: 'cloud',
         runDeclaredSystemToolCommand: async ({ args }) => ({ ok: true, exitCode: 0, stderr: '',
           stdout: args.includes('profile') ? JSON.stringify({ organizationId, email: 'private@example.test', balance: 19 })
