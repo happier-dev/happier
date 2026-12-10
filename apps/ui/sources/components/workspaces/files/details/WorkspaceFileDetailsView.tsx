@@ -774,11 +774,29 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const changedPaths = React.useMemo(() => scmSnapshot ? selectScmChangedPaths(scmSnapshot) : undefined, [scmSnapshot]);
     const snapshotSignature = React.useMemo(() => scmSnapshot ? buildScmFileDiffSnapshotSignature(scmSnapshot, fileEntry) : null, [scmSnapshot, fileEntry]);
 
-    const [displayMode, setDisplayMode] = React.useState<FileDisplayMode>(() => (
-        evidenceOnly ? 'diff' : fileView.mode === 'edit' || (fileView.mode === undefined && persistedDraft?.isEditingFile) ? 'file' : fileView.mode ?? (deepLinkAnchor?.source === 'file' ? 'file'
-            : fileEntry ? 'diff' : hasRenderedTextPreview(resolveFileViewerKind({ path: filePath }).kind) ? 'markdown' : 'file')
-    ));
-    const requestedDisplayMode = fileView.mode ?? null;
+    const initialViewKey = JSON.stringify([filePath, props.initialView?.view, props.initialView?.blame, props.deepLinkAnchor]);
+    const launchViewPending = React.useRef(true);
+    const appliedInitialView = React.useRef({ key: initialViewKey, view: false, blame: false });
+    // A restored editor first flushes through the mounted Action owner; other launches choose their first body here.
+    const launchView = launchViewPending.current && persistedDraft?.isEditingFile !== true ? props.initialView?.view : undefined;
+    const launchModes = launchView ? resolveFilePageHeaderModel({
+        kind: resolveFileViewerKind({ path: filePath }).kind,
+        hasRenderableDiff: fileEntry !== null, deleted: fileEntry?.kind === 'deleted',
+        hasText: false, writeSupported: false,
+    }).modes : null;
+    const launchDisplayMode = launchView === 'changes' ? 'diff'
+        : launchModes?.find(mode => mode.displayMode === 'file')?.displayMode ?? launchModes?.[0]?.displayMode ?? null;
+    const requestedDisplayMode = launchDisplayMode ?? fileView.mode ?? null;
+    const [displayMode, setDisplayMode] = React.useState<FileDisplayMode>(() => evidenceOnly ? 'diff' : resolveFileDetailsDisplayMode({
+        requestedMode: requestedDisplayMode,
+        persistedEditing: persistedDraft?.isEditingFile === true,
+        deepLinkSource: deepLinkAnchor?.source ?? null,
+        hasRenderableDiff: false,
+        hasFileContent: false,
+        previewAvailable: false,
+        knownChanged: fileEntry !== null,
+        previewKind: hasRenderedTextPreview(resolveFileViewerKind({ path: filePath }).kind),
+    }));
     const selectBuiltinViewer = React.useCallback((viewer: 'default' | 'text') => {
         patchFileView({ viewer, mode: 'file' });
         setDisplayMode('file');
@@ -1110,6 +1128,14 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const isMarkdownFile = fileViewer.kind === 'markdown';
 
     React.useEffect(() => {
+        // Remember the launch body before content arrives; Edit still waits for its editor input below.
+        if (launchViewPending.current) {
+            launchViewPending.current = false;
+            if (!evidenceOnly && launchDisplayMode) {
+                patchFileView({ mode: launchDisplayMode });
+                if (launchView !== 'edit') appliedInitialView.current.view = true;
+            }
+        }
         setDisplayMode(evidenceOnly ? 'diff' : resolveFileDetailsDisplayMode({
             requestedMode: requestedDisplayMode,
             persistedEditing: isEditingFile || persistedDraft?.isEditingFile === true,
@@ -1120,7 +1146,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             knownChanged: fileEntry !== null,
             previewKind,
         }));
-    }, [evidenceOnly, requestedDisplayMode, deepLinkAnchor?.source, fileContent, hasRenderableDiff, isEditingFile, previewAvailable, persistedDraft?.isEditingFile, fileEntry, previewKind]);
+    }, [evidenceOnly, launchDisplayMode, launchView, patchFileView, requestedDisplayMode, deepLinkAnchor?.source, fileContent, hasRenderableDiff, isEditingFile, previewAvailable, persistedDraft?.isEditingFile, fileEntry, previewKind]);
 
     const readBodyRef = React.useRef<View | null>(null);
     const changesBodyRef = React.useRef<View | null>(null);
@@ -1222,9 +1248,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         },
     } : null, [editorHeader.status, editorHeader.refusal, editorHeader.onSave, surfaceSize]);
 
-    // Navigation and the public view Action apply through the same mounted page owner.
-    const initialViewKey = JSON.stringify([filePath, props.initialView?.view, props.initialView?.blame, props.deepLinkAnchor]);
-    const appliedInitialView = React.useRef({ key: initialViewKey, view: false, blame: false });
+    // Later navigation, initial Edit and blame apply through the mounted page owner.
     React.useEffect(() => {
         const requested = props.initialView;
         // Changes reads its selected comparison, which does not require current working-tree text.

@@ -156,7 +156,7 @@ describe('WorkspaceRepositoryTreeBrowserView (drag overlay)', () => {
         await flushHookEffects();
 
         await vi.waitFor(() => expect(statRequests()).toContainEqual(expect.objectContaining({
-            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { path: '/repo/src/release/a.txt' },
+            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { rootPath: '/repo', path: '/repo/src/release/a.txt' },
         })));
     });
 
@@ -181,7 +181,7 @@ describe('WorkspaceRepositoryTreeBrowserView (drag overlay)', () => {
         await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
         await flushHookEffects();
         await vi.waitFor(() => expect(statRequests()).toContainEqual(expect.objectContaining({
-            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { path: `/repo/requested/subdir/${relativePath}` },
+            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { rootPath: '/repo', path: `/repo/requested/subdir/${relativePath}` },
         })));
     });
 

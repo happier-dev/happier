@@ -250,6 +250,8 @@ export async function createSessionFilesViewFixture(input: Readonly<{
     });
     const scope = { serverId: resolveServerProfileScopeId(connection.home), machineId: input.machineId ?? 'm1', rootPath: input.rootPath ?? '/workspace' };
     const session = createSessionFixture({ id: input.sessionId ?? 's1', serverId: scope.serverId, active: true, metadata: { path: scope.rootPath, machineId: scope.machineId, host: 'tester.local' } });
+    const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+    if (ownedMachine) publishMachineActivityForTest([ownedMachine]);
     installTransferProjection({ serverId: scope.serverId, accountId, session, machine: ownedMachine, features });
     await vi.waitFor(() => {
         const accountScope = getActiveServerAccountScope();

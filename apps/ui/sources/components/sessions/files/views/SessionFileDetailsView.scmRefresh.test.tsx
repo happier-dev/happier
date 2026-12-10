@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from './sessionFilesViewTestkit';
 import { createSessionFileNativeTransferBoundary } from '../sessionFileNativeTransferTestkit';
@@ -84,6 +85,7 @@ describe('SessionFileDetailsView (SCM refresh)', () => {
                 filePath="asset.png" initialView={{ view: 'view' }} />);
             await vi.waitFor(() => expect(screen.tree.root.findByType(FileViewerBody).props.source.enabled).toBe(true));
             await vi.waitFor(() => expect(transfer.prepares).toHaveLength(1));
+            expect(fixture.requests.filter(request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD)).toHaveLength(1);
             expect(serializedUnrelatedPathCharacters).toBe(0);
             await act(async () => {
                 transfer.setPayload(new TextEncoder().encode('updatedimage'), 'asset.png');
@@ -92,8 +94,18 @@ describe('SessionFileDetailsView (SCM refresh)', () => {
             });
             await flushHookEffects({ cycles: 20 });
             await vi.waitFor(() => expect(transfer.prepares).toHaveLength(2));
+            expect(fixture.requests.filter(request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD)).toHaveLength(2);
             expect(serializedUnrelatedPathCharacters).toBe(0);
         } finally { serialization.mockRestore(); }
+    });
+
+    it('opens a changed file in Changes when no launch view was requested', async () => {
+        const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+        const { FileContentPanel } = await import('@/components/workspaces/files/file/FileContentPanel');
+        const screen = await fixture.render(<WorkspaceFileDetailsView scope={fixture.scope} scopeId="project:default-file-view"
+            filePath="src/a.txt" />);
+        await vi.waitFor(() => expect(screen.tree.root.findByType(FileContentPanel).props.diffContent).toBe(diff(1)));
+        expect(transfer.prepares).toHaveLength(0);
     });
 
     it('opens a text file without constructing a repository-sized media preview identity', async () => {
