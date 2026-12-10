@@ -25,6 +25,30 @@ it("reads the canonical Cloud catalog from the Cloud selector", () => {
     expect(table.ok && (table.plans.get("pro")?.limits.growthCrawlPagesPerMonth ?? 0)).toBeGreaterThan(0);
 });
 
+it("uses the Cloud Free catalog defaults and preserves explicit operator overrides", () => {
+    const cloud = { HAPPIER_PLANS__CONFIG: "cloud" };
+    const readBase = (env: NodeJS.ProcessEnv) => {
+        const table = resolveLimitTable(env);
+        if (!table.ok) throw new Error(table.error);
+        return table.base;
+    };
+    expect(readBase(cloud)).toMatchObject({
+        sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: 30,
+        pinnedSessions: 50, artifactStorageBytes: 500_000_000,
+    });
+    expect(readBase({ ...cloud,
+        HAPPIER_SERVER_RETENTION__SESSIONS__MODE: "keep_forever",
+        HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS: "9",
+        HAPPIER_SESSION_PINS__MAX: "75",
+        HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES: "1000000000",
+    })).toMatchObject({
+        sessionRetentionDays: null, subagentRetentionDays: 9, pinnedSessions: 75, artifactStorageBytes: 1_000_000_000,
+    });
+    expect(readBase({})).toMatchObject({
+        sessionRetentionDays: null, subagentRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null,
+    });
+});
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = new Date("2026-12-01T00:00:00.000Z");
 
@@ -209,7 +233,7 @@ describe("plans and supporter gates", () => {
         { name: "the Cloud catalog", env: { HAPPIER_PLANS__CONFIG: "cloud" }, plans: true, paid: true, supporter: true },
         { name: "base limit only", env: { HAPPIER_SESSION_PINS__MAX: "20" }, plans: true, paid: false, supporter: true },
         { name: "base limits and an empty catalog", env: { HAPPIER_SESSION_PINS__MAX: "20", HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: null, supporter: null }) }, plans: true, paid: false, supporter: true },
-        { name: "Team seats only", env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: TEAM_SEATS, supporter: null }) }, plans: true, paid: true, supporter: true },
+        { name: "Team seats reference an unconfigured plan", env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: TEAM_SEATS, supporter: null }) }, plans: false, paid: false, supporter: true },
         { name: "operator hides both", env: { ...CLOUD_ENV, HAPPIER_FEATURE_PLANS__ENABLED: "0", HAPPIER_FEATURE_SUPPORTER__ENABLED: "0" }, plans: false, paid: false, supporter: false },
         { name: "malformed config", env: { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: "{not json" }, plans: false, paid: false, supporter: true },
     ])("$name", ({ env, plans, paid, supporter }) => {

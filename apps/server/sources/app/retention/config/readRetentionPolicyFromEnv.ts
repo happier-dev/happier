@@ -1,4 +1,5 @@
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { HAPPIER_CLOUD_FREE_LIMITS_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { type ServerConfigEntry } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 import { INACTIVE_SESSION_RETENTION_MODES } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
@@ -10,6 +11,7 @@ import type {
     RetentionPolicy,
     SessionRetentionPolicy,
 } from './retentionPolicyTypes';
+import { isCloudPlansCatalog } from '@/app/plans/plansConfig';
 import { readRetentionDomainDefinitions } from '@/app/retention/config/retentionDomains';
 import { RETENTION_SERVER_CONFIG as CONFIG } from '@/app/retention/config/retentionServerConfig';
 import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
@@ -76,8 +78,11 @@ function readAgePolicy(params: {
     }) satisfies DeleteOlderThanRetentionPolicy;
 }
 
-function readSessionPolicy(params: { env: NodeJS.ProcessEnv; modeKey: string; durationKey: string }): SessionRetentionPolicy {
-    const value = String(params.env[params.modeKey] ?? '').trim().toLowerCase();
+function readSessionPolicy(params: {
+    env: NodeJS.ProcessEnv; modeKey: string; durationKey: string; cloudDays?: number;
+}): SessionRetentionPolicy {
+    const value = String(params.env[params.modeKey] ?? '').trim().toLowerCase()
+        || (params.cloudDays === undefined ? 'keep_forever' : 'delete_inactive');
     if (!value || value === 'keep_forever') return KEEP_FOREVER_POLICY;
     const mode = INACTIVE_SESSION_RETENTION_MODES.find(candidate => candidate === value);
     if (!mode) {
@@ -88,16 +93,21 @@ function readSessionPolicy(params: { env: NodeJS.ProcessEnv; modeKey: string; du
         inactivityDays: parsePositiveInt({
             env: params.env,
             key: params.durationKey,
+            fallback: params.cloudDays,
         }),
     });
 }
 
 function readDomainPolicies(env: NodeJS.ProcessEnv): RetentionDomainPolicies {
+    const cloudFree = isCloudPlansCatalog(env) ? HAPPIER_CLOUD_FREE_LIMITS_V1 : null;
     const entries = readRetentionDomainDefinitions().map((definition) => {
         const config = definition.policyConfig;
+        const sidechainDays = definition.id === 'sessionSidechainMessages' ? cloudFree?.subagentRetentionDays : null;
         const policy = config.kind === 'inactive'
-            ? readSessionPolicy({ env, modeKey: config.modeKey, durationKey: config.durationKey })
-            : readAgePolicy({ env, modeKey: config.modeKey, daysKey: config.durationKey, defaultPolicy: config.defaultPolicy });
+            ? readSessionPolicy({ env, modeKey: config.modeKey, durationKey: config.durationKey,
+                cloudDays: cloudFree?.sessionRetentionDays ?? undefined })
+            : readAgePolicy({ env, modeKey: config.modeKey, daysKey: config.durationKey,
+                defaultPolicy: sidechainDays == null ? config.defaultPolicy : { mode: 'delete_older_than', days: sidechainDays } });
         return [definition.id, policy] as const;
     });
     return Object.freeze(Object.fromEntries(entries)) as RetentionDomainPolicies;
