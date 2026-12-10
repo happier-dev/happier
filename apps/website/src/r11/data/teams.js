@@ -1694,7 +1694,7 @@ export default {
         { icon: 'chat', title: 'Encrypted Discussions', text: 'Bring teammates and agents into shared rooms with their own audience.', href: '/features/discussions' },
         { icon: 'bot', title: 'Shared Bot attribution', text: 'See asked by, answered by, and using, with requester confirmation on outward writes.', href: '/features/bots' },
         { icon: 'review', title: 'Share Reviews, Tasks & Artifacts', text: 'Share Reviews, Artifacts (Can read / Can use / Can edit / Admin), Project Context documents (with separate document access), Tasks, and collections.', href: '/features/reviews' },
-        { icon: 'homes', title: 'Teams across multiple Homes', text: 'Work across company and personal Homes; unreachable Homes show last known data.' },
+        { icon: 'homes', title: 'Teams across multiple Homes', text: 'Work across company and personal Homes; unreachable Homes show last known data. Find linked Homes on a new device.', href: '/features/self-hosting#linked-homes' },
         { icon: 'server', title: 'Per-worktree ports & services', text: 'Run parallel checkouts per project without port collisions across teammates.', href: '/features/servers' },
         { mark: 'muse', title: 'Muse is brokered-only', text: 'Share Muse accounts with your Team through the broker with zero key exposure.' },
         { icon: 'gauge', title: 'Effort mismatch guidance', text: 'If an agent cannot use an allowed reasoning effort, Happier shows both sets clearly.' },

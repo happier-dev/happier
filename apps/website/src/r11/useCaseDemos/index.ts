@@ -1,8 +1,9 @@
 import marketing from './marketing.js';
 import stories from './stories.js';
+import steps from './steps.js';
 
 /** HTML figures for use cases whose features have no capture yet, by id (UseCaseShot kind 'demo'). Imported only by the
  *  server-rendered use-case page, so the markup never reaches the nav's client bundle. */
-const USE_CASE_DEMOS: Record<string, string> = { ...marketing, ...stories };
+const USE_CASE_DEMOS: Record<string, string> = { ...marketing, ...stories, ...steps };
 
 export default USE_CASE_DEMOS;

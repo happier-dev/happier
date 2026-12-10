@@ -3,7 +3,7 @@ import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { USE_CASES, type UseCaseRecord, type UseCaseShot } from '../r11/useCases';
-import { fitted, shot, walkHTML } from '../r11/editorialRenderer';
+import { fitted, shot, spotlightsHTML } from '../r11/editorialRenderer';
 import USE_CASE_DEMOS from '../r11/useCaseDemos';
 import { ZERO_TWO } from '../r11/engines/alpha-shim.js';
 
@@ -29,23 +29,47 @@ export function picOf(s: UseCaseShot, mcrop = s.mcrop) {
     return { ...src, size: s.size, crop: s.crop, mcrop, density: s.density, alt: s.alt };
 }
 
-/** #journey: the site's one walkthrough (step rail, screen, caption), the same one feature pages' `walk` sections use. */
-function journeyHTML(useCase: UseCaseRecord): string {
-    return walkHTML(
+/** #steps: the use case as a how-to, one ordered list of steps on the shared spotlight renderer (editorialRenderer
+ *  `spotlightsHTML({ ordered: true })`), the picture side alternating on wide screens and each heading above its figure on
+ *  phones. */
+function stepsHTML(useCase: UseCaseRecord): string {
+    return spotlightsHTML(
         {
-            id: 'journey',
-            eyebrow: useCase.walkEyebrow,
-            title: esc(useCase.walkTitle),
-            lede: esc(useCase.walkLede),
-            beats: useCase.journeySteps.map((step) => ({
-                station: step.station,
-                icon: step.icon,
-                time: step.time,
+            id: 'steps',
+            ordered: true,
+            eyebrow: useCase.stepsEyebrow,
+            title: esc(useCase.stepsTitle),
+            lede: esc(useCase.stepsLede),
+            items: useCase.steps.map((step) => ({
                 title: esc(step.title),
                 text: esc(step.detail),
-                // On phones the walk shows `mcrop`, else the whole `crop` (already the panel the step is about).
-                pic: picOf(step.shot, step.shot.mcrop ?? step.shot.crop),
+                pic: picOf(step.shot),
+                cap: step.caption,
                 link: { href: resolveRoute(step.featureSlug), label: step.featureLabel },
+            })),
+        },
+        { palette: useCase.palette, sky: useCase.mood },
+    );
+}
+
+/** The story's two further ideas after the steps, on the same spotlight renderer. */
+function spotlightsOf(useCase: UseCaseRecord): string {
+    if (!useCase.spotlights) return '';
+    return spotlightsHTML(
+        {
+            id: 'spotlights',
+            label: 'Signature moments',
+            items: useCase.spotlights.map((spot) => ({
+                eyebrow: spot.eyebrow,
+                title: esc(spot.title),
+                text: esc(spot.text),
+                points: spot.points.map(esc),
+                fact: spot.fact ? esc(spot.fact) : undefined,
+                cap: spot.caption,
+                palette: spot.palette,
+                disc: spot.disc,
+                pic: picOf(spot.shot),
+                link: { href: resolveRoute(spot.href), label: `${spot.linkLabel} →` },
             })),
         },
         { palette: useCase.palette, sky: useCase.mood },
@@ -64,18 +88,11 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                 <link key={name} rel="stylesheet" href={`/r11/styles/${name}.css`} />
             ))}
             <style>{`
-              .uc-spot-link { display: inline-flex; align-items: center; gap: 6px; margin-top: 20px; font-size: 14.5px; font-weight: 500; color: var(--sun-ink); transition: color .2s; }
-              .uc-spot-link:hover { color: var(--fg); }
-              .uc-spot-link .arrow { transition: transform .25s var(--ease-out); }
-              .uc-spot-link:hover .arrow { transform: translateX(3px); }
               .uc-sibs { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: center; justify-content: center; border-top: 1px solid var(--line); padding-top: 28px; }
               .uc-sibs__label { font-size: 13.5px; color: var(--fg-3); }
               .uc-cv__fig { margin-top: clamp(28px, 4vw, 48px); }
               .uc-doc { margin-top: 28px; text-align: center; }
               .uc-cv .ed-bn { margin-top: clamp(36px, 4.4vw, 60px); }
-              @media (prefers-reduced-motion: reduce) {
-                .uc-spot-link .arrow { transition: none !important; }
-              }
             `}</style>
             <div className="ed" id="main" data-r11-agents="">
                 <header className="ed-hero ed-hero--center">
@@ -131,7 +148,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                     </div>
                 </header>
 
-                <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: journeyHTML(useCase) }} />
+                <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: stepsHTML(useCase) }} />
 
                 {useCase.convergence ? (
                     <section className="ed-sec uc-cv" id="convergence" aria-labelledby="uc-cv-h">
@@ -172,53 +189,9 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                     </section>
                 ) : null}
 
-                <section className="ed-sec ed-sec--spots" id="spotlights" aria-label="Signature moments">
-                    <div className="wrap">
-                        <div className="ed-spots">
-                            {useCase.spotlights.map((spot, idx) => {
-                                const flip = idx % 2 === 1;
-                                return (
-                                    <article
-                                        key={spot.title}
-                                        className={`ed-spot${flip ? ' ed-spot--flip' : ''}`}
-                                    >
-                                        <div className="ed-spot__text" data-quiet="">
-                                            <p className="ed-eyebrow">{spot.eyebrow}</p>
-                                            <h3>{spot.title}</h3>
-                                            <p>{spot.text}</p>
-                                            <ul className="ed-spot__pts">
-                                                {spot.points.map((pt) => (
-                                                    <li key={pt}>{pt}</li>
-                                                ))}
-                                            </ul>
-                                            {spot.fact ? <p className="ed-spot__fact">{spot.fact}</p> : null}
-                                            <a className="uc-spot-link" href={resolveRoute(spot.href)}>
-                                                <span>{spot.linkLabel}</span>
-                                                <span className="arrow" aria-hidden="true">→</span>
-                                            </a>
-                                        </div>
-                                        <figure className="ed-spot__fig">
-                                            <div
-                                                className="ed-plate ed-spot__stage"
-                                                data-palette={spot.palette}
-                                                data-disc={spot.disc || '0.5,0.2,1'}
-                                            >
-                                                <canvas className="art" aria-hidden="true" />
-                                                <div
-                                                    className="ed-spot__pic"
-                                                    dangerouslySetInnerHTML={{ __html: fitted(picOf(spot.shot)) }}
-                                                />
-                                            </div>
-                                            <figcaption className="ed-cap">
-                                                <span>{spot.caption}</span>
-                                            </figcaption>
-                                        </figure>
-                                    </article>
-                                );
-                            })}
-                        </div>
-                    </div>
-                </section>
+                {useCase.spotlights ? (
+                    <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: spotlightsOf(useCase) }} />
+                ) : null}
 
                 <section className="ed-sec ed-sec--benefits" id="outcomes" aria-labelledby="uc-outcomes-h">
                     <div className="wrap">

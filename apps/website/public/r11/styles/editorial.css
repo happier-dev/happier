@@ -236,6 +236,11 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
 .ed-spot__pic > .ed-fit { width: min(100%, calc(var(--nat-w, 720) * 1.1px), calc(500px * var(--ar, 1.5))); margin-inline: auto; }
 .ed-spot__pic > .ed-fit--phone { width: min(100%, 280px); margin-inline: auto; }
 .ed-spot__pic > .ed-code { width: 100%; }
+/* Ordered spotlights (spotlightsHTML `ordered`): a how-to. Each heading leads with "Step N" on its own line, in the
+   eyebrow's voice but the sun's ink, and the step's feature link sits under its words. */
+.ed-howto { list-style: none; margin: 0; padding: 0; }
+.ed .ed-howto__n { display: block; margin-bottom: 12px; font: 400 12px/1.3 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--sun-ink); }
+.ed .ed-howto__link { margin-top: 18px; }
 
 /* ── Tabs: one wide showcase, a hairline pill rail, one large whole frame at a time. Every panel shares one grid cell, so
       the stage keeps the tallest panel's height, all frames load and paint up front, and a switch is an opacity swap. ── */

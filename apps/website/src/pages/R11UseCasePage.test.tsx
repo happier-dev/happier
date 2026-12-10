@@ -18,21 +18,19 @@ const render = (useCase: UseCaseRecord) => {
 };
 
 describe('a use-case page on phones', () => {
-  it('shows the hero and each spotlight at their own phone crop, so the screen they describe stays readable at 390px', () => {
+  it('shows the hero and each step at their own phone crop, so the screen they describe stays readable at 390px', () => {
     const base = USE_CASES[0];
     const realShot = (s: UseCaseShot): Exclude<UseCaseShot, { kind: 'demo' }> => {
       if (s.kind === 'demo') throw new Error('expected a captured shot');
       return s;
     };
+    const captured = base.steps.filter((step) => step.shot.kind !== 'demo');
     const useCase: UseCaseRecord = {
       ...base,
       heroShot: { ...realShot(base.heroShot), mcrop: [740, 640, 1120, 920] },
-      spotlights: [
-        {
-          ...base.spotlights[0],
-          shot: { ...realShot(base.spotlights[0].shot), mcrop: [455, 24, 784, 600] },
-        },
-        { ...base.spotlights[1], shot: { ...realShot(base.spotlights[1].shot), mcrop: undefined } },
+      steps: [
+        { ...captured[0], shot: { ...realShot(captured[0].shot), mcrop: [455, 24, 784, 600] } },
+        { ...captured[1], shot: { ...realShot(captured[1].shot), mcrop: undefined } },
       ],
     };
     const page = render(useCase);
@@ -46,7 +44,7 @@ describe('a use-case page on phones', () => {
     expect(hero?.querySelector('img')?.getAttribute('loading')).toBe('eager');
 
     const [first, second] = [
-      ...page.querySelectorAll('#spotlights .ed-spot__pic'),
+      ...page.querySelectorAll('#steps .ed-spot__pic'),
     ];
     expect(
       first.querySelector('[data-mcrop-fit] .ed-shot[data-mcrop]'),
@@ -60,8 +58,37 @@ describe('a use-case page on phones', () => {
   });
 });
 
+describe('a use-case page as a how-to', () => {
+  it('lays every step out in one ordered list: a numbered heading, its how-to and one figure, the picture side alternating', () => {
+    for (const useCase of USE_CASES) {
+      const page = render(useCase);
+      const list = page.querySelector('#steps ol.ed-howto');
+      expect(list, useCase.slug).not.toBeNull();
+      const items = [...(list as Element).children];
+      expect(items.length, useCase.slug).toBe(useCase.steps.length);
+      items.forEach((item, i) => {
+        expect(item.tagName).toBe('LI');
+        expect(item.querySelector('h3')?.textContent).toBe(`Step ${i + 1}${useCase.steps[i].title}`);
+        expect(item.querySelector('.ed-spot__text > p')?.textContent).toBe(useCase.steps[i].detail);
+        expect(item.querySelectorAll('figure .ed-spot__pic > *').length).toBe(1);
+        expect(item.classList.contains('ed-spot--flip')).toBe(i % 2 === 1);
+      });
+      // The old step rail and its single screen are gone: the steps are the walkthrough.
+      expect(page.querySelector('#journey, [data-walk]')).toBeNull();
+    }
+  });
+
+  it('opens each step with its own heading section and keeps the page order: steps, then outcomes, features and FAQ', () => {
+    const useCase = USE_CASES.find((uc) => uc.slug === 'orchestration') as UseCaseRecord;
+    const page = render(useCase);
+    expect(page.querySelector('#steps h2')?.textContent).toBe(useCase.stepsTitle);
+    const order = [...page.querySelectorAll('#steps, #outcomes, #features')].map((el) => el.id);
+    expect(order).toEqual(['steps', 'outcomes', 'features']);
+  });
+});
+
 describe('a use-case page whose features have no capture yet', () => {
-  it('draws its demo figures as HTML in the hero, the walkthrough and the spotlights, with the stylesheets they need', () => {
+  it('draws its demo figures as HTML in the hero and the steps, with the stylesheets they need', () => {
     const useCase = USE_CASES.find((uc) => uc.slug === 'marketing');
     expect(useCase).toBeDefined();
     const page = render(useCase as UseCaseRecord);
@@ -70,18 +97,19 @@ describe('a use-case page whose features have no capture yet', () => {
     expect(page.querySelector('.ed-hero__stage [role="img"]')).not.toBeNull();
     expect(page.querySelector('.ed-hero__desk')).toBeNull();
 
-    // Every walkthrough stop and both spotlights fit their HTML figure like a capture.
-    const stops = page.querySelectorAll('#journey .ed-walk__screen .ed-layer');
-    expect(stops.length).toBe(useCase?.journeySteps.length);
-    stops.forEach((stop) => expect(stop.querySelector('.ed-fit--html [role="img"]')).not.toBeNull());
-    expect(page.querySelectorAll('#spotlights .ed-spot__pic .ed-fit--html [role="img"]').length).toBe(2);
+    // Every step whose figure is a demo fits it like a capture.
+    const demoSteps = (useCase as UseCaseRecord).steps.filter((st) => st.shot.kind === 'demo').length;
+    expect(demoSteps).toBeGreaterThan(0);
+    const htmlFigs = [...page.querySelectorAll('#steps .ed-spot__pic > .ed-fit--html')];
+    expect(htmlFigs.length).toBe(demoSteps);
+    htmlFigs.forEach((fig) => expect(fig.querySelector('[role="img"]')).not.toBeNull());
 
     // The feature pages' own stylesheets draw those figures.
     const sheets = [...page.querySelectorAll('link[rel="stylesheet"]')].map((l) => l.getAttribute('href'));
     expect(sheets).toEqual(expect.arrayContaining(useCase?.styles?.map((name) => `/r11/styles/${name}.css`) ?? []));
   });
 
-  it('shows where the workflow comes together between the walkthrough and the spotlights, when the use case has that section', () => {
+  it('shows where the workflow comes together right after the steps, when the use case has that section', () => {
     const useCase = USE_CASES.find((uc) => uc.convergence);
     expect(useCase).toBeDefined();
     const page = render(useCase as UseCaseRecord);
@@ -90,8 +118,8 @@ describe('a use-case page whose features have no capture yet', () => {
     expect(section?.querySelector('h2')?.textContent).toBe(useCase?.convergence?.title);
     expect(section?.querySelector('.ed-plate .ed-fit--html [role="img"]')).not.toBeNull();
     expect(section?.querySelectorAll('.ed-bn__item').length).toBe(3);
-    const order = [...page.querySelectorAll('#journey, #convergence, #spotlights')].map((el) => el.id);
-    expect(order).toEqual(['journey', 'convergence', 'spotlights']);
+    const order = [...page.querySelectorAll('#steps, #convergence, #outcomes')].map((el) => el.id);
+    expect(order).toEqual(['steps', 'convergence', 'outcomes']);
 
     const without = USE_CASES.find((uc) => !uc.convergence) as UseCaseRecord;
     expect(render(without).querySelector('#convergence')).toBeNull();

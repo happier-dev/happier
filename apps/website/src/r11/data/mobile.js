@@ -806,7 +806,7 @@ export default {
       id: 'mobile-live',
       eyebrow: 'Try it',
       title: 'Approve on your lock screen, spread out on iPad, or pair in one scan.',
-      lede: 'Answer the requests waiting on a lock screen, look at the wide iPad layout, then add a phone to your Home.',
+      lede: 'Answer the requests waiting on a lock screen, look at the wide iPad layout, then add a phone to your Home or <a class="ed-inline-link" href="/features/self-hosting#linked-homes">find a Home you already linked</a>.',
       html: mobileSimulatorHTML(),
       mount: mountMobileSimulator,
     },

@@ -488,6 +488,11 @@ export function R11SecurityPage() {
                                 {SECURITY_PAIRING.map((paragraph) => (
                                     <p key={paragraph.slice(0, 32)}>{paragraph}</p>
                                 ))}
+                                <p>
+                                    <a className="ed-quiet" href="/features/self-hosting#linked-homes">
+                                        <span>On a new device</span> Find your linked Homes →
+                                    </a>
+                                </p>
                             </article>
 
                             <article className="sec-arch-block" data-section="security-storage">
