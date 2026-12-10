@@ -102,21 +102,22 @@ const CatalogPublicHeaderPathSchema = lazyZodSchema(() => z.strictObject({
   }
 })));
 
-const ContributedCatalogProbeSchema = lazyZodSchema(() => z.strictObject({
+export const ProviderContributedCatalogProbeV1Schema = lazyZodSchema(() => z.strictObject({
   ...resolvedCatalogProbeFields(),
   /** Resolve the declared suffix beside an external endpoint's final path segment. */
   pathBase: z.optional(z.literal('endpoint-parent')),
   /** Substitute an admitted public header as one path segment. The default path applies only when absent. */
   pathWhenPublicHeader: z.optional(CatalogPublicHeaderPathSchema),
 }));
+export type ProviderContributedCatalogProbeV1 = z.infer<typeof ProviderContributedCatalogProbeV1Schema>;
 
-export function providerCatalogProbeRequiresExternalEndpointV1(probe: z.infer<typeof ContributedCatalogProbeSchema>): boolean {
+export function providerCatalogProbeRequiresExternalEndpointV1(probe: ProviderContributedCatalogProbeV1): boolean {
   return probe.pathBase !== undefined || probe.pathWhenPublicHeader !== undefined || probe.supplemental === true;
 }
 
 /** Materialize an external probe path before authorizing or fingerprinting its request. */
 export function resolveProviderCatalogProbePathV1(
-  probe: z.infer<typeof ContributedCatalogProbeSchema>,
+  probe: ProviderContributedCatalogProbeV1,
   endpointUrl: string,
   publicHeaders: Readonly<Record<string, string>> = {},
 ): string | null {
@@ -178,7 +179,7 @@ const StaticCatalogSchema = lazyZodSchema(() => z.strictObject({
 const ProbeCatalogSchema = lazyZodSchema(() => z.strictObject({
   source: z.literal('probe'),
   manualModelPolicy: z.enum(['allowed', 'catalog-only']),
-  probes: z.array(ContributedCatalogProbeSchema).check(z.minLength(1)),
+  probes: z.array(ProviderContributedCatalogProbeV1Schema).check(z.minLength(1)),
   sourceRegistryVersion: z.optional(ProviderCatalogSourceRegistryVersionV1Schema),
 }));
 const StaticProbeCatalogSchema = lazyZodSchema(() => z.strictObject({
@@ -186,7 +187,7 @@ const StaticProbeCatalogSchema = lazyZodSchema(() => z.strictObject({
   manualModelPolicy: z.enum(['allowed', 'catalog-only']),
   membershipPolicy: z.optional(ProviderCatalogMembershipPolicyV1Schema),
   staticModels: z.array(ProviderModelDescriptorV1Schema).check(z.minLength(1)),
-  probes: z.array(ContributedCatalogProbeSchema).check(z.minLength(1)),
+  probes: z.array(ProviderContributedCatalogProbeV1Schema).check(z.minLength(1)),
   sourceRegistryVersion: z.optional(ProviderCatalogSourceRegistryVersionV1Schema),
 }));
 

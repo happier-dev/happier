@@ -1,6 +1,6 @@
 import type { ProviderContributionV1, ProviderEndpointTemplateV1, ProviderModelLoadDescriptorV1, ResolvedProviderManagedConnectedAccountPurposeDeclarationV1 } from '../contributions/v1.js';
 import type { ProviderCredentialTransportV1 } from '../credentials/v1.js';
-import type { ProviderCatalogProbeV1 } from '../catalog/descriptorV1.js';
+import type { ProviderContributedCatalogProbeV1 } from '../catalog/descriptorV1.js';
 import type { ProviderCatalogCommandFallbackV1 } from '../detection/descriptorV1.js';
 import type { CustomProviderTemplateV1 } from './customTemplateV1.js';
 import type { ProviderConnectionV1 } from './v1.js';
@@ -95,7 +95,7 @@ export function projectAvailableProviderContributionsV1(input: Readonly<{
 export type ProviderConnectionSourceFactsV1 = Readonly<{
   endpointTemplates: readonly ProviderEndpointTemplateV1[];
   credentialTransports: readonly ProviderCredentialTransportV1[];
-  catalogProbes: readonly ProviderCatalogProbeV1[];
+  catalogProbes: readonly ProviderContributedCatalogProbeV1[];
   availabilityProbe?: NonNullable<ProviderContributionV1['discovery']>['availabilityProbe'];
   catalogFallback?: ProviderCatalogCommandFallbackV1;
   modelLoad?: ProviderModelLoadDescriptorV1;

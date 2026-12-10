@@ -240,6 +240,24 @@ describe('typed provider security fingerprints', () => {
     expect(createProviderConnectionSecurityFingerprintV1({ ...connectionInput, inlineCompletion: [{ ...inline, path: '/other' }] })).not.toBe(withInline);
   });
 
+  it('compares authored catalog routes for legacy pins while retaining the current destination grant', () => {
+    const probe = connectionInput.catalogProbes[0];
+    const authoredInputs = [
+      { ...probe, pathBase: 'endpoint-parent' as const },
+      { ...probe, pathWhenPublicHeader: { header: 'x-organization', prefix: '/orgs', suffix: '/models' } },
+    ].map(authoredProbe => ({ ...connectionInput, catalogProbes: [authoredProbe] }));
+
+    const legacy = createProviderConnectionSecurityFingerprintV1(connectionInput);
+    const current = createProviderConnectionSecurityFingerprintV2(connectionInput);
+    const [endpointRelative, headerScoped] = authoredInputs.map(input => {
+      expect(createProviderConnectionSecurityFingerprintV2(input)).toBe(current);
+      const fingerprint = createProviderConnectionSecurityFingerprintV1(input);
+      expect(fingerprint).not.toBe(legacy);
+      return fingerprint;
+    });
+    expect(endpointRelative).not.toBe(headerScoped);
+  });
+
   it('invalidates connection trust when a local catalog command contract changes', () => {
     const fallback = {
       endpointTemplateId: 'responses',

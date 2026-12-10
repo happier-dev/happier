@@ -15,12 +15,14 @@ import { z } from '../zodRuntimePolicy.js';
 import type { AgentProviderRequirementsV1 } from './compatibility/v1.js';
 import type { CapabilitySupport, ProviderWireProtocol } from './capabilities/v1.js';
 import { CapabilitySupportSchema, ProviderWireProtocolSchema } from './capabilities/v1.js';
-import type { ProviderCatalogProbeV1 } from './catalog/descriptorV1.js';
 import {
   ProviderCatalogParserV1Schema,
-  ProviderCatalogSourceRegistryVersionV1Schema,
   ProviderCatalogProbeV1Schema,
+  ProviderCatalogSourceRegistryVersionV1Schema,
+  ProviderContributedCatalogProbeV1Schema,
   type ProviderCatalogParserV1,
+  type ProviderCatalogProbeV1,
+  type ProviderContributedCatalogProbeV1,
 } from './catalog/descriptorV1.js';
 import type {
   ProviderManagedRuntimeSnapshotV1,
@@ -241,7 +243,7 @@ export function projectProviderUsageSourceSecurityFactsV1(source: ProviderUsageS
 export function createProviderConnectionSecurityFingerprintV1(input: Readonly<{
   securityContractVersion: number;
   endpoints: readonly ProviderSecurityEndpointV1[];
-  catalogProbes: readonly ProviderCatalogProbeV1[];
+  catalogProbes: readonly ProviderContributedCatalogProbeV1[];
   availabilityProbe?: ProviderCatalogProbeV1;
   catalogFallback?: ProviderCatalogCommandFallbackV1;
   credentialTransports: readonly ProviderCredentialTransportV1[];
@@ -269,7 +271,7 @@ export function createProviderConnectionSecurityFingerprintV1(input: Readonly<{
   });
   const normalizedSharedFacts = {
     securityContractVersion: positiveSchemaVersion(input.securityContractVersion, 'Security contract version'),
-    catalogProbes: input.catalogProbes.map((probe) => ProviderCatalogProbeV1Schema.parse(probe)),
+    catalogProbes: input.catalogProbes.map((probe) => ProviderContributedCatalogProbeV1Schema.parse(probe)),
     availabilityProbe: input.availabilityProbe
       ? ProviderCatalogProbeV1Schema.parse(input.availabilityProbe)
       : null,
