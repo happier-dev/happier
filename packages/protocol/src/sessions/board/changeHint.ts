@@ -74,6 +74,8 @@ const rowHintFacts = {
   usageAccountingUnchangedSinceCursor: z.optional(sequence),
   memoryInputsChanged: z.optional(z.literal(false)),
   memoryInputsUnchangedSinceCursor: z.optional(sequence),
+  memoryIndexableAppendChanged: z.optional(z.boolean()),
+  memoryIndexableAppendUnchangedSinceCursor: z.optional(sequence),
   memoryLocalityChanged: z.optional(z.literal(false)),
   memoryLocalityUnchangedSinceCursor: z.optional(sequence),
   /** The Session's current transcript seq for an unrestricted recipient (a pushed fact). */
@@ -274,6 +276,7 @@ export function isSessionSystemRecordUnchangedHintV1(hint: unknown): boolean {
       case 'memoryLocalityChanged':
         if (value !== undefined && value !== false) return false;
         break;
+      case 'memoryIndexableAppendChanged':
       case 'followReceiverAvailabilityChanged':
         if (value !== undefined && typeof value !== 'boolean') return false;
         break;
@@ -282,6 +285,7 @@ export function isSessionSystemRecordUnchangedHintV1(hint: unknown): boolean {
       case 'workflowOriginUnchangedSinceCursor':
       case 'usageAccountingUnchangedSinceCursor':
       case 'memoryInputsUnchangedSinceCursor':
+      case 'memoryIndexableAppendUnchangedSinceCursor':
       case 'memoryLocalityUnchangedSinceCursor':
       case 'transcriptSeq':
       case 'followReceiverAvailabilityChangedAtCursor':

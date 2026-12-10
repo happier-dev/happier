@@ -59,6 +59,8 @@ describe('Session record change routing', () => {
     const validCases: unknown[] = [
       { lastMessageSeq: 0 },
       { lastMessageSeq: 12, lastMessageId: 'msg-1' },
+      { lastMessageSeq: 12, memoryIndexableAppendChanged: true },
+      { lastMessageSeq: 12, memoryIndexableAppendChanged: false, memoryIndexableAppendUnchangedSinceCursor: 4 },
       { lastMessageSeq: 12, lastMessageId: undefined },
       { updatedMessageSeq: 0 },
       { updatedMessageSeq: 4, updatedMessageId: 'm4', updatedMessageUpdatedAt: 1_700_000_000_000 },
@@ -126,6 +128,8 @@ describe('Session record change routing', () => {
       { lastMessageSeq: 1, usageAccountingChanged: true },
       { lastMessageSeq: 1, memoryInputsChanged: true },
       { lastMessageSeq: 1, memoryLocalityChanged: true },
+      { lastMessageSeq: 1, memoryIndexableAppendChanged: 'false' },
+      { lastMessageSeq: 1, memoryIndexableAppendUnchangedSinceCursor: -1 },
       { lastMessageSeq: 1, followReceiverAvailabilityChanged: 'yes' },
       { lastMessageSeq: 1, pendingExecutionRunIds: ['   '] },
       { lastMessageSeq: 1, pendingExecutionRunIds: ['x'.repeat(192)] },
