@@ -239,6 +239,23 @@ describe('declared setting Action writer', () => {
             expect(account.persistedSettings.collectionColumnPreferencesV1['happier.services.apps']).toMatchObject({ placements: { state: 'hidden' } });
         } finally { standardCleanup(); await account.dispose(); }
     });
+    it('can reset the stored Services override after its only plugin column retires', async () => {
+        const collectionId = 'happier.services.apps';
+        const retired = { orderedIds: ['retired.plugin/requests'], placements: { 'retired.plugin/requests': 'pinned' } };
+        const sibling = { orderedIds: ['state'], placements: { state: 'hidden' } };
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            collectionColumnPreferencesV1: { [collectionId]: retired, sibling },
+        }) });
+        const columns = [{ id: 'name', title: 'Name', primary: true }, { id: 'state', title: 'State' }];
+        const hook = await renderHook(() => useCollectionColumns(collectionId, columns));
+        try {
+            expect(hook.getCurrent().visibleIds).toEqual(['name', 'state']);
+            expect(hook.getCurrent().hasOverride).toBe(true);
+            await act(async () => { expect(await hook.getCurrent().reset()).toBe(true); });
+            expect(hook.getCurrent().hasOverride).toBe(false);
+            expect(account.persistedSettings.collectionColumnPreferencesV1).toEqual({ sibling });
+        } finally { standardCleanup(); await account.dispose(); }
+    });
     it.each([false, true])('commits a person’s column choices directly without creating an Inbox approval (configured Ask=%s)', async ask => {
         const sibling = { orderedIds: [], placements: { state: 'hidden' } };
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({

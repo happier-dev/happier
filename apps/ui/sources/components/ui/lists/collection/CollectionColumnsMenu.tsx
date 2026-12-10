@@ -29,10 +29,7 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 
-import {
-  resolveCollectionColumns,
-  type CollectionColumnDeclaration,
-} from './collectionColumns';
+import type { CollectionColumnDeclaration } from './collectionColumns';
 import {
   buildCollectionColumnReorderBinding,
   useCollectionColumns,
@@ -205,7 +202,7 @@ export function CollectionColumnsMenuTrigger(
 /**
  * The Columns menu (lab p8Columns menuB, UI refinements' LAB-P8 review): "Shown" lists the drawn columns in table
  * order, the primary column first and fixed, the others with their grip and check; the hidden columns wait below,
- * grouped by where they come from; "Reset to default" ends it, quiet while nothing differs from the default.
+ * grouped by where they come from; "Reset to default" clears the saved override.
  * Pressing a row shows or hides its column; dragging a grip reorders the shown ones.
  */
 export function CollectionColumnsMenuView(
@@ -213,7 +210,7 @@ export function CollectionColumnsMenuView(
     columns: readonly CollectionColumnsMenuColumn[];
     controller: Pick<
       CollectionColumnsController,
-      'ordered' | 'visibleIds' | 'setVisible' | 'reset'
+      'ordered' | 'visibleIds' | 'hasOverride' | 'setVisible' | 'reset'
     >;
     reorder: EntityFlatReorderBinding;
     /** The shown columns the width admits; a shown column outside it says it is hidden for want of room. */
@@ -232,13 +229,6 @@ export function CollectionColumnsMenuView(
     () => new Set(controller.visibleIds),
     [controller.visibleIds],
   );
-  const defaults = React.useMemo(
-    () => resolveCollectionColumns(columns).visibleIds,
-    [columns],
-  );
-  const atDefault =
-    defaults.length === controller.visibleIds.length &&
-    defaults.every((id, index) => controller.visibleIds[index] === id);
   const ordered = controller.ordered.flatMap((column) => {
     const entry = byId.get(column.id);
     return entry === undefined ? [] : [entry];
@@ -348,7 +338,7 @@ export function CollectionColumnsMenuView(
             id: 'reset',
             testID: `${testID}.reset`,
             label: t('collectionColumns.reset'),
-            disabled: atDefault,
+            disabled: !controller.hasOverride,
             onPress: () => {
               void controller.reset();
             },

@@ -7,16 +7,16 @@ import { CollectionColumnPreferencesSchema } from '@happier-dev/protocol/actions
 import { resolveCollectionColumns } from './collectionColumns';
 
 /** One key-scoped preference projection, independent of row count and free of JSON round-trips. */
-export function useCollectionColumnPreferences(collectionId: string): NavigationPlacementPreferences {
+export function useCollectionColumnPreferences(collectionId: string): NavigationPlacementPreferences | null {
     const select = React.useMemo(() => {
         let previousRaw: unknown = undefined;
-        let previousParsed: NavigationPlacementPreferences = EMPTY_NAVIGATION_PLACEMENT_PREFERENCES;
-        return (settings: Settings): NavigationPlacementPreferences => {
+        let previousParsed: NavigationPlacementPreferences | null = null;
+        return (settings: Settings): NavigationPlacementPreferences | null => {
             const raw = settings.collectionColumnPreferencesV1[collectionId];
             if (raw === undefined || raw === null) {
                 previousRaw = undefined;
-                previousParsed = EMPTY_NAVIGATION_PLACEMENT_PREFERENCES;
-                return EMPTY_NAVIGATION_PLACEMENT_PREFERENCES;
+                previousParsed = null;
+                return null;
             }
             if (Object.is(raw, previousRaw)) {
                 return previousParsed;
@@ -35,7 +35,7 @@ export function useCollectionColumnPreferences(collectionId: string): Navigation
 
 /** Host port consumed once by Collection entry; built-in keys retain their declared default. */
 export function useCollectionShownFieldKeys(input: Readonly<{ collectionId: string; fields: readonly Readonly<{ key: string; defaultHidden: boolean }>[] }>) {
-    const preferences = useCollectionColumnPreferences(input.collectionId);
+    const preferences = useCollectionColumnPreferences(input.collectionId) ?? EMPTY_NAVIGATION_PLACEMENT_PREFERENCES;
     return React.useMemo(() => ({
         shownKeys: resolveCollectionColumns(input.fields.map(field => ({ id: field.key, title: field.key, defaultHidden: field.defaultHidden })), preferences).visibleIds,
         pinnedKeys: input.fields.filter(field => preferences.placements[field.key] === 'pinned').map(field => field.key),

@@ -66,11 +66,12 @@ function Harness(
   props: Readonly<{
     fittedIds?: readonly string[] | null;
     writes: NavigationPlacementPreferences[];
+    initialPreferences?: NavigationPlacementPreferences;
   }>,
 ) {
   const [preferences, setPreferences] =
     React.useState<NavigationPlacementPreferences>(
-      EMPTY_NAVIGATION_PLACEMENT_PREFERENCES,
+      props.initialPreferences ?? EMPTY_NAVIGATION_PLACEMENT_PREFERENCES,
     );
   const resolved = resolveCollectionColumns(COLUMNS, preferences);
   const commit = (next: NavigationPlacementPreferences) => {
@@ -80,6 +81,7 @@ function Harness(
   };
   const controller = {
     ...resolved,
+    hasOverride: preferences !== EMPTY_NAVIGATION_PLACEMENT_PREFERENCES,
     setVisible: (id: string, visible: boolean) =>
       commit(
         updateNavigationPlacement(
@@ -200,6 +202,18 @@ describe('CollectionColumnsMenuView', () => {
         runsOn.props.accessibilityState?.checked ??
         runsOn.props['aria-checked'],
     ).toBe(true);
+  });
+
+  it('allows clearing a saved override whose column is no longer declared', async () => {
+    const writes: NavigationPlacementPreferences[] = [];
+    const screen = await renderScreen(<Harness writes={writes} initialPreferences={{
+      orderedIds: ['retired.requests'], placements: { 'retired.requests': 'pinned' },
+    }} />);
+    const reset = screen.tree.root.findAll(node => node.props.testID === 'columns.reset'
+      && typeof node.props.onPress === 'function')[0]!;
+    expect(reset.props.disabled).toBe(false);
+    await act(async () => { reset.props.onPress(); });
+    expect(writes).toEqual([EMPTY_NAVIGATION_PLACEMENT_PREFERENCES]);
   });
 
     it('keeps a contributed column qualifier beside its short title', () => {
