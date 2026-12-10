@@ -274,12 +274,13 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
     }, [renderHeaderActions, renderHeaderLeadingActions, renderLiveActions]);
     const controlsTakenByTab = useStackHeaderActionsClaimed(headerActionsScopeKey);
     const showStrip = !(lendsControls && controlsTakenByTab);
-    // On a phone the one tab's page header is its only chrome (owner ruling 2026-10-30): what its chip
-    // offered (pin or unpin, close) moves into that header's `⋯` rather than leaving with the strip.
+    // Whenever the strip folds into the one tab's page header (a phone, or a wide group holding one tab) that
+    // header is the tab's only chrome (owner ruling 2026-10-30): what its chip offered (pin or unpin, close)
+    // moves into that header's `⋯` rather than leaving with the strip. A previewed tab keeps a way to be kept.
     const { pinDetailsTab, unpinDetailsTab, setActiveDetailsTab } = props.pane;
     const closeTab = useGuardedDetailsTabClose(props.pane.closeDetailsTab, props.pane.scopeId);
     const { closeLastTab } = props;
-    const foldedTab = phone && !showStrip ? activeTab : null;
+    const foldedTab = !showStrip ? activeTab : null;
     // A pane that lends its own close (a full-screen route's ✕) already offers it in the header; a live control is no close.
     const paneLendsClose = foldedTab !== null
         && ((renderHeaderLeadingActions?.() ?? null) !== null || (renderHeaderActions?.() ?? null) !== null);
