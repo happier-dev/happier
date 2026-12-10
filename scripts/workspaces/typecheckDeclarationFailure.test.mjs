@@ -27,7 +27,10 @@ test('consumer diagnostics survive an upstream declaration emission error', asyn
       target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', types: [],
       paths: { '@fixture/upstream': ['../../packages/upstream/dist/index.d.ts'] } }, files: ['index.ts'] }),
     'apps/server/index.ts': 'export const ownError: number = "consumer";\nexport { value } from "@fixture/upstream";',
-    'packages/upstream/package.json': JSON.stringify({ name: '@fixture/upstream', type: 'module', scripts: { build: buildScript },
+    'packages/upstream/package.json': JSON.stringify({ name: '@fixture/upstream', type: 'module', scripts: {
+      // A child publisher can write a location relative to its own working directory.
+      build: `node -e "console.log('src/foreign.ts(1,1): error TS4094: nested publisher')" && ${buildScript}`,
+    },
       exports: { '.': { types: './dist/index.d.ts', 'happier-source': './src/index.ts' } } }),
     'packages/upstream/tsconfig.json': JSON.stringify({ compilerOptions: { declaration: true, strict: true,
       target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', types: [], rootDir: 'src', outDir: 'dist' }, files: ['src/index.ts'] }),
@@ -50,7 +53,9 @@ test('consumer diagnostics survive an upstream declaration emission error', asyn
   assert.notEqual(result.status, 0);
   assert.match(result.stdout, /TS4094/, 'the producer must really fail declaration emission');
   assert.match(result.stdout, /index\.ts\(1,\d+\): error TS2322:/, 'the consumer must still check its own source');
-  assert.match(result.stderr, /typecheck-declaration-failure.*declaration-emission/);
+  const failure = JSON.parse(result.stderr.match(/^\[typecheck-declaration-failure\] (.+)$/mu)[1]);
+  assert.equal(failure.step, 'declaration-emission');
+  assert.equal(failure.diagnostics[0].file, 'packages/upstream/src/index.ts');
   await writeFile(join(root, 'apps/server/index.ts'), 'export const ownValue: number = 1;\nexport { value } from "@fixture/upstream";');
   const upstreamOnly = check();
   assert.ifError(upstreamOnly.error);

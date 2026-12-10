@@ -3306,6 +3306,42 @@ test('rolling HEAD publishes only complete green batches and catches up to the n
   assert.ok(posts.some(text => text.includes(first) && text.includes('INCOMPLETE')));
 });
 
+test('rolling HEAD refuses to publish a verdict citing a file absent from the batch tree', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-mismatched-tree-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const head = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const file = 'packages/leaf/src/foreign.ts';
+  await writeFile(join(repo, file), 'export {};');
+  assert.equal(spawnSync('git', ['cat-file', '-e', `${head}:${file}`], { cwd: repo }).status, 128);
+  const posts = [];
+  const logs = [];
+  const run = remoteForScope => runRollingHeadBatches({
+    repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, remoteForScope,
+    post: entry => posts.push(entry), log: entry => logs.push(entry),
+  });
+  const diagnostic = { file, line: 1, column: 7, code: 2322, text: 'wrong source tree' };
+  const status = await run(() => async (_tree, dirs) => {
+    const rows = new Map(dirs.map(dir => [dir, dir === 'apps/cli' ? null : []]));
+    rows.failureDetails = new Map([['apps/cli',
+      `[typecheck-declaration-failure] ${JSON.stringify({ diagnostics: [diagnostic] })}`]]);
+    return rows;
+  });
+  assert.equal(status, 2);
+  assert.ok(!posts.some(post => post.includes('Rolling HEAD INCOMPLETE')));
+  assert.doesNotMatch(await readFile(join(state, 'verdicts.log'), 'utf8'), /ROLLING-HEAD status=/u);
+  assert.ok(logs.some(log => log.includes(file) && log.includes(head)));
+
+  assert.equal(await run(() => async (_tree, dirs) =>
+    new Map(dirs.map(dir => [dir, dir === 'apps/cli' ? [diagnostic] : []]))), 2);
+  assert.doesNotMatch(await readFile(join(state, 'verdicts.log'), 'utf8'), /ROLLING-HEAD status=/u);
+
+  // The rejection is retryable on the same SHA.
+  assert.equal(await run(() => async (_tree, dirs) => new Map(dirs.map(dir => [dir, []]))), 0);
+  assert.ok(posts.some(post => post.includes('Rolling HEAD GREEN') && post.includes(head)));
+});
+
 test('rolling HEAD records a red batch before bounded attribution and leaves the verified ref at green', async t => {
   const { runRollingHeadBatches, attributeRollingRange } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);

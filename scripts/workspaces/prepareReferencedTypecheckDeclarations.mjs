@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readWorkspaceTypecheckProjectImports } from './deriveTypecheckProjects.mjs';
@@ -36,7 +37,9 @@ function firstDeclarationDiagnostic(output, packageDir, repoDir) {
   for (const line of output.split(/\r?\n/u)) {
     try {
       const diagnostic = compilerDiagnosticFromLine(line, packageDir, repoDir);
-      if (diagnostic && diagnostic.code !== 6305) {
+      // Nested publishers can write relative locations from a different cwd.
+      // Only a location grounded in this worktree can accompany the failure.
+      if (diagnostic && diagnostic.code !== 6305 && existsSync(resolve(repoDir, diagnostic.file))) {
         const { message, ...location } = diagnostic;
         return { ...location, text: message };
       }

@@ -887,7 +887,9 @@ and bundled plugin failures. A new HEAD is picked up on the next pass. For a
 regression, the verifier uses prior green evidence to locate the introducing
 commit and routes a fix-forward request to its `Lane:` owner. An unavailable
 check remains incomplete. The package and app compiler verdict pins one landed
-HEAD. The verified ref advances after a complete green batch. Red compiler
+HEAD. Worker checkouts materialize the corresponding Git tree. The verifier
+withholds the batch if a compiler or declaration diagnostic cites a file absent
+from that tree. The verified ref advances after a complete green batch. Red compiler
 attribution uses the recorded batch bounds. Disk advisories run after publication.
 
 A HEAD repair closes its finding when the reporting check passes on a HEAD

@@ -3511,6 +3511,7 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, log, re
     ['packages', commitTypecheckPackages(range).packages],
     ...commitTypecheckApps(range).map(scope => [scope, [scope]]),
   ]);
+  let files;
   return Promise.all([...scopes].map(async ([scope, dirs]) => {
     if (!dirs.length) return { scope, red: [], failures: [] };
     const remote = remoteForScope?.(scope) ?? workerTreeRows({ repo, state, env, log, scope });
@@ -3524,18 +3525,33 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, log, re
     }
     const red = [];
     const failures = [];
+    const mismatches = new Set();
     for (const dir of dirs) {
       const diagnostics = rows.get(dir);
+      const detail = rows.failureDetails?.get(dir);
+      const declarationDiagnostics = declarationFailureDiagnostics([{ detail }]);
+      const citedFiles = [...(diagnostics ?? []), ...declarationDiagnostics]
+        .map(row => row.file).filter(file => file !== '<global>');
+      if (citedFiles.length) {
+        files ??= new Set(nulList(git(['ls-tree', '-r', '-z', '--name-only', tree])));
+        const absent = citedFiles.filter(file => !files.has(file));
+        if (absent.length) {
+          for (const file of absent) mismatches.add(file);
+          // Discard rejected ordinary rows so the same SHA can be checked again.
+          if (diagnostics) rmSync(resultCachePath(state, tree, dir), { force: true });
+          continue;
+        }
+      }
       if (!diagnostics || diagnostics.some(row => row.file === '<global>')) {
         const code = rows.failures?.get(dir) ?? (diagnostics ? 'compiler-global-diagnostic' : 'compiler-incomplete');
-        const detail = rows.failureDetails?.get(dir);
-        failures.push(`${dir}: ${code}${detail ? ` (${detail.split('\n').slice(0, 2).join(' ')})` : ''}`);
+        const first = declarationDiagnostics[0];
+        failures.push(`${dir}: ${code}${first ? ` (${formatRollingDiagnostic(first)})` : ''}`);
       } else if (diagnostics.length) {
         red.push(dir);
         log(`[rolling-head-typecheck] ${revision} ${dir} ${diagnostics.length} diagnostic(s): ${formatRollingDiagnostic(diagnostics[0])}`);
       }
     }
-    return { scope, red, failures };
+    return { scope, red, failures, mismatches };
   }));
 }
 
@@ -3612,6 +3628,14 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
         try {
           log(`[rolling-head-typecheck] batch starting ${batch}`);
           const verdicts = await judgeRollingBatch({ repo, state, env, revision: attempted, verified, log, remoteForScope });
+          const mismatches = [...new Set(verdicts.flatMap(result => [...result.mismatches ?? []]))];
+          if (mismatches.length) {
+            log(`[rolling-head-typecheck] withheld verdict for ${attempted}: files absent from its tree: ${mismatches.join(', ')}`);
+            if (head() !== attempted) continue;
+            if (!follow) return TYPECHECK_INCOMPLETE_EXIT;
+            await waitForNextHead(attempted);
+            continue;
+          }
           const failures = verdicts.flatMap(result => result.failures);
           const red = verdicts.filter(result => result.red.length);
           const verdict = failures.length ? 'INCOMPLETE' : red.length ? 'RED' : 'GREEN';
