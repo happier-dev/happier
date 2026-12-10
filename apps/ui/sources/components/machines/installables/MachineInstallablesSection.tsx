@@ -5,7 +5,7 @@ import type { SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoic
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
+import { prefetchMachineCapabilities, useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
 import { useSettingsSelector } from '@/sync/store/hooks';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -170,8 +170,15 @@ export function MachineInstallablesSection(props: Readonly<{ machineId: string; 
             autoUpdateModeOptions={autoUpdateModeOptions}
             onPolicyChange={setPolicyPatch}
             refreshStatus={refreshStatus}
-            refreshLatestVersion={canManage && isOnline
-                ? () => refreshDetectedCapabilities({ request: d.entry.buildLatestVersionDetectRequest(), timeoutMs: 12_000 })
+            refreshLatestVersion={canManage && isOnline && accountLifetime
+                // A passive version check may replace another mounted read while the install's readback is running.
+                ? () => void prefetchMachineCapabilities({
+                    machineId,
+                    serverId: accountLifetime.scope.serverId,
+                    accountLifetime,
+                    request: d.entry.buildLatestVersionDetectRequest(),
+                    fresh: true,
+                })
                 : undefined}
             showDivider={index < list.length - 1}
         />

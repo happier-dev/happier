@@ -1,17 +1,19 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMachineFixture, renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderSettingsView, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installTerminalRouteCommonModuleMocks } from '@/__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
 import { arrangeMachineDetailsHomeForTests, initializeMachineDetailsRuntimeForTests } from './machineDetailsRuntimeHarness';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { CHECKLIST_IDS } from '@happier-dev/protocol/checklists';
 
 const testState = vi.hoisted(() => ({
     alert: vi.fn(),
     confirm: vi.fn(async () => true),
     invoke: vi.fn(),
+    detect: vi.fn(),
     online: true,
     projection: null as unknown,
     language: 'en',
@@ -86,6 +88,8 @@ describe('machine managed installables projection', () => {
             supported: true,
             response: { ok: true, result: {} },
         });
+        testState.detect.mockReset();
+        testState.detect.mockResolvedValue(capabilityResponse);
         testState.projection = {
             v: 2,
             generation: 7,
@@ -142,7 +146,7 @@ describe('machine managed installables projection', () => {
             const response = request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
                 ? { protocolVersion: 1, projection: testState.projection }
                 : request.method === RPC_METHODS.CAPABILITIES_DETECT
-                    ? capabilityResponse
+                    ? await testState.detect(decoded.params)
                     : request.method === RPC_METHODS.CAPABILITIES_INVOKE
                         ? (await testState.invoke(request.targetId, decoded.params)).response
                         : {};
@@ -207,6 +211,73 @@ describe('machine managed installables projection', () => {
 
             await screen.unmount();
         });
+
+    it('shows the installed tool when passive version detection overlaps native installation', async () => {
+        const capabilityId = 'dep.antigravity.localharness';
+        const passiveCapabilityId = 'dep.passive-tool';
+        const missing = capabilityResponse.results[capabilityId];
+        const installedVersion = '0.8.5';
+        const installed = { ...missing, data: { ...missing.data, installed: true, installedVersion } };
+        const versionChecked = {
+            ...installed,
+            data: { ...installed.data, latestVersionCheck: { ok: true, latestVersion: installedVersion, checkedAt: Date.now() } },
+        };
+        const projection = testState.projection as {
+            familiesById: { managedDependencies: { entriesById: Record<string, object> } };
+        };
+        const entries = projection.familiesById.managedDependencies.entriesById;
+        entries[passiveCapabilityId] = {
+            ...entries[capabilityId],
+            id: passiveCapabilityId,
+            key: passiveCapabilityId,
+            capabilityId: passiveCapabilityId,
+            display: { name: 'Other installed tool' },
+        };
+        const readInstalled = createDeferred<void>();
+        const installedResponse = createDeferred<void>();
+        let policyChanged = false;
+        testState.detect.mockImplementation(async (request: { checklistId?: string; requests?: Array<{ id: string }> }) => {
+            if (request.checklistId === CHECKLIST_IDS.MACHINE_DETAILS) {
+                return { protocolVersion: 1, results: { [capabilityId]: missing, [passiveCapabilityId]: installed } };
+            }
+            if (request.requests?.some(({ id }) => id === capabilityId)) {
+                readInstalled.resolve();
+                await installedResponse.promise;
+                return { protocolVersion: 1, results: { [capabilityId]: versionChecked } };
+            }
+            return { protocolVersion: 1, results: { [passiveCapabilityId]: policyChanged ? versionChecked : installed } };
+        });
+
+        const MachineInstallablesScreen = await loadMachineInstallablesSection();
+        const screen = await renderSettingsView(home!.element(MachineInstallablesScreen));
+        try {
+            await vi.waitFor(() => expect(screen.findRowByTitle('common.install')).not.toBeNull());
+            await vi.waitFor(() => expect(testState.detect).toHaveBeenCalledWith(expect.objectContaining({
+                requests: [expect.objectContaining({ id: passiveCapabilityId })],
+            })));
+            await screen.pressByTestIdAsync(`machine-tool-${capabilityId}.action`);
+            await readInstalled.promise;
+
+            policyChanged = true;
+            await act(async () => {
+                home!.storage.getState().applySettingsLocal({ installablesPolicyByMachineId: {
+                    [machine.id]: { [passiveCapabilityId]: { autoUpdateMode: 'auto' } },
+                } });
+            });
+            await act(async () => installedResponse.resolve());
+
+            await vi.waitFor(() => {
+                expect(screen.findRowByTitle('Antigravity localharness')?.props.titleAccessory?.props.children)
+                    .toBe(installedVersion);
+                expect(screen.findRowByTitle('common.install')).toBeNull();
+            });
+            expect(testState.detect.mock.calls.filter(([request]) => request.requests?.some(({ id }: { id: string }) => id === capabilityId)))
+                .toHaveLength(1);
+        } finally {
+            installedResponse.resolve();
+            await screen.unmount();
+        }
+    });
 
     it('relabels the auto-update choices when the language changes', async () => {
             testState.language = 'en';
