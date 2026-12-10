@@ -177,6 +177,10 @@ while the log pane is open, or pause it to read the lines already loaded. With
 Local capture enabled for the service's checkout, the pane also shows
 OpenTelemetry logs captured for that worktree.
 
+When Local capture supplies the collector endpoint, its default service name uses
+the Project and Worktree IDs and adds the service name when available. Any
+`OTEL_SERVICE_NAME` you set for the workload takes precedence.
+
 ## Databases and telemetry
 
 See [Database Workbench](/extras/database-workbench) for the development and

@@ -34,6 +34,11 @@ inputs can still bind. In the Worktree view, Retry rereads status and the select
 list after a gap. Restart a service through the existing reviewed action when it
 needs to rebind an unavailable listener.
 
+When local Capture supplies the OTLP endpoint, it defaults `OTEL_SERVICE_NAME`
+to `<project>/<worktree>[:service]` and fills `happier.worktree.id` in
+`OTEL_RESOURCE_ATTRIBUTES`. An authored service name or Worktree attribute takes
+precedence. Other authored attributes are preserved.
+
 The standalone Telemetry role uses the same runtime with assignment-token
 admission. On startup it reads retained Environment partition keys to reconcile
 assignments withdrawn while the collector was offline.

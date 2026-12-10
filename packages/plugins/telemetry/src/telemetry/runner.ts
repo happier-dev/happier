@@ -69,7 +69,8 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
 
                 const lifetime = new AbortController();
                 const signal = AbortSignal.any([lifetime.signal, context.signal]);
-                const runtime = acquisition.runtime;
+                const lease = acquisition;
+                const runtime = lease.runtime;
                 let findingsRunning: Promise<void> | undefined;
                 async function release() {
                     lifetime.abort();
@@ -79,7 +80,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
                         databaseFindings = undefined;
                         issues?.stop();
                         issues = undefined;
-                        await acquisition.release();
+                        await lease.release();
                     }
                 }
                 try {

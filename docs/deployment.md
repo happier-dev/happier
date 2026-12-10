@@ -3603,6 +3603,9 @@ release. It uses the source label from the Account-opened Receipt investigation
 and anchors the earlier observation window at the first successful deployment
 of the serving release. An intervening repeat keeps that boundary. An
 unestablished label or insufficient retained evidence returns Inconclusive.
+Spend comparisons use the producer versions on the retained calls. The Databases
+comparison owner requires matching measured durations for additive runtime
+metrics, even when the requested windows are the same length.
 Disarming the Workflow stops further automatic evaluations.
 
 App LLM cost reads return the selected collector's token operands, reported
