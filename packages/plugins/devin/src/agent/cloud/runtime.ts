@@ -134,22 +134,26 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         const terminalState = observedTurnId && observedTurnId === activeTurnId ? readTerminalState(session) : null;
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
                         const events = [...history.map(message => ({
-                            kind: 'transcript-message-committed', sessionId: request.sessionId,
-                            sequence: ++sequence, emittedAtMs: Math.trunc(message.createdAt * 1000),
-                            messageId: message.eventId, text: message.text,
-                            role: message.source === 'devin' ? 'assistant' : 'user',
-                        } as const)), {
-                            kind: 'transcript-message-committed' as const, sessionId: request.sessionId,
-                            sequence: ++sequence, emittedAtMs,
-                            messageId: `devin-result:${createHash('sha256').update(text).digest('hex')}`,
-                            role: 'assistant' as const, text,
+                            ...turn.stamp({
+                                kind: 'transcript-message-committed',
+                                messageId: message.eventId, text: message.text,
+                                role: message.source === 'devin' ? 'assistant' : 'user',
+                            }),
+                            emittedAtMs: Math.trunc(message.createdAt * 1000),
+                        })), {
+                            ...turn.stamp({
+                                kind: 'transcript-message-committed',
+                                messageId: `devin-result:${createHash('sha256').update(text).digest('hex')}`,
+                                role: 'assistant', text,
+                            }),
+                            emittedAtMs,
                         }];
                         const terminalTurn = terminalState && observedTurnId ? {
-                            turnId: observedTurnId, sessionId: request.sessionId, sequence: ++sequence, emittedAtMs,
-                            ...(terminalState === 'failed' ? {
-                                kind: 'turn-failed' as const,
+                            ...turn.stamp(terminalState === 'failed' ? {
+                                kind: 'turn-failed', turnId: observedTurnId,
                                 diagnostic: issue('provider_request_rejected', 'Devin reported an error. Open Devin to see the Session status.'),
-                            } : { kind: 'turn-complete' as const }),
+                            } : { kind: 'turn-complete', turnId: observedTurnId }),
+                            emittedAtMs,
                         } : null;
                         return {
                             status: 'replay',
