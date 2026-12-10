@@ -236,8 +236,8 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(batches).toEqual([expect.objectContaining({ artifactIds: [created], projection: 'headers' })]);
         } finally { account.dispose(); }
     });
-    it.each([false, true])('admits only an owner-private template draft at release (shared=%s)', async shared => {
-        const home = await upsertAndActivateServer({ serverUrl: `https://template-private-${shared}.test`, scope: 'tab' });
+    it.each([false, true])('admits only an owner-held template draft at release (recipient=%s)', async recipient => {
+        const home = await upsertAndActivateServer({ serverUrl: `https://template-private-${recipient}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         const draftId = '7e23f798-230a-42f3-931f-e38b20736333';
@@ -249,19 +249,22 @@ describe('scoped Account workflow Artifact operations', () => {
         const envelopes: [string, BotTemplateArtifactV1][] = [[draftId, draft], [releaseId, release]];
         const rows = new Map(envelopes.map(([id, value]) => {
             const rawHeader = projectBotTemplateArtifactHeaderV1(value);
+            const grantedDraft = recipient && id === draftId;
             return [id, { ...createPlainArtifactHttpFixture({ id, title: 'Helper', rawHeader, header: { title: 'Helper' }, body: JSON.stringify(value),
-                isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'), ownerDisplayName: 'Maya Rowan' }] as const;
+                isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                ...(grantedDraft ? { access: 'view' as const } : {}),
+            }, grantedDraft ? 'draft-owner' : 'artifact-account'), ownerDisplayName: 'Maya Rowan' }] as const;
         }));
         runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
             const path = new URL(String(input)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return json({});
             if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => ({ artifactId,
                 ok: true, artifact: rows.get(artifactId), recipientCensus: null }));
             if (path.endsWith('/access/grants')) return json({ artifactId: path.includes(draftId) ? draftId : releaseId,
-                ownerAccountId: 'artifact-account', access: 'owner', grants: shared && path.includes(draftId)
-                    ? [{ principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view', createdByAccountId: 'artifact-account', createdAt: 1, display: { name: 'Recipient' } }] : [] });
+                ownerAccountId: 'artifact-account', access: 'owner', grants: [] });
             if (path === `/v1/artifacts/${draftId}`) return json(rows.get(draftId));
             if (path === `/v1/artifacts/${releaseId}`) return json(rows.get(releaseId));
             throw new Error(`Unexpected route ${path}`);
@@ -272,7 +275,7 @@ describe('scoped Account workflow Artifact operations', () => {
             const result = await execute({ actionId: 'template.release', input: { draftArtifactId: draftId,
                 expectedRevision: { headerVersion: 1, bodyVersion: 1 }, version: '1.0.0', changelog: '' },
                 context: { surface: 'ui', serverId: home.id, authority: 'present_user' } });
-            expect(result).toMatchObject(shared ? { ok: false, errorCode: 'artifact_access_forbidden' } : { artifactId: releaseId, reused: true });
+            expect(result).toMatchObject(recipient ? { ok: false, errorCode: 'artifact_access_forbidden' } : { artifactId: releaseId, reused: true });
             const preview = await createActionExecutor(createActionExecutorBoundaryFixture({ botTemplateAction: args => execute(args) })).execute('template.preview',
                 { source: { kind: 'artifact', serverId: home.id, artifactId: releaseId } },
                 { surface: 'ui', serverId: home.id, authority: 'present_user' });
@@ -2062,9 +2065,12 @@ describe('scoped Account workflow Artifact operations', () => {
             const key = encryption ? await encryption.decryptEncryptionKey(stored!.dataEncryptionKey) : null;
             const storedHeader = mode === 'plain' ? decodePlainArtifactStoredContent(stored!.header)
                 : await new ArtifactEncryption(key!).decryptHeaderRaw(stored!.header);
-            const expectedHeader = withArtifactExcerptV1({ ...header, previewSteps: ['Review'] }, body);
+            const expectedHeader = withArtifactExcerptV1({ ...header, previewSteps: ['Review'],
+                previewAgents: [{ pluginId: 'happier.agent.claude', localId: 'claude' }], previewReviewScopes: [],
+            }, body);
             expect(storedHeader).toEqual(expectedHeader);
-            expect(await port.read(artifactId)).toEqual({ artifactId, ownerAccountId: 'artifact-account', access: 'owner', publicAudience: 'none', header: expectedHeader, body,
+            expect(await port.read(artifactId)).toEqual({ artifactId, ownerAccountId: 'artifact-account', access: 'owner', publicAudience: 'none',
+                header: expectedHeader, body, storageMode: mode, updatedAt: 9,
                 provenance: { savedBy: { kind: 'person', accountId: 'artifact-account' } }, revision: { headerVersion: 1, bodyVersion: 1 } });
             const page = await port.list({ limit: 1, cursor: 'incoming-cursor' });
             expect(page.items[0]).toMatchObject({ artifactId, ownerAccountId: 'artifact-account', access: 'owner', header: expectedHeader, headerVersion: 1, updatedAt: 9 });
