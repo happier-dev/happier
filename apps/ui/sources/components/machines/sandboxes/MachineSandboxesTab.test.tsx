@@ -4,6 +4,7 @@ import { ManagedMachineReadV1Schema } from '@happier-dev/protocol/machines/manag
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { MachinePageStateContext, type MachinePageState } from '../page/machinePageContext';
@@ -32,7 +33,9 @@ it('reads the host sandbox inventory only once the configured Machine has an ins
     const listArrivals: unknown[] = [];
     homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://isolation-installation.test',
         serverIdentityId: homeId, accountId: 'owner' }], route: request => {
-        if (request.path === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: [preset] });
+        if (request.path === '/v1/machines/presets/get' && (request.body as { id?: string }).id === preset.id) {
+            return Response.json({ kind: 'found', preset });
+        }
         if (request.path === '/v1/machines/managed/actions/list') {
             listArrivals.push(request.body);
             return Response.json({ machines: [] });
@@ -99,7 +102,10 @@ it('takes the Isolation door’s one availability decision: offline it says so o
                 params={{ id: 'sandboxes' }} setParams={setParams} />
         </MachinePageStateContext.Provider>;
     }
-    const managed = createMachineFixture({ id: 'host', isShared: false });
+    const managed = createMachineFixture({
+        id: 'host',
+        access: createPlainMachineRowFixture({ id: 'host', accountId: 'owner' }).access,
+    });
     const offline = await renderScreen(<Route machine={managed} online={false} />);
     expect(offline.findByTestId('machine-sandboxes-offline')).not.toBeNull();
     await offline.pressByTestIdAsync('machine-sandboxes-empty-add');
@@ -113,7 +119,11 @@ it('takes the Isolation door’s one availability decision: offline it says so o
     await standardCleanup();
 
     setParams.mockClear();
-    const shared = await renderScreen(<Route machine={createMachineFixture({ id: 'host', isShared: true })} online />);
+    const sharedMachine = createMachineFixture({
+        id: 'host',
+        access: createPlainSharedMachineRowFixture({ id: 'host', custodianAccountId: 'owner' }).access,
+    });
+    const shared = await renderScreen(<Route machine={sharedMachine} online />);
     expect(shared.findByTestId('machine-sandboxes-empty-add')).toBeNull();
     expect(shared.getTextContent()).toContain(t('machineDetailPage.isolation.notManager'));
 });
