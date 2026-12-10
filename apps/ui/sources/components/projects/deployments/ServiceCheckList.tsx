@@ -304,6 +304,7 @@ function ServiceCheckListBody(
           priority: 1,
           align: 'end',
           listColumn: true,
+          control: true,
           render: (row) => <CheckResponse facts={factsOf(row)} scope={row.scope} />,
         },
         {
@@ -436,23 +437,21 @@ function CheckResponse(props: Readonly<{ facts: ServiceCheckListFacts; scope: Ma
   const result = useCheckResult(props.facts);
   // A saved route check can measure error rate and still have a collector latency series for Response.
   if (latencyMs === null && result.value === null && collectorTrend?.config.measure.kind !== 'route') return null;
+  const value = result.value === null ? null : (
+    <Text
+      style={{
+        ...Typography.variant('meta'),
+        color: result.tone ?? theme.colors.text.secondary,
+        fontVariant: ['tabular-nums'],
+      }}
+      numberOfLines={1}
+    >
+      {result.value}
+    </Text>
+  );
   return (
-    <View accessible accessibilityLabel={result.readout}
-      style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
-      <ServiceCheckResponseTrend facts={props.facts} scope={props.scope} form="line" label={result.history} />
-      {result.value === null ? null : (
-        <Text
-          style={{
-            ...Typography.variant('meta'),
-            color: result.tone ?? theme.colors.text.secondary,
-            fontVariant: ['tabular-nums'],
-          }}
-          numberOfLines={1}
-        >
-          {result.value}
-        </Text>
-      )}
-    </View>
+    <ServiceCheckResponseTrend facts={props.facts} scope={props.scope} form="line" label={result.history}
+      inlineReadout={{ label: result.readout, value }} />
   );
 }
 

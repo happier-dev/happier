@@ -1,6 +1,12 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { HappierSeries } from '@happier-dev/plugin-ui/presentation';
+
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 
 import type { ServiceCheckListFacts } from './serviceCheckPresentation';
 import { serviceCheckCollectorLatency, useServiceCheckCollectorTrend } from './useServiceCheckCollectorTrend';
@@ -18,6 +24,7 @@ export const ServiceCheckResponseTrend = React.memo(
       label: string;
       form: 'line' | 'area';
       width?: number;
+      inlineReadout?: Readonly<{ label: string; value: React.ReactNode }>;
     }>,
   ) {
     const { theme } = useUnistyles();
@@ -32,9 +39,31 @@ export const ServiceCheckResponseTrend = React.memo(
     // The response stays ink: a Key flow's history has its own window and its saved result carries the tone; a status
     // failure (a 502) is said by the State column and the cause, not by a normal latency (D8).
     const color = theme.colors.text.secondary;
-    return (
+    const chart = (
       <ServiceTrendChart seriesId="response" label={props.label} color={color} points={points} form={props.form}
         {...(props.width === undefined ? {} : { width: props.width })} />
+    );
+    if (!props.inlineReadout) return chart;
+    const failure = collector.kind === 'ready' || collector.kind === 'unavailable' ? collector.failure : undefined;
+    const reason = failure ? resolveActionExecutionErrorMessage(failure.error, t('common.requestFailed'),
+      { safeToRetry: true, closedCodesOnly: true }) : null;
+    const action = failure ? { label: t('common.retry'), onPress: failure.retry,
+      testID: 'services.check.response.freshness-action' } : undefined;
+    return (
+      <View style={{ minWidth: 0 }}>
+        <View accessible accessibilityLabel={props.inlineReadout.label}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
+          {chart}
+          {props.inlineReadout.value}
+        </View>
+        {reason === null ? null : history ? (
+          <SurfaceFreshnessLine reason={reason} asOf={history.trend.at(-1)?.until} action={action}
+            presentation="inline" testID="services.check.response.freshness" />
+        ) : (
+          <SurfaceStateCard kind="unavailable" size="line" title={reason} action={action}
+            testID="services.check.response.freshness" />
+        )}
+      </View>
     );
   },
 );

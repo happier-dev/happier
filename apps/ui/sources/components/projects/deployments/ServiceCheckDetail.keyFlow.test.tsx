@@ -551,6 +551,41 @@ it('every other check keeps its retained response chart and reads no collector',
   expect(screen.findHostByTestId('services.check.keyFlow.trend')).toBeFalsy();
 });
 
+it('explains a refused Monitoring response window beside retained history and retries the selected window', async () => {
+  const scope = { serverId: 'server-1', accountId: 'account-1' };
+  const newer = NOW + 60_000;
+  const windows: number[] = [];
+  const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+    async invokeContributedAction(request) {
+      const { until } = request.input as { until: number };
+      windows.push(until);
+      if (windows.length === 2) {
+        return { ok: false, errorCode: 'database_connection_unavailable', error: 'collector database unavailable' };
+      }
+      return { ok: true, result: read };
+    },
+  }), scope.accountId);
+  const execute = createFrontDoorUiActionExecutor(executor, { serverId: scope.serverId, expectedAccountId: scope.accountId });
+  const reader: ContextType<typeof ServiceCheckCollectorTrendReaderContext> = (input, signal) => readTelemetryCheckHistory(input, execute, { signal });
+  const view = (observedAt: number) => (
+    <ServiceCheckCollectorTrendReaderContext.Provider value={reader}>
+      <ItemList><ServiceCheckList rows={[row('keyFlow', keyFlow, { status: 'down', observedAt, latencyMs: 1420, evidence })]}
+        scope={scope} grouping="attention" selection={{ selectedKey: null, onSelect() {}, onSelectedRow() {} }}
+        testID="monitoring-retry" accessibilityLabel="Monitoring" /></ItemList>
+    </ServiceCheckCollectorTrendReaderContext.Provider>
+  );
+  const screen = await renderScreen(view(NOW));
+  await vi.waitFor(() => expect(screen.tree.root.findByType(StackedSeriesChart).props.series[0].points).toHaveLength(3));
+  await act(async () => screen.update(view(newer)));
+  expect(windows).toEqual([NOW, newer]);
+  expect(screen.getTextContent()).toContain(t('approvals.transientFailureTitle'));
+  expect(screen.tree.root.findByType(StackedSeriesChart).props.series[0].points).toHaveLength(3);
+
+  await screen.pressByTestIdAsync('services.check.response.freshness-action');
+  expect(windows).toEqual([NOW, newer, newer]);
+  expect(screen.findHostByTestId('services.check.response.freshness')).toBeFalsy();
+});
+
 // R2-B: Monitoring's Response · 24 h for a Key flow is the collector's history, not the retained check timings.
 it('draws a Key flow row’s 24-hour response from the collector, not from its retained results', async () => {
   const { calls, reader } = recordingReader();
