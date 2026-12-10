@@ -92,7 +92,11 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
     if ('code' in response.body) return refuse(response.status, response.body.code);
     const rowKey = RESULT_ROW_KEYS[source.operation];
     const rowCount = (response.body.result as Record<typeof rowKey, unknown[]>)[rowKey].length;
-    if (rowCount > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');
+    const completeEventPeriods = projectionInput?.measure === 'events'
+        ? Math.floor(projectionInput.range.to / projectionInput.bucketMs)
+            - Math.ceil(projectionInput.range.from / projectionInput.bucketMs)
+        : 0;
+    if (Math.max(rowCount, completeEventPeriods) > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');
     const projectionCiphertext = encryptString(
         ['storage', 'dataViews', view.accountId, view.id, 'result'], JSON.stringify(response.body.result),
     );

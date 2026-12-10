@@ -26,7 +26,7 @@ function rows(
 }
 
 describe('analytics view series projection', () => {
-    it('projects native metric buckets without treating missing or partial periods as zero', () => {
+    it('projects complete empty event periods as zero while keeping a partial period separate', () => {
         const bucketMs = 3_600_000;
         const viewRef = { dataViewId: 'native-view', revision: 3 };
         const result = projectNativeAnalyticsTrendSeries({
@@ -43,11 +43,21 @@ describe('analytics view series projection', () => {
             periods: [
                 { period: { from: start, to: start + bucketMs }, value: 3 },
                 { period: { from: start + bucketMs, to: start + 2 * bucketMs }, value: 7 },
+                { period: { from: start + 2 * bucketMs, to: start + 3 * bucketMs }, value: 0 },
             ],
-            missingPeriods: [{ from: start + 2 * bucketMs, to: start + 3 * bucketMs }],
             incompleteCurrentPeriod: { from: start + 3 * bucketMs, to: start + 4 * bucketMs },
             provenance: { queryRef: viewRef, completeness: { complete: true } },
         });
+    });
+
+    it('keeps suppressed native actor counts unknown', () => {
+        const viewRef = { dataViewId: 'native-view', revision: 3 };
+        const range = { from: start, to: start + day };
+        const result = projectNativeAnalyticsTrendSeries({
+            viewRef, measure: 'uniqueActors', bucketMs: day, range,
+            result: { totalEvents: 1, uniqueActors: null, buckets: [{ at: start, events: 1, uniqueActors: null }] },
+        });
+        expect(result).toMatchObject({ periods: [], missingPeriods: [range] });
     });
 
     it('returns seven complete UTC week samples beyond 30 days, orders them, and flags the trailing partial week', () => {

@@ -208,14 +208,23 @@ export function projectNativeAnalyticsTrendSeries({
     const start = Math.ceil(range.from / bucketMs) * bucketMs;
     const completeEnd = Math.floor(range.to / bucketMs) * bucketMs;
     const periods: MetricPoint[] = [];
-    let lastFrom = -Infinity;
+    let next = start;
+    const appendEmptyEventBuckets = (until: number) => {
+        if (measure !== 'events') return;
+        // A successful native trend omits empty event buckets, but a suppressed actor count is unknown.
+        for (; next < until; next += bucketMs) {
+            periods.push({ period: { from: next, to: next + bucketMs }, value: 0 });
+        }
+    };
     for (const bucket of result.buckets) {
         const from = bucket.at;
         if (from < start || from >= completeEnd) continue;
-        if (from % bucketMs !== 0 || from <= lastFrom) return { unavailable: 'period_start_unaligned', provenance };
-        lastFrom = from;
+        if (from % bucketMs !== 0 || from < next) return { unavailable: 'period_start_unaligned', provenance };
+        appendEmptyEventBuckets(from);
         const value = bucket[measure];
-        if (value !== null) periods.push({ period: { from, to: from + bucketMs }, value });
+        next = from + bucketMs;
+        if (value !== null) periods.push({ period: { from, to: next }, value });
     }
+    appendEmptyEventBuckets(completeEnd);
     return completeSeries({ periods, provenance, start, end: range.to, completeEnd, duration: bucketMs, range });
 }

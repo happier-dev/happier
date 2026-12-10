@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -53,10 +54,17 @@ describe('hosted analytics Data View source', () => {
         } });
         const queries: string[] = [];
         let oversized = false;
+        let trendBuckets: readonly { bucket: number; events: number }[] | undefined;
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
             const sql = String(url.searchParams.get('query') ?? init.body).trim();
             queries.push(sql);
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            if (sql.includes('grouping(bucket)') && trendBuckets) {
+                return new Response([
+                    JSON.stringify({ isTotal: 1, bucket: 0, events: trendBuckets.reduce((sum, bucket) => sum + bucket.events, 0), actors: 0 }),
+                    ...trendBuckets.map(bucket => JSON.stringify({ isTotal: 0, ...bucket, actors: 0 })),
+                ].join('\n'));
+            }
             if (sql.includes('grouping(bucket)')) return new Response(oversized
                 ? [JSON.stringify({ isTotal: 1, bucket: 0, events: 7, actors: 0 }),
                     ...Array.from({ length: 1001 }, (_, index) => JSON.stringify({ isTotal: 0, bucket: index, events: 1, actors: 0 }))].join('\n')
@@ -83,15 +91,24 @@ describe('hosted analytics Data View source', () => {
         expect(queries.filter(sql => sql.startsWith('CREATE TABLE'))).toHaveLength(1);
         expect(queries.some(sql => sql.includes('grouping(bucket)'))).toBe(true);
         const scheduledFor = Math.floor(Date.now() / input.bucketMs) * input.bucketMs;
-        const authoredTrend = { ...input, since: scheduledFor - 3 * input.bucketMs, until: scheduledFor - input.bucketMs };
+        const from = scheduledFor - 7 * input.bucketMs;
+        const authoredTrend = { ...input, since: from - input.bucketMs, until: scheduledFor - input.bucketMs };
         const pinnedView = { ...view, hostedSourceCiphertext: encryptString(['storage', 'dataViews', owner.id, id],
             JSON.stringify({ operation: 'trend', input: authoredTrend, measure: 'events' })) };
-        const alerts = await runHostedAnalyticsViewSource({ view: pinnedView, expectedRevision: 3, requesterAccountId: owner.id,
+        trendBuckets = Array.from({ length: 6 }, (_, index) => ({ bucket: from + index * input.bucketMs, events: 100 }));
+        const readAlertSeries = (source = pinnedView) => runHostedAnalyticsViewSource({ view: source, expectedRevision: 3, requesterAccountId: owner.id,
             env: process.env, analyticsService, signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000),
             alertSeries: { scheduledFor, seasonality: 'none' } });
-        expect(alerts).toMatchObject({ status: 200, body: { ok: true, metricSeries: {
-            periods: [], missingPeriods: [{ from: scheduledFor - 2 * input.bucketMs, to: scheduledFor }],
-        } } });
+        const alerts = await readAlertSeries();
+        if (!alerts.body.ok || !alerts.body.metricSeries || 'unavailable' in alerts.body.metricSeries) {
+            throw new Error('Expected the hosted metric series');
+        }
+        expect(evaluateWorkflowMetricSeries(alerts.body.metricSeries, {
+            robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none',
+        })).toMatchObject({ periodTo: scheduledFor, evaluation: { kind: 'anomaly', score: 'infinite' } });
+        expect(await readAlertSeries({ ...pinnedView, rowLimit: 6 }))
+            .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_row_limit_exceeded' } });
+        trendBuckets = undefined;
         oversized = true;
         expect(await runHostedAnalyticsViewSource({ view, expectedRevision: 3, requesterAccountId: owner.id, env: process.env,
             signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) }))
