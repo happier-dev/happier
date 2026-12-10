@@ -89,16 +89,25 @@ describe('production collector assignment lifecycle', () => {
         const markers = [{ findingId: 'finding-1', at: 100 }];
         await runtime.store.retainDatabaseFindings('environment:offline-finding-only', markers);
         await runtime.store.retainDatabaseFindings('environment:active', markers);
+        const coverage = { lostObservations: 3, reason: 'next_batch_overflow' };
+        await runtime.store.write(['environment:offline-coverage', 'environment:active'].map(worktree => ({
+            id: 'coverage', worktree, kind: 'coverage', source: 'capture', at: 2, detail: coverage,
+        })));
         const firstRead = database.queryRows.length;
         const collector = await startTelemetryCollector({ port: 0, runtime,
             readAssignments: async () => assigned ? [{ environmentId: 'active', tokenHash: hash('token-active') }] : [],
             subscribeAssignmentsChanged: () => () => {},
         });
         try {
-            // Only the two retained production partitions cross the database boundary at startup.
-            expect(database.queryRows.slice(firstRead)).toEqual([2]);
+            // Inventory returns three Environment partitions. Only withdrawals
+            // read their own pre-clear coverage, including finding-only partitions.
+            const [inventoryRows, ...coverageRows] = database.queryRows.slice(firstRead);
+            expect(inventoryRows).toBe(3);
+            expect(coverageRows.sort()).toEqual(assigned ? [0, 1] : [0, 1, 1]);
             expect(await runtime.store.existingDatabaseFindings('environment:offline-finding-only', ['finding-1'])).toEqual(new Set());
             expect((await runtime.store.existingDatabaseFindings('environment:active', ['finding-1'])).has('finding-1')).toBe(assigned);
+            expect(await runtime.store.readCoverage('environment:offline-coverage')).toBeUndefined();
+            expect((await runtime.store.readCoverage('environment:active'))?.coverage).toEqual(assigned ? coverage : undefined);
             expect(collector.endpoint() !== null).toBe(assigned);
             expect(await runtime.store.list({ worktree: JSON.stringify(['account', 'home', 'machine', 'project', 'local-0']), limit: 1 }))
                 .toEqual([expect.objectContaining({ id: 'query' })]);
