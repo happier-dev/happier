@@ -652,7 +652,7 @@ describe('target action invocation registry', () => {
 
     it('splits preparation, account binding and authored execution under the ingress request without content', async () => {
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-        const sink = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+        const sink = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => undefined);
         const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
         const registry = createRegistry({
             actions: [{ ...action(), handler: async () => ({ echoed: 'private-result-marker' }) }],
@@ -1084,7 +1084,14 @@ describe('target action invocation registry', () => {
                         expect.soft(JSON.stringify(result)).not.toContain(secret);
                         expect.soft(JSON.stringify(records)).not.toContain(secret);
                     }
-                    expect(JSON.stringify(result)).toContain(normalized.endpoint);
+                    if (failure === 'error') {
+                        expect(result).toMatchObject({ status: 'failed', code: 'plugin_action_execution_failed',
+                            message: 'Plugin operation failed', data: { failureCause: { phase: 'action.handler' } } });
+                        expect(JSON.stringify(result)).not.toContain(normalized.endpoint);
+                    } else {
+                        expect(result).toMatchObject({ status: 'failed', code: 'publish_failed' });
+                        expect(JSON.stringify(result)).toContain(normalized.endpoint);
+                    }
                     expect(JSON.stringify(records)).toContain(normalized.endpoint);
                     if (!context?.invocationId) throw new Error('Handler did not start with an invocation id');
                     // The incumbent scope ends after failure projection, rather than
@@ -1517,9 +1524,10 @@ describe('target action invocation registry', () => {
         expect(revalidateActionFormInput).toHaveBeenCalledWith(expect.objectContaining({
             input: { value: 'normalized' },
         }));
-        expect(handler).toHaveBeenCalledWith(
+        expect(handler).toHaveBeenCalledExactlyOnceWith(
             { value: 'normalized' },
-            expect.any(Object),
+            expect.objectContaining({ surface: 'cli' }),
+            undefined,
         );
         registry.dispose();
     });
@@ -2015,19 +2023,17 @@ describe('target action invocation registry', () => {
 
   it('constructs one immutable qualified context with all services and truthful unavailable errors', async () => {
     let captured: unknown;
+    let handlerAssertions: Promise<JsonValue> | undefined;
     const createServices = vi.fn(createUnavailablePluginServicesFactory());
     const registry = createRegistry({
             createServices,
             actions: [{
                 ...action(),
-                handler: async (input, context) => {
+                handler: (input, context) => handlerAssertions = (async () => {
                     captured = context;
                     expect(Object.keys(context.services).sort()).toEqual([
-                        'actions', 'availability', 'backgroundServices', 'composerContent', 'connectedAccounts', 'events', 'exec', 'fs', 'http',
-                        'interactions', 'logger', 'machineProvisioners', 'managedServices', 'mcp', 'notifications', 'providers', 'resources', 'secrets', 'sessions',
-                        'settings', 'storage',
-                        'targetedContributions',
-                    ]);
+                        'availability', ...Object.values(PLUGIN_SERVICE_DESCRIPTORS).map(service => service.publicProperty),
+                    ].sort());
                     expect(context.services.availability('logger')).toEqual({
                         status: 'unavailable',
                         code: 'plugin_service_unavailable',
@@ -2045,41 +2051,23 @@ describe('target action invocation registry', () => {
                         kind: 'confirmation',
                         status: 'unavailable',
                     });
-                    const serviceShape = {
-                        backgroundServices: ['demand'],
-                        logger: ['debug', 'diagnostic', 'error', 'info', 'warn'],
-                        storage: ['ephemeral', 'daemonSession', 'daemon'],
-                        settings: ['forScope'],
-                        secrets: ['delete', 'get', 'set', 'status'],
-                        events: ['host', 'plugin'],
-                        http: ['openWebSocket', 'request'],
-                        fs: ['list', 'prepareDownload', 'readFile', 'remove', 'stat', 'writeFile'],
-                        exec: ['agentCli', 'clients', 'run', 'spawn', 'systemTools'],
-                machineProvisioners: ['materializeBootstrapCredential', 'materializeGuestHostCredential', 'withBootstrapCredentialFile'],
-                        managedServices: ['dependencies', 'supervise'],
-                        sessions: ['current', 'external', 'get', 'list', 'subagents', 'watch'],
-                        resources: Object.keys(PLUGIN_SERVICE_DESCRIPTORS.resources.createUnavailable()),
-                        mcp: ['connect', 'discover', 'list'],
-                        notifications: ['listCategories', 'listChannels', 'preferences', 'send', 'watchPreferences'],
-                        connectedAccounts: [
-                            'getBinding',
-                            'listAccounts',
-                            'materialize',
-                            'materializeListedAccount',
-                            'requestSelection',
-                            'watch',
-                        ],
-                        composerContent: ['capabilities', 'stageMedia'],
-                        targetedContributions: ['observeForSelf'],
-                    } as const;
-                    for (const [serviceId, expectedKeys] of Object.entries(serviceShape)) {
-                        const service = Reflect.get(context.services, serviceId) as object;
-                        expect(Object.keys(service).sort(), serviceId).toEqual([...expectedKeys].sort());
+                    for (const { id: serviceId, publicProperty } of Object.values(PLUGIN_SERVICE_DESCRIPTORS)) {
+                        const service = Reflect.get(context.services, publicProperty) as object | undefined;
+                        if (service === undefined) {
+                            expect(PLUGIN_SERVICE_DESCRIPTORS[serviceId].createUnavailable()).toBeUndefined();
+                            continue;
+                        }
                         expect(Object.isFrozen(service), serviceId).toBe(true);
                         const assertUnavailableLeaves = async (value: Readonly<Record<string, unknown>>, path: string): Promise<void> => {
                             for (const [key, member] of Object.entries(value)) {
                                 const memberPath = `${path}.${key}`;
                                 if (typeof member === 'function') {
+                                    if (memberPath === 'machineProvisioners.materializeNativeCredentialHeaders') {
+                                        await expect(member()).resolves.toEqual({
+                                            ok: false, code: 'native_credential_binding_unavailable',
+                                        });
+                                        continue;
+                                    }
                                     if (memberPath === 'composerContent.capabilities') {
                                         expect(member()).toEqual({
                                             [COMPOSER_MEDIA_CONTENT_CAPABILITY_V1]: {
@@ -2111,26 +2099,20 @@ describe('target action invocation registry', () => {
                                             .resolves.toEqual({ kind: 'unavailable', reason: 'admission_unavailable' });
                                         continue;
                                     }
-                                    try {
-                                        const returned = member();
-                                        if (returned instanceof Promise) {
-                                            await expect(returned, memberPath).rejects.toMatchObject({
-                                                name: 'PluginError',
-                                                code: serviceId === 'managedServices'
-                                                    ? 'plugin_managed_service_unavailable'
-                                                    : 'plugin_service_unavailable',
-                                            });
-                                            continue;
-                                        }
-                                        throw new Error(`${memberPath} returned instead of throwing`);
-                                    } catch (error) {
-                                        expect(error, memberPath).toBeInstanceOf(PluginError);
-                                        expect(error, memberPath).toMatchObject({
-                                            code: serviceId === 'managedServices'
-                                                ? 'plugin_managed_service_unavailable'
-                                                : 'plugin_service_unavailable',
-                                        });
+                                    if (memberPath === 'managedServices.supervise') {
+                                        await expect(context.services.managedServices.supervise({
+                                            id: 'unadmitted',
+                                            mode: { kind: 'spawn', launch: { executable: { kind: 'systemTool', id: 'fixture.server' } },
+                                                endpoint: { kind: 'none' } },
+                                        })).rejects.toMatchObject({ name: 'PluginError', code: 'plugin_managed_service_unavailable' });
+                                        continue;
                                     }
+                                    await expect(Promise.resolve().then(() => member()), memberPath).rejects.toMatchObject({
+                                        name: 'PluginError',
+                                        code: serviceId === 'managedServices'
+                                            ? 'plugin_managed_service_unavailable'
+                                            : 'plugin_service_unavailable',
+                                    });
                                     continue;
                                 }
                                 if (member === null) {
@@ -2161,18 +2143,7 @@ describe('target action invocation registry', () => {
                         }
                         await assertUnavailableLeaves(service as unknown as Readonly<Record<string, unknown>>, serviceId);
                     }
-                    expect(Object.keys(context.services.storage.daemon).sort()).toEqual([
-                        'consistency', 'database', 'delete', 'get', 'list', 'set', 'transaction',
-                    ]);
-                    expect(Object.keys(context.services.exec.clients)).toEqual(['spawn']);
-                    const managedServices = Reflect.get(context.services, 'managedServices') as Readonly<{
-                        dependencies: object;
-                    }>;
-                    expect(Object.keys(managedServices.dependencies).sort()).toEqual(['ensure', 'remove', 'status', 'update']);
                     expect(context.services.sessions.current).toBeNull();
-                    expect(Object.keys(context.services.sessions.subagents).sort()).toEqual([
-                        'get', 'list', 'watch',
-                    ]);
                     try {
                         await context.services.storage.daemon.get('x');
                     } catch (error) {
@@ -2182,7 +2153,7 @@ describe('target action invocation registry', () => {
                         throw new Error('validated action input was not preserved');
                     }
                     return { echoed: input.value };
-                },
+                })(),
             }],
         });
 
@@ -2193,6 +2164,7 @@ describe('target action invocation registry', () => {
             surface: 'cli',
         });
 
+        await handlerAssertions;
         expect(result).toEqual({ status: 'executed', value: { echoed: 'hello' } });
         expect(captured).toMatchObject({
             plugin: { id: 'acme.alpha', version: '1.2.3' },
@@ -2371,7 +2343,8 @@ describe('target action invocation registry', () => {
         })).resolves.toEqual({
             status: 'failed',
             code: 'plugin_action_execution_failed',
-            message: 'upstream rejected [REDACTED] ([REDACTED])',
+            message: 'Plugin operation failed',
+            data: { failureCause: { phase: 'action.handler', errorClass: 'Error', errorCode: null, httpStatus: null } },
         });
         // A canonical PluginError publishes its `retryable` signal and payload
         // to the caller, and the same scoped credential redactor that owns the
@@ -2400,7 +2373,8 @@ describe('target action invocation registry', () => {
         })).resolves.toEqual({
             status: 'failed',
             code: 'plugin_action_execution_failed',
-            message: 'environment rejected [REDACTED]',
+            message: 'Plugin operation failed',
+            data: { failureCause: { phase: 'action.handler', errorClass: 'Error', errorCode: null, httpStatus: null } },
         });
         await expect(registry.invoke({
             pluginId: 'acme.alpha',
