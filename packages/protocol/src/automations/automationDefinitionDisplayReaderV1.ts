@@ -1,4 +1,5 @@
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { isHomeMonitorEventSourceV1 } from '../deployments/healthCheckSourceV1.js';
 
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
@@ -25,6 +26,7 @@ type AutomationDisplayEventTriggerV1 = Readonly<{
   kind: string;
   eventRef?: Readonly<{ pluginId: string; localId: string }>;
   sourceSelectorId?: string;
+  sourceContractVersion?: number;
   triggerDefinitionEnvelope?: string | null;
 }>;
 
@@ -62,6 +64,11 @@ function sameDisplay(
   return left.name === right.name && left.description === right.description;
 }
 
+function isHomeMonitorTrigger(trigger: AutomationDisplayEventTriggerV1): boolean {
+  return trigger.eventRef !== undefined && trigger.sourceContractVersion !== undefined
+    && isHomeMonitorEventSourceV1({ eventRef: trigger.eventRef, sourceContractVersion: trigger.sourceContractVersion });
+}
+
 /**
  * Opens an existing private definition carrier for display only. New labels
  * have no public fallback: raw row fields are accepted solely when a retained
@@ -95,6 +102,7 @@ export function readAutomationDefinitionDisplayV1(params: Readonly<{
   if (params.definition.observationOnly === undefined) return legacyDisplay(params.definition);
   let display: AutomationDefinitionDisplayV1 | undefined;
   for (const trigger of params.definition.triggers) {
+    if (isHomeMonitorTrigger(trigger)) continue;
     if (trigger.kind !== 'pluginEvent' || !trigger.eventRef || !trigger.sourceSelectorId
       || typeof trigger.triggerDefinitionEnvelope !== 'string') continue;
     let envelope: unknown;
@@ -144,5 +152,6 @@ export function hasPrivateAutomationDefinitionDisplayCarrierV1(
   if (recipe !== null && typeof recipe === 'object' && 'v' in recipe
     && (recipe.v === 1 || recipe.v === 2)) return true;
   return definition.observationOnly !== undefined && definition.triggers.some(trigger =>
-    trigger.kind === 'pluginEvent' && typeof trigger.triggerDefinitionEnvelope === 'string');
+    trigger.kind === 'pluginEvent' && !isHomeMonitorTrigger(trigger)
+      && typeof trigger.triggerDefinitionEnvelope === 'string');
 }

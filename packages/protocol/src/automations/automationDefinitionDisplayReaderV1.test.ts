@@ -6,8 +6,11 @@ import {
   sealAccountScopedBlobCiphertext,
 } from '../crypto/accountScopedCipher.js';
 import {
+  hasPrivateAutomationDefinitionDisplayCarrierV1,
   readAutomationDefinitionDisplayV1,
 } from './automationDefinitionDisplayReaderV1.js';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
+import { HomeMonitorStoredDefinitionV1Schema } from '../deployments/healthCheckSourceV1.js';
 import {
   sealAutomationStoredActionDefinitionTemplateV1,
 } from './automationRunExecutionRecipeV1.js';
@@ -19,6 +22,30 @@ const workflow = {
 };
 
 describe('Automation definition display reader V1', () => {
+  it('keeps Home-readable monitor settings outside generic private Event display opening', () => {
+    const definition = {
+      id: 'home-check', name: 'Marketing site · production', description: null,
+      observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+      triggers: [{ id: '33333333-3333-4333-8333-333333333333', revision: 1, kind: 'pluginEvent',
+        eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceContractVersion: 1,
+        sourceSelectorId: '22222222-2222-4222-8222-222222222222',
+        triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredDefinitionV1Schema.parse({ v: 1,
+          definition: { kind: 'http', target: { endpoint: 'https://marketing.example/health', expectStatus: 200 },
+            intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } })),
+      }],
+    };
+    expect(hasPrivateAutomationDefinitionDisplayCarrierV1(definition)).toBe(false);
+    expect(readAutomationDefinitionDisplayV1({ definition,
+      encryption: { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } },
+    })).toEqual({ kind: 'available', source: 'legacy', display: { name: definition.name, description: null } });
+    // A generic Event cannot reinterpret those Home settings as its encrypted payload.
+    const generic = { ...definition, triggers: definition.triggers.map(trigger => ({ ...trigger,
+      eventRef: { pluginId: 'example.events', localId: 'changed' } })) };
+    expect(hasPrivateAutomationDefinitionDisplayCarrierV1(generic)).toBe(true);
+    expect(readAutomationDefinitionDisplayV1({ definition: generic,
+      encryption: { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } },
+    }).kind).not.toBe('available');
+  });
   it.each(['plain', 'e2ee'] as const)(
     'opens the private V2 Workflow display for a %s Account and does not use the row marker',
     mode => {
