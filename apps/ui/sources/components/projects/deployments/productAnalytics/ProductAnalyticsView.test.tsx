@@ -147,7 +147,9 @@ function productReads(options: Readonly<{
   let revision = 3;
   let funnels: NamedFunnel[] = [
     { id: 'signup', name: 'Signup', steps: [{ event: '$pageview', propertyFilter: { key: 'path', value: '/pricing' } }, { event: 'signup' }] },
-    { id: 'checkout', name: 'Checkout', steps: [{ event: 'cart' }, { event: 'paid' }] },
+    { id: 'checkout', name: 'Checkout', steps: [
+      { event: 'cart' }, { event: 'paid', propertyFilter: { key: 'plan', value: 'pro' } },
+    ] },
   ];
   const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
   const reads = createTelemetryCaptureReads(async ({ actionId, input }) => {
@@ -290,7 +292,7 @@ describe('ProductAnalyticsView', () => {
         const saved = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelSet.input.parse(input);
         expect(saved.expectedRevision).toBe(funnelRevision);
         expect(saved).toMatchObject({ funnelId: 'default', name: 'Conversion' });
-        funnelSteps = saved.steps!.map(({ event }) => ({ event }));
+        if (saved.steps) funnelSteps = saved.steps.map(({ event }) => ({ event }));
         funnelRevision++;
         return { ok: true };
       }
@@ -448,6 +450,37 @@ describe('ProductAnalyticsView', () => {
       expect(funnels().map(entry => entry.id)).toEqual(['signup', 'checkout']);
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it('preserves a saved event predicate when renaming a funnel or changing another step', async () => {
+    const { reads, calls, funnels } = productReads();
+    const screen = await renderScreen(productTab(reads));
+    const funnel = 'project-deployments.telemetry.product.funnel';
+    const predicate = { key: 'plan', value: 'pro' };
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.funnels:checkout`)).toBeTruthy());
+      await screen.pressByTestIdAsync(`${funnel}.funnels:checkout`);
+      await vi.waitFor(() => expect(textIn(screen.findByTestId(`${funnel}.step.0`))).toContain('cart'));
+      await screen.pressByTestIdAsync(`${funnel}.edit`);
+      await act(async () => screen.changeTextByTestId(`${funnel}.editor.name`, 'Paid checkout'));
+      await screen.pressByTestIdAsync(`${funnel}.editor.save`);
+      await vi.waitFor(() => expect(funnels()[1]).toMatchObject({
+        name: 'Paid checkout', steps: [{ event: 'cart' }, { event: 'paid', propertyFilter: predicate }],
+      }));
+      const writes = () => calls.filter(({ actionId }) => actionId === database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1);
+      expect(writes()[0]?.input).toEqual({ serverId: 'server', environmentId: 'env',
+        expectedRevision: 3, funnelId: 'checkout', name: 'Paid checkout' });
+
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.editor.save`)).toBeNull());
+      await screen.pressByTestIdAsync(`${funnel}.edit`);
+      await act(async () => screen.changeTextByTestId(`${funnel}.editor.event.0`, 'order_started'));
+      await screen.pressByTestIdAsync(`${funnel}.editor.save`);
+      await vi.waitFor(() => expect(funnels()[1]?.steps).toEqual([
+        { event: 'order_started' }, { event: 'paid', propertyFilter: predicate },
+      ]));
+    } finally {
+      await screen.unmount();
     }
   });
 

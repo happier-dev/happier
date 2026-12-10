@@ -117,24 +117,7 @@ describe('named funnels', () => {
     ]);
     expect(result.activeFunnelId).toBe('checkout');
     expect(result.revision).toBe(4);
-    expect(result.funnels).toEqual([
-      {
-        id: 'signup',
-        name: 'Signup',
-        steps: [
-          { event: '$pageview', path: '/pricing' },
-          { event: 'signup', path: '' },
-        ],
-      },
-      {
-        id: 'checkout',
-        name: 'Checkout',
-        steps: [
-          { event: 'cart', path: '' },
-          { event: 'paid', path: '' },
-        ],
-      },
-    ]);
+    expect(result.funnels).toEqual([SIGNUP, CHECKOUT]);
     // Step 1 of Checkout is `cart`, not Signup's `/pricing` pageview: conditions come from the active funnel.
     expect(result.funnel?.steps.map((step) => [step.event, step.path])).toEqual(
       [
@@ -170,21 +153,21 @@ describe('named funnels', () => {
   it('writes edits, creations and deletions as closed `telemetry.funnel.set` operands', async () => {
     const { reads, calls } = readsFor(() => ({ ok: true }));
     const steps = [
-      { event: '$pageview', path: '/pricing' },
-      { event: 'signup', path: '' },
+      { event: '$pageview', propertyFilter: { key: 'path', value: '/pricing' } },
+      { event: 'signup' },
     ];
     await expect(
       saveProductFunnel(
         reads,
         4,
         { funnelId: 'signup', name: 'Signups', steps },
-        ['signup', 'checkout'],
+        [SIGNUP, CHECKOUT],
       ),
     ).resolves.toBe('signup');
     await expect(
       saveProductFunnel(reads, 5, { funnelId: null, name: 'Checkout', steps }, [
-        'signup',
-        'checkout',
+        SIGNUP,
+        CHECKOUT,
       ]),
     ).resolves.toBe('checkout-2');
     await expect(
@@ -204,7 +187,6 @@ describe('named funnels', () => {
         expectedRevision: 4,
         funnelId: 'signup',
         name: 'Signups',
-        steps: [pricing, { event: 'signup' }],
       },
       {
         ...ADDRESS,

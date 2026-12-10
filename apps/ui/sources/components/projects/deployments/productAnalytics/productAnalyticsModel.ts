@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import type { DeploymentTelemetryNamedFunnelV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 
 /**
  * The Product tab's view contract (plan 2026-12-02 native analytics, U3; lab `native-analytics-1202`).
@@ -114,8 +115,12 @@ export type ProductFunnel = Readonly<{
   medianSecondsToConvert: number | null;
 }>;
 
-/** One step as the funnel editor holds it: the event and, for a pageview, its page. */
-export type ProductFunnelStepDraft = Readonly<{ event: string; path: string }>;
+/** Funnel drafts retain the same event predicate as the persisted step. */
+export type ProductFunnelStepDraft = Readonly<DeploymentTelemetryNamedFunnelV1['steps'][number]>;
+
+export function getProductFunnelStepPath(step: ProductFunnelStepDraft | undefined): string | null {
+  return step?.event === '$pageview' && step.propertyFilter?.key === 'path' ? String(step.propertyFilter.value) : null;
+}
 
 /** One of the Environment's named funnels (`telemetry.funnel.read` `funnels`), as the selector and editor hold it. */
 export type ProductFunnelOption = Readonly<{

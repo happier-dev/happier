@@ -263,7 +263,7 @@ export function ProductAnalyticsTab(
   const funnels = funnel?.funnels;
   const onSaveFunnel = React.useCallback(
     async (edit: ProductFunnelEdit) => {
-      const saved = await saveProductFunnel(reads, revision, edit, funnels?.map((entry) => entry.id) ?? []);
+      const saved = await saveProductFunnel(reads, revision, edit, funnels ?? []);
       if (edit.funnelId === null) setFunnelId(saved);
       setFunnelAttempt((value) => value + 1);
     },

@@ -22,6 +22,7 @@ import {
   formatProductShare,
   formatProductValue,
 } from './productAnalyticsFormat';
+import { getProductFunnelStepPath } from './productAnalyticsModel';
 import type {
   ProductDeployImpact,
   ProductFilter,
@@ -537,8 +538,8 @@ function ProductFunnelEditor(
       props.initial.length > 0
         ? props.initial
         : [
-            { event: PAGEVIEW, path: '' },
-            { event: '', path: '' },
+            { event: PAGEVIEW },
+            { event: '' },
           ],
     [props.initial],
   );
@@ -582,7 +583,11 @@ function ProductFunnelEditor(
     : null;
   const update = (index: number, patch: Partial<ProductFunnelStepDraft>) =>
     setSteps((current) =>
-      current.map((step, at) => (at === index ? { ...step, ...patch } : step)),
+      current.map((step, at) => {
+        if (at !== index) return step;
+        if (patch.event !== undefined && patch.event.trim() !== step.event.trim()) return { event: patch.event };
+        return { ...step, ...patch };
+      }),
     );
   const move = (index: number, by: -1 | 1) =>
     setSteps((current) => {
@@ -627,13 +632,13 @@ function ProductFunnelEditor(
             />
             {step.event === PAGEVIEW ? (
               <FieldTextInput
-                value={step.path}
+                value={getProductFunnelStepPath(step) ?? ''}
                 monospace
                 accessibilityLabel={t(
                   'deploymentTelemetry.product.funnel.stepPath',
                 )}
                 placeholder="/pricing"
-                onChangeText={(path) => update(index, { path })}
+                onChangeText={(path) => update(index, { propertyFilter: { key: 'path', value: path } })}
               />
             ) : null}
           </View>
@@ -706,7 +711,7 @@ function ProductFunnelEditor(
           title={t('deploymentTelemetry.product.funnel.addStep')}
           onPress={() => {
             setActiveStepIndex(steps.length);
-            setSteps((current) => [...current, { event: '', path: '' }]);
+            setSteps((current) => [...current, { event: '' }]);
           }}
         />
         <View style={styles.saveLine}>
@@ -731,11 +736,13 @@ function ProductFunnelEditor(
                 .onSave({
                   funnelId: props.funnelId,
                   name: name.trim() || props.fallbackName,
-                  steps: complete.map((entry) => ({
-                    event: entry.event.trim(),
-                    path:
-                      entry.event.trim() === PAGEVIEW ? entry.path.trim() : '',
-                  })),
+                  steps: complete.map((entry) => {
+                    if (initialSteps.includes(entry)) return entry;
+                    const event = entry.event.trim();
+                    const path = getProductFunnelStepPath(entry)?.trim();
+                    if (path !== undefined) return path ? { event, propertyFilter: { key: 'path', value: path } } : { event };
+                    return { ...entry, event };
+                  }),
                 })
                 .then(
                   () => props.onClose(),
