@@ -8,6 +8,7 @@ import {
     type SessionReadBatchRequestV1,
     type SessionReadBatchResponseV1,
 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { packSessionOwnerMetadataBatchV1, SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 
 import type { Fastify } from '../../types';
@@ -30,7 +31,7 @@ type SessionTurnsResult = Awaited<ReturnType<typeof readSessionTurnsBatch>> exte
 
 /** Each demanded kind reads one admitted set; projection preserves per-id outcomes. */
 export function registerSessionReadBatchRoute(app: Fastify) {
-    app.post<{ Body: SessionReadBatchRequestV1; Reply: SessionReadBatchResponseV1;
+    app.post<{ Body: SessionReadBatchRequestV1; Reply: SessionReadBatchResponseV1 | Buffer;
         Querystring: { initialTranscript?: unknown; projection?: unknown } }>('/v2/sessions/read-batch', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.detail'),
@@ -40,6 +41,8 @@ export function registerSessionReadBatchRoute(app: Fastify) {
     }, async (request, reply) => {
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         const storedContentCompatibility = readAccountStoredContentCompatibilityForHttpRequest(request);
+        const ownerMetadataOnly = request.query.projection === SESSION_READ_BATCH_OWNER_METADATA_PROJECTION
+            && request.body.includeTurns === false && !request.body.includeMessages && request.body.underSessionId === undefined;
         const readComponent = async <T>(read: () => Promise<T>) => {
             try {
                 return await read();
@@ -68,8 +71,7 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                 underSessionId: request.body.underSessionId,
                 includePrivateRuleProjection: false,
                 runtimeSnapshot: request.query.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
-                ownerMetadataOnly: request.query.projection === SESSION_READ_BATCH_OWNER_METADATA_PROJECTION
-                    && request.body.includeTurns === false && !request.body.includeMessages && request.body.underSessionId === undefined,
+                ownerMetadataOnly,
                 ...(sharedTurnResults ? { turnResults: sharedTurnResults } : {}),
                 ...(initialTranscriptResults ? { initialTranscriptResults } : {}),
             }, { tx, transcriptAccess })) : undefined;
@@ -154,7 +156,12 @@ export function registerSessionReadBatchRoute(app: Fastify) {
             }
         }
         if (reply.raw.destroyed) { reply.hijack(); return; }
+        reply.header('Cache-Control', 'no-store');
+        if (ownerMetadataOnly && request.headers.accept === SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE) {
+            const packed = packSessionOwnerMetadataBatchV1({ results }, request.body.sessionIds);
+            if (packed) return reply.type(SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE).send(Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength));
+        }
         // Every component was admitted above; the detail route serializes the same way.
-        return reply.header('Cache-Control', 'no-store').type('application/json; charset=utf-8').serializer(JSON.stringify).send({ results });
+        return reply.type('application/json; charset=utf-8').serializer(JSON.stringify).send({ results });
     });
 }

@@ -1362,6 +1362,12 @@ In 0.3 development, a reader that only opens owner metadata can add
 The detail still uses the normal Session access and stored-content contracts.
 It carries the admitted metadata and key tuple and omits unrelated Session
 state. Older Homes ignore the preference and return ordinary details.
+Readers that also send `Accept: application/vnd.happier.session-owner-metadata.v1`
+can receive the same admitted owner details as positional binary rows. Session
+IDs come from the request order, identical access bindings appear once, and
+canonical Base64 ciphertext and key envelopes travel as their opaque bytes.
+The response carries its actual media type. JSON remains available for
+ordinary detail shapes and readers that do not request the packed representation.
 
 An authenticated cold Session open can add `?initialTranscript=main` to a
 snapshot with turns. On a supporting Home, the existing `messages` component

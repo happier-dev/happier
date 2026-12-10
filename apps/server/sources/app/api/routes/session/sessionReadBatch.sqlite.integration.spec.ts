@@ -16,6 +16,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { unpackSessionOwnerMetadataBatchV1 } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionListResponseSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -560,6 +561,39 @@ describe('Session id-batched reads (SQLite integration)', () => {
             const refused = await read(stranger.id, projection);
             expect(refused.json()).toEqual((await read(stranger.id)).json());
             expect(SessionReadBatchResponseV1Schema.parse(refused.json()).results.map(row => row.detail?.status)).toEqual([404, 404]);
+        });
+    });
+
+    it('delivers the 282-Session encrypted Work batch within the decoded byte budget', async () => {
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'e2ee' } });
+        const stranger = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'e2ee' } });
+        const records = Array.from({ length: 282 }, () => ({
+            id: crypto.randomUUID(), tag: crypto.randomUUID(), accountId: owner.id, encryptionMode: 'e2ee',
+            metadata: encodeBase64(randomBytes(229)),
+        }));
+        await db.session.createMany({ data: records });
+        await db.sessionDataKeyEnvelope.createMany({ data: records.map(record => ({
+            sessionId: record.id, recipientAccountId: owner.id, encryptedDataKey: randomBytes(105),
+        })) });
+        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+            const sessionIds = [...records.map(record => record.id), 'missing-session'];
+            const read = (userId: string, accept?: string) => app.inject({ method: 'POST',
+                url: '/v2/sessions/read-batch?projection=owner-metadata',
+                headers: { 'x-test-user-id': userId, ...currentAccountStoredContentCompatibilityHeaders, ...(accept && { accept }) },
+                payload: { sessionIds, accessProjectionVersion: 1, includeSnapshot: true, includeTurns: false, includeMessages: false } });
+            const packedType = 'application/vnd.happier.session-owner-metadata.v1';
+            const packed = await read(owner.id, packedType);
+            expect(packed.statusCode).toBe(200);
+            expect(packed.rawPayload.length).toBeLessThanOrEqual(123_907);
+            expect(packed.headers['content-type']).toBe(packedType);
+            const ordinary = SessionReadBatchResponseV1Schema.parse((await read(owner.id)).json());
+            expect(ordinary.results.map(row => row.detail?.status)).toEqual([...records.map(() => 200), 404]);
+            expect(unpackSessionOwnerMetadataBatchV1(packed.rawPayload, sessionIds)).toEqual(ordinary);
+            expect(() => unpackSessionOwnerMetadataBatchV1(packed.rawPayload.subarray(0, -1), sessionIds)).toThrow();
+            const refused = await read(stranger.id, packedType);
+            expect(unpackSessionOwnerMetadataBatchV1(refused.rawPayload, sessionIds)
+                .results.every(row => row.detail?.status === 404)).toBe(true);
+            console.info('Work owner-metadata batch bytes', { ordinary: Buffer.byteLength(JSON.stringify(ordinary)), packed: packed.rawPayload.length });
         });
     });
 

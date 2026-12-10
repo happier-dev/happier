@@ -2,6 +2,7 @@ import type { ServerFetchOptions } from '@/sync/http/client';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { SESSION_READ_BATCH_OWNER_METADATA_PROJECTION, SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
     type SessionReadBatchResponseV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE, unpackSessionOwnerMetadataBatchV1 } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import type { ServerAccountRequestAuthority } from './createServerRequestWithServerScope';
@@ -195,8 +196,14 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
         for (const sessionIds of batches) {
             const input = SessionReadBatchRequestV1Schema.parse({ ...emptyBody, sessionIds,
                 ...(frontiers && { messageAfterSeqs: sessionIds.map(id => frontiers.get(id)) }) });
-            const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal };
+            const init = { method: 'POST', headers: { 'Content-Type': 'application/json',
+                ...(ownerMetadataOnly && { Accept: SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE }) }, body: JSON.stringify(input), signal };
             const consume = async (response: Response) => {
+                if (response.ok && ownerMetadataOnly && response.headers.get('content-type') === SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE) {
+                    try {
+                        return unpackSessionOwnerMetadataBatchV1(new Uint8Array(await response.arrayBuffer()), sessionIds);
+                    } catch { throw new SessionPartsInvalidResponseError(); }
+                }
                 const payload: unknown = await response.json().catch(() => {
                     // fallback: the status or schema check below rejects an unreadable response.
                     return null;
