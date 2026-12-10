@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod/mini";
 import { ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1, AccountActivityDeliveryPresenceV1Schema } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 import { readAccountDeliveryPresence } from '@/app/activity/readAccountDeliveryPresence';
@@ -116,14 +117,21 @@ export function pushRoutes(app: Fastify) {
                 const registrationId = request.body.remoteAlerts.registrationId;
                 const policy = request.body.remoteAlerts.policy;
                 const where = { accountId: userId, token, id: registrationId };
+                const current = await db.accountPushToken.findFirst({
+                    where,
+                    select: { id: true, clientServerUrl: true, remoteAlerts: true },
+                });
+                if (!current) return reply.code(404).send({ error: 'push_token_not_found' });
+                const clientServerUrlUnchanged = clientServerUrl === undefined || current.clientServerUrl === clientServerUrl;
+                if (clientServerUrlUnchanged && isDeepStrictEqual(current.remoteAlerts ?? null, policy)) {
+                    return reply.send(recordAssembledResponse(PushTokenSuccessResponse200Schema, { success: true }));
+                }
                 const result = await inTx(async tx => {
-                    const previous = clientServerUrl === undefined ? null
-                        : await tx.accountPushToken.findFirst({ where, select: { clientServerUrl: true } });
                     const written = await tx.accountPushToken.updateMany({
                         where,
                         data: { ...update, remoteAlerts: policy === null ? getActivePrismaRuntime().DbNull : policy },
                     });
-                    if (written.count > 0 && previous && previous.clientServerUrl !== clientServerUrl) {
+                    if (written.count > 0 && !clientServerUrlUnchanged) {
                         await markAccountPushRegistrationsChanged(tx, [userId]);
                     }
                     return written;

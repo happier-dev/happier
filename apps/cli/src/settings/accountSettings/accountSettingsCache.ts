@@ -166,7 +166,7 @@ export async function writeAccountSettingsCacheAtomic(
         && current.settingsContent.c === cache.settingsContent.c && current.cachedAt < cache.cachedAt;
       if (!revalidated) return;
     }
-    await writeFile(tmpFile, JSON.stringify(cache, null, 2), { mode: 0o600 });
+    await writeFile(tmpFile, JSON.stringify(cache), { mode: 0o600 });
     if (options?.shouldCommit?.() === false) return;
     await rename(tmpFile, path);
     await bestEffortChmod0600(path);

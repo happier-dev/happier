@@ -43,7 +43,7 @@ export function createSshTunnelRegistry(params?: Readonly<{ registryPath: string
       }
     },
     async write(entries: readonly SshTunnelRegistryEntry[]): Promise<void> {
-      const serialized = `${JSON.stringify({ entries }, null, 2)}\n`;
+      const serialized = `${JSON.stringify({ entries })}\n`;
       const existing = await readFile(registryPath, 'utf8').catch(() => null);
       if (existing === serialized) {
         const stats = await lstat(registryPath).catch(() => null);

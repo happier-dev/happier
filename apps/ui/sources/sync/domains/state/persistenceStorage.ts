@@ -45,11 +45,30 @@ function createMemoryStorage(): PersistenceStorage {
     };
 }
 
-function measureNativeStorage(storage: MMKV): PersistenceStorage {
+function hasStoredKey(storage: MMKV, key: string): boolean {
+    if (typeof storage.contains === 'function') return storage.contains(key);
+    if (storage.getString(key) !== undefined) return true;
+    if (typeof storage.getBoolean === 'function' && storage.getBoolean(key) !== undefined) return true;
+    if (typeof storage.getNumber === 'function' && storage.getNumber(key) !== undefined) return true;
+    return false;
+}
+
+function isSameStoredValue(storage: MMKV, key: string, value: boolean | string | number | ArrayBuffer): boolean {
+    if (typeof value === 'string') return storage.getString(key) === value;
+    if (typeof value === 'boolean') {
+        return typeof storage.getBoolean === 'function' && hasStoredKey(storage, key) && storage.getBoolean(key) === value;
+    }
+    if (typeof value === 'number') {
+        return typeof storage.getNumber === 'function' && hasStoredKey(storage, key) && Object.is(storage.getNumber(key), value);
+    }
+    return false;
+}
+
+function wrapPersistenceStorage(storage: MMKV, options: Readonly<{ measure: boolean }>): PersistenceStorage {
     return {
         set(key, value) {
-            if (typeof value === 'string' && storage.getString(key) === value) return;
-            if (!syncPerformanceTelemetry.isEnabled()) return storage.set(key, value);
+            if (isSameStoredValue(storage, key, value)) return;
+            if (!options.measure || !syncPerformanceTelemetry.isEnabled()) return storage.set(key, value);
             const startedAt = performance.now();
             storage.set(key, value);
             syncPerformanceTelemetry.recordDuration('sync.storage.mmkv.write', performance.now() - startedAt, {
@@ -57,7 +76,7 @@ function measureNativeStorage(storage: MMKV): PersistenceStorage {
             });
         },
         getString(key) {
-            if (!syncPerformanceTelemetry.isEnabled()) return storage.getString(key);
+            if (!options.measure || !syncPerformanceTelemetry.isEnabled()) return storage.getString(key);
             const startedAt = performance.now();
             const value = storage.getString(key);
             syncPerformanceTelemetry.recordDuration('sync.storage.mmkv.read', performance.now() - startedAt, {
@@ -66,7 +85,7 @@ function measureNativeStorage(storage: MMKV): PersistenceStorage {
             return value;
         },
         delete: (key) => {
-            if (typeof storage.contains === 'function' && !storage.contains(key)) return;
+            if (!hasStoredKey(storage, key)) return;
             storage.delete(key);
         },
         getAllKeys: () => storage.getAllKeys(),
@@ -112,7 +131,7 @@ export function getPersistenceStorage(): PersistenceStorage {
     // Keep storage-scope bootstrap local here to avoid import-cycle TDZ hazards during Sync initialization.
     const storageScope = isWebRuntime() ? null : readScopedStorageScopeFromEnv();
     const storage = storageScope ? new MMKV({ id: getPersistenceStorageId() }) : new MMKV();
-    persistedStorage = Platform.OS === 'web' ? storage : measureNativeStorage(storage);
+    persistedStorage = wrapPersistenceStorage(storage, { measure: Platform.OS !== 'web' });
     return persistedStorage;
 }
 

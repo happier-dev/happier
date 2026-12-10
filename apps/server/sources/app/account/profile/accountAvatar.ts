@@ -131,10 +131,12 @@ export async function setAccountAvatar(input: Readonly<{
                         thumbhash: processed.image.thumbhash,
                         storedSizeBytes: BigInt(processed.image.bytes.byteLength),
                     },
+                    select: { id: true },
                 });
                 await publicationTx.account.update({
                     where: { id: input.accountId },
                     data: { avatar: nextAvatar },
+                    select: { id: true },
                 });
                 const cursor = await markAccountChanged(publicationTx, {
                     accountId: input.accountId,
@@ -200,6 +202,7 @@ export async function removeAccountAvatar(input: Readonly<{
             await publicationTx.account.update({
                 where: { id: input.accountId },
                 data: { avatar: getActivePrismaRuntime().DbNull },
+                select: { id: true },
             });
             const cursor = await markAccountChanged(publicationTx, {
                 accountId: input.accountId,

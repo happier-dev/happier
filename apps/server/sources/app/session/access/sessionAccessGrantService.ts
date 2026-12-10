@@ -1421,7 +1421,13 @@ export async function setSessionAccessContextInTx(
         accountIds: [...affectedAccountIds],
     });
 
-    await tx.session.update({ where: { id: params.sessionId }, data: { primaryTeamId: params.primaryTeamId } });
+    if (session.primaryTeamId !== params.primaryTeamId) {
+        await tx.session.update({
+            where: { id: params.sessionId },
+            data: { primaryTeamId: params.primaryTeamId },
+            select: { id: true },
+        });
+    }
     await tx.sessionGrant.updateMany({
         where: { principalKind: 'team',
             sessionId: params.sessionId,
@@ -1444,6 +1450,7 @@ export async function setSessionAccessContextInTx(
                     requiredByTeamPolicy: true,
                     effectiveAt: await readTransactionDatabaseTime(tx),
                 },
+                select: { id: true },
             });
         } else {
             await tx.sessionGrant.update({
@@ -1457,6 +1464,7 @@ export async function setSessionAccessContextInTx(
                         : {}),
                     requiredByTeamPolicy: true,
                 },
+                select: { id: true },
             });
         }
     }

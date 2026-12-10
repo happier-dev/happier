@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 export type InferenceInstallProgress = Readonly<{
   phase: 'queued' | 'downloading' | 'verifying' | 'installing' | 'complete' | 'error';
@@ -198,7 +199,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
 
   async function save(): Promise<void> {
     await ensureParentDir(params.stateFilePath);
-    await writeStateFile(params.stateFilePath, JSON.stringify(state, null, 2));
+    await writeStateFile(params.stateFilePath, JSON.stringify(state));
   }
 
   function readModel(modelId: string): InstalledInferenceModel {
@@ -206,7 +207,11 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
   }
 
   async function writeModel(model: InstalledInferenceModel): Promise<void> {
-    const previous = readModel(model.modelId);
+    const stored = state.modelsById[model.modelId];
+    if (stored && isDeepStrictEqual(stored, model)) {
+      return;
+    }
+    const previous = stored ?? createDefaultInstalledModel(model.modelId);
     state = {
       modelsById: {
         ...state.modelsById,
@@ -214,7 +219,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
       },
     };
     await save();
-    if (previous.state !== model.state || JSON.stringify(previous.progress) !== JSON.stringify(model.progress)) {
+    if (previous.state !== model.state || !isDeepStrictEqual(previous.progress, model.progress)) {
       for (const listener of listeners) listener(model.modelId);
     }
   }

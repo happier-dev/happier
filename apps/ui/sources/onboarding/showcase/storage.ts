@@ -17,17 +17,29 @@ export function getShowcaseSeenVersion(): string | null {
     return getStorage().getString(SHOWCASE_SEEN_VERSION_KEY) ?? null;
 }
 
+function hasStorageKey(storage: MMKV, key: string): boolean {
+    if (typeof storage.contains === 'function') return storage.contains(key);
+    return storage.getString(key) !== undefined
+        || (typeof storage.getBoolean === 'function' && storage.getBoolean(key) !== undefined);
+}
+
 export function setShowcaseSeenVersion(version: string): void {
     const storage = getStorage();
-    storage.set(SHOWCASE_SEEN_VERSION_KEY, version);
-    storage.delete(SHOWCASE_AWAITING_SIGN_IN_KEY);
+    const versionChanged = storage.getString(SHOWCASE_SEEN_VERSION_KEY) !== version;
+    const hadAwaiting = hasStorageKey(storage, SHOWCASE_AWAITING_SIGN_IN_KEY);
+    if (!versionChanged && !hadAwaiting) return;
+    if (versionChanged) storage.set(SHOWCASE_SEEN_VERSION_KEY, version);
+    if (hadAwaiting) storage.delete(SHOWCASE_AWAITING_SIGN_IN_KEY);
     emitChanged();
 }
 
 export function clearShowcaseSeenVersion(): void {
     const storage = getStorage();
-    storage.delete(SHOWCASE_SEEN_VERSION_KEY);
-    storage.delete(SHOWCASE_AWAITING_SIGN_IN_KEY);
+    const hadVersion = hasStorageKey(storage, SHOWCASE_SEEN_VERSION_KEY);
+    const hadAwaiting = hasStorageKey(storage, SHOWCASE_AWAITING_SIGN_IN_KEY);
+    if (!hadVersion && !hadAwaiting) return;
+    if (hadVersion) storage.delete(SHOWCASE_SEEN_VERSION_KEY);
+    if (hadAwaiting) storage.delete(SHOWCASE_AWAITING_SIGN_IN_KEY);
     emitChanged();
 }
 
@@ -36,7 +48,9 @@ export function isShowcaseAwaitingSignIn(): boolean {
 }
 
 export function markShowcaseAwaitingSignIn(): void {
-    getStorage().set(SHOWCASE_AWAITING_SIGN_IN_KEY, true);
+    const storage = getStorage();
+    if (storage.getBoolean(SHOWCASE_AWAITING_SIGN_IN_KEY) === true) return;
+    storage.set(SHOWCASE_AWAITING_SIGN_IN_KEY, true);
 }
 
 export function subscribeShowcaseSeenVersion(listener: () => void): () => void {

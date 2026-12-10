@@ -35,13 +35,23 @@ export function getLastSeenReleaseId(): string | null {
     return getStorage().getString(LAST_SEEN_RELEASE_ID_KEY) ?? null;
 }
 
+function hasStorageKey(storage: MMKV, key: string): boolean {
+    if (typeof storage.contains === 'function') return storage.contains(key);
+    return storage.getString(key) !== undefined
+        || (typeof storage.getNumber === 'function' && storage.getNumber(key) !== undefined);
+}
+
 export function setLastSeenReleaseId(releaseId: string): void {
-    getStorage().set(LAST_SEEN_RELEASE_ID_KEY, releaseId);
+    const storage = getStorage();
+    if (storage.getString(LAST_SEEN_RELEASE_ID_KEY) === releaseId) return;
+    storage.set(LAST_SEEN_RELEASE_ID_KEY, releaseId);
     emitLastSeenReleaseIdChanged();
 }
 
 export function clearLastSeenReleaseId(): void {
-    getStorage().delete(LAST_SEEN_RELEASE_ID_KEY);
+    const storage = getStorage();
+    if (!hasStorageKey(storage, LAST_SEEN_RELEASE_ID_KEY)) return;
+    storage.delete(LAST_SEEN_RELEASE_ID_KEY);
     emitLastSeenReleaseIdChanged();
 }
 
@@ -59,7 +69,9 @@ export function getMigrationSeededReleaseId(): string | null {
 }
 
 export function setMigrationSeededReleaseId(releaseId: string): void {
-    getStorage().set(MIGRATION_SEEDED_RELEASE_ID_KEY, releaseId);
+    const storage = getStorage();
+    if (storage.getString(MIGRATION_SEEDED_RELEASE_ID_KEY) === releaseId) return;
+    storage.set(MIGRATION_SEEDED_RELEASE_ID_KEY, releaseId);
     emitReleaseNotesRuntimeChanged();
 }
 
@@ -68,7 +80,9 @@ export function getLegacyChangelogAutoSeenBaseline(): string | null {
 }
 
 export function setLegacyChangelogAutoSeenBaseline(baseline: string): void {
-    getStorage().set(LEGACY_CHANGELOG_AUTO_SEEN_BASELINE_KEY, baseline);
+    const storage = getStorage();
+    if (storage.getString(LEGACY_CHANGELOG_AUTO_SEEN_BASELINE_KEY) === baseline) return;
+    storage.set(LEGACY_CHANGELOG_AUTO_SEEN_BASELINE_KEY, baseline);
 }
 
 export function getCachedManifestRaw(): string | null {
@@ -77,9 +91,14 @@ export function getCachedManifestRaw(): string | null {
 
 export function setCachedManifestRaw(rawJson: string): void {
     const storage = getStorage();
-    storage.set(CACHED_MANIFEST_KEY, rawJson);
+    const changed = storage.getString(CACHED_MANIFEST_KEY) !== rawJson;
+    if (changed) {
+        storage.set(CACHED_MANIFEST_KEY, rawJson);
+    }
     storage.set(CACHED_MANIFEST_FETCHED_AT_KEY, Date.now());
-    emitReleaseNotesRuntimeChanged();
+    if (changed) {
+        emitReleaseNotesRuntimeChanged();
+    }
 }
 
 export function getCachedManifestFetchedAt(): number | null {
@@ -88,8 +107,11 @@ export function getCachedManifestFetchedAt(): number | null {
 
 export function clearCachedManifest(): void {
     const storage = getStorage();
-    storage.delete(CACHED_MANIFEST_KEY);
-    storage.delete(CACHED_MANIFEST_FETCHED_AT_KEY);
+    const hadManifest = hasStorageKey(storage, CACHED_MANIFEST_KEY);
+    const hadFetchedAt = hasStorageKey(storage, CACHED_MANIFEST_FETCHED_AT_KEY);
+    if (!hadManifest && !hadFetchedAt) return;
+    if (hadManifest) storage.delete(CACHED_MANIFEST_KEY);
+    if (hadFetchedAt) storage.delete(CACHED_MANIFEST_FETCHED_AT_KEY);
     emitReleaseNotesRuntimeChanged();
 }
 
@@ -99,9 +121,14 @@ export function getCachedAssetIndexRaw(): string | null {
 
 export function setCachedAssetIndexRaw(rawJson: string): void {
     const storage = getStorage();
-    storage.set(CACHED_ASSET_INDEX_KEY, rawJson);
+    const changed = storage.getString(CACHED_ASSET_INDEX_KEY) !== rawJson;
+    if (changed) {
+        storage.set(CACHED_ASSET_INDEX_KEY, rawJson);
+    }
     storage.set(CACHED_ASSET_INDEX_FETCHED_AT_KEY, Date.now());
-    emitReleaseNotesRuntimeChanged();
+    if (changed) {
+        emitReleaseNotesRuntimeChanged();
+    }
 }
 
 export function getCachedAssetIndexFetchedAt(): number | null {
@@ -110,8 +137,11 @@ export function getCachedAssetIndexFetchedAt(): number | null {
 
 export function clearCachedAssetIndex(): void {
     const storage = getStorage();
-    storage.delete(CACHED_ASSET_INDEX_KEY);
-    storage.delete(CACHED_ASSET_INDEX_FETCHED_AT_KEY);
+    const hadAssetIndex = hasStorageKey(storage, CACHED_ASSET_INDEX_KEY);
+    const hadFetchedAt = hasStorageKey(storage, CACHED_ASSET_INDEX_FETCHED_AT_KEY);
+    if (!hadAssetIndex && !hadFetchedAt) return;
+    if (hadAssetIndex) storage.delete(CACHED_ASSET_INDEX_KEY);
+    if (hadFetchedAt) storage.delete(CACHED_ASSET_INDEX_FETCHED_AT_KEY);
     emitReleaseNotesRuntimeChanged();
 }
 

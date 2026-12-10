@@ -112,13 +112,15 @@ export async function issueKeyChallengeV2(params: Readonly<{
         ? await readCurrentServerIdentityId(params.env, params.writer)
         : await getOrCreateServerIdentityId(params.env);
     if (!audienceServerIdentityId) return null;
+    const nonce = privacyKit.encodeBase64(new Uint8Array(randomBytes(32)));
+    const expiresAt = new Date(issuedAt.getTime() + KEY_CHALLENGE_V2_TTL_MS);
     const challenge = await writer.keyChallengeV2.create({
         data: {
             ...(params.purpose === "account_directory"
                 ? { id: `${ACCOUNT_DIRECTORY_CHALLENGE_ID_PREFIX}${randomUUID()}` } : {}),
-            nonce: privacyKit.encodeBase64(new Uint8Array(randomBytes(32))),
+            nonce,
             issuedAt,
-            expiresAt: new Date(issuedAt.getTime() + KEY_CHALLENGE_V2_TTL_MS),
+            expiresAt,
             audienceOrigin,
             audienceServerIdentityId,
             expectedAccountId: params.expectedAccountId ?? null,
@@ -129,16 +131,16 @@ export async function issueKeyChallengeV2(params: Readonly<{
                 ? encodeVerifiedNativePasswordEvidenceV1(params.verifiedNativePasswordEvidence!)
                 : null,
         },
+        select: { id: true },
     });
-    if (!challenge.audienceServerIdentityId) return null;
     return {
         challengeId: challenge.id,
-        nonce: challenge.nonce,
-        issuedAt: challenge.issuedAt.toISOString(),
-        expiresAt: challenge.expiresAt.toISOString(),
+        nonce,
+        issuedAt: issuedAt.toISOString(),
+        expiresAt: expiresAt.toISOString(),
         audience: {
-            origin: challenge.audienceOrigin,
-            serverIdentityId: challenge.audienceServerIdentityId,
+            origin: audienceOrigin,
+            serverIdentityId: audienceServerIdentityId,
         },
     };
 }

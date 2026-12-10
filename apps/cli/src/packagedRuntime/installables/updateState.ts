@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { configuration } from '../../configuration';
@@ -35,10 +36,14 @@ async function readRuntimeInstallableUpdateState(env?: NodeJS.ProcessEnv): Promi
 async function writeRuntimeInstallableUpdateState(next: RuntimeInstallableUpdateState): Promise<void> {
   const path = runtimeInstallableUpdateStatePath();
   const dir = dirname(path);
-  const tempPath = `${path}.tmp-${process.pid}-${Date.now()}`;
+  const tempPath = `${path}.tmp-${process.pid}-${randomUUID()}`;
   await mkdir(dir, { recursive: true });
-  await writeFile(tempPath, JSON.stringify(next, null, 2), 'utf8');
-  await rename(tempPath, path);
+  try {
+    await writeFile(tempPath, JSON.stringify(next), 'utf8');
+    await rename(tempPath, path);
+  } finally {
+    await unlink(tempPath).catch(() => {});
+  }
 }
 
 export async function readRuntimeInstallableLastCheckAtMs(installableKey: string, env?: NodeJS.ProcessEnv): Promise<number | null> {
@@ -51,11 +56,15 @@ export async function writeRuntimeInstallableLastCheckAtMs(
   installableKey: string,
   lastCheckAtMs: number,
 ): Promise<void> {
+  const normalizedAtMs = Math.floor(lastCheckAtMs);
   const state = await readRuntimeInstallableUpdateState();
+  if (state.lastCheckAtMsByInstallableKey[installableKey] === normalizedAtMs) {
+    return;
+  }
   await writeRuntimeInstallableUpdateState({
     lastCheckAtMsByInstallableKey: {
       ...state.lastCheckAtMsByInstallableKey,
-      [installableKey]: Math.floor(lastCheckAtMs),
+      [installableKey]: normalizedAtMs,
     },
   });
 }

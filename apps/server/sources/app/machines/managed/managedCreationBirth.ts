@@ -127,7 +127,7 @@ export async function bindManagedCreationScopeRetentionInTx(tx: Tx, row: StoredM
     if (!scope || scope.source) return;
     await tx.managedMachine.update({ where: { id: row.id }, data: {
         admittedInput: { ...admission, creationScopeRetention: { ...scope, source } },
-    } });
+    }, select: { id: true } });
     await invalidateManagedMachineInTx(tx, row);
 }
 
@@ -161,7 +161,7 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
         admittedInput: { ...admission, ...(release ? { resourceBoundSessionEnded: true } : {}),
             ...(changedScope ? { creationScopeRetention: { ...retainedScope,
                 ...(input.endedAt === null ? {} : { endedAt: input.endedAt }) } } : {}) },
-    } });
+    }, select: { id: true } });
     if (changedScope) await invalidateManagedMachineInTx(tx, row);
     else await publishManagedMachinePolicyChangeInTx(tx, row, [input.accountId, row.custodianAccountId]);
 }

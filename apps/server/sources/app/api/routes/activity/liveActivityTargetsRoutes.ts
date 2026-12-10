@@ -1,7 +1,7 @@
 import { z } from "zod/mini";
 
 import { resolveLiveActivityRemoteTransportConfig } from "@/app/activity/liveActivities/resolveLiveActivityRemoteTransport";
-import { encryptLiveActivityTargetSecret } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
+import { decryptLiveActivityTargetSecret, encryptLiveActivityTargetSecret } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
 import { db } from "@/storage/db";
 import type { Fastify } from "../../types";
 import {
@@ -34,6 +34,13 @@ const LIVE_ACTIVITY_TARGET_REDACT_SELECT = {
     lastFailureCode: true,
 } as const;
 
+const LIVE_ACTIVITY_TARGET_EXISTING_SELECT = {
+    ...LIVE_ACTIVITY_TARGET_REDACT_SELECT,
+    accountId: true,
+    previewCeiling: true,
+    signInId: true,
+} as const;
+
 async function assertSessionBelongsToAccount(accountId: string, sessionId: string): Promise<boolean> {
     const session = await db.session.findFirst({
         where: {
@@ -45,7 +52,7 @@ async function assertSessionBelongsToAccount(accountId: string, sessionId: strin
     return Boolean(session);
 }
 
-async function registerDirectApnsTarget(accountId: string, input: LiveActivityTargetRegistration) {
+async function registerDirectApnsTarget(_accountId: string, input: LiveActivityTargetRegistration) {
     if (input.tokenKind !== "activitykit_update_token") {
         return {
             ok: false as const,
@@ -98,20 +105,13 @@ async function registerDirectApnsTarget(accountId: string, input: LiveActivityTa
     return {
         ok: true as const,
         data: {
-            rawTokenEncrypted: encryptLiveActivityTargetSecret({
-                accountId,
-                serverId: input.serverId,
-                sessionId: input.sessionId,
-                activityId: input.activityId,
-                field: "rawToken",
-                value: input.rawToken,
-            }),
+            rawToken: input.rawToken,
             expoPushToken: null,
         },
     };
 }
 
-async function registerHostedRelayTarget(accountId: string, input: LiveActivityTargetRegistration) {
+async function registerHostedRelayTarget(_accountId: string, input: LiveActivityTargetRegistration) {
     if (input.tokenKind !== "activitykit_update_token") {
         return {
             ok: false as const,
@@ -154,14 +154,7 @@ async function registerHostedRelayTarget(accountId: string, input: LiveActivityT
     return {
         ok: true as const,
         data: {
-            rawTokenEncrypted: encryptLiveActivityTargetSecret({
-                accountId,
-                serverId: input.serverId,
-                sessionId: input.sessionId,
-                activityId: input.activityId,
-                field: "rawToken",
-                value: input.rawToken,
-            }),
+            rawToken: input.rawToken,
             expoPushToken: null,
         },
     };
@@ -225,7 +218,7 @@ async function registerBackgroundWakeTarget(accountId: string, input: LiveActivi
     return {
         ok: true as const,
         data: {
-            rawTokenEncrypted: null,
+            rawToken: null,
             expoPushToken: input.expoPushToken,
         },
     };
@@ -260,6 +253,63 @@ export function liveActivityTargetsRoutes(app: Fastify) {
         const targetIdentityHash = buildLiveActivityTargetIdentityHash(accountId, input);
         // Bound to the registering sign-in; revoking it deletes the target (retireSignInBoundStateInTx).
         const signInId = request.authSignInId ?? null;
+        const bundleId = input.bundleId ?? null;
+        const environment = input.environment ?? null;
+        const clientServerUrl = input.clientServerUrl ?? null;
+        const previewCeiling = input.previewCeiling ?? null;
+        const existing = await db.accountLiveActivityTarget.findUnique({
+            where: {
+                accountId_targetIdentityHash: {
+                    accountId,
+                    targetIdentityHash,
+                },
+            },
+            select: LIVE_ACTIVITY_TARGET_EXISTING_SELECT,
+        });
+        if (
+            existing
+            && existing.endedAt === null
+            && existing.lastFailureCode === null
+            && existing.deviceId === input.deviceId
+            && existing.serverId === input.serverId
+            && existing.sessionId === input.sessionId
+            && existing.activityInstanceKey === input.activityInstanceKey
+            && existing.activityId === input.activityId
+            && existing.activityName === input.activityName
+            && existing.transportMode === input.transportMode
+            && existing.bundleId === bundleId
+            && existing.environment === environment
+            && existing.tokenKind === input.tokenKind
+            && existing.clientServerUrl === clientServerUrl
+            && existing.previewCeiling === previewCeiling
+            && existing.signInId === signInId
+            && existing.expoPushToken === transportData.data.expoPushToken
+        ) {
+            const rawTokenMatches =
+                transportData.data.rawToken === null
+                    ? existing.rawTokenEncrypted === null
+                    : existing.rawTokenEncrypted !== null && (() => {
+                        try {
+                            return decryptLiveActivityTargetSecret(existing, "rawToken") === transportData.data.rawToken;
+                        } catch {
+                            return false;
+                        }
+                    })();
+            if (rawTokenMatches) {
+                return reply.send({ success: true, target: redactLiveActivityTarget(existing) });
+            }
+        }
+
+        const rawTokenEncrypted = transportData.data.rawToken === null
+            ? null
+            : encryptLiveActivityTargetSecret({
+                accountId,
+                serverId: input.serverId,
+                sessionId: input.sessionId,
+                activityId: input.activityId,
+                field: "rawToken",
+                value: transportData.data.rawToken,
+            });
         const target = await db.accountLiveActivityTarget.upsert({
             where: {
                 accountId_targetIdentityHash: {
@@ -275,13 +325,13 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                 activityId: input.activityId,
                 activityName: input.activityName,
                 transportMode: input.transportMode,
-                bundleId: input.bundleId ?? null,
-                environment: input.environment ?? null,
+                bundleId,
+                environment,
                 tokenKind: input.tokenKind,
-                rawTokenEncrypted: transportData.data.rawTokenEncrypted,
+                rawTokenEncrypted,
                 expoPushToken: transportData.data.expoPushToken,
-                clientServerUrl: input.clientServerUrl ?? null,
-                previewCeiling: input.previewCeiling ?? null,
+                clientServerUrl,
+                previewCeiling,
                 signInId,
                 endedAt: null,
                 lastFailureCode: null,
@@ -296,13 +346,13 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                 activityName: input.activityName,
                 targetIdentityHash,
                 transportMode: input.transportMode,
-                bundleId: input.bundleId ?? null,
-                environment: input.environment ?? null,
+                bundleId,
+                environment,
                 tokenKind: input.tokenKind,
-                rawTokenEncrypted: transportData.data.rawTokenEncrypted,
+                rawTokenEncrypted,
                 expoPushToken: transportData.data.expoPushToken,
-                clientServerUrl: input.clientServerUrl ?? null,
-                previewCeiling: input.previewCeiling ?? null,
+                clientServerUrl,
+                previewCeiling,
                 signInId,
             },
             select: LIVE_ACTIVITY_TARGET_REDACT_SELECT,
@@ -332,6 +382,7 @@ export function liveActivityTargetsRoutes(app: Fastify) {
             where: {
                 id: request.params.id,
                 accountId: request.userId,
+                endedAt: null,
             },
             data: {
                 endedAt: new Date(),
