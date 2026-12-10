@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_3217f97d4bb91e7a, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_635f251cb65fbdcd, ActionDtoShape_6399a91876e760bb, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_bcc5403a329e1d7e, ActionDtoShape_cd4237a2e4d5c43b, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_da684a12beaf534f, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e7ee87f907d9adb1 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_635f251cb65fbdcd, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_79832790ff025be2, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_bcc5403a329e1d7e, ActionDtoShape_cd4237a2e4d5c43b, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_da684a12beaf534f, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e7ee87f907d9adb1, ActionDtoShape_ef2267518a05d5c8 } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowDiagnosticsActionInputById = {
     readonly "workflow.anomaly.backtest": {
@@ -100,7 +100,7 @@ export type WorkflowDiagnosticsActionResultById = {
             key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
             titleKey: string;
             descriptionKey: string;
-            definition?: ActionDtoShape_6399a91876e760bb;
+            definition?: ActionDtoShape_ef2267518a05d5c8;
             eventSeed?: ActionDtoShape_e7ee87f907d9adb1;
             triggerSeed?: ActionDtoShape_bcc5403a329e1d7e;
         }[];
@@ -115,7 +115,7 @@ export type WorkflowDiagnosticsActionResultById = {
             key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
             titleKey: string;
             descriptionKey: string;
-            definition: Readonly<ActionDtoShape_3217f97d4bb91e7a>;
+            definition: Readonly<ActionDtoShape_79832790ff025be2>;
             eventSeed?: ActionDtoShape_e7ee87f907d9adb1;
             triggerSeed?: ActionDtoShape_bcc5403a329e1d7e;
             trigger?: undefined | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_635f251cb65fbdcd | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_cd4237a2e4d5c43b | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
