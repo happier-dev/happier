@@ -45,6 +45,9 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
     let counter = 0;
     let tunnelCounter = 0;
     const exports = new Map<string, ExportPublication>();
+    // The carrier the Home admitted for this transfer: its grant and Account, and the Home that issued it.
+    let lastGrant: { grantId: string; accountId: string } | null = null;
+    const finiteSenders = new Map<string, Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption').startFiniteTransfer>>>();
     const prepares: FileViewRpcRequest[] = [];
     const preparedPaths: string[] = [];
     const httpRequests: Array<{ url: string; signal: AbortSignal | null | undefined }> = [];
@@ -58,6 +61,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
         const handshake = IrohMachineHandshakeV1Schema.parse(JSON.parse(input.handshakeJson));
         const proof = verifyPeerRouteEphemeralProofV2({ grant: handshake.grant, proof: handshake.proof });
         if (!proof.valid) throw new Error(`Invalid client proof: ${proof.reasonCode}`);
+        lastGrant = { grantId: handshake.grant.payload.grantId, accountId: handshake.grant.payload.accountId };
         const lease = { machineTunnelId: `preview-lease-${++tunnelCounter}`, endpointHandle: 'preview-endpoint', localPort: 48126,
             connectionActive: true, remoteEndpointId: handshake.target.endpointId, observedPath: 'relay', startedAtMs: Date.now(), lastErrorCode: null };
         sdk.tunnels.set(lease.machineTunnelId, lease);
@@ -70,7 +74,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
             authorizationToken: EXPORT_TOKEN, expiresAt: Date.now() + 60_000 };
     };
     // Both carriers use the exact same published daemon phases and encrypted byte responses.
-    async function preparedExportResponse(path: string, recipientPublicKeyBase64: string, body?: unknown): Promise<Response> {
+    async function preparedExportResponse(carrier: 'native' | 'rpc', path: string, recipientPublicKeyBase64: string, body?: unknown): Promise<Response> {
         preparedPaths.push(path);
         const exported = exports.get(path.split('/')[3]);
         if (!exported) return new Response('{}', { status: 404 });
@@ -93,17 +97,34 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
             }
             const { createTransferManifestHasher } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher');
             const hasher = createTransferManifestHasher(); hasher.update(exported.bytes);
-            return Response.json({ transferId: exported.transferId, totalChunks: 1, sizeBytes: exported.bytes.byteLength, manifestHash: hasher.digestManifestHash() });
+            // The producer side of the finite envelope the client binds to its verified carrier admission.
+            const { startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+            const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+            const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
+            const homeId = resolvePortableServerIdentityForRoutingId(getActiveServerSnapshot().serverId);
+            // The native tunnel is admitted by its handshake grant; the Home RPC carrier by the operation it carries.
+            const admitted = carrier === 'native' ? lastGrant : await (async () => {
+                const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+                const accountId = captureActiveServerAccountScopeLifetime()?.scope.accountId;
+                return accountId ? { accountId, grantId: exported.transferId } : null;
+            })();
+            if (!homeId || !admitted) return Response.json({ error: 'Fixture carrier admission unavailable' }, { status: 503 });
+            const manifest = { transferId: exported.transferId, totalChunks: 1, sizeBytes: exported.bytes.byteLength, manifestHash: hasher.digestManifestHash() };
+            const sender = finiteSenders.get(exported.transferId) ?? await startFiniteTransfer({
+                context: { homeId, accountId: admitted.accountId, grantId: admitted.grantId, transferId: exported.transferId, direction: 'download' },
+                manifest, recipientPublicKeyBase64 });
+            finiteSenders.set(exported.transferId, sender);
+            return Response.json(sender.manifest);
         }
         if (path.endsWith('/chunks/0')) {
             if (failChunk) {
                 failChunk = false;
                 return Response.json({ error: 'Fixture transfer interrupted' }, { status: 503 });
             }
-            const { createEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-            const envelope = await createEncryptedTransferChunkEnvelope({ transferId: exported.transferId, sequence: 0,
-                payload: exported.bytes, recipientPublicKeyBase64 });
-            return Response.json({ transferId: exported.transferId, kind: 'chunk', sequence: 0, ...envelope });
+            const sender = finiteSenders.get(exported.transferId);
+            if (!sender) return Response.json({ error: 'Fixture transfer was not opened' }, { status: 409 });
+            return Response.json({ transferId: exported.transferId, kind: 'chunk', sequence: 0,
+                payloadBase64: await sender.sealChunk(0, exported.bytes) });
         }
         return new Response('{}', { status: 404 });
     }
@@ -129,7 +150,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
                     const phase = PreparedTransferRpcRequestV1Schema.parse(request.payload);
                     if (resolvePreparedTransferRpcPhaseV1(phase.path, phase.httpMethod, phase.body) !== request.method
                         || phase.authorizationToken !== EXPORT_TOKEN) throw new Error('Wrong prepared transfer capability or phase');
-                    const response = await preparedExportResponse(phase.path, phase.recipientPublicKeyBase64 ?? '', phase.body);
+                    const response = await preparedExportResponse('rpc', phase.path, phase.recipientPublicKeyBase64 ?? '', phase.body);
                     return PreparedTransferRpcResponseV1Schema.parse({ status: response.status,
                         contentType: 'application/json', body: await response.text() });
                 })();
@@ -181,7 +202,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
             httpRequests.push({ url: parsed.href, signal: init?.signal });
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
             const recipient = new Headers(init?.headers).get('x-happier-transfer-recipient-public-key') ?? '';
-            return preparedExportResponse(parsed.pathname, recipient, body);
+            return preparedExportResponse('native', parsed.pathname, recipient, body);
         },
     };
 }
