@@ -2,6 +2,8 @@
 
 Thin, zero-host-permission MV3 browser extension for connecting a user's everyday browser to the local Happier daemon via OS-authenticated Native Messaging (`dev.happier.browser`).
 
+Open the capture menu with the toolbar button or its browser shortcut (suggested **Ctrl+Shift+Y**, **Command+Shift+Y** on macOS). Choose the capture mode and destination in the menu.
+
 ## Security & Architecture Guarantees
 
 - **Zero host permissions:** Neither `manifest.json` (Chromium) nor `manifest.firefox.json` (Firefox) requests `<all_urls>` or `*://*/*`. No background `content_scripts` are injected into web pages.

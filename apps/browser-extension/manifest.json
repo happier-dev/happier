@@ -17,6 +17,11 @@
     "service_worker": "background.js",
     "type": "module"
   },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Ctrl+Shift+Y" }
+    }
+  },
   "action": {
     "default_popup": "popup.html",
     "default_title": "Happier Browser Bridge"
