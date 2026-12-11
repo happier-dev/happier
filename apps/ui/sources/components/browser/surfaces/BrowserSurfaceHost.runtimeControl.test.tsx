@@ -479,7 +479,7 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         expect(effects).toBe(1);
     });
 
-    it('opens a launchpad page on the Session Machine and applies its ready streamed view', async () => {
+    it.each(['managed', 'userBrowser'] as const)('opens a launchpad page on the Session Machine with the selected %s target', async (browserTarget) => {
         const machineId = 'machine-launchpad';
         const sessionId = 'session-launchpad';
         const target = { kind: 'externalUrl', targetId: 'launchpad-page', url: 'https://example.com/docs' } satisfies BrowserViewTargetV1;
@@ -491,6 +491,9 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             const command = BrowserCommandV1Schema.parse(input);
             if (command.kind !== 'openView') throw new Error('Expected launchpad open');
             requests.push({ target: context.target, command });
+            if (command.engineOverride === 'userBrowser') {
+                return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'userBrowserExtension', events: [] };
+            }
             const events = [BrowserEventV1Schema.parse({ kind: 'sessionCreated', eventId: 'launchpad-session',
                 browserSessionId: command.browserSessionId, profileId: 'profile_1', occurredAt: 1_000 }),
             BrowserEventV1Schema.parse({ kind: 'viewOpened', eventId: 'launchpad-opened',
@@ -504,20 +507,33 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events };
         } });
         actionRequest = (input, init) => boundary.handle(new URL(String(input)), init);
+        const targetSwitching = browserTarget === 'userBrowser' ? {
+            applyTargetSwitcherToView: true,
+            targetSwitcher: { selectedTarget: 'managed' as const, extensionConnected: true, onSelectTarget: () => {} },
+        } : {};
         const screen = await renderScreen(<BrowserSurfaceHost browserSessionId="browser-launchpad" platform="web"
             initialBrowserState={createBrowserControlState()}
             pluginBrowserActionContext={{ machineId, sessionId }}
+            {...targetSwitching}
             policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false,
                 contextEnabled: false, automationEnabled: false, recordingEnabled: false }} />);
         await flushHookEffects();
+        if (browserTarget === 'userBrowser') {
+            await screen.pressByTestIdAsync('browser-target-switcher-trigger');
+            await screen.pressByTestIdAsync('browser-target-option-userBrowser');
+        }
         let result: unknown;
         await act(async () => { result = await screen.findByType(BrowserShell).props.onNavigateInPlace(target); });
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'dispatched',
+            adapterKind: browserTarget === 'userBrowser' ? 'userBrowserExtension' : 'chromiumSidecar' } });
         expect(requests, JSON.stringify(result)).toEqual([expect.objectContaining({ target: { kind: 'machine', machineId },
-            command: expect.objectContaining({ kind: 'openView', browserSessionId: sessionId, target }) })]);
-        expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById))
-            .toEqual([expect.objectContaining({ browserSessionId: sessionId, target, currentUrl: target.url,
-                adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', loadingState: 'ready', title: 'Example documentation' })]);
+            command: expect.objectContaining({ kind: 'openView', browserSessionId: sessionId, target,
+                ...(browserTarget === 'userBrowser' ? { engineOverride: browserTarget } : {}) }) })]);
+        if (browserTarget === 'managed') {
+            expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById))
+                .toEqual([expect.objectContaining({ browserSessionId: sessionId, target, currentUrl: target.url,
+                    adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', loadingState: 'ready', title: 'Example documentation' })]);
+        }
         await screen.unmount();
     });
 

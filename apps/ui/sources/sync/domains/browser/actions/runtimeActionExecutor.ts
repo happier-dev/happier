@@ -363,6 +363,9 @@ async function executeBrowserControlAction(
     // Mounted in-app engines supply their control explicitly and retain their local policy owner.
     const machineTarget = args.context.externalActionTarget;
     const control = input.control ?? input.resolveControl?.(command.data) ?? undefined;
+    const defaultSessionId = args.context.defaultSessionId?.trim();
+    const machineBrowserSessionId = input.executeOnMachine && machineTarget?.kind === 'machine' && machineTarget.machineId.trim()
+        && defaultSessionId ? defaultSessionId : undefined;
     if (command.data.kind === 'openView' && control && command.data.target.kind === 'externalUrl') {
         const resolved = await resolveBrowserAddressTarget({ target: command.data.target,
             facts: control.readAddressFacts?.(), accountLifetime: control.accountLifetime, context: args.context,
@@ -375,7 +378,10 @@ async function executeBrowserControlAction(
         }
     }
     if (command.data.kind === 'openView' && command.data.engineOverride === 'userBrowser') {
-        return await executeBrowserMachineAction(args, command.data, input.executeOnMachine,
+        const open = control && machineBrowserSessionId
+            ? { ...command.data, browserSessionId: machineBrowserSessionId }
+            : command.data;
+        return await executeBrowserMachineAction(args, open, input.executeOnMachine,
             'browser_control_route_unavailable', control);
     }
     if (!control) {
@@ -424,12 +430,9 @@ async function executeBrowserControlAction(
     }
 
     // A managed open needs a Machine route and the Session whose Browser session will own the view.
-    const managedSessionId = args.context.defaultSessionId?.trim();
-    const managedBrowserSessionId = input.executeOnMachine && machineTarget?.kind === 'machine' && machineTarget.machineId.trim()
-        && managedSessionId ? managedSessionId : undefined;
     let result = dispatchBrowserControlCommand(state, command.data, {
         ...control.readDispatchOptions?.(command.data),
-        ...(managedBrowserSessionId ? { managedBrowserSessionId } : {}),
+        ...(machineBrowserSessionId ? { managedBrowserSessionId: machineBrowserSessionId } : {}),
         clientControlService: (input.automation ?? input.resolveAutomation?.(command.data))?.controlService ?? undefined,
     });
     const managedOpen = result.effects.find((effect) => effect.kind === 'managedBrowserOpen');

@@ -82,7 +82,7 @@ import {
 } from './browserSurfaceLifecycle';
 import { BrowserPluginSurfacePlacements } from './BrowserPluginSurfacePlacements';
 import { BrowserSurfaceFallback, type BrowserSurfaceUnavailableReason } from './BrowserSurfaceFallback';
-import { BrowserTargetSwitcher, type BrowserTargetSwitcherProps } from './BrowserTargetSwitcher';
+import { BrowserTargetSwitcher, type BrowserTargetChoice, type BrowserTargetSwitcherProps } from './BrowserTargetSwitcher';
 import { RetainedPresentationSlotBinder, useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
 import { HeaderActionsScope, useEnclosingHeaderActionsScope } from '@/components/navigation/stackHeaderActions';
 import {
@@ -259,6 +259,7 @@ type BrowserSurfaceHostProps = Readonly<{
     }>;
     simulatorPreviewRuntime?: SimulatorPreviewSurfaceRuntime | null;
     targetSwitcher?: BrowserTargetSwitcherProps | null;
+    applyTargetSwitcherToView?: boolean;
     /**
      * A3 (PATCH-01/MC-6): the daemon-command sink for daemon-authoritative views (chromiumSidecar /
      * streamedBrowserSurface). When a navigate/close/setTarget command targets such a view the
@@ -911,7 +912,9 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     // materializes / retargets the view in THIS host. This is the canonical current-tab seam the
     // launchpad/new-tab URL entry uses; it NEVER spawns a sibling workspace tab. Only EXTERNAL
     // surfaces (Services rows, session-header button) create a new tab via `props.onOpenTarget`.
+    const [targetChoice, setTargetChoice] = React.useState<BrowserTargetChoice>();
     const navigateCurrentTabInPlace = React.useCallback((target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => {
+        const engineOverride = options?.engineOverride ?? (target.kind === 'externalUrl' ? targetChoice : undefined);
         const identity = resolveBrowserViewIdentityForTarget(target, {
             browserSessionId: props.browserSessionId,
             ...(options?.engineOverride && focusedView ? { viewId: focusedView.viewId } : {}),
@@ -925,14 +928,31 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             currentUrl: options?.currentUrl ?? resolveInitialCurrentUrl(target),
             currentUrlExpiresAt: options?.currentUrlExpiresAt,
             focus: true,
-            ...(options?.engineOverride ? { engineOverride: options.engineOverride } : {}),
+            ...(engineOverride ? { engineOverride } : {}),
         });
     }, [
         onCommand,
         props.browserSessionId,
         props.platform,
         focusedView?.viewId,
+        targetChoice,
     ]);
+
+    const selectBrowserTarget = React.useCallback(async (choice: BrowserTargetChoice) => {
+        if (focusedView && focusedView.target.kind !== 'externalUrl') return;
+        if (focusedView) {
+            const url = focusedView.currentUrl ?? focusedView.pendingUrl ?? focusedView.target.url;
+            const result = await navigateCurrentTabInPlace({ ...focusedView.target, url }, { engineOverride: choice });
+            if (!result.ok) return;
+            const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
+            if (!dispatch.success || dispatch.data.status !== 'dispatched') return;
+        }
+        setTargetChoice(choice);
+    }, [focusedView, navigateCurrentTabInPlace]);
+    const targetSwitcher = props.targetSwitcher && props.applyTargetSwitcherToView
+        ? { ...props.targetSwitcher, selectedTarget: targetChoice ?? props.targetSwitcher.selectedTarget,
+            onSelectTarget: selectBrowserTarget }
+        : props.targetSwitcher;
 
     const onOpenTarget = props.onOpenTarget ?? navigateCurrentTabInPlace;
     const resolveContributedAction = React.useMemo(
@@ -1053,7 +1073,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 browserProfile={productModels?.browserProfile}
                 navigationEffect={surfaceState.navigationEffect}
                 supplementalDiagnostics={policy.diagnosticsEnabled ? productModels?.supplementalDiagnostics : null}
-                headerAccessory={props.targetSwitcher ? <BrowserTargetSwitcher {...props.targetSwitcher} /> : null}
+                headerAccessory={targetSwitcher ? <BrowserTargetSwitcher {...targetSwitcher} /> : null}
                 panels={(
                     <BrowserPluginSurfacePlacements
                         browserSessionId={props.browserSessionId}

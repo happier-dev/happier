@@ -40,7 +40,7 @@ import {
     mergeBrowserSurfaceProductModels,
 } from './BrowserSurfaceHost';
 import type { BrowserSurfaceProductModels, BrowserSurfaceViewStateChange } from './BrowserSurfaceHost';
-import type { BrowserTargetChoice, BrowserTargetSwitcherProps } from './BrowserTargetSwitcher';
+import type { BrowserTargetSwitcherProps } from './BrowserTargetSwitcher';
 import { useBrowserTargetSwitcherProps } from './useBrowserTargetSwitcherProps';
 import {
     createBrowserSurfaceSessionId,
@@ -274,15 +274,12 @@ export function BrowserDetailsSurface(props: Readonly<{
         serverId: props.serverId,
         sessionId: props.pluginBrowserActionSessionId,
     });
-    const [selectedTargetOverride, setSelectedTargetOverride] = React.useState<BrowserTargetChoice | undefined>(undefined);
-    const effectiveEngineOverride = selectedTargetOverride ?? engineOverride;
     const liveTargetSwitcher = useBrowserTargetSwitcherProps({
         enabled: props.targetSwitcher === undefined && props.visible !== false && props.active !== false && Boolean(props.machineId),
         machineId: props.machineId,
         serverId: props.serverId,
         sessionId: props.sessionId ?? props.pluginBrowserActionSessionId,
         initialTarget: engineOverride === 'userBrowser' ? 'userBrowser' : 'managed',
-        onSelectTarget: setSelectedTargetOverride,
     });
     const resolvedTargetSwitcher = props.targetSwitcher !== undefined ? props.targetSwitcher : liveTargetSwitcher;
     const mergedProductModels = React.useMemo(() => mergeBrowserSurfaceProductModels(props.productModels, {
@@ -315,7 +312,7 @@ export function BrowserDetailsSurface(props: Readonly<{
         desktopWebViewAvailability?.available === true ? 'desktop-webview-available' : 'desktop-webview-unavailable',
         desktopWebViewAvailability?.disabledReasons.join(',') ?? 'no-native-reason',
         props.allowExternalUrlBrowsing === false ? 'external-disabled' : 'external-enabled',
-        effectiveEngineOverride ?? 'default-engine',
+        engineOverride ?? 'default-engine',
     ].join(':');
     const initialBrowserState = React.useMemo(
         () => createInitialBrowserState({
@@ -330,13 +327,13 @@ export function BrowserDetailsSurface(props: Readonly<{
             platform,
             currentUrl,
             currentUrlExpiresAt,
-            engineOverride: effectiveEngineOverride,
+            engineOverride,
         }),
         [
             browserSessionId,
             currentUrl,
             currentUrlExpiresAt,
-            effectiveEngineOverride,
+            engineOverride,
             browserFeatureDecision,
             browserProfile,
             desktopWebViewAvailability,
@@ -386,6 +383,7 @@ export function BrowserDetailsSurface(props: Readonly<{
             allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
             sendDaemonCommand={sendDaemonCommand}
             targetSwitcher={resolvedTargetSwitcher}
+            applyTargetSwitcherToView={props.targetSwitcher === undefined}
             subscribeBrowserEvents={productModels?.browserContext?.daemonControl?.subscribeBrowserEvents}
             onViewTargetChange={props.onViewTargetChange}
             onViewStateChange={props.onViewStateChange}
