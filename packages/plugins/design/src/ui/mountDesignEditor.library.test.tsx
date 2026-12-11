@@ -174,9 +174,8 @@ describe('Studio component library', () => {
         };
         return {
           revision: head.revision,
-          frameRevision: 2,
+          frames: [{ frameId, frameRevision: 2, inverse }],
           localChangesKept: 1,
-          inverse,
         };
       }
       if (id === DESIGN_ACTION_IDS.read)
@@ -217,10 +216,7 @@ describe('Studio component library', () => {
         {
           ref: home('work'),
           expectedRevision: { headerVersion: 1, bodyVersion: 1 },
-          frameId,
-          nodeId,
-          systemRef: home('acme'),
-          mode: 'update',
+          placements: [{ frameId, nodeId, systemRef: home('acme') }],
         },
       ],
     ]);
@@ -322,7 +318,7 @@ describe('Studio component library', () => {
     expect(statuses.at(-1)).toBe('Saved Hero to Acme web.');
   });
 
-  it('DESIGN-C6: Update all across two behind placements records one Undo gesture that replays both inverses', async () => {
+  it('DESIGN-C6: Update all across two behind placements records one refresh and one Undo edit', async () => {
     const base = createPricingWork();
     const firstNode = layerIdByName(base, frameId, 'Start a Team');
     const secondNode = layerIdByName(base, frameId, 'Hero');
@@ -333,7 +329,6 @@ describe('Studio component library', () => {
     const calls: Array<readonly [string, unknown]> = [];
     let bodyVersion = 1;
     let head = { revision: { headerVersion: 1, bodyVersion: 1 }, work: behind };
-    let refreshCount = 0;
     const { host } = await mount(behind, async (id, input) => {
       calls.push([id, input]);
       if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
@@ -344,14 +339,11 @@ describe('Studio component library', () => {
         };
       }
       if (id === DESIGN_BLOCK_ACTION_IDS.refresh) {
-        refreshCount += 1;
         bodyVersion += 1;
         head = { revision: { headerVersion: 1, bodyVersion }, work: updated };
         return {
           revision: head.revision,
-          frameRevision: refreshCount === 1 ? 2 : 3,
-          localChangesKept: 0,
-          inverse: refreshCount === 1 ? inverse1 : inverse2,
+          frames: [{ frameId, frameRevision: 3, inverse: inverse2 }, { frameId, frameRevision: 3, inverse: inverse1 }],
         };
       }
       if (id === DESIGN_ACTION_IDS.read) {
@@ -359,11 +351,11 @@ describe('Studio component library', () => {
       }
       if (id === DESIGN_ACTION_IDS.edit) {
         bodyVersion += 1;
+        head = { revision: { headerVersion: 1, bodyVersion }, work: behind };
         return {
-          revision: { headerVersion: 1, bodyVersion },
-          frameRevision: bodyVersion,
-          rebased: true,
-          result: { inverse: [{ op: 'set_stylesheet', stylesheet: '/* redo */' }] },
+          revision: head.revision,
+          frames: [{ frameId, frameRevision: behind.frames[frameId]!.frameRevision,
+            inverse: [{ op: 'set_stylesheet', stylesheet: '/* redo */' }] }],
         };
       }
       throw new Error(id);
@@ -374,14 +366,18 @@ describe('Studio component library', () => {
     const popover = host.querySelector('[role="dialog"][aria-label="Library updates"]')!;
     await act(async () => button(popover, 'Update all')!.click());
 
-    // One single Undo click must replay BOTH inverses (in reverse order: inverse2 then inverse1).
+    expect(calls.filter(([id]) => id === DESIGN_BLOCK_ACTION_IDS.refresh)).toEqual([[DESIGN_BLOCK_ACTION_IDS.refresh,
+      expect.objectContaining({ placements: expect.arrayContaining([
+        expect.objectContaining({ frameId, nodeId: firstNode }), expect.objectContaining({ frameId, nodeId: secondNode }),
+      ]) })]]);
     const undo = host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
     expect(undo.disabled).toBe(false);
     await act(async () => undo.click());
     const editCalls = calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit).map(([, payload]) => payload);
-    expect(editCalls).toHaveLength(2);
-    expect(editCalls[0]).toMatchObject({ frameId, operations: inverse2 });
-    expect(editCalls[1]).toMatchObject({ frameId, operations: inverse1 });
+    expect(editCalls).toHaveLength(1);
+    expect(editCalls[0]).toMatchObject({ edits: [
+      { frameId, operations: inverse2 }, { frameId, operations: inverse1 },
+    ] });
     expect(undo.disabled).toBe(true);
   });
 

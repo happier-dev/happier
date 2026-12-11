@@ -1,3 +1,5 @@
+import { buildWorkBoardArtifactHeaderV1, freezeWorkBoardForStoreV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -261,6 +263,58 @@ describe('Community Index through the server API', () => {
                     summary: { slug: 'weekly-review', reason: 'Confirmed' } }),
             ]));
         }, { authentication: 'real', bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
+    });
+
+    it('only stores exact portable Board bytes through native and Directory publication routes', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const account = await db.account.create({ data: { publicKey: 'community-wave2-publisher', encryptionMode: 'plain' } });
+        const [native, directory] = await Promise.all([
+            auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }),
+            auth.createToken(account.id, undefined, { kind: 'account_directory', authority: 'present_user', signIn: 'new' }),
+        ]);
+        const metadata = { title: 'Board', summary: '', markdownDescription: '', galleryKeys: [], tags: [], cover: null,
+            category: null, license: 'CC0-1.0', publisherByline: 'Board publisher', version: '1.0.0' };
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const send = (method: 'POST', url: string, token: string, payload?: object) =>
+                app.inject({ method, url, headers: bearer(token), payload });
+            const credential = await send('POST', publisherCredentialPath, directory);
+            expect(credential.statusCode).toBe(200);
+            const publisher = credential.json().token;
+            const board = WorkBoardV1Schema.parse({ id: 'public-board', name: 'Board', source: { picked: [] } });
+            const frozen = freezeWorkBoardForStoreV1(board);
+            if (!frozen) throw new Error('Expected a portable Board');
+            const boardPayload = { kind: 'board', version: '1.0.0', artifactKind: frozen.header.kind, header: frozen.header, body: frozen.body };
+            const malformed = await send('POST', '/v1/community-index/listings', native, {
+                ...metadata, slug: 'cross-kind', kind: 'prompt', payload: { ...boardPayload, kind: 'prompt' },
+            });
+            expect(malformed.statusCode).toBe(400);
+            expect(malformed.json()).toEqual({ error: 'invalid_payload' });
+            expect((await send('POST', '/v1/community-index/listings', native, {
+                ...metadata, slug: 'public-board', kind: 'board', payload: boardPayload,
+            })).statusCode).toBe(201);
+            const privateBoard = WorkBoardV1Schema.parse({ ...board, source: { picked: [], filter: {
+                show: 'sessions', startedBy: [], scope: 'all_accessible', attention: 'any', source: 'all',
+                homeServerIds: [], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+                machines: { include: [{ serverId: 'private-home', machineId: 'private-machine' }], exclude: [] },
+            } } });
+            const privateVersion = await send('POST', '/v1/community-index/listings/public-board/versions', publisher, {
+                version: '2.0.0', payload: { ...boardPayload, version: '2.0.0', header: buildWorkBoardArtifactHeaderV1(privateBoard),
+                    body: JSON.stringify(privateBoard) },
+            });
+            expect(privateVersion.statusCode).toBe(400);
+            expect(privateVersion.json()).toEqual({ error: 'invalid_payload' });
+            const shadowedSelector = `{"source":${JSON.stringify(privateBoard.source)},${boardPayload.body.slice(1)}`;
+            const shadowedVersion = await send('POST', '/v1/community-index/listings/public-board/versions', publisher, {
+                version: '2.0.0', payload: { ...boardPayload, version: '2.0.0', body: shadowedSelector },
+            });
+            expect(shadowedVersion.statusCode).toBe(400);
+            expect(shadowedVersion.json()).toEqual({ error: 'invalid_payload' });
+            expect((await app.inject('/v1/community-index/listings/public-board/versions/1.0.0')).json())
+                .toMatchObject({ payload: boardPayload });
+            expect((await app.inject('/v1/community-index/listings/public-board')).json()).toMatchObject({
+                versions: [{ version: '1.0.0' }],
+            });
+        }, { authentication: 'real' });
     });
 
     it('keeps moderation reports reviewable after legacy publisher deletion withdraws a listing', async () => {

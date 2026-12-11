@@ -46,7 +46,7 @@ import {
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
 import { designImageResolver } from './designPanelCard.js';
-import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, type DesignHistoryDirection, type DesignLayerHistoryEntry, type DesignLayerHistoryStep } from './editor/designLayerHistory.js';
+import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
 import type { DesignAppearanceSource } from './designAppearance.js';
 import type { DesignLayerInsertTarget } from './editor/designLayerCommands.js';
 import {
@@ -996,34 +996,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (writes === 0) render();
   }
 
-  /** Each placement through `work/refresh-block` (matching values kept); Update all records one Undo gesture. */
-  function updateLibraryPlacements(placements: readonly DesignLibraryPlacement[]) {
+  function readLayerHistorySteps(result: unknown) {
+    if (!isRecord(result) || !Array.isArray(result.frames)) throw new Error('The Design edit could not be read.');
+    return result.frames.map(frame => {
+      if (!isRecord(frame) || typeof frame.frameId !== 'string' || typeof frame.frameRevision !== 'number') {
+        throw new Error('The Design edit could not be read.');
+      }
+      return { frameId: frame.frameId, frameRevision: frame.frameRevision, inverse: DesignLayerEditV1Schema.array().parse(frame.inverse) };
+    });
+  }
+
+  async function updateLibraryPlacements(placements: readonly DesignLibraryPlacement[]) {
+    if (!placements.length) return;
     return enqueue(async () => {
-      const acknowledged: Array<{ frameId: string; frameRevision: number; inverse: DesignLayerEditV1[] }> = [];
-      for (const placement of placements) {
-        const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.refresh, {
-          ...mutationBasis(), frameId: placement.frameId, nodeId: placement.nodeId,
-          systemRef: { serverId: input.serverId, artifactId: placement.systemId }, mode: 'update',
-        }, options);
-        if (awaitingApproval(result, 'library update')) break;
-        if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error('The library update could not be read.');
-        acceptMutation(result);
-        const inverse = DesignLayerEditV1Schema.array().safeParse(result.inverse);
-        if (inverse.success && inverse.data.length) acknowledged.push({ frameId: placement.frameId, frameRevision: result.frameRevision, inverse: inverse.data });
-      }
+      const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.refresh, {
+        ...mutationBasis(),
+        placements: placements.map(({ frameId, nodeId, systemId }) => ({
+          frameId, nodeId, systemRef: { serverId: input.serverId, artifactId: systemId },
+        })),
+      }, options);
+      if (awaitingApproval(result, 'library update')) return;
+      const frames = readLayerHistorySteps(result);
+      acceptMutation(result);
       await reopen();
-      // An inverse replays only on the frame revision it was written at; a frame someone else moved on drops it.
-      const last = new Map(acknowledged.map(entry => [entry.frameId, entry.frameRevision]));
-      const valid: DesignLayerHistoryStep[] = acknowledged
-        .filter(entry => committed?.frames[entry.frameId]?.frameRevision === last.get(entry.frameId))
-        .map(entry => ({ frameId: entry.frameId, inverse: entry.inverse }));
-      if (valid.length === 1) {
-        layerHistory.record(valid[0]!);
-      } else if (valid.length > 1) {
-        // Store in reverse execution order so one Undo replays the last-applied placement first.
-        const reversed = [...valid].reverse();
-        layerHistory.record({ ...reversed[0]!, group: reversed });
-      }
+      if (!frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) return;
+      const first = frames[0];
+      if (first) layerHistory.record(frames.length === 1 ? first : { ...first, group: frames });
     });
   }
 
@@ -1796,38 +1794,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         });
         return;
       }
-      // Grouped multi-placement Undo/Redo (e.g., library Update all): replay every step and record one inverse group.
-      const replayInverses: DesignLayerHistoryStep[] = [];
-      let currentSnapshot = snapshot;
-      for (const step of steps) {
-        const frame = currentSnapshot.frames[step.frameId];
-        if (!frame) {
-          if (repo) throw new Error('The selected frame is missing from the checkout.');
-          return reopen();
-        }
-        const result = await input.executeAction(DESIGN_ACTION_IDS.edit, {
-          ...mutationBasis(), frameId: step.frameId, expectedFrameRevision: frame.frameRevision,
-          mutationId: globalThis.crypto.randomUUID(), operations: step.inverse as unknown as JsonValue,
-          ...(step.allowLocked ? { allowLocked: true } : {}),
-        }, options);
-        if (awaitingApproval(result, 'edit')) break;
-        if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error('The edit could not be read.');
-        acceptMutation(result);
-        const rawInverse = isRecord(result.result) ? result.result.inverse : result.inverse;
-        const parsedInverse = DesignLayerEditV1Schema.array().safeParse(rawInverse);
-        if (parsedInverse.success && parsedInverse.data.length > 0) {
-          replayInverses.push({ frameId: step.frameId, inverse: parsedInverse.data, ...(step.allowLocked ? { allowLocked: true } : {}) });
-        }
-        const localApplied = editDesignWorkLayers(currentSnapshot, step.frameId, step.inverse, result.frameRevision, { allowLocked: step.allowLocked });
-        currentSnapshot = localApplied.work;
-        committed = currentSnapshot;
-      }
-      if (replayInverses.length > 0) {
-        const reversed = [...replayInverses].reverse();
-        layerHistory.record({ ...reversed[0]!, group: reversed }, { direction, entry });
-      } else {
-        layerHistory.invalidate(candidate => candidate === entry);
-      }
+      const result = await input.executeAction(DESIGN_ACTION_IDS.edit, {
+        ...mutationBasis(), mutationId: globalThis.crypto.randomUUID(),
+        edits: steps.map(step => ({ frameId: step.frameId, operations: step.inverse as unknown as JsonValue })),
+      }, options);
+      if (awaitingApproval(result, 'edit')) return;
+      const inverse = readLayerHistorySteps(result);
+      acceptMutation(result);
+      await reopen();
+      if (!inverse.every(step => committed?.frames[step.frameId]?.frameRevision === step.frameRevision)) return;
+      const first = inverse[0];
+      if (first) layerHistory.record({ ...first, group: inverse }, { direction, entry });
     });
   }
 

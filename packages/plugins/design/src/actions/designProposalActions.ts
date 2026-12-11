@@ -8,7 +8,7 @@ import type { z } from 'zod/v4';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, decodeDesignWorkContent, defineDesignAccountAction } from './designActions.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
-import { DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 
 export async function proposeCanvasEdit({ proposal, parentMessageRef, localId }: z.infer<typeof CanvasEditProposeInputV1Schema>,
     context: PluginAccountActionContext) {
@@ -33,7 +33,9 @@ export const prepareCanvasEditCandidate: PrepareCanvasEditCandidateV1 = (proposa
         || (target.modeId !== undefined && frame.modeId !== target.modeId)) {
         conflict(target.baseRevision, artifact.revision, frame?.frameRevision);
     }
-    const edited = editDesignWorkLayers(work, target.frameId, proposal.operations, artifact.revision.bodyVersion + 1);
+    const operations = DesignLayerEditV1Schema.array().safeParse(proposal.operations);
+    if (!operations.success) throw new PluginError({ code: 'design_invalid_edit', message: 'The proposed edit has invalid layer operations.' });
+    const edited = editDesignWorkLayers(work, target.frameId, operations.data, artifact.revision.bodyVersion + 1);
     const parsed = DesignWorkV1Schema.safeParse(edited.work);
     if (!parsed.success) throw new PluginError({ code: 'design_invalid_edit', message: 'The proposed edit has invalid scene references.' });
     const snapshot = JSON.stringify(parsed.data);

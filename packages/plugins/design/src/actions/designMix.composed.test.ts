@@ -1,7 +1,10 @@
+import { placeDesignBlock } from '../artifacts/designBlocks.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { expect, it } from 'vitest';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import { prepareCanvasEditCandidate } from './designProposalActions.js';
 import { createDesignMixFixture, frameId, parentMessageRef, pinned, revision, selection, session, work } from '../../testkit/designMixFixture.js';
 
 function sentInput(sends: readonly unknown[]) {
@@ -249,5 +252,41 @@ it('hands off referenced tokens, alias dependencies, and structured intent notes
         expect(context.bundle.destination.tokens).toEqual([{ id: 'day', name: 'Day', kind: 'light', tokens: {
             '--sc-bg': '#fff', '--sc-ink': '#123', '--sc-alias': 'var(--sc-ink)', '--sc-gap': '12px', '--sc-fallback': '8px',
         } }]);
+    } finally { await f.dispose(); }
+});
+
+
+it.each([false, true])('copies a scoped library field and its source definition into the destination (Team: %s)', async team => {
+    const f = await createDesignMixFixture({ team });
+    try {
+        const source = f.rows.get('first')!;
+        const definition = { kind: 'text' as const, label: 'Headline', key: 'headline' };
+        const placed = placeDesignBlock({
+            id: 'hero', title: 'Hero', revision: 2, layerTree: importDesignHtml('<h1 data-design-param="headline">Example</h1>'),
+            parameters: [definition],
+        }, 'system', () => crypto.randomUUID());
+        source.frames[frameId]!.layerTree = placed.layerTree;
+        source.parameters = placed.parameters;
+        await expect(f.invoke(ids.mixApply, {
+            destination: selection.destination,
+            variants: [{ ...pinned('first'), selections: [{ nodeId: placed.layerTree.roots[0]!, target: { kind: 'insert', parentId: 'card', index: 0 } }] }],
+            ...(team ? { proposal: { parentMessageRef, localId: 'copy-library-parameter' } } : {}),
+        })).resolves.toMatchObject({ kind: team ? 'proposed' : 'applied' });
+        let saved = f.rows.get('destination')!;
+        if (team) {
+            const reply = f.proposals[0];
+            if (reply?.content?.kind !== 'canvas_edit_proposal') throw new Error('Expected the Team proposal');
+            const candidate = prepareCanvasEditCandidate(reply.content.proposal, {
+                header: { kind: saved.kind }, body: JSON.stringify(saved), revision,
+            });
+            if (typeof candidate !== 'string') throw new Error('Expected an inline candidate');
+            saved = DesignWorkV1Schema.parse(JSON.parse(candidate));
+        }
+        const inserted = Object.values(saved.frames[frameId]!.layerTree.nodes)
+            .find(layer => layer.kind === 'element' && layer.tag === 'h1');
+        if (inserted?.kind !== 'element') throw new Error('Missing copied placement');
+        const key = inserted.attributes['data-design-param'];
+        expect(key).not.toBe(placed.parameters[0]!.key);
+        expect(saved.parameters).toEqual([{ ...definition, key }]);
     } finally { await f.dispose(); }
 });

@@ -1,6 +1,7 @@
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1, materializeRegistryWorkflowV1,
   type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { materializeWorkBoardArtifactV1, readWorkBoardArtifactV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { readBotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { WidgetDefinitionV1StoredSchema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
@@ -122,6 +123,15 @@ export async function adoptStoreWave2Artifact(
     if (!readBotTemplateArtifactV1({ header: nextHeader, body: nextBody })) {
       throw new Error('invalid_payload');
     }
+  } else if (kind === 'board') {
+    let body: unknown;
+    try { body = JSON.parse(publication.body); } catch { throw new Error('invalid_payload'); }
+    if (!body || typeof body !== 'object' || !('id' in body) || typeof body.id !== 'string') throw new Error('invalid_payload');
+    const board = readWorkBoardArtifactV1({ artifactId: body.id, header: cleanHeader, body: nextBody });
+    if (!board) throw new Error('invalid_payload');
+    const copy = materializeWorkBoardArtifactV1(board, { ...recipient.scope, artifactId });
+    nextHeader = { ...copy.header, storeCopy };
+    nextBody = copy.body;
   }
   const account = await captureLazyActionAccountContext(recipient.scope.serverId, undefined, undefined, recipient.scope);
   try {

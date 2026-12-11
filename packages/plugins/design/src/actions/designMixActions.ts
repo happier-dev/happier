@@ -5,7 +5,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import {
-    CanvasArtifactRefV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1, type CanvasEditOperationV1,
+    CanvasArtifactRefV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
 } from '@happier-dev/plugin-sdk/resources';
 import { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
@@ -15,7 +15,7 @@ import { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/plugin-sd
 
 import { designId, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { buildDesignHandoffBundle } from '../artifacts/designExport.js';
-import { collectDesignLayerSubtree, editLayers, remapDesignLayerIds, type DesignFrameV1 } from '../artifacts/designWorkV1.js';
+import { collectDesignLayerSubtree, copyDesignLayerParameters, editDesignWorkLayers, remapDesignLayerCopy, type DesignLayerEditV1, type DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { completed, conflict, defineDesignAccountAction, designActionJsonSchema, openDesignWorkRevision, save } from './designActions.js';
@@ -120,7 +120,7 @@ function prepareMix(input: MixInput, opened: Awaited<ReturnType<typeof openMix>>
     const { destination, sources } = opened;
     const frame = destination.frame;
     const tree = frame.layerTree;
-    const operations: CanvasEditOperationV1[] = [];
+    const operations: Extract<DesignLayerEditV1, { op: 'insert_layers' | 'delete' }>[] = [];
     const mappings: { source: PinnedFrame; nodeId: string; insertedNodeId: string }[] = [];
     const selectedTrees: DesignLayerTreeV1[][] = [];
 
@@ -153,7 +153,12 @@ function prepareMix(input: MixInput, opened: Awaited<ReturnType<typeof openMix>>
                 && Object.values(subtree.nodes).some(layer => layer.kind === 'element' && layer.assetId !== undefined)) {
                 refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.');
             }
-            const copied = remapDesignLayerIds(subtree, index => `mix-${stem}-${mappings.length}-${index}`);
+            const { layerTree: copied, parameterCopies } = remapDesignLayerCopy(subtree, index => `mix-${stem}-${mappings.length}-${index}`);
+            const copiedParameters = copyDesignLayerParameters(source.work.parameters, parameterCopies);
+            if (purpose === 'apply' && source.work !== destination.work && copiedParameters.some(parameter =>
+                parameter.kind === 'image' && parameter.defaultAssetId !== undefined)) {
+                refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.');
+            }
             let parentId: string | null;
             let position: number;
             if (target.kind === 'replace') {
@@ -173,7 +178,7 @@ function prepareMix(input: MixInput, opened: Awaited<ReturnType<typeof openMix>>
             }
             const insertedNodeId = copied.roots[0]!;
             siblings.splice(position, target.kind === 'replace' ? 1 : 0, insertedNodeId);
-            operations.push({ op: 'insert_layers', parentId, index: position, layerTree: copied });
+            operations.push({ op: 'insert_layers', parentId, index: position, layerTree: copied, ...(copiedParameters.length ? { copiedParameters } : {}) });
             const { ref, revision, frameId, frameRevision } = variant;
             mappings.push({ source: { ref, revision, frameId, frameRevision }, nodeId, insertedNodeId });
         }
@@ -181,8 +186,8 @@ function prepareMix(input: MixInput, opened: Awaited<ReturnType<typeof openMix>>
     if (operations.length > DESIGN_LAYER_EDIT_BATCH_LIMIT_V1) {
         refuse('design_invalid_edit', 'The Mix exceeds the Design layer edit batch limit.');
     }
-    const next = editLayers(frame, operations, input.destination.revision.bodyVersion + 1).frame;
-    return { frame: next, operations, mappings, selectedTrees };
+    const next = editDesignWorkLayers(destination.work, frame.frameId, operations, input.destination.revision.bodyVersion + 1).work;
+    return { work: next, frame: next.frames[frame.frameId]!, operations, mappings, selectedTrees };
 }
 
 function authoredInstructions(input: MixInput): string {
@@ -220,9 +225,7 @@ export const designMixActions = {
                 return isPluginActionApprovalRequestCreated(result) ? result : { kind: 'proposed', result, mappings: prepared.mappings };
             }
             const basis = { ...destination, artifact: { ...destination.artifact, revision: input.destination.revision } };
-            const saved = await save(context, basis, { ...destination.work, frames: {
-                ...destination.work.frames, [prepared.frame.frameId]: prepared.frame,
-            } });
+            const saved = await save(context, basis, prepared.work);
             return { kind: 'applied', ...saved, frameRevision: prepared.frame.frameRevision, mappings: prepared.mappings };
         }, { personOnly: true }),
         confirmVerb: 'Apply',

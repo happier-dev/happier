@@ -14,6 +14,7 @@ vi.mock('react-native', async () =>
 
 const {
   appealCommunityListing,
+  resolveStorePublishDestinations,
   publishCommunityListing,
   readMyCommunityListings,
   reportCommunityListing,
@@ -239,4 +240,19 @@ describe('Community Index publisher client', () => {
       ],
     ]);
   });
+});
+
+
+it('keeps native publication available while a connected Directory cannot enable disabled Cloud publishing', () => {
+  const input = {
+    scope: { serverId: 'home', accountId },
+    homeCommunityIndexEnabled: true,
+    homeLabel: 'Home',
+    accountServiceLabel: 'Cloud',
+    accountServiceTarget: { endpoint: 'https://cloud.example.test', serverIdentityId: 'cloud' },
+  };
+  const enabled = { ...input, cloudCommunityPublishEnabled: true };
+  expect(resolveStorePublishDestinations(enabled).map(row => row.kind)).toEqual(['home', 'account_service']);
+  const disabled = { ...input, cloudCommunityPublishEnabled: false };
+  expect(resolveStorePublishDestinations(disabled).map(row => row.kind)).toEqual(['home']);
 });

@@ -14,8 +14,8 @@ import { t } from '@/text';
 
 import { StoreAssetPackGallery } from '../StoreAssetPackGallery';
 import {
+  isStoreExactDocumentPayload,
   openStorePayloadPreview,
-  type StoreArtifactPayload,
   type StorePayloadPreview as Preview,
 } from './storePayloadPreview';
 
@@ -30,7 +30,7 @@ type Opened =
  */
 export function StorePayloadPreview(
   props: Readonly<{
-    payload: StoreArtifactPayload | RegistryAssetPackPayloadV1;
+    payload: Parameters<typeof openStorePayloadPreview>[0] | RegistryAssetPackPayloadV1;
     title: string;
     exact?: boolean;
     /** Inside a sheet's aside the viewer gets a fixed frame; on a page it takes its natural height. */
@@ -55,7 +55,7 @@ function ArtifactPayloadPreview({
   exact,
   bounded,
 }: Readonly<{
-  payload: StoreArtifactPayload;
+  payload: Parameters<typeof openStorePayloadPreview>[0];
   title: string;
   exact: boolean;
   bounded: boolean;
@@ -88,6 +88,7 @@ function ArtifactPayloadPreview({
     </View>
   );
   const preview = opened.state === 'ready' ? opened.preview : null;
+  if (isStoreExactDocumentPayload(payload)) return preview && exact ? <ExactContent text={preview.exactText} /> : null;
   return (
     <View style={styles.root} testID="store.payload.preview">
       <View

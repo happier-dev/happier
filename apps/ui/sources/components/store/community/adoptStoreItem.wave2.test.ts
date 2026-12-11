@@ -1,3 +1,5 @@
+import { buildWorkBoardArtifactHeaderV1, readWorkBoardArtifactV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { buildWorkBoardWidgetKeyV1, WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BOT_TEMPLATE_ARTIFACT_KIND_V1,
@@ -74,6 +76,34 @@ describe('adoptStoreWave2Artifact (R9)', () => {
     expect(createdId.length).toBeGreaterThan(0);
     expect(mockCreateArtifactDocument).toHaveBeenCalledTimes(1);
     expect(mockDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates a Board that the canonical Board reader can reopen by the allocated ID', async () => {
+    const source = { sourceId: 'community', itemId: 'team-board', version: '1' };
+    const ref = { instanceId: 'widget', surface: { serverId: 'store', accountId: 'store',
+      owner: { kind: 'workBoard' as const, boardId: 'source-board' } } };
+    const position = { x: 2, y: 3 };
+    const key = buildWorkBoardWidgetKeyV1(ref);
+    const board = WorkBoardV1Schema.parse({ id: 'source-board', name: 'Team Board', source: { picked: [], sections: ['running'] },
+      widgets: [{ kind: 'widget', ref, instance: { v: 1, id: ref.instanceId, definition: { kind: 'builtin', id: 'summary' }, bindings: {} } }],
+      positionsByItemRef: { [key]: position }, itemOrder: [key],
+    });
+    const header = buildWorkBoardArtifactHeaderV1(board);
+    mockExecute.mockResolvedValueOnce({ ok: true, result: { item: {
+      summary: { ...source, kind: 'board', title: board.name },
+      payload: { kind: 'board', version: source.version, artifactKind: header.kind, header, body: JSON.stringify(board) },
+      fetchedAt: 1,
+    } } });
+    const written = new Map<string, Parameters<typeof readWorkBoardArtifactV1>[0]>();
+    mockCreateArtifactDocument.mockImplementationOnce(async row => { written.set(row.artifactId, row); return row; });
+    const createdId = await adoptStoreWave2Artifact('board', source, recipient);
+    expect(createdId).not.toBe(board.id);
+    const reopened = readWorkBoardArtifactV1(written.get(createdId)!);
+    const destinationRef = { instanceId: ref.instanceId, surface: { ...scope, owner: { kind: 'workBoard' as const, boardId: createdId } } };
+    const destinationKey = buildWorkBoardWidgetKeyV1(destinationRef);
+    expect(reopened).toEqual({ ...board, id: createdId, widgets: [{ ...board.widgets![0]!, ref: destinationRef }],
+      positionsByItemRef: { [destinationKey]: position }, itemOrder: [destinationKey] });
+
   });
 
   it('remaps Widget body and header summary artifact IDs to the newly created Artifact ID', async () => {

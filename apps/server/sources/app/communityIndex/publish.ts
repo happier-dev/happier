@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodePublishedDesignContentV1 } from '@happier-dev/plugins-design/published-content';
-import { isStorePublishAllowedRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { readBotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { freezeWave2StoreArtifactContentV1, isStorePublishAllowedRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     projectRegistryAssetPackListingV1,
     type CommunityIndexMetadataPatchV1,
@@ -63,12 +63,11 @@ function prepareVersion(input: CommunityIndexVersionInputV1) {
             throw error;
         }
     }
-    if (payload.kind === 'botTemplate') {
-        try {
-            if (readBotTemplateArtifactV1({ header: payload.header, body: payload.body })?.state !== 'released') return null;
-        } catch {
-            return null;
-        }
+    if ('artifactKind' in payload) {
+        if (payload.artifactKind !== payload.header.kind) return null;
+        const portable = freezeWave2StoreArtifactContentV1(payload.kind, payload);
+        // The body text is stored verbatim, including content hidden from a JSON parser.
+        if (!portable || portable.body !== payload.body || !sameStrictJsonValue(portable.header, payload.header)) return null;
     }
     const payloadBytes = Buffer.from(JSON.stringify(payload), 'utf8');
     return {

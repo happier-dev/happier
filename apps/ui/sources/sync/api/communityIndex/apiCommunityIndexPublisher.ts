@@ -43,6 +43,7 @@ export function storePublishDestinationIndexUrl(destination: StorePublishDestina
 export function resolveStorePublishDestinations(input: Readonly<{
   scope: ServerAccountScope;
   homeCommunityIndexEnabled: boolean;
+  cloudCommunityPublishEnabled: boolean;
   homeLabel: string;
   accountServiceLabel: string;
   accountServiceTarget?: Readonly<{ endpoint: string; serverIdentityId: string }> | null;
@@ -57,7 +58,7 @@ export function resolveStorePublishDestinations(input: Readonly<{
     });
   }
   const accountService = input.accountServiceTarget;
-  if (accountService?.endpoint && accountService.serverIdentityId && accountService.serverIdentityId !== input.scope.serverId) {
+  if (input.cloudCommunityPublishEnabled && accountService?.endpoint && accountService.serverIdentityId && accountService.serverIdentityId !== input.scope.serverId) {
     destinations.push({
       kind: 'account_service',
       id: `account-service:${accountService.serverIdentityId}`,
@@ -211,7 +212,7 @@ async function sendAccountServiceCommunityIndexPublish<T>(
   return parsed.success ? { ok: true, value: parsed.data } : { ok: false, code: 'failed' };
 }
 
-export function publishCommunityListingToAccountService(
+function publishCommunityListingToAccountService(
   target: Readonly<{ endpoint: string; serverIdentityId: string }>,
   input: CommunityIndexPublishInputV1,
   signal?: AbortSignal,
@@ -225,7 +226,7 @@ export function publishCommunityListingToAccountService(
   );
 }
 
-export function publishCommunityListingVersionToAccountService(
+function publishCommunityListingVersionToAccountService(
   target: Readonly<{ endpoint: string; serverIdentityId: string }>,
   slug: string,
   input: CommunityIndexVersionInputV1,

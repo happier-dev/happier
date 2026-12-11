@@ -105,7 +105,8 @@ const addressed = { nodeId: designId };
 export const DesignLayerEditV1Schema = z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('insert_html'), ...position, html: z.string() }),
     z.strictObject({ ...CanvasInsertLayersV1Schema.shape, layerTree: DesignLayerTreeV1Schema,
-        parameterCopies: z.record(DesignParameterKeyV1Schema, DesignParameterKeyV1Schema).optional() }),
+        parameterCopies: z.record(DesignParameterKeyV1Schema, DesignParameterKeyV1Schema).optional(),
+        copiedParameters: DesignParametersV1Schema.optional() }),
     z.strictObject({ op: z.literal('duplicate'), ...addressed, ...position }),
     z.strictObject({ op: z.literal('replace_html'), ...addressed, html: z.string() }),
     z.strictObject({ op: z.literal('set_stylesheet'), stylesheet: z.string() }),
@@ -301,6 +302,18 @@ function collectPlacementDescendantIds(tree: DesignLayerTreeV1, rootId: string):
         }
     }
     return result;
+}
+
+export function copyDesignLayerParameters(parameters: readonly DesignParameterV1[] | undefined,
+    copies: Readonly<Record<string, string>> | undefined): DesignParameterV1[] {
+    if (!copies || !parameters) return [];
+    return parameters.flatMap(parameter => {
+        if (!Object.hasOwn(copies, parameter.key)) return [];
+        const key = copies[parameter.key]!;
+        return ['token' in parameter && parameter.token !== undefined
+            ? { ...parameter, key, token: `${designParameterTokenPrefix}${key}` }
+            : { ...parameter, key }];
+    });
 }
 
 export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: number) => string): DesignLayerTreeV1 {
@@ -579,27 +592,24 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         return { op: 'insert_layers' as const, ...source, layerTree };
     }
     const hasExplicitParametersEdit = operations.some(edit => edit.op === 'set_parameters');
-    function reconcileCopiedPlacementParameters(parameterCopies: Readonly<Record<string, string>> | undefined): DesignLayerEditV1 | undefined {
-        if (hasExplicitParametersEdit || !parameterCopies || !nextParameters?.length) return undefined;
-        const existingKeys = new Set(nextParameters.map(parameter => parameter.key));
+    function reconcileCopiedPlacementParameters(parameterCopies: Readonly<Record<string, string>> | undefined,
+        copiedParameters: readonly DesignParameterV1[] = []): DesignLayerEditV1 | undefined {
+        if (hasExplicitParametersEdit) return undefined;
+        const previous = nextParameters ?? [];
+        const existingKeys = new Set(previous.map(parameter => parameter.key));
         const added: DesignParameterV1[] = [];
-        for (const parameter of nextParameters) {
-            if (!Object.hasOwn(parameterCopies, parameter.key)) continue;
-            const key = parameterCopies[parameter.key]!;
-            if (existingKeys.has(key)) continue;
-            existingKeys.add(key);
-            added.push('token' in parameter && parameter.token !== undefined
-                ? { ...parameter, key, token: `${designParameterTokenPrefix}${key}` }
-                : { ...parameter, key });
+        for (const parameter of [...copiedParameters, ...copyDesignLayerParameters(previous, parameterCopies)]) {
+            if (existingKeys.has(parameter.key)) continue;
+            existingKeys.add(parameter.key);
+            added.push(parameter);
         }
         if (added.length === 0) return undefined;
-        const previous = [...nextParameters];
-        nextParameters = [...nextParameters, ...added];
+        nextParameters = [...previous, ...added];
         parametersChanged = true;
         return { op: 'set_parameters', parameters: previous };
     }
     function insert(at: { parentId: string | null; index?: number }, layers: DesignLayerTreeV1,
-        parameterCopies?: Readonly<Record<string, string>>): DesignLayerEditV1[] {
+        parameterCopies?: Readonly<Record<string, string>>, copiedParameters?: readonly DesignParameterV1[]): DesignLayerEditV1[] {
         checkLock(at.parentId);
         const list = mutableChildren(at.parentId);
         const index = at.index ?? list.length;
@@ -615,7 +625,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         }
         list.splice(index, 0, ...layers.roots);
         structuralChanged = true;
-        const parameterInverse = reconcileCopiedPlacementParameters(parameterCopies);
+        const parameterInverse = reconcileCopiedPlacementParameters(parameterCopies, copiedParameters);
         const deleteInverse: DesignLayerEditV1[] = layers.roots.map(nodeId => ({ op: 'delete', nodeId }));
         return parameterInverse ? [...deleteInverse, parameterInverse] : deleteInverse;
     }
@@ -700,7 +710,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                 inverse.push(insert(edit, importDesignHtml(edit.html)));
                 break;
             case 'insert_layers':
-                inverse.push(insert(edit, structuredClone(edit.layerTree), edit.parameterCopies));
+                inverse.push(insert(edit, structuredClone(edit.layerTree), edit.parameterCopies, edit.copiedParameters));
                 break;
             case 'move': {
                 const from = location(edit.nodeId);

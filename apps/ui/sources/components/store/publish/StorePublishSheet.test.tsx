@@ -128,6 +128,26 @@ describe('Publish to Store', () => {
     }
   });
 
+  it('shows the exact frozen Wave 2 text before the author consents', async () => {
+    const payload = {
+      kind: 'prompt' as const, version: '4', artifactKind: 'prompt_doc.v2',
+      header: { v: 1, kind: 'prompt_doc.v2', title: 'Review' },
+      body: JSON.stringify({ v: 1, markdown: 'Request two reviewers.', createdAtMs: 1, updatedAtMs: 1 }),
+    };
+    served = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }], route: () => undefined });
+    showStorePublishSheet({ scope: { serverId: served.homes.home!.id, accountId }, name: 'Review',
+      publication: { registryKind: 'prompt', payload } });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.payload.exact')).not.toBeNull());
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+      await screen.pressByTestIdAsync('store.payload.exact');
+      expect(screen.getTextContent()).toContain(JSON.stringify(payload, null, 2));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('binds the public confirmation to the byline it names', async () => {
     const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }));
     try {

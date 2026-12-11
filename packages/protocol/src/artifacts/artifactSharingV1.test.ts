@@ -23,6 +23,7 @@ import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIN
 
 import {
   filterArtifactSharingResourcesByKindV1,
+  freezeWave2StoreArtifactContentV1,
   workflowDefinitionArtifactSharingAdapterV1,
   getArtifactUseTargetV1,
   getArtifactKindPolicyV1,
@@ -62,7 +63,7 @@ describe('Document sharing kind owner', () => {
   });
 
   it('admits approved Wave 2 Store Artifact kinds while keeping personal/excluded kinds non-publishable (B-C1)', async () => {
-    const { RegistryItemV1Schema, WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 } = await import('../registries/index.js');
+    const { WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 } = await import('../registries/index.js');
     const {
       APPROVAL_PROFILE_ARTIFACT_KIND_V1,
       PROMPT_BUNDLE_ARTIFACT_KIND_V2,
@@ -98,13 +99,16 @@ describe('Document sharing kind owner', () => {
     expect(getArtifactKindPolicyV1(MEMORY_DOC_ARTIFACT_KIND_V1)).toMatchObject({ storePublishAllowed: false });
 
     for (const kind of WAVE2_COMMUNITY_ARTIFACT_KINDS_V1) {
-      const parsed = RegistryItemV1Schema.safeParse({
-        summary: { sourceId: 'happier-community', kind, itemId: `sample-${kind}`, title: `Sample ${kind}`, version: '1' },
-        payload: { kind, version: '1', artifactKind: roleArtifactSharingAdapterV1.kind, header: { v: 1, title: 'Sample' }, body: '{}' },
-        fetchedAt: 1,
-      });
-      expect(parsed.success, `Wave 2 kind ${kind} should parse cleanly`).toBe(true);
+      expect(freezeWave2StoreArtifactContentV1(kind, {
+        header: { kind: roleArtifactSharingAdapterV1.kind, v: 1, title: 'Sample' }, body: '{}',
+      })).toBeNull();
     }
+    const prompt = {
+      header: { kind: PROMPT_DOC_ARTIFACT_KIND_V2, v: 1, title: 'Sample' },
+      body: JSON.stringify({ v: 1, markdown: 'Review', createdAtMs: 1, updatedAtMs: 1 }),
+    };
+    expect(freezeWave2StoreArtifactContentV1('prompt', prompt)).toEqual(prompt);
+    expect(freezeWave2StoreArtifactContentV1('board', prompt)).toBeNull();
   });
 
   it('assigns every registered or bundled Artifact kind an explicit sharing policy', () => {

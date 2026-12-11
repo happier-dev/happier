@@ -111,6 +111,49 @@ export function readWorkBoardArtifactV1(artifact: Pick<WorkBoardArtifactV1, 'art
     return parsed.success && parsed.data.id === artifact.artifactId ? parsed.data : null;
 }
 
+/** Materialize an Artifact, relocating its placed widgets and keyed layout together for a copy. */
+export function materializeWorkBoardArtifactV1(board: WorkBoardV1, destination?: Readonly<{
+    artifactId: string; serverId: string; accountId: string;
+}>) {
+    if (destination) {
+        const { artifactId, serverId, accountId } = destination;
+        const keys = new Map<string, string>();
+        const widgets = board.widgets?.map(placement => {
+            const ref = { instanceId: placement.ref.instanceId,
+                surface: { serverId, accountId, owner: { kind: 'workBoard' as const, boardId: artifactId } } };
+            keys.set(buildWorkBoardWidgetKeyV1(placement.ref), buildWorkBoardWidgetKeyV1(ref));
+            return { ...placement, ref };
+        });
+        board = {
+            ...board, id: artifactId, ...(widgets ? { widgets } : {}),
+            positionsByItemRef: Object.fromEntries(Object.entries(board.positionsByItemRef)
+                .map(([key, position]) => [keys.get(key) ?? key, position])),
+            ...(board.itemOrder ? { itemOrder: board.itemOrder.map(key => keys.get(key) ?? key) } : {}),
+        };
+    }
+    return { artifactId: board.id, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board) };
+}
+
+/** A Store Board carries its layout and portable filters, without the publisher's saved work or scope. */
+export function freezeWorkBoardForStoreV1(board: WorkBoardV1) {
+    if (board.widgets?.some(widget => widget.instance.definition.kind === 'artifact')) return null;
+    const { filter, sections } = board.source;
+    const portableFilter = filter && {
+        show: filter.show, startedBy: filter.startedBy, scope: filter.scope, attention: filter.attention,
+        bot: filter.bot, coordinator: filter.coordinator, statuses: filter.statuses, agents: filter.agents,
+        branches: filter.branches, updated: filter.updated, includeInactive: filter.includeInactive, source: filter.source,
+        homeServerIds: [], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+    };
+    const widgetKeys = new Set((board.widgets ?? []).map(widget => buildWorkBoardWidgetKeyV1(widget.ref)));
+    return materializeWorkBoardArtifactV1({
+        id: board.id, name: board.name, mode: board.mode, snap: board.snap, pinnedInSessions: board.pinnedInSessions,
+        source: { ...(sections ? { sections } : {}), ...(portableFilter ? { filter: portableFilter } : {}), picked: [] },
+        ...(board.widgets ? { widgets: board.widgets } : {}),
+        ...(board.itemOrder ? { itemOrder: board.itemOrder.filter(key => widgetKeys.has(key)) } : {}),
+        positionsByItemRef: Object.fromEntries(Object.entries(board.positionsByItemRef).filter(([key]) => widgetKeys.has(key))),
+    }, { artifactId: board.id, serverId: 'store', accountId: 'store' });
+}
+
 export type WorkBoardArtifactPortV1 = Readonly<{
     read(signal?: AbortSignal): Promise<WorkBoardsV1>;
     list(signal?: AbortSignal): Promise<readonly WorkBoardArtifactSummaryV1[]>;
@@ -220,7 +263,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
                 check(signal);
                 if (!artifact) {
                     if (!next) throw new WorkBoardMutationErrorV1('board_not_found');
-                    const created = await transport.create({ artifactId: id, header: buildWorkBoardArtifactHeaderV1(next), body: JSON.stringify(next), savedBy, signal });
+                    const created = await transport.create({ ...materializeWorkBoardArtifactV1(next), savedBy, signal });
                     check(signal);
                     // Document-returning transports already carry the acknowledged CAS winner, including
                     // idempotent creates. Id-only transports still obtain that winner through their read.

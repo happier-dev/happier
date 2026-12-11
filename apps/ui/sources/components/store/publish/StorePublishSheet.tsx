@@ -33,7 +33,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
 import { StorePayloadPreview } from '../catalog/StorePayloadPreviewView';
-import { isStoreArtifactPayload } from '../catalog/storePayloadPreview';
+import { isStoreArtifactPayload, isStoreExactDocumentPayload } from '../catalog/storePayloadPreview';
 import { storeKindWord } from '../catalog/storeKindCopy';
 import {
   buildStorePublishInput,
@@ -264,7 +264,7 @@ export function StorePublishSheet(
   );
 
   const { payload } = props.publication;
-  const content = isStoreArtifactPayload(payload) || payload.kind === 'asset' ? (
+  const content = isStoreArtifactPayload(payload) || isStoreExactDocumentPayload(payload) || payload.kind === 'asset' ? (
     <View style={styles.section} testID="store.publish.content">
       <View style={styles.asideHead}>
         <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.contentTitle')}</Text>

@@ -8,7 +8,7 @@ import { collectDesignBlockLayer, designBlockParameters, detachDesignBlockInstan
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
-import { encodeDesignPackageV1, mergeDesignPackageMedia, mergeDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
+import { encodeDesignPackageV1, mergeDesignPackageMedia, prepareDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { designBlockAssetIds, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
 import { collectDesignLayerSubtree, editDesignWorkLayers, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
@@ -163,7 +163,7 @@ function reconcilePlacementParameters(
     return reconciled;
 }
 
-function saveEditedWork(context: PluginAccountActionContext, basis: OpenArtifactWork, system: SystemBasis, work: DesignWorkV1,
+function prepareEditedWork(existingMedia: Parameters<typeof prepareDesignWorkMedia>[1], system: SystemBasis, work: DesignWorkV1,
     operations: readonly DesignLayerEditV1[]) {
     const installed = new Set(work.assets);
     const missing = new Set<string>();
@@ -180,10 +180,68 @@ function saveEditedWork(context: PluginAccountActionContext, basis: OpenArtifact
     for (const face of fontFaces) {
         if (!installed.has(face.assetId)) missing.add(face.assetId);
     }
-    if (missing.size === 0 && fontFaces.length === 0) return save(context, basis, work);
+    if (missing.size === 0 && fontFaces.length === 0) return { work, media: existingMedia };
     const assets = [...missing].map(id => requireAsset(system.media?.assets, id));
-    const { bytes } = mergeDesignWorkMedia(work, basis.media, { assets, faces: fontFaces });
-    return saveDesignPackageContent(context, basis.artifact, bytes);
+    const { snapshot, ...media } = prepareDesignWorkMedia(work, existingMedia, { assets, faces: fontFaces });
+    return { work: snapshot, media };
+}
+
+function saveEditedWork(context: PluginAccountActionContext, basis: OpenArtifactWork, system: SystemBasis, work: DesignWorkV1,
+    operations: readonly DesignLayerEditV1[]) {
+    const prepared = prepareEditedWork(basis.media, system, work, operations);
+    return save(context, basis, prepared.work, undefined, prepared.media === basis.media ? undefined : prepared.media);
+}
+
+const refreshPlacement = { frameId: designId, nodeId: designId, systemRef: ref.optional() };
+type RefreshPlacement = z.infer<z.ZodObject<typeof refreshPlacement>>;
+
+async function refreshWorkBlocks(context: PluginAccountActionContext, basis: OpenArtifactWork,
+    placements: readonly RefreshPlacement[], mode?: 'update' | 'reset' | 'detach' | 'swap', blockId?: string) {
+    let { work } = basis;
+    let media: Parameters<typeof prepareDesignWorkMedia>[1] = basis.media;
+    const writeRevision = basis.artifact.revision.bodyVersion + 1;
+    const systems = new Map<string, SystemBasis>();
+    const inverses: { frameId: string; inverse: DesignLayerEditV1[] }[] = [];
+    let localChangesKept = 0;
+    let detail: Omit<ReturnType<typeof refreshDesignBlockInstance>, 'operations' | 'parameters' | 'localChangesKept'> | undefined;
+    for (const { frameId, nodeId, systemRef } of placements) {
+        const frame = workFrame(work, frameId);
+        const provenance = readDesignBlockProvenance(frame.layerTree.nodes[nodeId]);
+        if (!provenance) invalid('Select a placed Design block.');
+        let operations: DesignLayerEditV1[];
+        let source: SystemBasis | undefined;
+        if (mode === 'detach') {
+            operations = [detachDesignBlockInstance(nodeId)];
+        } else {
+            if (!systemRef || (mode === 'swap' ? !blockId : provenance.systemId !== systemRef.artifactId)) {
+                invalid('Select a library block for this placement.');
+            }
+            const key = JSON.stringify([systemRef.serverId, systemRef.artifactId]);
+            source = systems.get(key) ?? await openSystem(context, systemRef);
+            systems.set(key, source);
+            const block = readBlock(source, mode === 'swap' && blockId ? blockId : provenance.blockId);
+            if (mode !== 'reset' && systemRef.artifactId === provenance.systemId
+                && block.id === provenance.blockId && block.revision === provenance.revision) continue;
+            const refreshed = refreshDesignBlockInstance(frame.layerTree, nodeId, block, systemRef.artifactId, {
+                preserveParameters: mode !== 'reset',
+            });
+            const { operations: refreshOperations, parameters: placementParameters, localChangesKept: kept, ...metadata } = refreshed;
+            localChangesKept += kept;
+            detail = metadata;
+            operations = refreshOperations;
+            const parameters = reconcilePlacementParameters(work, frameId, nodeId, placementParameters);
+            if (parameters !== undefined) operations = [...operations, { op: 'set_parameters', parameters }];
+        }
+        const edited = editDesignWorkLayers(work, frameId, operations, writeRevision);
+        work = edited.work;
+        if (source) ({ work, media } = prepareEditedWork(media, source, work, operations));
+        inverses.push({ frameId, inverse: edited.inverse });
+    }
+    const frames = inverses.reverse().map(step => ({ ...step, frameRevision: workFrame(work, step.frameId).frameRevision }));
+    context.signal.throwIfAborted();
+    const saved = frames.length ? await save(context, basis, work, undefined, media === basis.media ? undefined : media)
+        : { revision: basis.artifact.revision };
+    return { saved, frames, localChangesKept, detail };
 }
 
 export const designBlockActions = {
@@ -277,38 +335,19 @@ export const designBlockActions = {
         const saved = await saveEditedWork(context, basis, system, edited.work, operations);
         return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
     }),
-    [ids.refresh]: defineDesignAccountAction(ids.refresh, 'Refresh reusable Design block', z.strictObject({
-        ...mutation, frameId: designId, nodeId: designId, systemRef: ref.optional(),
-        mode: z.enum(['update', 'reset', 'detach', 'swap']).optional(), blockId: z.optional(designId),
-    }), true, async (input, context): Promise<JsonValue> => {
+    [ids.refresh]: defineDesignAccountAction(ids.refresh, 'Refresh reusable Design block', z.union([
+        z.strictObject({ ...mutation, ...refreshPlacement,
+            mode: z.enum(['update', 'reset', 'detach', 'swap']).optional(), blockId: z.optional(designId) }),
+        z.strictObject({ ...mutation, placements: z.array(z.strictObject(refreshPlacement)).min(1) }),
+    ]), true, async (input, context): Promise<JsonValue> => {
         const basis = await readMutation(context, input);
-        const frame = workFrame(basis.work, input.frameId);
-        const provenance = readDesignBlockProvenance(frame.layerTree.nodes[input.nodeId]);
-        if (!provenance) invalid('Select a placed Design block.');
-        const writeRevision = basis.artifact.revision.bodyVersion + 1;
-        if (input.mode === 'detach') {
-            const edited = editDesignWorkLayers(basis.work, input.frameId, [detachDesignBlockInstance(input.nodeId)], writeRevision);
-            return { ...await save(context, basis, edited.work), inverse: edited.inverse,
-                frameRevision: edited.work.frames[input.frameId]!.frameRevision };
+        if ('placements' in input) {
+            const { saved, frames, localChangesKept } = await refreshWorkBlocks(context, basis, input.placements);
+            return { ...saved, frames, localChangesKept };
         }
-        if (!input.systemRef || (input.mode === 'swap' ? !input.blockId : provenance.systemId !== input.systemRef.artifactId)) {
-            invalid('Select a library block for this placement.');
-        }
-        const system = await openSystem(context, input.systemRef);
-        const block = readBlock(system, input.mode === 'swap' && input.blockId ? input.blockId : provenance.blockId);
-        if (input.mode !== 'reset' && input.systemRef.artifactId === provenance.systemId
-            && block.id === provenance.blockId && block.revision === provenance.revision) {
-            return { revision: basis.artifact.revision, frameRevision: frame.frameRevision, localChangesKept: 0 };
-        }
-        const { operations, parameters, ...result } = refreshDesignBlockInstance(frame.layerTree, input.nodeId, block, input.systemRef.artifactId, {
-            preserveParameters: input.mode !== 'reset',
-        });
-        const reconciledParameters = reconcilePlacementParameters(basis.work, input.frameId, input.nodeId, parameters);
-        const allOperations: DesignLayerEditV1[] = reconciledParameters === undefined
-            ? operations
-            : [...operations, { op: 'set_parameters', parameters: reconciledParameters }];
-        const edited = editDesignWorkLayers(basis.work, input.frameId, allOperations, writeRevision);
-        const saved = await saveEditedWork(context, basis, system, edited.work, allOperations);
-        return { ...saved, ...result, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
+        const { saved, frames, detail, localChangesKept } = await refreshWorkBlocks(context, basis, [input], input.mode, input.blockId);
+        const change = frames[0];
+        return { ...saved, ...detail, ...(input.mode !== 'detach' ? { localChangesKept } : {}), frameRevision: change?.frameRevision ?? workFrame(basis.work, input.frameId).frameRevision,
+            ...(change ? { inverse: change.inverse } : {}) };
     }),
 } as const;

@@ -1,7 +1,9 @@
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodeBase64 } from '@/encryption/base64';
 import {
+  isWave2CommunityArtifactKindV1,
   materializeRegistryWorkflowV1,
+  type Wave2CommunityArtifactKindV1,
   type RegistryItemPayloadV1,
 } from '@happier-dev/protocol/registries';
 
@@ -21,6 +23,12 @@ export function isStoreArtifactPayload(
     payload.kind === 'designTemplate' ||
     (payload.kind === 'designSystem' && payload.state === 'published')
   );
+}
+
+type StoreExactDocumentPayload = Extract<RegistryItemPayloadV1, { kind: Wave2CommunityArtifactKindV1 | 'theme' }>;
+
+export function isStoreExactDocumentPayload(payload: RegistryItemPayloadV1): payload is StoreExactDocumentPayload {
+  return payload.kind === 'theme' || isWave2CommunityArtifactKindV1(payload.kind);
 }
 
 export type StorePayloadPreview = Readonly<{
@@ -45,9 +53,10 @@ function previewArtifact(
  * after. It opens only the bytes in hand (no network) through each kind's own viewer input owner.
  */
 export async function openStorePayloadPreview(
-  payload: StoreArtifactPayload,
+  payload: StoreArtifactPayload | StoreExactDocumentPayload,
   title: string,
 ): Promise<StorePayloadPreview | null> {
+  if (isStoreExactDocumentPayload(payload)) return { artifact: null, exactText: JSON.stringify(payload, null, 2) };
   const id = `store-preview:${payload.kind}:${payload.version}`;
   if (payload.kind === 'workflow') {
     // Member links stay on their frozen keys; the viewer draws them as nested steps and never opens them.

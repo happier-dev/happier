@@ -10,7 +10,7 @@ import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
-import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignLayerEditV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
 import { formatDesignTime } from '../ui/designIntlCache.js';
 import { designLayerName } from '../ui/editor/designWorkProjection.js';
@@ -72,10 +72,12 @@ export function projectDesignDiscussionRead(
             const { target, operations, rationale } = content.proposal;
             const targetFrame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
             if (message.docEditProposalDispositionV1?.state !== 'open' || !isThisWork(target.ref) || !targetFrame) continue;
+            const parsed = DesignLayerEditV1Schema.array().safeParse(operations);
+            if (!parsed.success) continue;
             proposals.push({
                 id: `${message.discussionId}:${message.id}`, ref: message.messageRef, proposer: authorName(message),
                 frameId: target.frameId, frameTitle: work.nodes[target.frameId]?.title ?? target.frameId, source: 'From a Design comment',
-                baseRevision: target.baseRevision.bodyVersion, currentRevision: revision.bodyVersion, operations,
+                baseRevision: target.baseRevision.bodyVersion, currentRevision: revision.bodyVersion, operations: parsed.data,
                 changes: operations.map(operation => {
                     const changedId = 'nodeId' in operation ? operation.nodeId : target.nodeId;
                     return { nodeId: changedId, label: designLayerName(targetFrame, changedId), detail: operation.op.replaceAll('_', ' ') };

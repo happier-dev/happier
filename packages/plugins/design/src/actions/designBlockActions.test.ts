@@ -353,3 +353,40 @@ it('DESIGN-R3: reconciles placement parameter definitions on refresh and restore
         rows: [{ values: { [headlineKey]: 'A' } }],
     })).not.toThrow();
 });
+
+
+it('commits and undoes all placements with one write per gesture and leaves the Work untouched when the second placement is locked', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree: importDesignHtml('<h1>Before</h1>') };
+    seed('system', { ...system, blocks: [block] } as typeof system);
+    for (let index = 0; index < 2; index++) {
+        await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    }
+    const before = readWork('target');
+    const head = rows.get('target')!.revision;
+    const locked = structuredClone(before);
+    const tree = locked.frames.frame!.layerTree;
+    const nodes = tree.roots.slice(1);
+    const last = tree.nodes[nodes[1]!]!;
+    if (last.kind !== 'element') throw new Error('Expected a block root');
+    last.attributes['data-design-lock'] = 'full';
+    rows.get('target')!.body = JSON.stringify(locked);
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree: importDesignHtml('<h1>After</h1>') }] } as typeof system);
+    const request = { ref: ref('target'), expectedRevision: head,
+        placements: nodes.map(nodeId => ({ frameId: 'frame', nodeId, systemRef: ref('system') })) };
+    await expect(invoke(ids.refresh, request)).rejects.toMatchObject({ code: 'design_layer_locked' });
+    expect(rows.get('target')!.revision).toEqual(head);
+    expect(readWork('target')).toEqual(locked);
+
+    rows.get('target')!.body = JSON.stringify(before);
+    const result = await invoke(ids.refresh, request) as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+    expect(rows.get('target')!.revision.bodyVersion).toBe(head.bodyVersion + 1);
+    const updated = readWork('target');
+    expect(Object.values(updated.frames.frame!.layerTree.nodes).filter(layer => layer.kind === 'text' && layer.text === 'After')).toHaveLength(2);
+    expect(result.frames).toHaveLength(2);
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'undo', edits: result.frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    expect(rows.get('target')!.revision.bodyVersion).toBe(head.bodyVersion + 2);
+    expect(readWork('target').frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
+});

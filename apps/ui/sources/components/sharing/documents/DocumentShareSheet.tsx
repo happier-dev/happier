@@ -50,6 +50,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const publicLinkEnabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: props.scope.serverId });
     const sharingPolicy = getArtifactKindPolicyV1(props.kind);
     const communityIndex = useFeatureEnabled('communityIndex', { scopeKind: 'spawn', serverId: props.scope.serverId });
+    const cloudCommunityPublishEnabled = useFeatureEnabled('happierCloud.publishToCommunity', { scopeKind: 'spawn', serverId: props.scope.serverId });
     const [accountServiceDestination, setAccountServiceDestination] = React.useState<Readonly<{ endpoint: string; serverIdentityId: string }> | null>(null);
     React.useEffect(() => {
         if (!sharingPolicy.storePublishAllowed) {
@@ -75,11 +76,12 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         () => resolveStorePublishDestinations({
             scope: props.scope,
             homeCommunityIndexEnabled: communityIndex,
+            cloudCommunityPublishEnabled,
             homeLabel: t('capabilities.store.community.publish.listedOnValue'),
             accountServiceLabel: t('capabilities.store.community.publish.destinationAccountService'),
             accountServiceTarget: accountServiceDestination,
         }),
-        [accountServiceDestination, communityIndex, props.scope],
+        [accountServiceDestination, cloudCommunityPublishEnabled, communityIndex, props.scope],
     );
     const freezeRequest = React.useRef<AbortController | null>(null);
     const canPublishToStore = publishDestinations.length > 0 && sharingPolicy.storePublishAllowed && controller.model.owner !== null

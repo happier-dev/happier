@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PromptDocArtifactRefV1Schema } from '../prompts/library/promptArtifactRefsV1.js';
 import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
@@ -52,6 +53,8 @@ const canvasPosition = () => ({ parentId: z.nullable(CanvasDesignIdV1Schema),
   index: z.optional(z.number().check(z.int(), z.nonnegative())) });
 export const CanvasInsertLayersV1Schema = lazyZodSchema(() => z.strictObject({
   op: z.literal('insert_layers'), ...canvasPosition(), layerTree: CanvasLayerTreeV1Schema,
+  // The receiving Design Work reducer validates these definitions against the Design parameter schema.
+  copiedParameters: z.optional(z.array(StrictJsonValueSchema)),
 }));
 export const CanvasEditOperationV1Schema = lazyZodSchema(() => {
   const addressed = { nodeId: CanvasDesignIdV1Schema };

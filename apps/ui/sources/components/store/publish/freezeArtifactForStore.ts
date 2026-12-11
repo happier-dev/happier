@@ -1,4 +1,4 @@
-import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { freezeWave2StoreArtifactContentV1, getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import {
   projectBotTemplateArtifactHeaderV1,
   projectBotTemplateReleaseV1,
@@ -159,6 +159,7 @@ export async function freezeArtifactForStore(
     } else if (registryKind && isWave2CommunityArtifactKindV1(registryKind)) {
       if (typeof body !== 'string' || typeof header.kind !== 'string') return null;
       const { publishedAs: _publishedAs, storeCopy: _storeCopy, ...cleanHeader } = header;
+      let candidate = { artifactId, header: cleanHeader, body };
       if (registryKind === 'botTemplate') {
         let botArtifact: BotTemplateArtifactV1 | null;
         try {
@@ -167,9 +168,8 @@ export async function freezeArtifactForStore(
           return null;
         }
         if (!botArtifact) return null;
-        const released: BotTemplateArtifactV1 = botArtifact.state === 'released'
-          ? botArtifact
-          : {
+        if (botArtifact.state === 'draft') {
+          const released: BotTemplateArtifactV1 = {
             v: 1,
             state: 'released',
             release: projectBotTemplateReleaseV1(botArtifact, {
@@ -178,22 +178,11 @@ export async function freezeArtifactForStore(
               changelog: '',
             }),
           };
-        payload = {
-          kind: registryKind,
-          version,
-          artifactKind: header.kind,
-          header: projectBotTemplateArtifactHeaderV1(released),
-          body: JSON.stringify(released),
-        };
-      } else {
-        payload = {
-          kind: registryKind,
-          version,
-          artifactKind: header.kind,
-          header: cleanHeader,
-          body,
-        };
+          candidate = { artifactId, header: projectBotTemplateArtifactHeaderV1(released), body: JSON.stringify(released) };
+        }
       }
+      const portable = freezeWave2StoreArtifactContentV1(registryKind, candidate);
+      payload = portable ? { kind: registryKind, version, artifactKind: header.kind, ...portable } : null;
     } else {
       return null;
     }

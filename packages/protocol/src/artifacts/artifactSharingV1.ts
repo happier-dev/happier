@@ -16,21 +16,25 @@ import { HOME_HUB_ARTIFACT_KIND_V1 } from '../home/homeHubArtifactV1.js';
 import { WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1 } from '../widgets/widgetLayoutFragmentArtifactV1.js';
 import { USAGE_NOTICE_ARTIFACT_KIND_V1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, deploymentNoticeEnvironmentIndexedKindV1 } from '../activity/accountNoticeArtifactKindsV1.js';
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '../workflows/workflowDefinitionV1.js';
+import { buildRoleArtifactHeaderV1, RoleArtifactV1Schema } from '../prompts/roles/roleArtifactV1.js';
 import { roleArtifactSharingAdapterV1 } from '../prompts/roles/roleArtifactSharingV1.js';
-import { launchProfileArtifactSharingAdapterV1 } from '../launchProfiles/launchProfileArtifactV1.js';
-import { approvalProfileArtifactSharingAdapterV1 } from '../actions/approvalProfileArtifactV1.js';
+import { buildLaunchProfileArtifactHeaderV1, launchProfileArtifactSharingAdapterV1, readLaunchProfileArtifactV1 } from '../launchProfiles/launchProfileArtifactV1.js';
+import { approvalProfileArtifactSharingAdapterV1, buildApprovalProfileArtifactHeaderV1, readApprovalProfileArtifactV1 } from '../actions/approvalProfileArtifactV1.js';
 import { botTemplateArtifactSharingAdapterV1 } from '../bots/templates/botTemplateArtifactSharingV1.js';
-import { BotTemplateArtifactHeaderV1Schema } from '../bots/templates/botTemplateV1.js';
-import { readWorkBoardArtifactV1 } from '../boards/workBoardArtifactV1.js';
+import { BotTemplateArtifactHeaderV1Schema, projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1 } from '../bots/templates/botTemplateV1.js';
+import { freezeWorkBoardForStoreV1, readWorkBoardArtifactV1, WORK_BOARD_ARTIFACT_KIND_V1 } from '../boards/workBoardArtifactV1.js';
 import { getWidgetSharedInputIssuesV1 } from '../widgets/widgetSharedInputAdmissionV1.js';
-import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '../widgets/widgetDefinitionArtifactV1.js';
-import { WidgetDefinitionV1StoredSchema } from '../widgets/widgetDefinitionV1.js';
+import { buildWidgetDefinitionArtifactHeaderV1, readWidgetDefinitionArtifactV1, WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '../widgets/widgetDefinitionArtifactV1.js';
+import { projectWidgetDefinitionForSharedPublicationV1, WidgetDefinitionV1StoredSchema } from '../widgets/widgetDefinitionV1.js';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '../prompts/library/promptDocV2.js';
 import { MEMORY_DOC_ARTIFACT_KIND_V1, MemoryDocArtifactHeaderV1StoredSchema, MemoryDocBodyV1StoredSchema } from '../prompts/library/memoryDocV1.js';
-import { PromptBundleBodyV1Schema, PromptBundleSchemaIdV1Schema,
+import { projectPromptBundleActionEntriesV1, PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema, PromptBundleSchemaIdV1Schema,
+  validatePromptBundleEntriesV1,
   validatePromptBundleBodyV1AgainstSchemaId } from '../prompts/library/promptBundleShapeV1.js';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '../reviews/reviewArtifactV1.js';
-import type { RegistryKindV1 } from '../registries/registrySourcesV1.js';
+import type { RegistryKindV1, Wave2CommunityArtifactKindV1 } from '../registries/registrySourcesV1.js';
+import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { resolveProjectDefinitionV1 } from '../workspaces/projectSetup/projectDefinitionCompositionV1.js';
 import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 
 export { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicyV1.js';
@@ -191,7 +195,7 @@ export const memoryDocArtifactSharingAdapterV1 = {
 } as const satisfies ArtifactSharingKindAdapterV1;
 
 export const workBoardArtifactSharingAdapterV1 = {
-  kind: 'work-board.v1',
+  kind: WORK_BOARD_ARTIFACT_KIND_V1,
   canShare(resource: ArtifactSharingResourceV1) {
     try {
       const board = readWorkBoardArtifactV1({ artifactId: resource.artifactId, header: resource.header,
@@ -315,6 +319,81 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
   { ...documentPolicy, kind: PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1, publicLinkAllowed: false,
     useKind: 'open', requiresTextBody: true },
 ];
+
+/**
+ * Project a public copy through the matching Artifact kind's content owner.
+ * The Share caller supplies the real source ID. Registry admission checks the
+ * embedded identity because an immutable payload has no private Artifact address.
+ */
+export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKindV1, input: Readonly<{
+  artifactId?: string; header: Readonly<Record<string, unknown>>; body: string;
+}>): Readonly<{ header: Readonly<Record<string, unknown>>; body: string }> | null {
+  const policy = kindPolicies.find(row => row.kind === input.header.kind);
+  if (!policy?.storePublishAllowed || policy.registryKind !== kind) return null;
+  try {
+    const raw: unknown = JSON.parse(input.body);
+    const id = raw && typeof raw === 'object' && 'id' in raw && typeof raw.id === 'string' ? raw.id : '';
+    const resource = { ...input, artifactId: input.artifactId ?? id };
+    const document = (header: Readonly<Record<string, unknown>>, body: unknown) => ({ header, body: JSON.stringify(body) });
+    switch (kind) {
+      case 'board': {
+        const board = readWorkBoardArtifactV1(resource);
+        if (!board || storedWidgetContentHasPrivateInputs(raw, 'widgets')) return null;
+        const frozen = freezeWorkBoardForStoreV1(board);
+        return frozen ? { header: frozen.header, body: frozen.body } : null;
+      }
+      case 'widget': {
+        const widget = readWidgetDefinitionArtifactV1(resource);
+        const portable = projectWidgetDefinitionForSharedPublicationV1({
+          ...widget, provenance: { source: { kind: 'authored' }, author: widget.provenance.author, createdAt: widget.provenance.createdAt },
+        });
+        if (getWidgetSharedInputIssuesV1({ id: widget.id, definition: { kind: 'inline', definition: portable } }).length) return null;
+        return document(buildWidgetDefinitionArtifactHeaderV1(portable), portable);
+      }
+      case 'botTemplate': {
+        const bot = readBotTemplateArtifactV1(resource);
+        return bot?.state === 'released' ? document(projectBotTemplateArtifactHeaderV1(bot), bot) : null;
+      }
+      case 'prompt': {
+        const { folderId: _folder, ...header } = PromptDocArtifactHeaderV1Schema.parse(input.header);
+        return document(header, PromptDocBodyV1Schema.parse(raw));
+      }
+      case 'promptBundle': {
+        const { kind: artifactKind, v, title, bundleSchemaId } = PromptBundleArtifactHeaderV1Schema.parse(input.header);
+        const { entries, createdAtMs, updatedAtMs } = PromptBundleBodyV1Schema.parse(raw);
+        const bundle = { v: 1 as const, entries: projectPromptBundleActionEntriesV1(entries), createdAtMs, updatedAtMs };
+        return validatePromptBundleEntriesV1(bundleSchemaId, bundle, true).ok
+          ? document({ kind: artifactKind, v, title, bundleSchemaId }, bundle) : null;
+      }
+      case 'role': {
+        const { profileId: _profile, engine, ...role } = RoleArtifactV1Schema.parse(raw);
+        const { providerConnectionId, modelId, ...agent } = engine ?? {};
+        const portable = { ...role, ...(engine ? { engine: { ...agent, agentTargetKey: engine.agentTargetKey,
+          ...(!providerConnectionId && modelId ? { modelId } : {}) } } : {}) };
+        return document(buildRoleArtifactHeaderV1(portable), portable);
+      }
+      case 'launchProfile': {
+        const source = readLaunchProfileArtifactV1(resource);
+        if (!source) return null;
+        const { profile, kind: artifactKind } = source;
+        const portable = { kind: artifactKind, profile, secretBindings: {} };
+        return listSavedSecretReferenceCarrierPathsV1(portable).length ? null
+          : document(buildLaunchProfileArtifactHeaderV1(portable), portable);
+      }
+      case 'approvalProfile': {
+        const profile = readApprovalProfileArtifactV1(resource);
+        return profile ? document(buildApprovalProfileArtifactHeaderV1(profile), profile) : null;
+      }
+      case 'projectSetup': {
+        const shared = ProjectSharedSetupV1Schema.safeParse(raw);
+        const manifest = shared.success ? shared.data.manifest : resolveProjectDefinitionV1({
+          ...ProjectSetupContentV1Schema.parse(raw), repositoryManifest: null,
+        }).effectiveManifest;
+        return manifest ? document({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1 }, { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, manifest }) : null;
+      }
+    }
+  } catch { return null; }
+}
 
 /** Coverage checks use the declared rows without granting the ordinary fallback. */
 export function hasExplicitArtifactKindPolicyV1(kind: string): boolean {

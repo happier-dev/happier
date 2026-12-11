@@ -1,3 +1,7 @@
+import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
+import { RegistryItemPayloadV1Schema } from '@happier-dev/protocol/registries';
+import { openStorePayloadPreview } from '../catalog/storePayloadPreview';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BOT_TEMPLATE_ARTIFACT_KIND_V1,
@@ -119,4 +123,26 @@ describe('freezeArtifactForStore Wave 2 Bot projection (R9)', () => {
     expect(parsed.release.content.skills.map(s => s.title)).toEqual(['Generalized Skill']);
     expect(parsed.release.content.identity.face?.pet).toBeUndefined();
   });
+});
+
+
+it('freezes a Board without private Machine selectors and previews the exact admitted payload', async () => {
+  const board = WorkBoardV1Schema.parse({
+    id: 'source-board', name: 'Board', source: { picked: [], filter: {
+      show: 'sessions', startedBy: [], scope: 'all_accessible', attention: 'any',
+      homeServerIds: [], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all',
+      machines: { include: [{ serverId: 'private-home', machineId: 'private-machine' }], exclude: [] },
+    } },
+  });
+  const rawHeader = buildWorkBoardArtifactHeaderV1(board);
+  const body = JSON.stringify(board);
+  mockReadArtifact.mockResolvedValueOnce({ id: board.id, access: 'owner', title: board.name, bodyVersion: 1, rawHeader, body });
+  const frozen = await freezeArtifactForStore({ serverId: 'home-1', accountId: 'acct-1' }, board.id, new AbortController().signal);
+  const payload = frozen?.publication.payload;
+  if (!payload || payload.kind !== 'board') throw new Error('Expected a frozen Board');
+  expect(JSON.stringify(payload)).not.toContain('private-machine');
+  expect(JSON.stringify(payload)).not.toContain('private-home');
+  expect(RegistryItemPayloadV1Schema.parse(payload)).toEqual(payload);
+  const preview = await openStorePayloadPreview(payload, board.name);
+  expect(JSON.parse(preview!.exactText)).toEqual(payload);
 });
