@@ -166,6 +166,30 @@ For a plugin-author example, Codex's contribution in
 the app-server limit for native, Provider-bound and Team routes, and returns
 `null` for ACP. Model-derived evidence remains separate from this runtime fact.
 
+## Cloud model catalog (unreleased 0.3)
+
+An Agent that offers a vendor-hosted model list can add
+`agents.<id>.preflightSessionControls.cloudModels` beside its factory. Set
+`purpose` to the qualified Connected Account purpose owned by this Agent and
+implement `read({ http, signal })`. Return the offered model IDs and names in
+the SDK's `availableModels` shape. Credential readiness for the
+[Cloud destination](/plugins/agent-runtimes#cloud-destination-declaration-unreleased-03)
+is a separate launch contract.
+
+The host runs the reader for the requester admitted by `agents.models.list`,
+including a requester using a shared Machine. It resolves that requester's
+selected binding or current binding for the declared purpose. Missing requester
+context or credential material causes a typed refusal. Team-resource binding
+requires Session admission and is unavailable for this standalone probe.
+
+Declare the purpose with `httpHeaders` materialization. Use the supplied
+`http.request` with a `connectedAccountPurpose` credential binding naming the
+local purpose ID, vendor origin, method, and header names authorized by the
+service operation. Pass the supplied `signal` through the request. The host
+attaches credentials for the duration of the read and releases the binding when
+it ends. Keep the reader read-only and use the offered IDs as the selection
+values for the Cloud runtime.
+
 ## Design rule
 
 The runtime is an agent leaf. It should adapt agent-specific behavior into Happier contracts. It should not own host session lifecycle, durable transcript writes, execution-run public state, or UI status rules.

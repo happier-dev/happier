@@ -146,6 +146,54 @@ delivers every `AgentSessionOpenRequest.functionTools` entry and returns
 `functionToolsDelivered: true`. This optional native transport, currently used by
 Codex, queues Actions for the Voice UI. It does not determine Voice eligibility.
 
+## Cloud destination declaration (unreleased 0.3)
+
+For an Agent with a vendor Cloud runtime, set `runtime.cloud: true` and put
+the following `cloud` value in `agents.<id>.declaration.ui.behavior`. Happier
+uses it for the **Where** picker and the Cloud Session header. This example
+requires a saved vendor environment and checks a qualified Connected Account
+purpose before launch.
+
+```ts
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/plugin-sdk/manifest';
+
+const cloudPurpose = {
+  consumer: { pluginId: 'com.example.agent', localId: 'example' },
+  purpose: 'cloud-session',
+};
+
+export const cloud = {
+  destination: { labelKey: 'cloud.placement', titleKey: 'cloud.title', mark: 'agent' },
+  environment: {
+    requiredKey: 'cloud.environmentRequired',
+    fields: [{ key: 'id', labelKey: 'cloud.environmentId', kind: 'text' }],
+    selection: { kind: 'savedId' },
+  },
+  readiness: {
+    kind: 'credential',
+    purpose: cloudPurpose,
+    checkingKey: 'cloud.checking',
+    unavailableKey: 'cloud.unavailable',
+    missingKey: 'cloud.connectAccount',
+  },
+  payer: { labelKey: 'cloud.billing' },
+  vendorLink: {
+    labelKey: 'cloud.openVendor',
+    url: 'https://example.com/agents',
+    waitingKey: 'cloud.waiting',
+    pausedKey: 'cloud.paused',
+  },
+} satisfies AgentUiCloudDeclarationV1;
+```
+
+Supply the translation keys in the plugin's UI translations. Declare the
+matching `cloud-session` purpose in the Agent's `connectedAccounts` and the
+corresponding credential operation in the service. The Cloud runtime still
+owns validation of the submitted environment and the provider Session ID. If
+the Agent also offers a model list, declare its
+[Cloud model catalog](/plugins/agent-runtimes/agent-runtime#cloud-model-catalog-unreleased-03)
+separately.
+
 ## Selected accounts and native homes (unreleased 0.3)
 
 An Agent that receives credentials through environment variables can still need
