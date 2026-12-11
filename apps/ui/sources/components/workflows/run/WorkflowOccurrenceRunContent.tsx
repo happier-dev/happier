@@ -537,7 +537,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const router = useRouter();
     const { automationId, runId } = props.target;
     const detail = useWorkflowOccurrenceRunDetail(props);
-    const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, loading, loadFailed, cancelling, refresh, handleCancel } = detail;
+    const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, loading, loadFailed, loadFailureCode, cancelling, refresh, handleCancel } = detail;
     const preExecutionFailure = privateContent?.failureDetail.kind === 'available'
         ? formatWorkflowPreExecutionFailure(privateContent.failureDetail.failureCause) : null;
     const problemMessage = preExecutionFailure ?? runProblem?.message;
@@ -613,6 +613,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                         kind="error"
                         title={t('common.error')}
                         reason={t('runs.runDetails.failedToLoad')}
+                        diagnosticCode={loadFailureCode ?? undefined}
                         action={{
                             label: t('common.retry'),
                             onPress: refresh,

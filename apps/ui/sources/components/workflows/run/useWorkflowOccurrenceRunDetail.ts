@@ -1,3 +1,4 @@
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import * as React from 'react';
 import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -99,7 +100,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         generation: routeGeneration,
         value: cachedRun === null,
     });
-    const [loadFailureState, setLoadFailureState] = React.useState<RouteScopedState<boolean>>({
+    const [loadFailureState, setLoadFailureState] = React.useState<RouteScopedState<false | Readonly<{ code: string | null }>>>({
         generation: routeGeneration,
         value: false,
     });
@@ -133,7 +134,8 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         : null;
     const loading = loadingState.generation !== routeGeneration || loadingState.value
         || (props.serverId !== null && resolution.kind === 'resolving');
-    const loadFailed = loadFailureState.generation === routeGeneration && loadFailureState.value;
+    const loadFailure = loadFailureState.generation === routeGeneration ? loadFailureState.value : false;
+    const loadFailed = loadFailure !== false;
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = loadFailed || directDetail === null;
     const cancelling = cancellingState.generation === routeGeneration && cancellingState.value;
@@ -201,16 +203,16 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
             // unavailability is represented by the route projection itself.
             // Keep the bounded cached Run projection visible on transport
             // failure and never surface raw envelope bytes.
-            .catch(() => {
+            .catch((error: unknown) => {
                 if (isCurrentRequest()) {
-                    setLoadFailureState({ generation: request.generation, value: true });
+                    setLoadFailureState({ generation: request.generation, value: { code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null } });
                 }
             });
         const rootPageRefresh = currentCachedRun || props.serverId
             ? Promise.resolve()
-            : sync.fetchAutomationRuns(automationId).catch(() => {
+            : sync.fetchAutomationRuns(automationId).catch((error: unknown) => {
                 if (isCurrentRequest()) {
-                    setLoadFailureState({ generation: request.generation, value: true });
+                    setLoadFailureState({ generation: request.generation, value: { code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null } });
                 }
             });
 
@@ -319,6 +321,6 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
 
     return { accountLifetime, scopeUnavailable, run, runProblem, privateContent,
         currentDetail: directDetailIsCurrent ? directDetail : null,
-        loading, loadFailed, cancelling, retryingReplyHandoff, redeliveringResult,
+        loading, loadFailed, loadFailureCode: loadFailure === false ? null : loadFailure.code, cancelling, retryingReplyHandoff, redeliveringResult,
         refresh, handleCancel, handleRetryReplyHandoff, handleDeliverResultAgain };
 }
