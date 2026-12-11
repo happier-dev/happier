@@ -1,12 +1,15 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { admitAccountWritePolicy, sealExternalActionTransportCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { prepareApiTokenDeploymentAccountProjection } from './requesterAccountActionProjection';
+import { prepareApiTokenDeploymentAccountProjection, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -15,7 +18,14 @@ afterEach(() => {
 const accountId = 'account-owner';
 const tokenId = '11111111-1111-4111-8111-111111111111';
 
-function createTokenRoot() {
+const contentPrivateKey = new Uint8Array(32).fill(9);
+const wrappingSecret = new Uint8Array(32).fill(3);
+const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey);
+
+function createTokenRoot(options?: Readonly<{
+  grant?: ApiTokenGrantV1;
+  source?: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
+}>) {
   const authorization: ExternalActionExecutionAuthorizationV1 = {
     ...ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1,
@@ -25,7 +35,7 @@ function createTokenRoot() {
         accountId,
         principalId: accountId,
         credentialId: tokenId,
-        grant: API_TOKEN_FULL_GRANT_V1,
+        grant: options?.grant ?? API_TOKEN_FULL_GRANT_V1,
         accountEncryptionMode: 'e2ee',
         machineId: 'machine-a',
         installationId: 'installation-a',
@@ -46,13 +56,10 @@ function createTokenRoot() {
       createRequestHeaders: async () => ({ 'x-test-root': 'signed' }),
     },
   };
-  const contentPublicKey = encodeBase64(
-    tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9)).publicKey,
-  );
   const release = retainApiTokenDeploymentContentAccess(authorization, {
     contentPublicKey,
-    wrappingSecret: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
-  });
+    wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+  }, options?.source);
   return { authorization, release };
 }
 
@@ -95,4 +102,46 @@ describe('token content custody keeps Home’s typed encryption-access refusal',
       }
     },
   );
+});
+
+describe('v2 PAT content custody', () => {
+  it.each([
+    { localAccountId: accountId, limited: false, accepted: true },
+    { localAccountId: 'other-account', limited: false, accepted: false },
+    { localAccountId: accountId, limited: true, accepted: false },
+  ])('admits only own unrestricted custody ($localAccountId, limited=$limited)', async ({ localAccountId, limited, accepted }) => {
+    const contentRoot = new Uint8Array(32).fill(51);
+    const accountXWingPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url');
+    const encryptionAccess = await wrapApiTokenEncryptionAccessV2({
+      context: { serverIdentityId: 'srv_home', accountId, tokenId, contentPublicKey, accountXWingPublicKey },
+      wrappingSecret, contentPrivateKey, contentRoot, randomBytes: tweetnacl.randomBytes,
+    });
+    const requestCiphertext = sealExternalActionTransportCiphertext({
+      material: { type: 'contentRoot', contentRoot },
+      framing: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      payload: {}, randomBytes: tweetnacl.randomBytes,
+    });
+    const { authorization, release } = createTokenRoot({
+      ...(limited ? { grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['action.invoke'] } } } : {}),
+      source: { resolveAccountId: () => localAccountId, contentRoot, requestCiphertext },
+    });
+    vi.spyOn(axios, 'request').mockResolvedValue({
+      status: 200, data: { v: 1, accountId, tokenId, encryptionAccess },
+    });
+    const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+    try {
+      if (!accepted) {
+        expect(custody).toBeNull();
+        expect(readRequesterTokenAccountKvCredentials(authorization)).toBeUndefined();
+        return;
+      }
+      expect(custody).not.toBeNull();
+      const material = readRequesterTokenAccountKvCredentials(authorization)?.encryption;
+      expect(material).toMatchObject({ type: 'dataKey', machineKey: contentPrivateKey, contentRoot });
+      custody?.dispose();
+      expect(material).toMatchObject({ machineKey: new Uint8Array(32), contentRoot: new Uint8Array(32) });
+      expect(readRequesterTokenAccountKvCredentials(authorization)).toBeUndefined();
+      expect(contentRoot).toEqual(new Uint8Array(32).fill(51));
+    } finally { custody?.dispose(); release(); }
+  });
 });

@@ -137,6 +137,7 @@ export type ResolveExternalActionTarget = (input: Readonly<{
 export type ResolveExternalActionEncryption = (signal?: AbortSignal, authorization?: ExternalActionExecutionAuthorizationV1) => Promise<Readonly<{
   serverIdentityId: string;
   material: ExternalActionEncryptionMaterialV2;
+  resolveAuthenticatedOwnAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>;
 }> | null>;
 
 /** Home currentness at the reached executor admission boundary, not a cached grant. */
@@ -550,6 +551,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let registryThemeContent: ActionExecutorContext['registryThemeContent'];
   let selectedActionInputDigest: string | undefined;
   let decodedTokenContentAccess: NonNullable<ReturnType<typeof openExternalActionRequestV2>>['apiTokenContentAccess'];
+  let tokenContentAccessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
   let hasProtectedLogsOperands = false;
   let logsOperands: Pick<NonNullable<ReturnType<typeof openExternalActionRequestV2>>, 'resourceContinuation' | 'machineServiceLogsGeneration'> = {};
   let prepare = preparedResponse;
@@ -634,6 +636,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (decodedTokenContentAccess && (!apiTokenPrincipal || !executionAuthorization?.success
       || executionAuthorization.data.binding.accountEncryptionMode !== 'e2ee')) {
       return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
+    }
+    const resolveAuthenticatedOwnAccountId = encryption.resolveAuthenticatedOwnAccountId;
+    if (decodedTokenContentAccess && resolveAuthenticatedOwnAccountId) {
+      tokenContentAccessSource = {
+        requestCiphertext: request.payload.c,
+        contentRoot: encryption.material.contentRoot,
+        resolveAccountId: () => resolveAuthenticatedOwnAccountId(input.signal),
+      };
     }
     logsOperands = { ...(opened.resourceContinuation ? { resourceContinuation: opened.resourceContinuation } : {}),
       ...(opened.machineServiceLogsGeneration ? { machineServiceLogsGeneration: opened.machineServiceLogsGeneration } : {}) };
@@ -1103,7 +1113,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (decodedTokenContentAccess) {
     if (!admittedAuthorization || !originalRootCurrentness) return { kind: 'invalid_request',
       errorCode: 'invalid_encrypted_envelope', requestId: envelope.data.requestId };
-    releaseTokenContentAccess = retainApiTokenDeploymentContentAccess(admittedAuthorization, decodedTokenContentAccess);
+    releaseTokenContentAccess = retainApiTokenDeploymentContentAccess(admittedAuthorization, decodedTokenContentAccess, tokenContentAccessSource);
     decodedTokenContentAccess = undefined;
   }
   if (admittedAuthorization && tokenAccountProjection && !admittedAuthorization.requesterAccountProjection) {

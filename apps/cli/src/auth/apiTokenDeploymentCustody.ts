@@ -1,14 +1,25 @@
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionApiTokenContentAccessV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 const tokenContentAccess = Symbol('sameTokenContentAccess');
-type Custody = Readonly<{ contentPublicKey: string; wrappingSecret: Uint8Array }>;
+type Custody = Readonly<{
+  contentPublicKey: string;
+  wrappingSecret: Uint8Array;
+  readOwnAccountXWingPublicKey?: () => Promise<string | null>;
+}>;
+type CurrentFrameSource = Readonly<{
+  requestCiphertext: string;
+  contentRoot?: Uint8Array;
+  resolveAccountId(): string | null | undefined | Promise<string | null | undefined>;
+}>;
 type Authorization = ExternalActionExecutionAuthorizationV1 & { [tokenContentAccess]?: Custody };
 
 /** The strict encrypted opener is the sole producer; custody ends with that invocation. */
 export function retainApiTokenDeploymentContentAccess(authorization: ExternalActionExecutionAuthorizationV1,
-  access: ExternalActionApiTokenContentAccessV2): () => void {
+  access: ExternalActionApiTokenContentAccessV2, source?: CurrentFrameSource): () => void {
   const root = authorization.binding;
   if (!('credentialId' in root) || root.accountEncryptionMode !== 'e2ee'
     || root.sessionActionOrigin || root.workflowActionOrigin) {
@@ -16,7 +27,20 @@ export function retainApiTokenDeploymentContentAccess(authorization: ExternalAct
   }
   const wrappingSecret = decodeBase64(access.wrappingSecret, 'base64url');
   let live = true;
-  const custody = { contentPublicKey: access.contentPublicKey, wrappingSecret };
+  const sourceRoot = source?.contentRoot;
+  const custody: Custody = {
+    contentPublicKey: access.contentPublicKey,
+    wrappingSecret,
+    // At this point ingress has authenticated the exact frame with its local crypto material.
+    ...(source && sourceRoot && source.requestCiphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+      && root.accountId === root.custodianAccountId ? {
+        readOwnAccountXWingPublicKey: async () => {
+          if (!live || await source.resolveAccountId() !== root.accountId || !live) return null;
+          const key = await deriveAccountXWingDraft11PublicKey(sourceRoot);
+          return live ? encodeBase64(key, 'base64url') : null;
+        },
+      } : {}),
+  };
   Object.defineProperty(authorization, tokenContentAccess, { get: () => live ? custody : null,
     enumerable: false });
   return () => { live = false; wrappingSecret.fill(0); };

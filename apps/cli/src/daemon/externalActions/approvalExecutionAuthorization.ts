@@ -48,6 +48,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       const plain = binding.accountEncryptionMode === 'plain' && !binding.sessionActionOrigin && !binding.workflowActionOrigin;
       let actionInput: unknown;
       let access: ExternalActionApiTokenContentAccessV2 | undefined;
+      let accessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
       if (binding.accountEncryptionMode === 'e2ee' && originalActionEnvelope?.v === 2) {
         const encryption = await input.resolveEncryption?.(signal, projected);
         if (!encryption || encryption.serverIdentityId !== binding.serverIdentityId) return null;
@@ -58,6 +59,14 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         if (!opened) return null;
         actionInput = opened.input;
         access = opened.apiTokenContentAccess;
+        const resolveAuthenticatedOwnAccountId = encryption.resolveAuthenticatedOwnAccountId;
+        if (access && resolveAuthenticatedOwnAccountId) {
+          accessSource = {
+            requestCiphertext: originalActionEnvelope.payload.c,
+            contentRoot: encryption.material.contentRoot,
+            resolveAccountId: () => resolveAuthenticatedOwnAccountId(signal),
+          };
+        }
       } else if (plain) {
         if (originalActionEnvelope?.v === 1) actionInput = originalActionEnvelope.input;
         else if (approvedAction?.actionId === binding.actionId) actionInput = approvedAction.actionArgs;
@@ -68,7 +77,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       // Plain Accounts can construct the same projection without a key. For
       // E2EE, transport keys open the envelope and the PAT supplies content access.
       projected = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));
-      const releaseAccess = access ? retainApiTokenDeploymentContentAccess(projected, access) : undefined;
+      const releaseAccess = access ? retainApiTokenDeploymentContentAccess(projected, access, accessSource) : undefined;
       try {
         const content = await prepareApiTokenDeploymentAccountProjection(projected, signal);
         if (!content) {

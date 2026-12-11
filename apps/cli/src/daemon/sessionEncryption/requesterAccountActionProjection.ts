@@ -6,7 +6,8 @@ import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import axios from '@/api/client/credentialAxios';
 import { AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1Schema,
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { openApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -159,6 +160,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
   const mode = root.accountEncryptionMode;
   let live = true;
   let key: Uint8Array | null = null;
+  let contentRoot: Uint8Array | undefined;
   const isCurrent = async () => live && !signal?.aborted && await http.isCurrent();
   const request = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
     if (!await isCurrent()) throw new Error('action_forbidden');
@@ -181,14 +183,29 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       if (!access) return null;
       const wrapped = AccountApiTokenEncryptionAccessResponseV1Schema.parse(await request('POST', ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, {}));
       if (wrapped.accountId !== root.accountId || wrapped.tokenId !== root.credentialId) return null;
-      key = openApiTokenEncryptionAccessV1({ context: { accountId: root.accountId, serverIdentityId: root.serverIdentityId,
-        tokenId: root.credentialId, contentPublicKey: access.contentPublicKey }, wrappingSecret: access.wrappingSecret,
-        encryptionAccess: wrapped.encryptionAccess });
-      if (!key) return null;
+      const context = { accountId: root.accountId, serverIdentityId: root.serverIdentityId,
+        tokenId: root.credentialId, contentPublicKey: access.contentPublicKey };
+      if (wrapped.encryptionAccess.v === 2) {
+        if (isApiTokenGrantRestrictedV1(root.grant)) return null;
+        const accountXWingPublicKey = await access.readOwnAccountXWingPublicKey?.();
+        if (!accountXWingPublicKey || !await isCurrent()) return null;
+        const opened = await openApiTokenEncryptionAccessV2({
+          context: { ...context, accountXWingPublicKey }, wrappingSecret: access.wrappingSecret,
+          encryptionAccess: wrapped.encryptionAccess,
+        });
+        if (!opened) return null;
+        key = opened.contentPrivateKey;
+        contentRoot = opened.contentRoot;
+        if (!await isCurrent()) return null;
+      } else {
+        key = openApiTokenEncryptionAccessV1({ context, wrappingSecret: access.wrappingSecret,
+          encryptionAccess: wrapped.encryptionAccess });
+        if (!key) return null;
+      }
     }
-    const material: AccountScopedCryptoMaterial | null = key ? { type: 'dataKey', machineKey: key } : null;
-    const encryption: StoredCredentials['encryption'] = key ? { type: 'dataKey', machineKey: key,
-      publicKey: tweetnacl.box.keyPair.fromSecretKey(key).publicKey } : null;
+    const material = key ? { type: 'dataKey' as const, machineKey: key, ...(contentRoot ? { contentRoot } : {}) } : null;
+    const encryption: StoredCredentials['encryption'] = material
+      ? { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } : null;
     const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
     const artifacts = createAccountArtifactStore({ accountContent: { accountId: root.accountId, encryption },
       resolveServerFeaturesSnapshot: async () => {
@@ -256,13 +273,25 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     Object.defineProperty(projection, requesterDeploymentArtifacts, { get: () => live ? artifacts : undefined, enumerable: false });
     Object.defineProperty(authorization, 'requesterAccountProjection', { value: Object.freeze(projection), enumerable: false });
     const retainedKey = key;
+    const retainedRoot = contentRoot;
     key = null;
-    return { dispose: () => { live = false; retainedKey?.fill(0);
-      if (snapshot?.material.type === 'dataKey') snapshot.material.machineKey.fill(0); } };
+    contentRoot = undefined;
+    return { dispose: () => {
+      live = false;
+      retainedKey?.fill(0);
+      retainedRoot?.fill(0);
+      if (snapshot?.material.type === 'dataKey') {
+        snapshot.material.machineKey.fill(0);
+        snapshot.material.contentRoot?.fill(0);
+      }
+    } };
   } catch (error) {
     if (parseActionExecuteFailure(error)) throw error;
     return null;
-  } finally { key?.fill(0); }
+  } finally {
+    key?.fill(0);
+    contentRoot?.fill(0);
+  }
 }
 
 export function readRequesterTokenAccountKvCredentials(authorization: ExternalActionExecutionAuthorizationV1): StoredCredentials | undefined {

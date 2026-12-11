@@ -12472,7 +12472,25 @@ export async function startDaemonSessionControlRuntime(
                 signal,
               );
             if (!origin || origin.machineId !== params.machineId) return null;
-            return { serverIdentityId: origin.serverIdentityId, material };
+            const serverHttpBaseUrl = params.serverBaseUrl;
+            return {
+              serverIdentityId: origin.serverIdentityId,
+              material,
+              resolveAuthenticatedOwnAccountId: async accountSignal => {
+                if (controlRuntimeResourcesDisposed || isRuntimePublicationQuiescing()
+                  || params.serverBaseUrl !== serverHttpBaseUrl) return null;
+                const token = params.credentials.token;
+                const ownAccountId = await params.getApiMachineForSessions()?.resolveAuthenticatedAccountIdForBearer({
+                  token, serverId: params.serverId, serverHttpBaseUrl, signal: accountSignal,
+                });
+                const authenticated = ownAccountId === undefined
+                  ? (await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+                      fetchAccountProfile({ token, projection: 'self', signal: accountSignal }))).id
+                  : ownAccountId;
+                return !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing()
+                  && params.serverBaseUrl === serverHttpBaseUrl ? authenticated : null;
+              },
+            };
           },
           resolveTarget: externalActionTargetResolver,
           // The ingress owner is published before Machine sync attaches. Build
