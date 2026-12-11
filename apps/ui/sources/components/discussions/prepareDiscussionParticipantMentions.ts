@@ -36,20 +36,29 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
             }
         }
         const sessions = new Map<string, string>();
+        const toLaunch: Array<Readonly<{ slot: string; participant: typeof roster.value.participants[number] & { launch: NonNullable<unknown> } }>> = [];
         for (const slot of slots) {
             if (!input.isCurrent()) return refuse('canceled');
             const participant = participantBySlot.get(slot);
             if (!participant || !('launch' in participant)) return refuse('discussion_invalid_mention');
             if (participant.sessionId) { sessions.set(slot, participant.sessionId); continue; }
-            const started = await input.inviteExecutable({ kind: 'model', launch: participant.launch }, {
-                participantSlotId: slot, answerPolicy: participant.answerPolicy,
-            });
+            toLaunch.push({ slot, participant: participant as typeof toLaunch[number]['participant'] });
+        }
+        if (toLaunch.length > 0) {
+            const launched = await Promise.all(toLaunch.map(async ({ slot, participant }) => ({
+                slot,
+                started: await input.inviteExecutable({ kind: 'model', launch: participant.launch as never }, {
+                    participantSlotId: slot, answerPolicy: participant.answerPolicy,
+                }),
+            })));
             if (!input.isCurrent()) return refuse('canceled');
-            if (!started) return { kind: 'refused', outcome: { kind: 'checking' } };
-            if (started.kind !== 'succeeded') return { kind: 'refused', outcome: started };
-            const bound = 'modelParticipant' in started.value ? started.value.modelParticipant : undefined;
-            if (bound?.participant.participantSlotId !== slot || !bound.sessionId) return { kind: 'refused', outcome: { kind: 'checking' } };
-            sessions.set(slot, bound.sessionId);
+            for (const { slot, started } of launched) {
+                if (!started) return { kind: 'refused', outcome: { kind: 'checking' } };
+                if (started.kind !== 'succeeded') return { kind: 'refused', outcome: started };
+                const bound = 'modelParticipant' in started.value ? started.value.modelParticipant : undefined;
+                if (bound?.participant.participantSlotId !== slot || !bound.sessionId) return { kind: 'refused', outcome: { kind: 'checking' } };
+                sessions.set(slot, bound.sessionId);
+            }
         }
         return { kind: 'ready', content: buildDiscussionContent(input.document.text, mentions, sessions) };
     } catch {

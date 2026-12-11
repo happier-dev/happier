@@ -105,12 +105,24 @@ export async function readAutomationDefinitionDisplaysByIds(
     const context = await captureLazyActionAccountContext(options.accountLifetime.scope.serverId, options.signal);
     try {
         if (!areServerAccountScopesEqual(context.accountLifetime.scope, options.accountLifetime.scope)) return [];
+        const chunks: string[][] = [];
+        for (let offset = 0; offset < ids.length; offset += AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
+            chunks.push(ids.slice(offset, offset + AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS));
+        }
+        const pages = new Array<AutomationDefinitionListResponse['automations']>(chunks.length);
+        await runTasksWithLimit(
+            chunks.map((chunk, chunkIndex) => async () => {
+                if (!shouldContinue()) return;
+                const page = await listAutomationDefinitions(context.credentials, {
+                    automationIds: chunk,
+                }, context);
+                pages[chunkIndex] = page.automations;
+            }),
+            loadSyncTuning().automationDefinitionDetailHydrationConcurrencyLimit,
+        );
         const rows: AutomationDefinitionListResponse['automations'] = [];
-        for (let offset = 0; offset < ids.length && shouldContinue(); offset += AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
-            const page = await listAutomationDefinitions(context.credentials, {
-                automationIds: ids.slice(offset, offset + AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS),
-            }, context);
-            rows.push(...page.automations);
+        for (const page of pages) {
+            if (page) rows.push(...page);
         }
         if (!shouldContinue()) return [];
         const opened = await openAutomationListDisplays({ credentials: context.credentials, requestContext: context,

@@ -659,11 +659,22 @@ async function recoverInvocationCustody(params: Readonly<{
     }, params.signal ? { signal: params.signal } : {}));
     if (!pageBody || !Array.isArray(pageBody.invocations)) throw new Error('workflow_recovery_response_invalid');
     const envelopes = record(pageBody.progressEnvelopesByInvocationId);
-    for (const rawIndex of pageBody.invocations) {
-      const index = WorkflowRunInvocationIndexV1Schema.parse(rawIndex);
+    const parsedIndexes = pageBody.invocations.map((rawIndex) => WorkflowRunInvocationIndexV1Schema.parse(rawIndex));
+    const prefetchedInvocations = new Map<string, Awaited<ReturnType<typeof readInvocation>>>();
+    const missingReadIds: string[] = [];
+    const inlineOpened = parsedIndexes.map((index) => {
       const pageEnvelope = index.parentRecordId !== null && envelopes ? envelopes[index.id] : undefined;
-      const invocation = (typeof pageEnvelope === 'string' ? openInvocationRow(index, pageEnvelope) : undefined)
-        ?? await readInvocation(index.id);
+      const opened = typeof pageEnvelope === 'string' ? openInvocationRow(index, pageEnvelope) : undefined;
+      if (opened === undefined) missingReadIds.push(index.id);
+      return opened;
+    });
+    if (missingReadIds.length > 0) {
+      const fetched = await Promise.all(missingReadIds.map(async (id) => [id, await readInvocation(id)] as const));
+      for (const [id, row] of fetched) prefetchedInvocations.set(id, row);
+    }
+    for (let idx = 0; idx < parsedIndexes.length; idx += 1) {
+      const index = parsedIndexes[idx]!;
+      const invocation = inlineOpened[idx] ?? prefetchedInvocations.get(index.id);
       if (!invocation || invocation.index.lifecycle !== index.lifecycle) {
         allResolved = false;
         continue;
@@ -1014,17 +1025,29 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
         pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
         ...(cursor ? { cursor } : {}),
       }, signal ? { signal } : {}));
-      for (const candidate of page.candidates) {
-        if (signal?.aborted) return;
-        try { await recoverCandidate(candidate, trigger, accountEncryption, signal); }
-        catch (error) {
-          signal?.throwIfAborted();
-          if (!(error instanceof WorkflowDiscussionPublicationUnavailable)) throw error;
-          if (error.pending) continue;
-          logger.warn('[workflowRecovery] Discussion publication unavailable; Run custody remains pending', {
-            runId: candidate.run.id, errorCode: error.code,
-          });
+      if (signal?.aborted) return;
+      const outcomes = await Promise.all(page.candidates.map(async (candidate) => {
+        if (signal?.aborted) return { ok: true as const };
+        try {
+          await recoverCandidate(candidate, trigger, accountEncryption, signal);
+          return { ok: true as const };
+        } catch (error) {
+          return { ok: false as const, candidate, error };
         }
+      }));
+      if (signal?.aborted) {
+        for (const outcome of outcomes) {
+          if (!outcome.ok) signal.throwIfAborted();
+        }
+        return;
+      }
+      for (const outcome of outcomes) {
+        if (outcome.ok) continue;
+        if (!(outcome.error instanceof WorkflowDiscussionPublicationUnavailable)) throw outcome.error;
+        if (outcome.error.pending) continue;
+        logger.warn('[workflowRecovery] Discussion publication unavailable; Run custody remains pending', {
+          runId: outcome.candidate.run.id, errorCode: outcome.error.code,
+        });
       }
       cursor = page.nextCursor;
     } while (cursor && !signal?.aborted);

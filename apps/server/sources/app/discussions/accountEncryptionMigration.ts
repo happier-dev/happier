@@ -200,6 +200,7 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'migration_incomplete' };
     const expectedTargetCustody: Array<Readonly<{ storageKey: string; reuseKey: string }>> = [];
+    const sourceUploadsByPath = new Map<string, string>();
     const nonTaskRows: typeof rows = [];
     // Validate the entire source and target census before changing any resource.
     for (const row of rows) {
@@ -255,6 +256,7 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
                     storageKey: candidate.target.row.storageKey,
                     reuseKey: discussionConversionAttachmentCustody(candidate.target.row),
                 });
+                sourceUploadsByPath.set(candidate.source.storageKey, discussionAttachmentRejectedUploadReuseKey(source.blobId));
                 const targetReference = targetByBlobId.get(source.blobId);
                 const sourceReference = sourceReferenceByBlobId.get(source.blobId);
                 if (sourceReference && (sourceReference.sha256 !== candidate.expectedContentSha256
@@ -332,17 +334,21 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             return { status: 'migration_incomplete' };
         }
     }
-    if (expectedTargetCustody.length > 0) {
-        const reuseKeyByPath = new Map<string, string | null>();
-        for (const paths of portableQueryChunks({ values: expectedTargetCustody.map(entry => entry.storageKey), bindingsPerValue: 1, fixedBindings: 1 })) {
+    const existingUploadReuseKeyByPath = new Map<string, string | null>();
+    if (expectedTargetCustody.length > 0 || sourceUploadsByPath.size > 0) {
+        const pathsToLookup = [...new Set([
+            ...expectedTargetCustody.map(entry => entry.storageKey),
+            ...sourceUploadsByPath.keys(),
+        ])];
+        for (const paths of portableQueryChunks({ values: pathsToLookup, bindingsPerValue: 1, fixedBindings: 1 })) {
             const uploaded = await tx.uploadedFile.findMany({
                 where: { accountId: input.accountId, path: { in: [...paths] } },
                 select: { path: true, reuseKey: true },
             });
-            for (const row of uploaded) reuseKeyByPath.set(row.path, row.reuseKey);
+            for (const row of uploaded) existingUploadReuseKeyByPath.set(row.path, row.reuseKey);
         }
         for (const entry of expectedTargetCustody) {
-            if (reuseKeyByPath.get(entry.storageKey) !== entry.reuseKey) return { status: 'migration_incomplete' };
+            if (existingUploadReuseKeyByPath.get(entry.storageKey) !== entry.reuseKey) return { status: 'migration_incomplete' };
         }
     }
     const targetCustodyToConsume: Array<Readonly<{ path: string; reuseKey: string }>> = [];
@@ -351,9 +357,11 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     for (const row of rows) {
         const item = items.get(row.id)!;
         await tx.discussion.update({ where: { id: row.id }, data: { encryptionMode: input.toMode,
-            dataEncryptionKey: privacyKit.decodeBase64(item.dataEncryptionKey), titleContent: item.titleContent } });
+            dataEncryptionKey: privacyKit.decodeBase64(item.dataEncryptionKey), titleContent: item.titleContent },
+            select: { id: true } });
         for (const message of item.messages) {
-            await tx.discussionMessage.update({ where: { id: message.id }, data: { content: message.content } });
+            await tx.discussionMessage.update({ where: { id: message.id }, data: { content: message.content },
+                select: { id: true } });
             for (const { expected, replacement } of message.reactions ?? []) {
                 const { targetKind, targetId, actorId, equalityToken } = expected;
                 const migrated = await tx.messageReaction.updateMany({ where: { targetKind, targetId, actorId, equalityToken },
@@ -363,9 +371,6 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         }
         for (const message of item.messages) for (const attachment of message.attachments ?? []) {
             const prepared = input.preparedAttachments!.get(discussionConversionAttachmentKey(message.id, attachment.blobId))!;
-            await tx.uploadedFile.upsert({ where: { accountId_path: { accountId: input.accountId, path: prepared.source.storageKey } },
-                create: { accountId: input.accountId, path: prepared.source.storageKey, reuseKey: discussionAttachmentRejectedUploadReuseKey(attachment.blobId) },
-                update: { reuseKey: discussionAttachmentRejectedUploadReuseKey(attachment.blobId) } });
             const migrated = await tx.discussionAttachment.updateMany({ where: { blobId: attachment.blobId, messageId: message.id,
                 storageKey: prepared.source.storageKey, encryptionMode: input.fromMode, storedSizeBytes: prepared.source.storedSizeBytes },
                 data: { storageKey: prepared.target.row.storageKey, encryptionMode: input.toMode, storedSizeBytes: prepared.target.row.storedSizeBytes } });
@@ -384,6 +389,23 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
                     encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
                 });
             }
+        }
+    }
+    if (sourceUploadsByPath.size > 0) {
+        const missingSourceUploads: Array<Readonly<{ accountId: string; path: string; reuseKey: string }>> = [];
+        for (const [path, reuseKey] of sourceUploadsByPath) {
+            if (!existingUploadReuseKeyByPath.has(path)) {
+                missingSourceUploads.push({ accountId: input.accountId, path, reuseKey });
+            } else if (existingUploadReuseKeyByPath.get(path) !== reuseKey) {
+                await tx.uploadedFile.update({
+                    where: { accountId_path: { accountId: input.accountId, path } },
+                    data: { reuseKey },
+                    select: { id: true },
+                });
+            }
+        }
+        for (const chunk of portableQueryChunks({ values: missingSourceUploads, bindingsPerValue: 3 })) {
+            await tx.uploadedFile.createMany({ data: [...chunk] });
         }
     }
     for (const ids of portableQueryChunks({ values: nonTaskEnvelopeDiscussionIds, bindingsPerValue: 1 })) {

@@ -71,18 +71,26 @@ export async function publishRequesterMachineServiceObservation(input: Readonly<
             const actionCaller = { kind: 'plugin' as const, pluginId, occurrenceId, sourceCustody, materialization: caller };
             // Native completion and configured Event triggers share the owner's
             // normal occurrence admission, as in the installed source adapter.
-            const completion = await execute({ actionId: 'automation.event.admit', caller: actionCaller,
-                input: { ...projectNativeEventObservationAdmissionInput(observation), definitions: [] } });
-            await owner.refresh();
+            const [completion] = await Promise.all([
+                execute({ actionId: 'automation.event.admit', caller: actionCaller,
+                    input: { ...projectNativeEventObservationAdmissionInput(observation), definitions: [] } }),
+                owner.refresh(),
+            ]);
             const projection = owner.readPublicProjection();
             if (projection.kind !== 'available') throw new Error('automation_event_adopted_definitions_unavailable');
-            for (const definition of projection.definitions) {
+            const matchedDefinitions = projection.definitions.flatMap((definition) => {
                 const selected = projectMachineServiceObservationForSource(input.observation, definition, observation.observationReceivedAt);
-                if (!selected) continue;
-                const result = await execute({ actionId: 'automation.event.admit', caller: actionCaller,
-                    input: { ...projectNativeEventObservationAdmissionInput(selected), definitions: [{ automationId: definition.automationId,
-                        triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }] } });
-                if ('ok' in result && !result.ok) throw new Error(result.errorCode);
+                return selected ? [{ definition, selected }] : [];
+            });
+            if (matchedDefinitions.length > 0) {
+                const results = await Promise.all(matchedDefinitions.map(({ definition, selected }) =>
+                    execute({ actionId: 'automation.event.admit', caller: actionCaller,
+                        input: { ...projectNativeEventObservationAdmissionInput(selected), definitions: [{ automationId: definition.automationId,
+                            triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }] } }),
+                ));
+                for (const result of results) {
+                    if ('ok' in result && !result.ok) throw new Error(result.errorCode);
+                }
             }
             if ('ok' in completion && !completion.ok) throw new Error(completion.errorCode);
         } finally { await lease.release(); }

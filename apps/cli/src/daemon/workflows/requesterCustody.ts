@@ -71,6 +71,29 @@ async function listAutomationRequesterScopeIds(input: AutomationScopeBinding): P
     && scope.attribution.accountId === input.accountId).map(scope => scope.sessionId);
 }
 
+async function retainWorkflowRequesterCredentialsLocked(input: Readonly<{
+  scopeId: string; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1; happyHomeDir: string; homeServerIdentityId?: string; automationId?: string;
+  machineAdmission?: NonNullable<SavedSecretOperationContextV1['machineAdmission']> & Readonly<{ encryptionMode?: 'plain' | 'e2ee' }>;
+  fromRunClaim?: true;
+}>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+  if (input.machineAdmission && input.machineAdmission.actorAccountId !== input.attribution.accountId) {
+    throw new Error('requester_session_custody_mismatch');
+  }
+  const original = await readBinding({ ...input.attribution, happyHomeDir: input.happyHomeDir,
+    scopeId: input.scopeId, homeServerIdentityId: input.homeServerIdentityId });
+  const alreadyPublished = original && original.stored.automationId === input.automationId
+    && !original.stored.automationScopePending && !original.stored.retireWhenIdle;
+  // The receiving Action seeds custody before admission. Only an exact
+  // Home Run claim can replace a Run's captured role with its admitted role.
+  const record = await createRequesterSessionCredentialCustody({ ...input,
+    ...(input.automationId && !alreadyPublished ? { automationScopePending: true } : {}),
+    machineAdmission: !input.fromRunClaim && !input.automationId && original ? original.stored.machineAdmission : input.machineAdmission,
+    sessionId: input.scopeId, scope: 'workflow_trigger' });
+  const active = activeScopes.get(record.path);
+  if (active) active.retire = false;
+  return record;
+}
+
 async function retainWorkflowRequesterCredentialsCore(input: Readonly<{
   scopeId: string; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1; happyHomeDir: string; homeServerIdentityId?: string; automationId?: string;
   machineAdmission?: NonNullable<SavedSecretOperationContextV1['machineAdmission']> & Readonly<{ encryptionMode?: 'plain' | 'e2ee' }>;
@@ -79,21 +102,7 @@ async function retainWorkflowRequesterCredentialsCore(input: Readonly<{
   if (input.machineAdmission && input.machineAdmission.actorAccountId !== input.attribution.accountId) {
     throw new Error('requester_session_custody_mismatch');
   }
-  const retained = await custodyMutation.inLock(async () => {
-    const original = await readBinding({ ...input.attribution, happyHomeDir: input.happyHomeDir,
-      scopeId: input.scopeId, homeServerIdentityId: input.homeServerIdentityId });
-    const alreadyPublished = original && original.stored.automationId === input.automationId
-      && !original.stored.automationScopePending && !original.stored.retireWhenIdle;
-    // The receiving Action seeds custody before admission. Only an exact
-    // Home Run claim can replace a Run's captured role with its admitted role.
-    const record = await createRequesterSessionCredentialCustody({ ...input,
-      ...(input.automationId && !alreadyPublished ? { automationScopePending: true } : {}),
-      machineAdmission: !input.fromRunClaim && !input.automationId && original ? original.stored.machineAdmission : input.machineAdmission,
-      sessionId: input.scopeId, scope: 'workflow_trigger' });
-    const active = activeScopes.get(record.path);
-    if (active) active.retire = false;
-    return record;
-  });
+  const retained = await custodyMutation.inLock(async () => await retainWorkflowRequesterCredentialsLocked(input));
   if (options?.notify !== false) notifyCustodyChange(input.attribution.accountId);
   return { ...retained, cleanup: async () => {
     await custodyMutation.inLock(retained.cleanup);
@@ -130,26 +139,58 @@ export async function retainWorkflowInitialTriggerCredentials(input: Omit<Parame
   & Readonly<{ initialTriggers: readonly (Pick<SessionInitialTriggerAdmissionV1, 'automationId' | 'enabled' | 'assignments'> & {
     triggers: readonly (Pick<InitialTrigger, 'triggerId'> & { trigger: Pick<InitialTrigger['trigger'], 'enabled'> })[];
   })[] }>): Promise<Readonly<{ cleanupOnFailure(): Promise<void> }>> {
-  const cleanups: (() => Promise<void>)[] = [];
-  const cleanupOnFailure = async () => { for (const cleanup of cleanups) await cleanup(); };
-  try {
-    for (const admission of input.initialTriggers) {
-      if (!admission.enabled || !admission.assignments?.some(assignment => assignment.machineId === input.attribution.machineId
-        && assignment.enabled !== false)) continue;
-      for (const trigger of admission.triggers) if (trigger.trigger.enabled) {
-        const retained = await retainWorkflowRequesterCredentialsCore(
-          { ...input, scopeId: trigger.triggerId, automationId: admission.automationId },
-          { notify: false },
-        );
-        cleanups.push(retained.cleanup);
-      }
+  const rawCleanups: (() => Promise<void>)[] = [];
+  const cleanupOnFailure = async () => {
+    if (rawCleanups.length === 0) return;
+    await custodyMutation.inLock(async () => {
+      await Promise.all(rawCleanups.map((cleanup) => cleanup()));
+    });
+    notifyCustodyChange(input.attribution.accountId);
+  };
+  const targetsByScope = new Map<string, Array<Readonly<{ scopeId: string; automationId: string }>>>();
+  for (const admission of input.initialTriggers) {
+    if (!admission.enabled || !admission.assignments?.some(assignment => assignment.machineId === input.attribution.machineId
+      && assignment.enabled !== false)) continue;
+    for (const trigger of admission.triggers) {
+      if (!trigger.trigger.enabled) continue;
+      const bucket = targetsByScope.get(trigger.triggerId);
+      if (bucket) bucket.push({ scopeId: trigger.triggerId, automationId: admission.automationId });
+      else targetsByScope.set(trigger.triggerId, [{ scopeId: trigger.triggerId, automationId: admission.automationId }]);
     }
-    if (cleanups.length > 0) notifyCustodyChange(input.attribution.accountId);
-    return { cleanupOnFailure };
-  } catch (error) {
-    await cleanupOnFailure();
-    throw error;
   }
+  if (targetsByScope.size === 0) return { cleanupOnFailure };
+  await custodyMutation.inLock(async () => {
+    const settled = await Promise.allSettled([...targetsByScope.values()].map(async (bucket) => {
+      const bucketCleanups: (() => Promise<void>)[] = [];
+      try {
+        for (const target of bucket) {
+          const retained = await retainWorkflowRequesterCredentialsLocked({
+            ...input,
+            scopeId: target.scopeId,
+            automationId: target.automationId,
+          });
+          bucketCleanups.push(retained.cleanup);
+        }
+        return bucketCleanups;
+      } catch (error) {
+        rawCleanups.push(...bucketCleanups);
+        throw error;
+      }
+    }));
+    let firstError: unknown;
+    let failed = false;
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') rawCleanups.push(...outcome.value);
+      else if (!failed) { failed = true; firstError = outcome.reason; }
+    }
+    if (failed) {
+      await Promise.all(rawCleanups.map((cleanup) => cleanup()));
+      rawCleanups.length = 0;
+      throw firstError;
+    }
+  });
+  if (rawCleanups.length > 0) notifyCustodyChange(input.attribution.accountId);
+  return { cleanupOnFailure };
 }
 
 async function readBinding(input: ScopeBinding, automationId?: string) {
@@ -340,14 +381,18 @@ export async function settleWorkflowAutomationRequesterRetirement(input: Automat
   } while (cursor);
   let retiredAny = false;
   await custodyMutation.inLock(async () => {
-    for (const entry of retiring) {
-      if (blockedScopeIds.has(entry.scopeId)) continue;
-      if (activeScopes.get(entry.stored.path) !== entry.active || !entry.active.retire || entry.active.count) continue;
+    const eligible = retiring.filter((entry) =>
+      !blockedScopeIds.has(entry.scopeId)
+      && activeScopes.get(entry.stored.path) === entry.active
+      && entry.active.retire
+      && !entry.active.count,
+    );
+    await Promise.all(eligible.map(async (entry) => {
       const removed = await retireRequesterSessionCredentialCustody(entry.stored.value);
       activeScopes.delete(entry.stored.path);
       retiredAny = true;
       if (removed) await removeProtectedLocalStateAtomicScratchSiblings(entry.stored.path);
-    }
+    }));
   });
   if (retiredAny) notifyCustodyChange(input.accountId);
 }
@@ -377,9 +422,13 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
           account.push(scope);
           accounts.set(scope.attribution.accountId, account);
         }
+        const removedObservations: Observation[] = [];
         for (const [accountId, observation] of observations) if (!accounts.has(accountId)) {
           observations.delete(accountId);
-          await observation.dispose();
+          removedObservations.push(observation);
+        }
+        if (removedObservations.length > 0) {
+          await Promise.all(removedObservations.map((observation) => observation.dispose()));
         }
         for (const [accountId, scopes] of accounts) {
           if (disposed) break;
@@ -388,14 +437,8 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
           // unchanged, avoiding per-wake /v1/account/profile HTTP storms across
           // every unrelated guest Account.
           if (previous) {
-            let matchesExistingToken = false;
-            for (const scope of scopes) {
-              const stored = await readBinding({ ...input, accountId, scopeId: scope.sessionId });
-              if (stored && stored.stored.credentials.token === previous.token) {
-                matchesExistingToken = true;
-                break;
-              }
-            }
+            const bindings = await Promise.all(scopes.map((scope) => readBinding({ ...input, accountId, scopeId: scope.sessionId })));
+            const matchesExistingToken = bindings.some((stored) => stored && stored.stored.credentials.token === previous.token);
             if (disposed) break;
             if (matchesExistingToken) {
               previous.updateScopes(scopes);

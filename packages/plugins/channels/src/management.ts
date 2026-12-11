@@ -3748,16 +3748,25 @@ export async function finalizeConversationConnectionDeletesForInvocation(
         if (context.signal.aborted) return false;
         if (routingAvailable) {
           const placedConnections: Array<Readonly<{ connectionId: string; row: StateRow }>> = [];
-          for (const entry of authorizedConnections) {
-            if (context.signal.aborted) return false;
+          const placementResults = await Promise.all(authorizedConnections.map(async (entry) => {
+            if (context.signal.aborted) return { kind: 'aborted' as const };
             try {
               const placed = await hasCurrentConversationExecutionPlacement(context, entry.current.transportOrigin, wakeRouting);
-              placementByConnectionId.set(entry.connectionId, placed);
-              connectionRowById.set(entry.connectionId, entry.row);
-              if (placed) placedConnections.push({ connectionId: entry.connectionId, row: entry.row });
+              return { kind: 'ok' as const, entry, placed };
             } catch (error) {
-              recordFinalizationFailure(error);
+              return { kind: 'error' as const, error };
             }
+          }));
+          if (context.signal.aborted) return false;
+          for (const outcome of placementResults) {
+            if (outcome.kind === 'aborted') return false;
+            if (outcome.kind === 'error') {
+              recordFinalizationFailure(outcome.error);
+              continue;
+            }
+            placementByConnectionId.set(outcome.entry.connectionId, outcome.placed);
+            connectionRowById.set(outcome.entry.connectionId, outcome.entry.row);
+            if (outcome.placed) placedConnections.push({ connectionId: outcome.entry.connectionId, row: outcome.entry.row });
           }
           if (placedConnections.length > 0) {
             let connectionIdentityKey: string | null | undefined;
@@ -3888,6 +3897,8 @@ export async function finalizeConversationConnectionDeletesForInvocation(
           return { ok: false as const, error };
         }
       }));
+      const pendingPlacements: Array<Readonly<{ connId: string; row: StateRow; transportOrigin: ReturnType<typeof readConversationConnectionUpdateRow>['transportOrigin'] }>> = [];
+      const seenBatchConnIds = new Set<string>();
       for (const batchOutcome of batchOutcomes) {
         if (context.signal.aborted) return false;
         if (!batchOutcome.ok) {
@@ -3902,14 +3913,29 @@ export async function finalizeConversationConnectionDeletesForInvocation(
             continue;
           }
           const connId = own(row.value, CHANNEL_STATE_FIELD.connectionId);
-          if (typeof connId !== 'string' || placementByConnectionId.has(connId)) continue;
+          if (typeof connId !== 'string' || placementByConnectionId.has(connId) || seenBatchConnIds.has(connId)) continue;
+          seenBatchConnIds.add(connId);
           try {
             const current = readConversationConnectionUpdateRow({ row, connectionId: connId });
             connectionRowById.set(connId, row);
-            placementByConnectionId.set(connId, await hasCurrentConversationExecutionPlacement(context, current.transportOrigin, wakeRouting));
+            pendingPlacements.push({ connId, row, transportOrigin: current.transportOrigin });
           } catch (error) {
             recordFinalizationFailure(error);
           }
+        }
+      }
+      if (pendingPlacements.length > 0) {
+        const checked = await Promise.all(pendingPlacements.map(async (entry) => {
+          try {
+            return { ok: true as const, connId: entry.connId, placed: await hasCurrentConversationExecutionPlacement(context, entry.transportOrigin, wakeRouting) };
+          } catch (error) {
+            return { ok: false as const, error };
+          }
+        }));
+        if (context.signal.aborted) return false;
+        for (const outcome of checked) {
+          if (outcome.ok) placementByConnectionId.set(outcome.connId, outcome.placed);
+          else recordFinalizationFailure(outcome.error);
         }
       }
       if (!loadFailed) {
@@ -4537,20 +4563,25 @@ async function completeSessionPullRequestLink(
     );
     try {
       const snapshot = await observation.readCurrent({ signal: context.signal });
-      for (const contribution of snapshot.contributions) {
-        if (context.signal.aborted) break;
+      const outcomes = await Promise.all(snapshot.contributions.map(async (contribution) => {
+        if (context.signal.aborted) return { kind: 'aborted' as const };
         try {
           const result = SessionPullRequestLinkCompletionResultV1Schema.parse(
             await context.services.actions.executeAdmittedTargetedOperation(contribution.operations.complete, input, {
               signal: context.signal,
             }),
           );
-          if (result.kind === 'unavailable') reportUnavailable(result.failure, contribution.contributor);
+          return { kind: 'result' as const, contributor: contribution.contributor, result };
         } catch (error) {
           // The original opaque operation still owns currentness, caller and
           // approval. A held or uncertain completion is never replayed here.
-          reportUnavailable(readFailure(error), contribution.contributor);
+          return { kind: 'error' as const, contributor: contribution.contributor, error };
         }
+      }));
+      for (const outcome of outcomes) {
+        if (outcome.kind === 'aborted') break;
+        if (outcome.kind === 'error') reportUnavailable(readFailure(outcome.error), outcome.contributor);
+        else if (outcome.result.kind === 'unavailable') reportUnavailable(outcome.result.failure, outcome.contributor);
       }
     } finally {
       await observation.dispose();
@@ -4848,35 +4879,60 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
   const attachedBindingIds: string[] = [];
   // Admission proved that every operand has this one repository identity.
   // The PR number therefore deduplicates aliases as well as identical operands.
-  for (const number of new Set(request.pullRequests.map(pr => pr.number))) {
+  const uniquePrNumbers = [...new Set(request.pullRequests.map(pr => pr.number))];
+  const principalQuery = setup.integrationPrincipal.label ?? setup.integrationPrincipal.id;
+  const resolvedPrs = await Promise.all(uniquePrNumbers.map(async (number) => {
     const pullRequest = { repository: request.pullRequest.repository, number };
     const query = sessionPullRequestUrl(native, pullRequest);
-    const endpoints = await resolveBindingEndpointCandidatesForConnection({ connectionId, connection: resolutionConnection, endpointResolve: provider.endpointResolve, query, kinds: ['githubPullRequest'], context });
-    if (endpoints.kind !== 'endpointCandidates' || endpoints.candidates.length !== 1 || endpoints.candidates[0]?.kind !== 'githubPullRequest') throw pluginError('channels_pr_link_endpoint_unavailable', 'The exact PR endpoint is unavailable.', true);
-    const endpoint = endpoints.candidates[0];
-    if (request.expectedRepositoryId !== undefined && endpoint.parentId !== request.expectedRepositoryId) throw pluginError('channels_pr_link_repository_mismatch', 'The authenticated PR endpoint does not match the immutable source repository.');
-    if (endpoint.pullRequest === undefined) throw pluginError('channels_pr_link_endpoint_identity_missing', 'The provider did not authenticate the PR identity.');
-    if (endpoint.pullRequest.number !== pullRequest.number
-      || !sameScmHostingRepositoryIdentity(normalizeScmHostingRepositoryIdentity({
-        kind: native.repositoryKind, deployment: native.deployment, repository: endpoint.pullRequest.repository,
-      }), requestedRepository)) throw pluginError('channels_pr_link_endpoint_identity_mismatch', 'The authenticated PR endpoint does not match the requested PR.');
-    const principalQuery = setup.integrationPrincipal.label ?? setup.integrationPrincipal.id;
-    const principals = await resolveBindingPrincipalCandidatesForConnection({ connectionId, connection: resolutionConnection, principalResolve: provider.principalResolve, endpoint, query: principalQuery, context });
-    if (principals.kind !== 'principalCandidates') throw pluginError('channels_pr_link_principal_unavailable', 'The native SCM principal is unavailable.', true);
-    const principal = principals.candidates.find((candidate) => candidate.id === setup.integrationPrincipal.id);
-    if (principal === undefined) throw pluginError('channels_pr_link_principal_unavailable', 'The provider did not authenticate the selected SCM principal.', true);
+    try {
+      const endpoints = await resolveBindingEndpointCandidatesForConnection({ connectionId, connection: resolutionConnection, endpointResolve: provider.endpointResolve, query, kinds: ['githubPullRequest'], context });
+      if (endpoints.kind !== 'endpointCandidates' || endpoints.candidates.length !== 1 || endpoints.candidates[0]?.kind !== 'githubPullRequest') {
+        return { ok: false as const, error: pluginError('channels_pr_link_endpoint_unavailable', 'The exact PR endpoint is unavailable.', true) };
+      }
+      const endpoint = endpoints.candidates[0];
+      if (request.expectedRepositoryId !== undefined && endpoint.parentId !== request.expectedRepositoryId) {
+        return { ok: false as const, error: pluginError('channels_pr_link_repository_mismatch', 'The authenticated PR endpoint does not match the immutable source repository.') };
+      }
+      if (endpoint.pullRequest === undefined) {
+        return { ok: false as const, error: pluginError('channels_pr_link_endpoint_identity_missing', 'The provider did not authenticate the PR identity.') };
+      }
+      if (endpoint.pullRequest.number !== pullRequest.number
+        || !sameScmHostingRepositoryIdentity(normalizeScmHostingRepositoryIdentity({
+          kind: native.repositoryKind, deployment: native.deployment, repository: endpoint.pullRequest.repository,
+        }), requestedRepository)) {
+        return { ok: false as const, error: pluginError('channels_pr_link_endpoint_identity_mismatch', 'The authenticated PR endpoint does not match the requested PR.') };
+      }
+      const principals = await resolveBindingPrincipalCandidatesForConnection({ connectionId, connection: resolutionConnection, principalResolve: provider.principalResolve, endpoint, query: principalQuery, context });
+      if (principals.kind !== 'principalCandidates') {
+        return { ok: false as const, error: pluginError('channels_pr_link_principal_unavailable', 'The native SCM principal is unavailable.', true) };
+      }
+      const principal = principals.candidates.find((candidate) => candidate.id === setup.integrationPrincipal.id);
+      if (principal === undefined) {
+        return { ok: false as const, error: pluginError('channels_pr_link_principal_unavailable', 'The provider did not authenticate the selected SCM principal.', true) };
+      }
+      return { ok: true as const, endpoint, principal, sharedEndpointInputModes: endpoints.sharedEndpointInputModes };
+    } catch (error) {
+      return { ok: false as const, error };
+    }
+  }));
+  for (const resolved of resolvedPrs) {
+    if (!resolved.ok) throw resolved.error;
+  }
+  for (const resolved of resolvedPrs) {
+    if (!resolved.ok) throw resolved.error;
+    const { endpoint, principal, sharedEndpointInputModes } = resolved;
     // Attaching membership must not replace a retained Watch's policy or turn
     // it off. The same canonical creation/rejoin owner still proves authority.
-    const retained = request.target === undefined ? retainedSessionPrByNumber.get(endpoint.pullRequest.number)
+    const retained = request.target === undefined ? retainedSessionPrByNumber.get(endpoint.pullRequest!.number)
       ?.find(binding => binding.target.kind === 'session'
         && areConversationEndpointIdentitiesEqual(binding.endpoint, endpoint)
         && pluginJsonValuesEqual(binding.target.pullRequestLink, endpoint.pullRequest)) : undefined;
     const target: ConversationBindingTargetV1 = retained?.target ?? (request.target === undefined ? {
-      kind: 'session', sessionId: request.sessionId, pullRequestLink: endpoint.pullRequest,
+      kind: 'session', sessionId: request.sessionId, pullRequestLink: endpoint.pullRequest!,
       policy: { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only', approvals: { kind: 'off' }, newSession: { kind: 'off' } },
     } : {
       kind: 'automation', automationId: request.target.automationId, policy: { resultDelivery: 'none' },
-      scopedTrigger: { sessionId: request.sessionId, triggerId: request.target.triggerId, triggerRevision: request.target.triggerRevision, triggerKind: request.target.triggerKind, principalPolicy: 'repositoryWriters', pullRequest: endpoint.pullRequest },
+      scopedTrigger: { sessionId: request.sessionId, triggerId: request.target.triggerId, triggerRevision: request.target.triggerRevision, triggerKind: request.target.triggerKind, principalPolicy: 'repositoryWriters', pullRequest: endpoint.pullRequest! },
     });
     const binding = await createConversationBindingWithAudience({
       connectionId, target, allowBotSenders: principal.kind === 'bot',
@@ -4884,7 +4940,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       ...(request.target?.origin === 'automatic' ? { automaticTriggerId: request.target.triggerId } : {}),
     }, connection, {
       kind: 'ready', endpoint, allowedPrincipalIds: [principal.id],
-      ...(endpoints.sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes: endpoints.sharedEndpointInputModes }),
+      ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     }, context);
     if (binding.kind === 'stale') {
       throw refuseSessionPullRequestConnection(context, 'bind');

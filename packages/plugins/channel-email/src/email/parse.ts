@@ -62,20 +62,31 @@ export async function prepareEmailForShaping(raw: Uint8Array): Promise<Readonly<
   }
 }
 
-async function parseEmailParts(raw: Uint8Array, options: EmailContentOptions, parentParts: readonly string[], inlinePartPrefix = ''): Promise<ParsedEmail> {
-  return shapeEmailParts(await readEmailParts(raw), options, parentParts, inlinePartPrefix);
+type EmailParseRuntime = Readonly<{
+  simpleParser: (typeof import('mailparser'))['simpleParser'];
+  shapeEmailBody: (typeof import('./shape.js'))['shapeEmailBody'];
+}>;
+
+async function loadEmailParseRuntime(): Promise<EmailParseRuntime> {
+  const [mailparser, { shapeEmailBody }] = await Promise.all([import('mailparser'), import('./shape.js')]);
+  const simpleParser = mailparser.simpleParser ?? mailparser.default?.simpleParser;
+  return { simpleParser, shapeEmailBody };
+}
+
+async function parseEmailParts(raw: Uint8Array, options: EmailContentOptions, parentParts: readonly string[],
+  inlinePartPrefix = '', runtime?: EmailParseRuntime): Promise<ParsedEmail> {
+  return shapeEmailParts(await readEmailParts(raw, runtime), options, parentParts, inlinePartPrefix);
 }
 
 const HEADER_UNFOLD_RE = /\r?\n[\t ]+/g;
 const EML_EXT_RE = /\.eml$/i;
 const PARSER_OPTIONS = { skipImageLinks: true, skipHtmlToText: true, skipTextToHtml: true, ignoreEmbedded: true } as const;
 
-async function readEmailParts(raw: Uint8Array) {
-  const [mailparser, { shapeEmailBody }] = await Promise.all([import('mailparser'), import('./shape.js')]);
-  const simpleParser = mailparser.simpleParser ?? mailparser.default?.simpleParser;
+async function readEmailParts(raw: Uint8Array, existingRuntime?: EmailParseRuntime) {
+  const runtime = existingRuntime ?? await loadEmailParseRuntime();
   // Mailparser forwards ignoreEmbedded to its MIME splitter. Keep original
   // message bytes here; this owner already shapes forwarded content recursively.
-  const mail = await simpleParser(Buffer.from(raw), PARSER_OPTIONS);
+  const mail = await runtime.simpleParser(Buffer.from(raw), PARSER_OPTIONS);
   const headers = new Map<string, string[]>();
   for (const { key, line } of mail.headerLines) {
     const values = headers.get(key) ?? [];
@@ -87,12 +98,13 @@ async function readEmailParts(raw: Uint8Array) {
     references: typeof mail.references === 'string' ? [mail.references] : mail.references ?? [],
     inReplyTo: mail.inReplyTo ?? null,
   };
-  return { mail, headers, identity, shapeEmailBody };
+  return { mail, headers, identity, runtime };
 }
 
 async function shapeEmailParts(parsed: Awaited<ReturnType<typeof readEmailParts>>, options: EmailContentOptions,
   parentParts: readonly string[], inlinePartPrefix = ''): Promise<ParsedEmail> {
-  const { mail, headers, identity, shapeEmailBody } = parsed;
+  const { mail, headers, identity, runtime } = parsed;
+  const { shapeEmailBody } = runtime;
   const contentOptions = {
     ...options,
     knownThread: typeof options.knownThread === 'function' ? options.knownThread(identity) : options.knownThread,
@@ -101,6 +113,11 @@ async function shapeEmailParts(parsed: Awaited<ReturnType<typeof readEmailParts>
   const attachments: ParsedEmail['attachments'] = [];
   let text = shaped.text;
   let forwarded = shaped.forwarded;
+  const preparedParts: Array<Readonly<{
+    ownAttachment?: ParsedEmail['attachments'][number];
+    name: string;
+    nestedPromise?: Promise<ParsedEmail>;
+  }>> = [];
   for (const [index, attachment] of mail.attachments.entries()) {
     if (attachment.contentType.startsWith('image/') && attachment.contentDisposition !== 'attachment' &&
       attachment.cid && shaped.signatureOnlyCids.has(attachment.cid)) continue;
@@ -116,12 +133,23 @@ async function shapeEmailParts(parsed: Awaited<ReturnType<typeof readEmailParts>
     const name = attachment.filename ?? (isMessage ? `attachment-${index + 1}.eml`
       : attachment.contentType === 'text/calendar' ? 'invite.ics' : `attachment-${index + 1}`);
     const bytes = new Uint8Array(attachment.content);
-    if (!wasInlineMessage || attachment.filename) attachments.push({ attachmentId, name, mediaType: attachment.contentType, bytes });
-    if (isMessage || EML_EXT_RE.test(name)) {
-      const nested = await parseEmailParts(bytes, { ...options, quotedHistory: 'never', stripSignatures: false, knownThread: false },
-        wasInlineMessage ? parentParts : parts, wasInlineMessage ? `${partId}.` : '');
+    const ownAttachment = !wasInlineMessage || attachment.filename
+      ? { attachmentId, name, mediaType: attachment.contentType, bytes }
+      : undefined;
+    const nestedPromise = isMessage || EML_EXT_RE.test(name)
+      ? parseEmailParts(bytes, { ...options, quotedHistory: 'never', stripSignatures: false, knownThread: false },
+        wasInlineMessage ? parentParts : parts, wasInlineMessage ? `${partId}.` : '', runtime)
+      : undefined;
+    preparedParts.push({ ...(ownAttachment ? { ownAttachment } : {}), name, ...(nestedPromise ? { nestedPromise } : {}) });
+  }
+  const nestedSettled = await Promise.all(preparedParts.map((part) => part.nestedPromise));
+  for (let i = 0; i < preparedParts.length; i += 1) {
+    const part = preparedParts[i]!;
+    if (part.ownAttachment) attachments.push(part.ownAttachment);
+    const nested = nestedSettled[i];
+    if (nested) {
       forwarded = true;
-      text = [text, `--- Forwarded email (untrusted): ${name} ---\nFrom: ${nested.from ?? 'unknown'}\nSubject: ${nested.subject}\n\n${nested.text}\n--- End forwarded email ---`].filter(Boolean).join('\n\n');
+      text = [text, `--- Forwarded email (untrusted): ${part.name} ---\nFrom: ${nested.from ?? 'unknown'}\nSubject: ${nested.subject}\n\n${nested.text}\n--- End forwarded email ---`].filter(Boolean).join('\n\n');
       attachments.push(...nested.attachments);
     }
   }
