@@ -74,7 +74,8 @@ export async function smokeSourceRuntimeReload({ stackBaseDir, components, ui, e
       HAPPIER_SERVER_LIGHT_FILES_DIR: join(scratch, 'files'),
       HAPPIER_SERVER_LIGHT_PRIVATE_FILES_DIR: join(scratch, 'private-files'),
       HAPPIER_SERVER_LIGHT_DB_DIR: join(scratch, 'pglite'),
-      HAPPIER_DB_PROVIDER: dbProvider, DATABASE_URL: '', HANDY_MASTER_SECRET: runtimeEnv.HANDY_MASTER_SECRET,
+      // The PostgreSQL migration sidecar prefers DIRECT_URL over DATABASE_URL.
+      HAPPIER_DB_PROVIDER: dbProvider, DATABASE_URL: '', DIRECT_URL: '', HANDY_MASTER_SECRET: runtimeEnv.HANDY_MASTER_SECRET,
       HAPPIER_SQLITE_AUTO_MIGRATE: '1', HAPPY_SQLITE_AUTO_MIGRATE: '1',
       HAPPIER_STACK_SHARED_DB_SOURCE_STACK: '', HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: '',
       HAPPIER_STACK_MIGRATE_MODE: '', HAPPIER_STACK_LOG_TEE_DIR: '', METRICS_ENABLED: 'false' };

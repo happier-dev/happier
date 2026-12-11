@@ -147,9 +147,14 @@ test('PostgreSQL replacement migrates, boots and serves /health on a scratch Pos
   const probe = `
     import {connect} from 'node:net';
     import {appendFileSync} from 'node:fs';
-    const url = new URL(process.env.DATABASE_URL);
-    if (url.hostname !== '127.0.0.1' || process.env.DATABASE_URL.includes('retained')) throw new Error('not a scratch database');
+    function assertScratchDatabase(databaseUrl) {
+      const url = new URL(databaseUrl);
+      if (url.hostname !== '127.0.0.1') throw new Error('retained database selected instead of scratch');
+      return url;
+    }
     if (process.env.HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE || process.env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK) throw new Error('retained database authority leaked');
+  `;
+  const connectToScratch = `
     const reply = await new Promise((resolve, reject) => {
       const socket = connect(Number(url.port), url.hostname);
       const params = Buffer.from('user\\0postgres\\0database\\0postgres\\0\\0');
@@ -160,9 +165,17 @@ test('PostgreSQL replacement migrates, boots and serves /health on a scratch Pos
     });
     if (reply !== 'R') throw new Error('no PostgreSQL authentication reply');
   `;
-  await writeFile(migrate, `${probe}\nappendFileSync(${JSON.stringify(witness)}, 'migrated\\n');`);
+  const migrationEnv = new URL('../../../../server/scripts/migrationEnv.ts', import.meta.url);
+  await writeFile(migrate, `${probe}
+    import {resolveMigrationEnv} from ${JSON.stringify(migrationEnv.href)};
+    const url = assertScratchDatabase(resolveMigrationEnv(process.env, 'postgres').DATABASE_URL);
+    ${connectToScratch}
+    appendFileSync(${JSON.stringify(witness)}, 'migrated\\n');
+  `);
   await writeFile(server.entrypoint, `${probe}
     import {createServer} from 'node:http';
+    const url = assertScratchDatabase(process.env.DATABASE_URL);
+    ${connectToScratch}
     if (!process.env.HANDY_MASTER_SECRET) throw new Error('HANDY_MASTER_SECRET is required');
     if (process.env.HANDY_MASTER_SECRET !== 'fixture-owner-secret') throw new Error('wrong owner-provided master secret');
     appendFileSync(${JSON.stringify(witness)}, 'served\\n');
@@ -178,6 +191,7 @@ test('PostgreSQL replacement migrates, boots and serves /health on a scratch Pos
     `HAPPIER_SERVER_LIGHT_DATA_DIR=${fixture.path('retained-data')}`,
   ].join('\n'));
   const env = { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir, DATABASE_URL: 'postgresql://retained.invalid/live',
+    DIRECT_URL: 'postgresql://retained-direct.invalid/live',
     HANDY_MASTER_SECRET: '', HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'fixture-source',
     HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: fixture.path('retained.env'),
     HAPPIER_SERVER_LIGHT_DATA_DIR: fixture.path('retained-data') };
