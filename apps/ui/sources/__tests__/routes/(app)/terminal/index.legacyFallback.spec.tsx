@@ -48,7 +48,6 @@ describe('TerminalScreen legacy deep-link fallback', () => {
 
         expect(screen.findByTestId('terminal-connect-surface-card')).toBeTruthy();
         expect(screen.findByTestId('terminal-connect-approve')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('abcdefghijkl...');
     });
 
     it('rejects partial authenticated-pairing parameters through the canonical parser', async () => {

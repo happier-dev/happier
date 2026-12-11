@@ -2694,7 +2694,7 @@ describe('OnboardingWizardSurface', () => {
             screen.findByTestId('already-use-happier.home-address')!.props.onChangeText?.('https://typed-relay.example.ts.net');
         });
         await pressOnboarding(screen, 'already-use-happier.home-connect');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Health check returned 404'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('homesJourneys.homeUnreachable'));
         expect(screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')).toBeFalsy();
         expect(nativeTaskScene.specs).toContainEqual(expect.objectContaining({
             kind: 'tailscale.ensureReady.v1',
@@ -2749,7 +2749,7 @@ describe('OnboardingWizardSurface', () => {
             screen.findByTestId('already-use-happier.home-address')!.props.onChangeText?.('https://typed-relay.example.ts.net');
         });
         await pressOnboarding(screen, 'already-use-happier.home-connect');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Health check returned 404'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('homesJourneys.homeUnreachable'));
         expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeFalsy();
 
         runtimeFetchMock.mockImplementation(previousFetchImpl ?? (async (input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })));
@@ -2800,7 +2800,7 @@ describe('OnboardingWizardSurface', () => {
             screen.findByTestId('already-use-happier.home-address')!.props.onChangeText?.('https://typed-relay.example.ts.net');
         });
         await pressOnboarding(screen, 'already-use-happier.home-connect');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Health check returned 404'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('homesJourneys.homeUnreachable'));
         expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeFalsy();
 
         runtimeFetchMock.mockImplementation(previousFetchImpl ?? (async (input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })));

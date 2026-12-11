@@ -15,6 +15,8 @@ import { GlassMaterialSettingsProvider } from '@/components/ui/glass/useGlassMat
 import { glassPresetMaterials } from '@/components/ui/glass/glassMaterial';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { StyleSheet } from 'react-native';
+import { resolveOverlayPointerEvents } from '../resolveOverlayPointerEvents';
 import { OverlayMotionFrame } from './overlayMotion';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -108,7 +110,10 @@ describe('web overlay material composition', () => {
             expect(exit!.frames[1]).not.toHaveProperty('opacity');
             expect(exit!.options.duration).toBe(motionTokens.overlay.popover.exitMs);
             expect(exit!.options.fill).toBeUndefined();
-            expect(frame.style.pointerEvents).toBe('none');
+            // react-native-web compiles the registered pointer-events style to atomic classes, never inline CSS.
+            const [leavingPointerClasses] = (StyleSheet as unknown as (style: unknown) => [string, unknown])([resolveOverlayPointerEvents('none').webStyle]);
+            expect(leavingPointerClasses).not.toBe('');
+            for (const className of leavingPointerClasses.split(' ')) expect(frame.classList.contains(className)).toBe(true);
             expect(frame.style.opacity).toBe('');
             // Leaving, the paint itself and everything beside it fade out and hold until unmount, so the
             // surface does not end in a cut; no ancestor of a blurring paint fades, so every blur keeps its backdrop.

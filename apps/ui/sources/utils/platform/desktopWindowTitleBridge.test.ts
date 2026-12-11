@@ -85,8 +85,8 @@ describe('desktop window title transport', () => {
     it('exposes the title operation through Tauri registration and the main-window capability', () => {
         // Native command registration and ACLs are build-time configuration, inspected at their owners.
         const nativeFile = (path: string) => readFileSync(new URL(`../../../src-tauri/${path}`, import.meta.url), 'utf8');
-        expect(nativeFile('src/lib.rs').includes('window_chrome::desktop_set_window_title,')).toBe(true);
-        expect(nativeFile('build.rs').includes('"desktop_set_window_title",')).toBe(true);
+        // `desktop_commands.rs` is the one inventory feeding native dispatch (`src/lib.rs`) and build-time ACL generation (`build.rs`).
+        expect(nativeFile('desktop_commands.rs').includes('window_chrome::desktop_set_window_title,')).toBe(true);
         const capability = JSON.parse(nativeFile('capabilities/default.json')) as { windows: string[]; permissions: string[] };
         expect(capability.windows).toContain('main');
         expect(capability.permissions).toContain('allow-desktop-set-window-title');

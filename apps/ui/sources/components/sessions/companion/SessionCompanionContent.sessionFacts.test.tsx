@@ -164,7 +164,9 @@ describe('Companion rail real Session facts', () => {
         }
         function offeredChoices(root: ReturnType<Awaited<ReturnType<typeof renderScreen>>['findByTestId']>) {
             const nodes = root?.findAll((node) => typeof node.type === 'string'
-                && typeof node.props.testID === 'string' && node.props.testID.startsWith('permission-footer.choice.')) ?? [];
+                && typeof node.props.testID === 'string'
+                // Lasting grants (Always) fold behind the footer's one "Always…" trigger, beside the direct choices.
+                && (node.props.testID.startsWith('permission-footer.choice.') || node.props.testID === 'permission-footer.standing')) ?? [];
             return nodes.map((node) => `${node.props.testID}:${node.props.accessibilityState?.disabled === true ? 'off' : 'on'}`);
         }
         async function renderBoth() {
@@ -179,7 +181,7 @@ describe('Companion rail real Session facts', () => {
             const screen = await renderBoth();
             try {
                 const tray = offeredChoices(screen.findByTestId('tray'));
-                expect([...tray].sort()).toEqual(['permission-footer.choice.always:on', 'permission-footer.choice.once:on', 'permission-footer.choice.reject:on']);
+                expect([...tray].sort()).toEqual(['permission-footer.choice.once:on', 'permission-footer.choice.reject:on', 'permission-footer.standing:on']);
                 expect(offeredChoices(screen.findByTestId('session-companion-content-summary'))).toEqual(tray);
                 expect(screen.findByTestId('session-companion-content-summary-allow')).toBeNull();
             } finally { await screen.unmount(); }

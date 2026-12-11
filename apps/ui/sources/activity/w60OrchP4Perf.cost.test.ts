@@ -131,6 +131,9 @@ describe('W60-ORCH-P4 UI orchestration, activity & workflow perf cost contracts'
         const stringifySpy = vi.spyOn(JSON, 'stringify');
         const initial = selector(state);
         const initialStringifies = stringifySpy.mock.calls.length;
+        // The stable metadata serializer stringifies each string leaf and key, so the total scales with metadata size;
+        // the absent-audienceContext cost is the calls whose operand is null.
+        const initialNullStringifies = stringifySpy.mock.calls.filter(([value]) => value === null).length;
         stringifySpy.mockClear();
 
         // Trigger a complete-scope refresh with an unrelated tag assignment for an unloaded session
@@ -180,12 +183,12 @@ describe('W60-ORCH-P4 UI orchestration, activity & workflow perf cost contracts'
             });
             timings.push(performance.now() - t0);
         }
-        console.log(`[BENCH][C2-UI-SELECTOR] initialStringifies=${initialStringifies} orgUpdateStringifies=${orgUpdateStringifies} medianMs=${median(timings).toFixed(3)} samples=${timings.map(v => v.toFixed(3)).join(",")}`);
+        console.log(`[BENCH][C2-UI-SELECTOR] initialStringifies=${initialStringifies} initialNullStringifies=${initialNullStringifies} orgUpdateStringifies=${orgUpdateStringifies} medianMs=${median(timings).toFixed(3)} samples=${timings.map(v => v.toFixed(3)).join(",")}`);
 
         // Cost contract: org assignment updates with 1 live key + 1 unloaded key must not JSON.stringify all 400 sessions
         expect(orgUpdateStringifies).toBeLessThan(20);
-        // And initial sign across 400 sessions must not invoke JSON.stringify(null) 800+ times for absent audienceContext
-        expect(initialStringifies).toBeLessThan(count * 3);
+        // And initial sign across 400 sessions must not invoke JSON.stringify(null) for absent audienceContext
+        expect(initialNullStringifies).toBe(0);
     });
 
     it('C3: readActivitySessionRuleMatches & collectActivitySourceSessionAddresses cache per-snapshot rule filtering', () => {

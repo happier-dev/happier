@@ -112,7 +112,7 @@ describe('Home Customize entity reorder binding', () => {
         const group = (id: string) => ({ kind: 'group' as const, id, width: 'full' as const, frameStyle: 'card' as const,
             dividers: 'hairline' as const, children: [vitals(`${id}-child`, 'offline-machine')] });
         const before = HomeHubLayoutV1Schema.parse({ v: 1,
-            order: ['attention', 'first-vitals', 'unavailable-widget', 'start', 'first-group', 'moving-group', 'automations', 'setup', 'last-vitals'],
+            order: ['attention', 'reviews', 'first-vitals', 'unavailable-widget', 'start', 'first-group', 'moving-group', 'automations', 'setup', 'last-vitals'],
             hidden: [], items: [vitals('first-vitals', 'online-machine'),
                 { kind: 'widget', instance: { v: 1, id: 'unavailable-widget',
                     definition: { kind: 'artifact', artifactId: 'unavailable-definition' }, bindings: {} } },
@@ -159,7 +159,7 @@ describe('Home Customize entity reorder binding', () => {
         await flushHookEffects({ cycles: 3 });
         const after = HomeHubLayoutV1Schema.parse(artifact.layout());
         expect(artifact.writes).toHaveLength(concurrentAdd ? 2 : 1);
-        expect(after.order).toEqual(['attention', 'first-vitals', 'unavailable-widget', 'moving-group', 'start', 'first-group', 'automations', 'setup', 'last-vitals',
+        expect(after.order).toEqual(['attention', 'reviews', 'first-vitals', 'unavailable-widget', 'moving-group', 'start', 'first-group', 'automations', 'setup', 'last-vitals',
             ...(concurrentAdd ? ['concurrent-vitals'] : [])]);
         expect(new Map(after.items.map(item => [item.kind === 'group' ? item.id : item.instance.id, item])))
             .toEqual(new Map([...before.items, ...(concurrentAdd ? [vitals('concurrent-vitals', 'offline-machine')] : [])]
