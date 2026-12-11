@@ -1,7 +1,9 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 
 import { startDaemonControlServer } from '@/daemon/controlServer';
@@ -67,7 +69,34 @@ async function readNdjsonStream(
 describe('daemon live extension bridge wiring (composed)', () => {
   const tempDirs: string[] = [];
 
+  let homeUrl: string;
+  let home: ReturnType<typeof createServer>;
+  const teamPolicies = new Map<string, 'allow' | 'capture_only' | 'deny'>();
+  beforeEach(async () => {
+    teamPolicies.clear();
+    home = createServer((request, response) => {
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      if (!url.pathname.startsWith('/v2/sessions/') || url.searchParams.get('projection') !== 'browser-policy'
+        || !request.headers.authorization?.startsWith('Bearer ')) {
+        response.writeHead(404).end();
+        return;
+      }
+      const sessionId = decodeURIComponent(url.pathname.slice('/v2/sessions/'.length));
+      const userBrowserExtension = teamPolicies.get(sessionId);
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        sessionId, ...(userBrowserExtension ? { userBrowserExtension } : {}),
+      }));
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Home fixture did not bind TCP');
+    homeUrl = `http://127.0.0.1:${address.port}`;
+  });
+
   afterEach(async () => {
+    home.close();
+    await once(home, 'close');
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
       if (dir) {
@@ -130,7 +159,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       params: {
         machineId: 'machine-ext-test',
         credentials,
-        serverBaseUrl: 'http://127.0.0.1:3030',
+        serverBaseUrl: homeUrl,
         processEnv: {},
         getApiMachineForSessions: () => null,
         browserSidecarControlAdapterFactory: sidecarFactory,
@@ -421,7 +450,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       params: {
         machineId: 'machine-ext-ctx-auto',
         credentials,
-        serverBaseUrl: 'http://127.0.0.1:3030',
+        serverBaseUrl: homeUrl,
         processEnv: {},
         getApiMachineForSessions: () => null,
         browserSidecarControlAdapterFactory: sidecarFactory,
@@ -632,7 +661,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           token: 'test-token',
           encryption: { type: 'legacy', secret: new Uint8Array(32) },
         },
-        serverBaseUrl: 'https://api.happier.example.test',
+        serverBaseUrl: homeUrl,
         daemonSessionMutationCustody: {
           stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
           stageTranscriptMessage: async (mutation) => {
@@ -923,7 +952,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           token: 'test-token',
           encryption: { type: 'legacy', secret: new Uint8Array(32) },
         },
-        serverBaseUrl: 'https://api.happier.example.test',
+        serverBaseUrl: homeUrl,
         daemonSessionMutationCustody: {
           stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
           stageTranscriptMessage: async (mutation) => {
@@ -1042,10 +1071,12 @@ describe('daemon live extension bridge wiring (composed)', () => {
     }
   });
 
-  it('wires effective userBrowserExtensionPolicy through activateDevicesRole (entry.ts) into broker and drag-in authorization (browser-r4-policy)', async () => {
+  it('uses the exact admitted Team for extension control and Native Host drag-in through activateDevicesRole', async () => {
     const { activateDevicesRole } = await import('../../roles/devices/entry');
     const custodianAccountId = 'acct-devices-policy';
+    teamPolicies.set('sess-devices-policy', 'capture_only');
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const delivered: string[] = [];
     let controlRoutes: BrowserDaemonControlRoutes | null = null;
     const activation = await activateDevicesRole({
       params: {
@@ -1054,7 +1085,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           token: 'test-token',
           encryption: { type: 'legacy', secret: new Uint8Array(32) },
         },
-        serverBaseUrl: 'https://api.happier.example.test',
+        serverBaseUrl: homeUrl,
         daemonSessionMutationCustody: {
           stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
           stageTranscriptMessage: async () => {},
@@ -1064,13 +1095,19 @@ describe('daemon live extension bridge wiring (composed)', () => {
           controlRoutes = routes;
         },
         extensionBridge,
+        deliverExtensionBridgeSessionComposerCapture: ({ sessionId }) => { delivered.push(sessionId); },
         extensionBridgeCustodianAccountId: custodianAccountId,
         processEnv: {
-          HAPPIER_USER_BROWSER_EXTENSION_POLICY: 'capture_only',
+          HAPPIER_USER_BROWSER_EXTENSION_POLICY: 'deny',
         },
       },
       runtimeActionRouteProviderTarget: {},
-      resolveServerFeaturesSnapshot: () => undefined,
+      resolveServerFeaturesSnapshot: () => ({
+        status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: {
+          browser: { enabled: true, internal: { enabled: true }, context: { enabled: true }, viewTargets: { enabled: true } },
+        } }),
+      }),
       readSessionAccountId: () => custodianAccountId,
       sessionAccounts: {
         resolveSessionAccountContext: async () => null,
@@ -1091,9 +1128,9 @@ describe('daemon live extension bridge wiring (composed)', () => {
 
     const detachWriter = extensionBridge.attachBridgeWriter(() => {});
     try {
-      // Pre-attach drag-in authorization MUST be refused under capture_only wired by entry.ts
+      await activation.browser.refreshRouteOwners();
       expect(
-        extensionBridge.handleDragInAuthorize({
+        await extensionBridge.handleDragInAuthorize({
           kind: 'drag_in_authorize',
           tabId: 77,
           browserSessionId: 'sess-devices-policy',
@@ -1103,8 +1140,18 @@ describe('daemon live extension bridge wiring (composed)', () => {
         policy: 'capture_only',
       });
 
-      // Wait briefly for initial refresh, then verify openView on userBrowser is refused with permission_denied
-      await activation.browser.refreshRouteOwners();
+      await expect(extensionBridge.handleDragInAuthorize({
+        kind: 'drag_in_authorize', browserSessionId: 'sess-personal',
+      })).resolves.toEqual({ allowed: true, policy: 'allow' });
+      const capture = (sessionId: string) => extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit', mode: 'tab', destination: 'active_session', sessionId,
+        payload: { kind: 'tab', textExcerpt: 'test' },
+      });
+      await expect(capture('sess-devices-policy')).resolves.toEqual({ captured: true });
+      teamPolicies.set('sess-devices-policy', 'deny');
+      await expect(capture('sess-devices-policy')).resolves.toMatchObject({ captured: false, errorCode: 'permission_denied' });
+      await expect(capture('sess-personal')).resolves.toEqual({ captured: true });
+      expect(delivered).toEqual(['sess-devices-policy', 'sess-personal']);
       expect(controlRoutes).not.toBeNull();
       const openResult = await controlRoutes!.dispatchCommand(
         {
@@ -1120,6 +1167,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
         {
           authorization: {
             kind: 'session.browser',
+            sessionId: 'sess-devices-policy',
+            userBrowserExtension: 'capture_only',
             actorAccountId: custodianAccountId,
             custodianAccountId,
           },
@@ -1226,7 +1275,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           token: 'test-token',
           encryption: { type: 'legacy', secret: new Uint8Array(32) },
         },
-        serverBaseUrl: 'https://api.happier.example.test',
+        serverBaseUrl: homeUrl,
         daemonSessionMutationCustody: {
           stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
           stageTranscriptMessage: async (mutation) => {
@@ -1443,7 +1492,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           token: 'test-token',
           encryption: { type: 'legacy', secret: new Uint8Array(32) },
         },
-        serverBaseUrl: 'https://api.happier.example.test',
+        serverBaseUrl: homeUrl,
         daemonSessionMutationCustody: {
           stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
           stageTranscriptMessage: async () => {},

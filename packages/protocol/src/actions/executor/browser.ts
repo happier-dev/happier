@@ -3,9 +3,10 @@ import {
   RuntimeActionIdV1Schema,
   type RuntimeActionIdV1,
 } from '../actionIds.js';
+import { BROWSER_BRIDGE_CAPTURE_TO_TARGET_ACTION_ID } from '../actionIdsBrowser.js';
 import type { RuntimeActionDispatchArgs } from './types.js';
 import { BrowserCommandDispatchResultV1Schema } from '../../browser/control/v1.js';
-import { projectActionFailureCauseV1 } from '../actionExecutionResult.js';
+import { readActionFailureCauseV1 } from '../actionExecutionResult.js';
 
 export const BROWSER_RUNTIME_ACTION_IDS = [
   ...ACTION_ID_FAMILIES_V1.browser_control,
@@ -28,7 +29,8 @@ export function projectExternalActionBrowserSessionIdV1(actionId: string, input:
   const action = RuntimeActionIdV1Schema.safeParse(actionId);
   if (!action.success || !isBrowserRuntimeActionId(action.data)
     || !input || typeof input !== 'object' || Array.isArray(input)) return undefined;
-  const sessionId = (input as Readonly<Record<string, unknown>>).browserSessionId;
+  const record = input as Readonly<Record<string, unknown>>;
+  const sessionId = action.data === BROWSER_BRIDGE_CAPTURE_TO_TARGET_ACTION_ID ? record.sessionId : record.browserSessionId;
   return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
 }
 
@@ -43,7 +45,7 @@ export async function executeBrowserRuntimeAction(args: RuntimeActionDispatchArg
   const command = BrowserCommandDispatchResultV1Schema.safeParse(result);
   if (command.success && command.data.status === 'failed') {
     return { ok: false, errorCode: command.data.error.code, error: command.data.error.message, details: command.data,
-      failureCause: projectActionFailureCauseV1({ name: 'Error', code: command.data.error.code }, args.actionId) };
+      failureCause: readActionFailureCauseV1({ phase: args.actionId, errorClass: 'Error', errorCode: command.data.error.code, httpStatus: null }) };
   }
   return result;
 }

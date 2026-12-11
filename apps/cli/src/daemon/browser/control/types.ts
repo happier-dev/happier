@@ -7,14 +7,17 @@ import type {
 } from '@happier-dev/protocol';
 import { BrowserDaemonViewV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
+import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 
 export type BrowserCommandScope = Readonly<{
   signal?: AbortSignal;
   /** Containing operation's absolute deadline, in Date.now() milliseconds. */
   deadlineMs?: number;
   sessionBrowserAccess?: SocketRpcSessionBrowserAuthorizationContext;
+  sessionBrowserPolicy?: AdmittedSessionBrowserPolicyV1;
   requester?: Readonly<{
     actorAccountId?: string;
     custodianAccountId?: string;
@@ -24,17 +27,23 @@ export type BrowserCommandScope = Readonly<{
 
 /** Carry admitted custody to profile selection without forwarding credentials to CDP. */
 export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
-  'signal' | 'authorization' | 'externalActionExecutionAuthorization' | 'machineAdmission' | 'requesterSessionBootstrap'>): BrowserCommandScope {
+  'signal' | 'authorization' | 'externalActionExecutionAuthorization' | 'machineAdmission' | 'requesterSessionBootstrap'
+    | 'authenticatedLocalRootCustody'>): BrowserCommandScope {
   const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
+  const signedRoot = readRetainedVerifiedExternalActionRequester(context?.externalActionExecutionAuthorization)?.authorization.binding;
+  const localRoot = context?.externalActionExecutionAuthorization === undefined ? context?.authenticatedLocalRootCustody : undefined;
   const admission = context?.machineAdmission
     ?? context?.requesterSessionBootstrap?.savedSecretOperationContext.machineAdmission
     ?? requester?.savedSecretOperationContext.machineAdmission;
   const sessionBrowserAccess = context?.authorization?.kind === 'session.browser' ? context.authorization : undefined;
+  const sessionBrowserPolicy = sessionBrowserAccess?.sessionId ? sessionBrowserAccess : signedRoot?.browserSessionPolicy;
   return { signal: context?.signal,
     ...(sessionBrowserAccess ? { sessionBrowserAccess } : {}),
-    ...(sessionBrowserAccess || admission || context?.requesterSessionBootstrap || requester ? { requester: {
-      actorAccountId: sessionBrowserAccess?.actorAccountId ?? admission?.actorAccountId ?? context?.requesterSessionBootstrap?.attribution.accountId,
-      custodianAccountId: sessionBrowserAccess?.custodianAccountId ?? admission?.custodianAccountId,
+    ...(sessionBrowserPolicy ? { sessionBrowserPolicy } : {}),
+    ...(sessionBrowserAccess || admission || context?.requesterSessionBootstrap || requester || signedRoot || localRoot ? { requester: {
+      actorAccountId: sessionBrowserAccess?.actorAccountId ?? admission?.actorAccountId
+        ?? signedRoot?.accountId ?? context?.requesterSessionBootstrap?.attribution.accountId ?? localRoot?.accountId,
+      custodianAccountId: sessionBrowserAccess?.custodianAccountId ?? admission?.custodianAccountId ?? signedRoot?.custodianAccountId,
       role: admission?.role,
     } } : {}) };
 }

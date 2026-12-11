@@ -17,6 +17,7 @@ import { IrohEndpointDescriptorV1Schema, type IrohEndpointDescriptorV1 } from '@
 import { type PeerFlowKindV1 } from '@happier-dev/protocol/machines/peer/mediation/flowKind';
 import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { projectSessionEffectiveAccessV1, resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
+import { readAdmittedSessionBrowserPolicyInTx } from '@/app/session/access/sessionBrowserPolicy';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 
 import { readMachineLiveStreamFeatureEnv, readMachineTunnelFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -637,8 +638,10 @@ export function registerPeerMediationGrantRoutes(
                             sessionId: binding.sessionBrowserSessionId, capability: 'readTranscript',
                             authentication: readSessionAccessAuthenticationFromRequest(request) });
                         if (decision.status !== 'allowed') return null;
+                        const policy = await readAdmittedSessionBrowserPolicyInTx(tx, binding.sessionBrowserSessionId);
+                        if (!policy) return null;
                         return { custodianAccountId: machine.accountId, sessionBrowserAccess: {
-                            kind: 'session.browser' as const, sessionId: binding.sessionBrowserSessionId,
+                            kind: 'session.browser' as const, ...policy,
                             actorAccountId: accountId, custodianAccountId: machine.accountId,
                             machineId: sourceAdmission.payload.machineId, installationId: sourceAdmission.payload.installationId,
                             effectiveAccess: projectSessionEffectiveAccessV1(decision.access),

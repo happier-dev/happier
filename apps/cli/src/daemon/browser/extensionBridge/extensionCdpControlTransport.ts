@@ -38,6 +38,8 @@ export type ExtensionBridgeCaptureDeliveryResult =
   | Readonly<{ captured: true }>
   | Readonly<{ captured: false; errorCode: ExtensionBridgeErrorCode; error: string }>;
 
+type DragInAuthorizer = (sessionId: string) => Promise<ExtensionBridgeDragInAuthorizeResult>;
+
 export type ExtensionBridgeDragInAuthorizeResult = Readonly<{
   allowed: boolean;
   policy?: 'allow' | 'capture_only' | 'deny';
@@ -164,8 +166,8 @@ export type ExtensionCdpControlTransport = BrowserSidecarCdpEventCapableTranspor
   ownsBridgeConnection(id: unknown): boolean;
   handleIncomingBridgeMessage(message: unknown): void;
   handleCaptureSubmit(message: unknown): Promise<ExtensionBridgeCaptureDeliveryResult>;
-  setDragInAuthorizer(authorizer: (() => ExtensionBridgeDragInAuthorizeResult) | null): () => void;
-  handleDragInAuthorize(message: unknown): ExtensionBridgeDragInAuthorizeResult;
+  setDragInAuthorizer(authorizer: DragInAuthorizer | null): () => void;
+  handleDragInAuthorize(message: unknown): Promise<ExtensionBridgeDragInAuthorizeResult>;
   dispose(): void;
 }>;
 
@@ -194,7 +196,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   }
 
   let activeConnection: BridgeConnection | null = null;
-  let dragInAuthorizer: (() => ExtensionBridgeDragInAuthorizeResult) | null = null;
+  let dragInAuthorizer: DragInAuthorizer | null = null;
   let disposed = false;
   let settleClosed!: (error: BrowserSidecarCdpTransportError) => void;
   const closed = new Promise<BrowserSidecarCdpTransportError>((resolve) => {
@@ -319,12 +321,13 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
   }
 
-  function handleDragInAuthorize(message: unknown): ExtensionBridgeDragInAuthorizeResult {
-    if (disposed || !isRecord(message) || message.kind !== 'drag_in_authorize' || !dragInAuthorizer) {
+  async function handleDragInAuthorize(message: unknown): Promise<ExtensionBridgeDragInAuthorizeResult> {
+    if (disposed || !isRecord(message) || message.kind !== 'drag_in_authorize'
+      || typeof message.browserSessionId !== 'string' || !message.browserSessionId.trim() || !dragInAuthorizer) {
       return { allowed: false, policy: 'deny' };
     }
     try {
-      return dragInAuthorizer();
+      return await dragInAuthorizer(message.browserSessionId.trim());
     } catch {
       return { allowed: false, policy: 'deny' };
     }
@@ -474,7 +477,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     async openPage(input) {
       assertCustody(input);
       assertAllowedExtensionNavigationUrl(input.url);
-      const captureSessionId = input.sessionBrowserAccess?.sessionId;
+      const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId;
       const result = await sendBridgeRequest(
         {
           kind: 'open_tab',
@@ -497,7 +500,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     },
     async attachTab(input) {
       assertCustody(input);
-      const captureSessionId = input.sessionBrowserAccess?.sessionId;
+      const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId;
       const result = await sendBridgeRequest(
         {
           kind: 'attach_tab',
@@ -668,7 +671,7 @@ export function registerExtensionBridgeControlRoutes(
         return reply.code(409).send({ ok: false, errorCode: 'adapter_unavailable', error: 'Browser extension disconnected.' });
       }
       if (isRecord(request.body) && request.body.kind === 'drag_in_authorize') {
-        const decision = options.bridge.handleDragInAuthorize(request.body);
+        const decision = await options.bridge.handleDragInAuthorize(request.body);
         return reply.code(200).send({
           ok: decision.allowed,
           allowed: decision.allowed,

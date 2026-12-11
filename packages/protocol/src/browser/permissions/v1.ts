@@ -18,6 +18,9 @@ export const BrowserPermissionKindV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type BrowserPermissionKindV1 = z.infer<typeof BrowserPermissionKindV1Schema>;
 
+export const BrowserUserBrowserExtensionPolicyV1Schema = z.enum(['allow', 'capture_only', 'deny']);
+export type BrowserUserBrowserExtensionPolicyV1 = z.infer<typeof BrowserUserBrowserExtensionPolicyV1Schema>;
+
 export const BrowserPermissionStateV1Schema = lazyZodSchema(() => z.enum(['allowed', 'denied', 'prompt']));
 export type BrowserPermissionStateV1 = z.infer<typeof BrowserPermissionStateV1Schema>;
 

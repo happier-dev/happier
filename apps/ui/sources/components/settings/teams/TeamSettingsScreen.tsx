@@ -33,6 +33,7 @@ import {
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import { DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1 } from '@happier-dev/protocol/browser/policy/v1';
 import { t } from '@/text';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
@@ -422,7 +423,10 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
         field: K,
         value: TeamPolicyField[K],
     ) => {
-        if (!canEdit || policy[field] === value) return;
+        const current = field === 'userBrowserExtension'
+            ? policy.userBrowserExtension ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension
+            : policy[field];
+        if (!canEdit || current === value) return;
         void patch({ [field]: value } as Pick<TeamPolicyField, K>);
     };
 

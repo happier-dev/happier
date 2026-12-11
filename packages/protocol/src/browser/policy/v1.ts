@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 
-import { BrowserPermissionKindV1Schema } from '../permissions/v1.js';
+import { BrowserPermissionKindV1Schema, BrowserUserBrowserExtensionPolicyV1Schema, type BrowserUserBrowserExtensionPolicyV1 } from '../permissions/v1.js';
 import { BrowserProfileStorageModeV1Schema } from '../profile/v1.js';
 import { BrowserViewTargetKindV1Schema } from '../target/v1.js';
 import { BrowserHttpOriginV1Schema, BrowserHttpUrlV1Schema } from '../url.js';
@@ -27,8 +27,7 @@ export type BrowserPolicyReasonCodeV1 = z.infer<typeof BrowserPolicyReasonCodeV1
 export const BrowserPermissionActionPolicyV1Schema = z.enum(['deny', 'prompt', 'allow']);
 export type BrowserPermissionActionPolicyV1 = z.infer<typeof BrowserPermissionActionPolicyV1Schema>;
 
-export const BrowserUserBrowserExtensionPolicyV1Schema = z.enum(['allow', 'capture_only', 'deny']);
-export type BrowserUserBrowserExtensionPolicyV1 = z.infer<typeof BrowserUserBrowserExtensionPolicyV1Schema>;
+export { BrowserUserBrowserExtensionPolicyV1Schema, type BrowserUserBrowserExtensionPolicyV1 } from '../permissions/v1.js';
 
 export const BrowserTargetPermissionPolicyV1Schema = z.strictObject({
     downloads: z._default(z.optional(BrowserPermissionActionPolicyV1Schema), 'deny'),

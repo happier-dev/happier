@@ -696,6 +696,15 @@ Brokered Provider admission refuses the resource custodian's own Account with
 Connected services can remain brokered: Muse sharing uses the Meta route in a
 compatible Agent, while the Muse Agent itself requires a personal login.
 
+### Personal Browser extension
+
+The Team's `teams.policy.set` Action accepts `userBrowserExtension` with `allow`,
+`capture_only`, or `deny`. Home retains it in the existing Team policy document
+and projects it along with the admitted Session. It applies to the Session's
+primary Team. An explicitly personal capture uses the personal default.
+Changing this setting leaves managed Session defaults intact. Changing those
+defaults leaves the Browser setting intact.
+
 ## Shared Provider quota
 
 In 0.3 development, a brokered recipient can ask for remaining Provider quota

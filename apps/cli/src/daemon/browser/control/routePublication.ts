@@ -13,12 +13,14 @@ import { createBrowserDiagnosticsInteractionTransport } from "@/daemon/browser/d
 import { createBrowserDiagnosticsDaemonStore } from "@/daemon/browser/diagnostics/store";
 import { createBrowserDaemonControlBroker } from "@/daemon/browser/control/broker";
 import { createBrowserDaemonControlRoutes, type BrowserDaemonControlRoutes } from "@/daemon/browser/control/routes";
-import type { BrowserDaemonControlAdapter } from "@/daemon/browser/control/types";
+import type { BrowserCommandScope, BrowserDaemonControlAdapter } from "@/daemon/browser/control/types";
 import { createExtensionBridgeControlAdapter } from "@/daemon/browser/extensionBridge/extensionBridgeBrokerAdapter";
 import { createExtensionBridgeActionHandler, type CreateExtensionBridgeActionHandlerInput } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
+import { fetchAdmittedSessionBrowserPolicy } from "@/session/transport/http/sessionsHttp";
+import { evaluateUserBrowserExtensionPolicyV1 } from "@happier-dev/protocol/browser/policy/v1";
 import { captureBrowserContext } from "@/daemon/browser/extensionBridge/captureBrowserContext";
 import type { BrowserContextMessagePayloadV1 } from "@happier-dev/protocol/browser/context/v1";
-import type { ExtensionCdpControlTransport } from "@/daemon/browser/extensionBridge/extensionCdpControlTransport";
+import { ExtensionBridgeTransportError, type ExtensionCdpControlTransport } from "@/daemon/browser/extensionBridge/extensionCdpControlTransport";
 import { createBrowserContextRoutes, type BrowserContextRoutes } from "@/daemon/browser/context/routes";
 import { createUnavailableBrowserContextSource, type BrowserContextSource } from "@/daemon/browser/context/source";
 import { createSidecarCdpBrowserContextSource } from "@/daemon/browser/context/cdp/productSource";
@@ -123,7 +125,6 @@ deliverExtensionBridgeSessionComposerCapture?: (input: Readonly<{
   capture: Parameters<NonNullable<CreateExtensionBridgeActionHandlerInput['onCaptureAccepted']>>[0];
 }>) => Promise<void> | void;
 deliverExtensionBridgeSideChatCapture?: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'];
-userBrowserExtensionPolicy?: CreateExtensionBridgeActionHandlerInput['userBrowserExtensionPolicy'];
 processEnv: NodeJS.ProcessEnv;
 }>;
   runtimeActionRouteProviderTarget: Readonly<{
@@ -207,15 +208,20 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     null;
   let browserDiagnosticsActionRoutesHasInteraction = false;
   const browserControlBroker = createBrowserDaemonControlBroker();
+  const readExtensionBridgeSessionPolicy = (sessionId: string, signal?: AbortSignal) =>
+    fetchAdmittedSessionBrowserPolicy({
+      token: params.credentials.token,
+      serverHttpBaseUrl: params.serverBaseUrl,
+      sessionId,
+      signal: signal ? AbortSignal.any([shutdownSignal, signal]) : shutdownSignal,
+    });
   const extensionBridgeControlAdapter = params.extensionBridge
     ? createExtensionBridgeControlAdapter({
         bridge: params.extensionBridge,
         ...(params.extensionBridgeCustodianAccountId
           ? { custodianAccountId: params.extensionBridgeCustodianAccountId }
           : {}),
-        ...(params.userBrowserExtensionPolicy !== undefined
-          ? { userBrowserExtensionPolicy: params.userBrowserExtensionPolicy }
-          : {}),
+        readSessionBrowserPolicy: readExtensionBridgeSessionPolicy,
       })
     : null;
   const extensionBridgeClientActionDispatch = createClientActionReverseDispatcher(
@@ -353,26 +359,46 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     }
   }
 
+  async function requireExtensionCaptureTarget(sessionId: string, scope?: BrowserCommandScope): Promise<void> {
+    const owner = readSessionAccountId(sessionId);
+    if (owner && params.extensionBridgeCustodianAccountId && owner !== params.extensionBridgeCustodianAccountId) {
+      throw new ExtensionBridgeTransportError('permission_denied', 'Capture target Session does not belong to the Machine custodian account.');
+    }
+    // The signed Action already admitted this exact Session. Native Host ingress
+    // and captures whose destination was resolved here use the existing Home Session read.
+    if (scope?.sessionBrowserPolicy?.sessionId === sessionId) return;
+    let policy;
+    try {
+      policy = await readExtensionBridgeSessionPolicy(sessionId, scope?.signal);
+    } catch (error) {
+      throw new ExtensionBridgeTransportError('capture_target_unavailable',
+        error instanceof Error ? error.message : 'Capture target Session policy is unavailable.');
+    }
+    if (!policy) throw new ExtensionBridgeTransportError('capture_target_unavailable', 'Capture target Session policy is unavailable.');
+    const decision = evaluateUserBrowserExtensionPolicyV1(policy.userBrowserExtension, 'capture');
+    if (!decision.allowed) throw new ExtensionBridgeTransportError('permission_denied', decision.message);
+  }
+
   const extensionBridgeCaptureSink: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'] =
-    params.onExtensionBridgeCapture ??
-    (async (capture) => {
+    async (capture, scope) => {
+      if (params.onExtensionBridgeCapture) {
+        if (capture.sessionId) await requireExtensionCaptureTarget(capture.sessionId, scope);
+        await params.onExtensionBridgeCapture(capture, scope);
+        return;
+      }
       if (capture.destination === 'side_chat' && capture.newSideChat === true && !capture.sessionId?.trim()
         && !params.deliverExtensionBridgeSideChatCapture) {
         if (await openFreshSideChatDraft(captureBrowserContext(capture)) === 'applied') return;
         // A known missing Side Chat host leaves the capture unconsumed. Use the ordinary Session route.
       } else if (capture.destination === 'side_chat') {
         const explicitSessionId = capture.sessionId?.trim();
-        if (explicitSessionId && params.extensionBridgeCustodianAccountId) {
-          const sessionOwnerAccountId = readSessionAccountId(explicitSessionId);
-          if (sessionOwnerAccountId && sessionOwnerAccountId !== params.extensionBridgeCustodianAccountId) {
-            throw new Error('Capture target session does not belong to the Machine custodian account.');
-          }
-        }
+        if (explicitSessionId) await requireExtensionCaptureTarget(explicitSessionId, scope);
         if (params.deliverExtensionBridgeSideChatCapture) {
           await params.deliverExtensionBridgeSideChatCapture(capture);
           return;
         }
         let sideChatSessionId: string | undefined;
+        let admittedSessionId = explicitSessionId;
         if (explicitSessionId) {
           sideChatSessionId = (await openSideChatForSession(explicitSessionId)) ?? explicitSessionId;
         } else {
@@ -383,12 +409,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
               (await resolveActiveSessionFromCurrentUi()) ||
               undefined;
             if (activeSessionId) {
-              if (params.extensionBridgeCustodianAccountId) {
-                const sessionOwnerAccountId = readSessionAccountId(activeSessionId);
-                if (sessionOwnerAccountId && sessionOwnerAccountId !== params.extensionBridgeCustodianAccountId) {
-                  throw new Error('Capture target session does not belong to the Machine custodian account.');
-                }
-              }
+              await requireExtensionCaptureTarget(activeSessionId, scope);
+              admittedSessionId = activeSessionId;
               sideChatSessionId = await openSideChatForSession(activeSessionId);
             }
           }
@@ -396,12 +418,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         if (!sideChatSessionId) {
           throw new Error('No open Side Chat target is available for capture delivery.');
         }
-        if (params.extensionBridgeCustodianAccountId) {
-          const sessionOwnerAccountId = readSessionAccountId(sideChatSessionId);
-          if (sessionOwnerAccountId && sessionOwnerAccountId !== params.extensionBridgeCustodianAccountId) {
-            throw new Error('Capture target session does not belong to the Machine custodian account.');
-          }
-        }
+        if (sideChatSessionId !== admittedSessionId) await requireExtensionCaptureTarget(sideChatSessionId, scope);
         await deliverCaptureToSessionDraft(sideChatSessionId, captureBrowserContext(capture), 'Side Chat');
         return;
       }
@@ -414,32 +431,25 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       if (!targetSessionId) {
         throw new Error('No explicit active session target is available for capture delivery.');
       }
-      if (params.extensionBridgeCustodianAccountId) {
-        const sessionOwnerAccountId = readSessionAccountId(targetSessionId);
-        if (sessionOwnerAccountId && sessionOwnerAccountId !== params.extensionBridgeCustodianAccountId) {
-          throw new Error('Capture target session does not belong to the Machine custodian account.');
-        }
-      }
+      await requireExtensionCaptureTarget(targetSessionId, scope);
       if (params.deliverExtensionBridgeSessionComposerCapture) {
         await params.deliverExtensionBridgeSessionComposerCapture({ sessionId: targetSessionId, capture });
         return;
       }
       await deliverCaptureToSessionDraft(targetSessionId, captureBrowserContext(capture), 'Active session');
-    });
+    };
   const extensionBridgeActionHandler = params.extensionBridge
     ? createExtensionBridgeActionHandler({
         bridge: params.extensionBridge,
         ...(params.extensionBridgeCustodianAccountId
           ? { custodianAccountId: params.extensionBridgeCustodianAccountId }
           : {}),
-        ...(params.userBrowserExtensionPolicy !== undefined
-          ? { userBrowserExtensionPolicy: params.userBrowserExtensionPolicy }
-          : {}),
         ...(extensionBridgeControlAdapter
           ? { adapter: extensionBridgeControlAdapter }
           : {}),
         featureGate: browserDaemonFeatureGate,
         processEnv: params.processEnv,
+        readSessionBrowserPolicy: readExtensionBridgeSessionPolicy,
         onCaptureAccepted: extensionBridgeCaptureSink,
       })
     : null;

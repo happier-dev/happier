@@ -1367,10 +1367,11 @@ class AuthModule {
                 if (!principal) throw refuse('workspace_sync_principal', 'invalid_token');
                 await bindWorkspaceSyncSource(principal.authority);
             }
-            if (!await admitExternalActionBrowserSessionInTx(db, { binding: supplied, actionInput: context.input,
+            const browserAdmission = await admitExternalActionBrowserSessionInTx(db, { binding: supplied, actionInput: context.input,
                 browserSessionId: context.browserSessionId, authentication: { env: process.env,
                     authority: readExternalActionBindingAuthority(supplied),
-                    authenticationEvidence: supplied.authentication.evidence, tokenEpoch: supplied.authentication.tokenEpoch } })) {
+                    authenticationEvidence: supplied.authentication.evidence, tokenEpoch: supplied.authentication.tokenEpoch } });
+            if (!browserAdmission) {
                 throw refuse('browser_session', 'target_unavailable');
             }
             if (supplied.restrictedSessionSpawnCodec) {
@@ -1381,7 +1382,7 @@ class AuthModule {
                     accountId: supplied.accountId, actionId: supplied.actionId, selection,
                 }))) throw refuse('restricted_before_action_currentness', 'source_changed');
             }
-            return this.issueExternalActionExecutionAuthorization(supplied);
+            return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission });
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1433,12 +1434,13 @@ class AuthModule {
             throw refuse('original_session_target', 'target_unavailable');
         }
         await bindWorkspaceSyncSource(principal.authority);
-        if (!await admitExternalActionBrowserSessionInTx(db, { binding: supplied, actionInput: context.input,
+        const browserAdmission = await admitExternalActionBrowserSessionInTx(db, { binding: supplied, actionInput: context.input,
             browserSessionId: context.browserSessionId, authentication: { env: process.env, authority: principal.authority,
-                authenticationEvidence: principal.authenticationEvidence, apiTokenGrant: principal.grant } })) {
+                authenticationEvidence: principal.authenticationEvidence, apiTokenGrant: principal.grant } });
+        if (!browserAdmission) {
             throw refuse('api_browser_session', 'target_unavailable');
         }
-        return this.issueExternalActionExecutionAuthorization(supplied);
+        return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission });
     }
 
     private async issueExternalActionExecutionAuthorization(

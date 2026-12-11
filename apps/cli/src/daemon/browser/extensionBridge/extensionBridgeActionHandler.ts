@@ -8,10 +8,10 @@ import {
   BrowserBridgeStatusResultV1Schema,
 } from '@happier-dev/protocol/actions/browserBridgeActions';
 import {
-  DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,
   evaluateUserBrowserExtensionPolicyV1,
-  type BrowserUserBrowserExtensionPolicyV1,
 } from '@happier-dev/protocol/browser/policy/v1';
+
+import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 
 import { browserCommandScope, type BrowserCommandScope } from '../control/types';
 import type { BrowserDaemonFeatureGate } from '../featureGate';
@@ -57,12 +57,11 @@ export type CreateExtensionBridgeActionHandlerInput = Readonly<{
   platform?: NativeHostPlatform;
   processEnv?: NodeJS.ProcessEnv;
   featureGate?: Pick<BrowserDaemonFeatureGate, 'isEnabled'>;
+  readSessionBrowserPolicy?: (sessionId: string, signal?: AbortSignal) => Promise<AdmittedSessionBrowserPolicyV1 | null>;
   onCaptureAccepted?: (
     capture: ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>,
+    scope?: BrowserCommandScope,
   ) => Promise<void> | void;
-  userBrowserExtensionPolicy?:
-    | BrowserUserBrowserExtensionPolicyV1
-    | ((scope: BrowserCommandScope) => BrowserUserBrowserExtensionPolicyV1 | undefined);
 }>;
 
 export function createExtensionBridgeActionHandler(
@@ -86,14 +85,7 @@ export function createExtensionBridgeActionHandler(
     }
   });
 
-  function resolveExtensionPolicy(scope: BrowserCommandScope): BrowserUserBrowserExtensionPolicyV1 {
-    const raw = typeof options.userBrowserExtensionPolicy === 'function'
-      ? options.userBrowserExtensionPolicy(scope)
-      : options.userBrowserExtensionPolicy;
-    return raw ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;
-  }
-
-  function admitCapture(scope: BrowserCommandScope):
+  function admitCapture(scope?: BrowserCommandScope):
     | Readonly<{ allowed: true }>
     | Readonly<{ allowed: false; code: 'runtime_action_disabled' | 'permission_denied'; message: string }> {
     if (options.featureGate && !options.featureGate.isEnabled('browser.context')) {
@@ -103,7 +95,8 @@ export function createExtensionBridgeActionHandler(
         message: 'runtime_action_disabled:browser:browser_context_route_unavailable',
       };
     }
-    const policyDecision = evaluateUserBrowserExtensionPolicyV1(resolveExtensionPolicy(scope), 'capture');
+    if (!scope?.sessionBrowserPolicy) return { allowed: true };
+    const policyDecision = evaluateUserBrowserExtensionPolicyV1(scope.sessionBrowserPolicy.userBrowserExtension, 'capture');
     if (!policyDecision.allowed) {
       return {
         allowed: false,
@@ -116,7 +109,7 @@ export function createExtensionBridgeActionHandler(
 
   const unsubscribeCaptures = options.onCaptureAccepted
     ? options.bridge.subscribeCaptures(async (rawCapture) => {
-        const admission = admitCapture(browserCommandScope(undefined));
+        const admission = admitCapture();
         if (!admission.allowed) {
           throw new ExtensionBridgeTransportError(admission.code, admission.message);
         }
@@ -150,7 +143,7 @@ export function createExtensionBridgeActionHandler(
           };
         }
         const connected = options.bridge.isConnected();
-        const policy = resolveExtensionPolicy(scope);
+        const policy = scope.sessionBrowserPolicy?.userBrowserExtension;
         const status = policy === 'deny' ? 'policy_disabled' : connected ? 'connected'
           : hasNativeHostManifest({ platform: options.platform, homeDir: options.homeDir }) ? 'disconnected' : 'not_installed';
         return BrowserBridgeStatusResultV1Schema.parse({
@@ -216,17 +209,19 @@ export function createExtensionBridgeActionHandler(
             message: decision.message,
           };
         }
-        const policyDecision = evaluateUserBrowserExtensionPolicyV1(resolveExtensionPolicy(scope), 'attach');
-        if (!policyDecision.allowed) {
-          return {
-            status: 'failed',
-            errorCode: 'permission_denied',
-            message: policyDecision.message,
-          };
+        if (scope.sessionBrowserPolicy && scope.sessionBrowserPolicy.sessionId !== input.browserSessionId) {
+          return { status: 'failed', errorCode: 'permission_denied', message: 'Browser policy is admitted for a different Session.' };
         }
         try {
+          const policy = scope.sessionBrowserPolicy
+            ?? await options.readSessionBrowserPolicy?.(input.browserSessionId, scope.signal);
+          const policyDecision = evaluateUserBrowserExtensionPolicyV1(policy?.userBrowserExtension, 'attach');
+          if (!policyDecision.allowed) {
+            return { status: 'failed', errorCode: 'permission_denied', message: policyDecision.message };
+          }
           const handle = await options.bridge.attachTab({
             ...scope,
+            ...(policy ? { sessionBrowserPolicy: policy } : {}),
             tabId: input.tabId,
             browserSessionId: input.browserSessionId,
             ...(input.viewId ? { viewId: input.viewId } : {}),
@@ -308,6 +303,9 @@ export function createExtensionBridgeActionHandler(
             message: decision.message,
           };
         }
+        if (input.sessionId && scope.sessionBrowserPolicy && scope.sessionBrowserPolicy.sessionId !== input.sessionId) {
+          return { status: 'failed', errorCode: 'permission_denied', message: 'Browser policy is admitted for a different Session.' };
+        }
         const captureAdmission = admitCapture(scope);
         if (!captureAdmission.allowed) {
           if (captureAdmission.code === 'runtime_action_disabled') {
@@ -340,7 +338,7 @@ export function createExtensionBridgeActionHandler(
         }
         const redactedCapture = redactExtensionBridgeCapturePayload(rawCapture);
         try {
-          await options.onCaptureAccepted(redactedCapture);
+          await options.onCaptureAccepted(redactedCapture, scope);
           return {
             status: 'captured',
             destination: redactedCapture.destination,
@@ -350,7 +348,9 @@ export function createExtensionBridgeActionHandler(
         } catch (error) {
           return {
             status: 'failed',
-            errorCode: 'capture_target_unavailable',
+            errorCode: error instanceof ExtensionBridgeTransportError && error.code === 'permission_denied'
+              ? error.code
+              : 'capture_target_unavailable',
             message: error instanceof Error ? error.message : 'Capture target is unavailable.',
           };
         }

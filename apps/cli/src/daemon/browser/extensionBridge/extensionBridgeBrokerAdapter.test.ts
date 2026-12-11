@@ -339,7 +339,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     const adapter = createExtensionBridgeControlAdapter({
       bridge,
       custodianAccountId: 'acct-alice',
-      userBrowserExtensionPolicy: 'capture_only',
+      readSessionBrowserPolicy: async (sessionId) => ({ sessionId, userBrowserExtension: 'capture_only' }),
     });
 
     const openResult = await adapter.dispatchCommand(
@@ -353,69 +353,19 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
         target: { kind: 'externalUrl', targetId: 'ext-1', url: 'https://example.com' },
         focus: false,
       },
-      { authorization: { kind: 'session.browser', actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' } },
+      { requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
+        sessionBrowserPolicy: { sessionId: 'sess-policy-1', userBrowserExtension: 'capture_only' } },
     );
     expect(openResult).toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
 
-    // Drag-in tab attach event must not bind when policy forbids attach
-    bridge.handleIncomingBridgeMessage({
-      kind: 'tab_lifecycle',
-      event: 'attached',
-      targetId: 'tab-drag-1',
-      sessionId: 'ext-drag-1',
-      browserSessionId: 'sess-policy-1',
-      url: 'https://example.com',
-    });
-    expect(
-      adapter.listViews('sess-policy-1', {
-        authorization: { kind: 'session.browser', actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
-      }),
-    ).toEqual([]);
-
     // Pre-attach drag-in authorization check MUST return allowed: false under capture_only
-    expect(bridge.handleDragInAuthorize({ kind: 'drag_in_authorize', tabId: 42, browserSessionId: 'sess-policy-1' })).toEqual({
+    expect(await bridge.handleDragInAuthorize({ kind: 'drag_in_authorize', tabId: 42, browserSessionId: 'sess-policy-1' })).toEqual({
       allowed: false,
       policy: 'capture_only',
     });
 
     adapter.dispose();
     bridge.dispose();
-  });
-
-  it('resolves effective daemon userBrowserExtensionPolicy from actionsSettingsV1 and env with fail-closed tightening (browser-r4-policy)', async () => {
-    const { resolveEffectiveUserBrowserExtensionPolicy } = await import('./extensionBridgeBrokerAdapter');
-    expect(resolveEffectiveUserBrowserExtensionPolicy({})).toBe('allow');
-    expect(
-      resolveEffectiveUserBrowserExtensionPolicy({
-        env: { HAPPIER_USER_BROWSER_EXTENSION_POLICY: 'capture_only' },
-      }),
-    ).toBe('capture_only');
-    expect(
-      resolveEffectiveUserBrowserExtensionPolicy({
-        env: { HAPPIER_USER_BROWSER_EXTENSION_POLICY: 'invalid_value' },
-      }),
-    ).toBe('deny');
-    expect(
-      resolveEffectiveUserBrowserExtensionPolicy({
-        actionsSettings: {
-          v: 1,
-          actions: {
-            'browser.bridge.attachTab': { enabled: false },
-          },
-        },
-      }),
-    ).toBe('capture_only');
-    expect(
-      resolveEffectiveUserBrowserExtensionPolicy({
-        actionsSettings: {
-          v: 1,
-          actions: {
-            'browser.bridge.attachTab': { enabled: false },
-            'browser.bridge.captureToTarget': { enabled: false },
-          },
-        },
-      }),
-    ).toBe('deny');
   });
 
   it('preserves typed user_revoked, debugger_detached, cdp_method_blocked, and url_scheme_blocked causes (BR-R4)', async () => {

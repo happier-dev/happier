@@ -15,6 +15,9 @@ import { inTx } from '@/storage/inTx';
 import { reserveHostedUsageBucketInTx, settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { SESSION_BROWSER_POLICY_PROJECTION } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
+
 import { registerTeamRoutes } from "./registerTeamRoutes";
 
 describe("Team routes (SQLite integration)", () => {
@@ -43,6 +46,7 @@ describe("Team routes (SQLite integration)", () => {
             }
         });
         registerTeamRoutes(app);
+        registerSessionListingRoutes(app);
         await app.ready();
     }, 180_000);
 
@@ -183,6 +187,42 @@ describe("Team routes (SQLite integration)", () => {
         const refused = await post("/v1/teams/policy/set", member.id, { v: 1, teamId, reviewCreationPolicy: "private_default" });
         expect(refused.statusCode).toBe(403);
         expect((await post("/v1/teams/get", owner.id, { v: 1, teamId })).json().policy.reviewCreationPolicy).toBe("team_required");
+    });
+
+    it("lets the Team owner set Browser policy without replacing the managed Session defaults", async () => {
+        const owner = await account();
+        const member = await account();
+        const team = await db.team.create({ data: { name: `Browser ${crypto.randomUUID()}`,
+            memberships: { create: [{ accountId: owner.id, role: "owner" }, { accountId: member.id, role: "member" }] },
+            managedDefaults: { team: {}, groups: {} },
+        }, select: { id: true } });
+        const teamSession = await db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', agentState: '{}', primaryTeamId: team.id,
+        } });
+        const personalSession = await db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', agentState: '{}',
+        } });
+        const readBrowserPolicy = (sessionId: string, accountId = owner.id) => app.inject({
+            method: 'GET', url: `/v2/sessions/${sessionId}?projection=${SESSION_BROWSER_POLICY_PROJECTION}`,
+            headers: { 'x-test-user-id': accountId },
+        });
+        expect((await readBrowserPolicy(teamSession.id)).json()).toEqual({ sessionId: teamSession.id });
+        const policy = { v: 1, teamId: team.id, userBrowserExtension: "capture_only" };
+        const updated = await post("/v1/teams/policy/set", owner.id, policy);
+        expect(updated.statusCode, updated.body).toBe(200);
+        expect(updated.json().policy).toMatchObject({ userBrowserExtension: "capture_only", managedDefaults: { team: {}, groups: {} } });
+        expect((await readBrowserPolicy(teamSession.id)).json()).toEqual({
+            sessionId: teamSession.id, userBrowserExtension: 'capture_only',
+        });
+        expect((await readBrowserPolicy(personalSession.id)).json()).toEqual({ sessionId: personalSession.id });
+        const unrelated = await account();
+        expect((await readBrowserPolicy(teamSession.id, unrelated.id)).statusCode).toBe(404);
+        const refused = await post("/v1/teams/policy/set", member.id, { ...policy, userBrowserExtension: "allow" });
+        expect(refused.statusCode, refused.body).toBe(403);
+        const cleared = await post("/v1/teams/policy/set", owner.id, { v: 1, teamId: team.id, managedDefaults: null });
+        expect(cleared.statusCode, cleared.body).toBe(200);
+        const read = await post("/v1/teams/get", owner.id, { v: 1, teamId: team.id });
+        expect(read.json().policy).toMatchObject({ userBrowserExtension: "capture_only", managedDefaults: null });
     });
 
     it("writes and reads typed managed defaults through the existing Team policy transport", async () => {

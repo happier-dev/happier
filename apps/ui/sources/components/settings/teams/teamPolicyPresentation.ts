@@ -15,7 +15,7 @@ import { t } from '@/text';
  * Overview row that summarizes it, so the two can never name the same choice differently.
  */
 export type TeamPolicyField = Readonly<Pick<TeamPolicyV1,
-    'sessionCreationPolicy' | 'reviewCreationPolicy' | 'externalSharingPolicy' | 'defaultSessionHistoryAccess'>>;
+    'sessionCreationPolicy' | 'reviewCreationPolicy' | 'externalSharingPolicy' | 'defaultSessionHistoryAccess' | 'userBrowserExtension'>>;
 
 /** Short segment labels; the row's line beneath says what the chosen one means. */
 export function sessionCreationLabel(policy: TeamSessionCreationPolicyV1): string {

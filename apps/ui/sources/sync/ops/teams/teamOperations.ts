@@ -174,7 +174,7 @@ export function setTeamPolicy(params: Readonly<{
     previousAuthenticationPolicy?: TeamAuthenticationPolicyComparisonBasisV1;
     /** `null` restores Home inheritance; omitted leaves the current value unchanged. */
     authenticationPolicy?: TeamAuthenticationPolicyV1 | null;
-} & Pick<TeamPolicySetInputV1, 'reviewCreationPolicy' | 'managedDefaults' | 'managedGroupDefaults'>>): Promise<TeamMutationOutcome> {
+} & Pick<TeamPolicySetInputV1, 'reviewCreationPolicy' | 'managedDefaults' | 'managedGroupDefaults' | 'userBrowserExtension'>>): Promise<TeamMutationOutcome> {
     return mutateTeam({
         scope: params.scope,
         address: params.address,
@@ -183,6 +183,7 @@ export function setTeamPolicy(params: Readonly<{
             v: 1,
             teamId: params.address.teamId,
             ...(params.reviewCreationPolicy !== undefined ? { reviewCreationPolicy: params.reviewCreationPolicy } : {}),
+            ...(params.userBrowserExtension !== undefined ? { userBrowserExtension: params.userBrowserExtension } : {}),
             ...(params.sessionCreationPolicy !== undefined
                 ? { sessionCreationPolicy: params.sessionCreationPolicy } : {}),
             ...(params.externalSharingPolicy !== undefined

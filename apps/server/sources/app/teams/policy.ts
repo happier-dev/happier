@@ -1,7 +1,7 @@
 import { normalizeTeamAuthenticationPolicyV1, type TeamAuthenticationPolicyV1, type TeamRestrictedAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
 import { type TeamAuthenticationPolicyComparisonBasisV1, type TeamAuthenticationPolicyUnavailableDetailsV1 } from '@happier-dev/protocol/teams';
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
-import { readManagedDefaultsV1, type ManagedDefaultsV1, type ManagedSessionDefaultsV1 } from "@happier-dev/protocol/teams";
+import { type ManagedDefaultsV1, type ManagedSessionDefaultsV1, type TeamPolicySetInputV1 } from "@happier-dev/protocol/teams";
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -33,6 +33,7 @@ import { resolveTeamAdmissionModeApplicabilityInTx } from "./identity/teamAdmiss
 import { authorizeTeamGroupDefaultsInTx } from "./groups/groupService";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { managedPlacementsAudienceInTx, type ManagedPlacementAudienceCheck } from "./managedPlacementAudience";
+import { readStoredTeamPolicyDocument, writeStoredTeamPolicyDocument } from './storedPolicyDocument';
 
 /**
  * Team policy and managed Session defaults, with named downstream consumers.
@@ -69,7 +70,7 @@ export type TeamPolicyResult =
         details?: TeamAuthenticationPolicyUnavailableDetailsV1;
     }>;
 
-export type SetTeamPolicyInput = Readonly<{
+export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension'> & {
     actorAccountId: string;
     teamId: string;
     env?: NodeJS.ProcessEnv;
@@ -118,6 +119,7 @@ type TeamPolicyPatch = Pick<SetTeamPolicyInput,
     | "authenticationPolicy"
     | "managedDefaults"
     | "managedGroupDefaults"
+    | "userBrowserExtension"
 >;
 
 async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaults: ManagedDefaultsV1, previous: ManagedDefaultsV1 | null): ReturnType<typeof managedPlacementsAudienceInTx> {
@@ -140,7 +142,8 @@ export function authorizeTeamPolicyPatch(
     const changesResourcePolicy = patch.sessionCreationPolicy !== undefined
         || patch.reviewCreationPolicy !== undefined
         || patch.externalSharingPolicy !== undefined
-        || patch.defaultSessionHistoryAccess !== undefined;
+        || patch.defaultSessionHistoryAccess !== undefined
+        || patch.userBrowserExtension !== undefined;
     const changesAuthentication = patch.admissionMode !== undefined
         || patch.authenticationPolicy !== undefined;
     return (!changesResourcePolicy || capabilities.managePolicy)
@@ -200,6 +203,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         && input.defaultSessionHistoryAccess === undefined
         && input.managedDefaults === undefined
         && input.managedGroupDefaults === undefined
+        && input.userBrowserExtension === undefined
         && input.admissionMode === undefined;
     const qualification = await qualifyTeamOperationAuthenticationInTx(tx, {
         context: context!,
@@ -212,9 +216,13 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     if (!qualification.ok) return qualification;
 
     let managedDefaults = input.managedDefaults;
-    const stored = input.managedGroupDefaults !== undefined || managedDefaults != null
-        ? readManagedDefaultsV1(viewer.team.managedDefaults ?? null)
+    const storedPolicy = input.managedGroupDefaults !== undefined || managedDefaults !== undefined || input.userBrowserExtension !== undefined
+        ? readStoredTeamPolicyDocument(viewer.team.managedDefaults)
         : null;
+    const stored = storedPolicy?.managedDefaults;
+    if (input.userBrowserExtension !== undefined && managedDefaults === undefined && stored?.status === 'repair_required') {
+        return { ok: false, error: 'invalid_team_input' };
+    }
     if (input.managedGroupDefaults !== undefined) {
         const error = await authorizeTeamGroupDefaultsInTx(tx, {
             context: context!, teamGroupId: input.managedGroupDefaults.teamGroupId,
@@ -292,7 +300,10 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     }
 
     const next = {
-        managedDefaults,
+        managedDefaults: storedPolicy === null ? undefined : writeStoredTeamPolicyDocument(
+            managedDefaults === undefined ? stored?.defaults ?? null : managedDefaults,
+            input.userBrowserExtension ?? storedPolicy.userBrowserExtension,
+        ),
         sessionCreationPolicy: input.sessionCreationPolicy,
         reviewCreationPolicy: input.reviewCreationPolicy,
         externalSharingPolicy: input.externalSharingPolicy,

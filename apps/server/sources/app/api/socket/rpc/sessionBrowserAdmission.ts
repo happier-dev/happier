@@ -3,6 +3,7 @@ import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/p
 import type { SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import { projectSessionEffectiveAccessV1, resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { projectAdmittedSessionBrowserPolicy } from '@/app/session/access/sessionBrowserPolicy';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { db } from '@/storage/db';
@@ -24,7 +25,7 @@ export async function resolveSessionBrowserAdmission(input: Readonly<{
     });
     if (decision.status !== 'allowed') return decision;
     const [session, committed] = await Promise.all([
-        db.session.findUnique({ where: { id: input.sessionId }, select: { accountId: true } }),
+        db.session.findUnique({ where: { id: input.sessionId }, select: { id: true, accountId: true, primaryTeam: { select: { managedDefaults: true } } } }),
         readCurrentCommittedSessionInputMachineTargetInTx(db, input.sessionId, { admittedWork: true }),
     ]);
     if (!session) return { status: 'unavailable' as const };
@@ -36,6 +37,7 @@ export async function resolveSessionBrowserAdmission(input: Readonly<{
         select: { accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true } });
     if (!machine?.installationId || classifyMachineAvailabilityState(machine) !== 'available'
         || committed && machine.installationId !== committed.installationId) return { status: 'unavailable' as const };
+    const { userBrowserExtension } = projectAdmittedSessionBrowserPolicy(session);
     return { status: 'allowed' as const, authorization: {
         kind: 'session.browser' as const,
         sessionId: input.sessionId,
@@ -44,5 +46,6 @@ export async function resolveSessionBrowserAdmission(input: Readonly<{
         machineId,
         installationId: machine.installationId,
         effectiveAccess: projectSessionEffectiveAccessV1(decision.access),
+        ...(userBrowserExtension === undefined ? {} : { userBrowserExtension }),
     } };
 }

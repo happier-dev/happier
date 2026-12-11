@@ -1817,6 +1817,35 @@ describe("external Action execution authorization", () => {
         } finally { restoreEnv(envBefore); await app.close(); }
     });
 
+    it('binds signed Browser Actions to the exact admitted Team Session policy', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        await db.team.update({ where: { id: fixture.team.id }, data: {
+            authenticationPolicy: { v: 1, mode: 'inherit' }, managedDefaults: { userBrowserExtension: 'capture_only' },
+        } });
+        const teamSession = await db.session.create({ data: {
+            accountId: fixture.account.id, tag: crypto.randomUUID(), metadata: '{}',
+            primaryTeamId: fixture.team.id,
+        } });
+        const personalSession = await db.session.create({ data: {
+            accountId: fixture.account.id, tag: crypto.randomUUID(), metadata: '{}',
+        } });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user',
+        });
+        const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id);
+        try {
+            for (const session of [teamSession, personalSession]) {
+                const authorization = await mint(app, fixture, 'browser.bridge.captureToTarget', {
+                    ...fixture.envelope, requestId: crypto.randomUUID(),
+                    input: { sessionId: session.id, destination: 'active_session', mode: 'tab', payload: {} },
+                }, token);
+                expect(authorization.binding.browserSessionPolicy).toEqual(session.id === teamSession.id
+                    ? { sessionId: session.id, userBrowserExtension: 'capture_only' }
+                    : { sessionId: session.id });
+            }
+        } finally { await app.close(); }
+    });
+
     it.each(['account', 'terminal'] as const)('authenticates signed native Discussion creation outside the API-token catalog (%s)', async kind => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" },

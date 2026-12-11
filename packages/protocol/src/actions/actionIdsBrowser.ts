@@ -37,8 +37,9 @@ export const BROWSER_BRIDGE_CONTROL_ACTION_IDS = [
   'browser.bridge.attachTab',
   'browser.bridge.detachAll',
 ] as const;
+export const BROWSER_BRIDGE_CAPTURE_TO_TARGET_ACTION_ID = 'browser.bridge.captureToTarget';
 export const BROWSER_BRIDGE_CONTEXT_ACTION_IDS = [
-  'browser.bridge.captureToTarget',
+  BROWSER_BRIDGE_CAPTURE_TO_TARGET_ACTION_ID,
 ] as const;
 export const BROWSER_BRIDGE_ACTION_IDS = [
   ...BROWSER_BRIDGE_CONTROL_ACTION_IDS,

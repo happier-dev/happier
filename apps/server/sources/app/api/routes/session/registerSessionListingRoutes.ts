@@ -11,6 +11,8 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessio
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { SESSION_RECORD_HISTORY_PATH_V1, SessionRecordHistoryRequestV1Schema, SessionRecordHistoryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { AdmittedSessionBrowserPolicyV1Schema, SESSION_BROWSER_POLICY_PROJECTION } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
+import { readAdmittedSessionBrowserPolicyInTx } from '@/app/session/access/sessionBrowserPolicy';
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
@@ -76,7 +78,7 @@ import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
     readAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
-import { buildSessionAccessProjectionSelect, readSessionAccessProjectionContextInTx, resolveSessionAccessForRowsInTx, resolveSessionAccessCapabilitiesForRowsInTx, SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision, type SessionAccessProjectionContext, type SessionAccessProjectionRow } from "@/app/session/access/sessionAccess";
+import { buildSessionAccessProjectionSelect, readSessionAccessProjectionContextInTx, resolveSessionAccessForRowsInTx, resolveSessionAccessCapabilitiesForRowsInTx, resolveSessionAccessForOperation, SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision, type SessionAccessProjectionContext, type SessionAccessProjectionRow } from "@/app/session/access/sessionAccess";
 import { createSessionDataKeyEnvelopeViewerSelect, projectViewerSessionDataKey } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
@@ -1778,10 +1780,11 @@ export function registerSessionListingRoutes(app: Fastify) {
                     z.literal(SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
                     z.literal(SESSION_DETAIL_FINISHED_TURN_PROJECTION),
                     z.literal(V2_SESSION_STATUS_PROJECTION),
+                    z.literal(SESSION_BROWSER_POLICY_PROJECTION),
                 ])),
             })),
             response: {
-                200: z.union([V2SessionByIdResponseSchema, V2SessionStatusByIdResponseSchema]),
+                200: z.union([V2SessionByIdResponseSchema, V2SessionStatusByIdResponseSchema, AdmittedSessionBrowserPolicyV1Schema]),
                 304: z.undefined(),
                 403: z.union([
                     z.strictObject({ error: z.literal("team_authentication_required") }),
@@ -1805,6 +1808,19 @@ export function registerSessionListingRoutes(app: Fastify) {
             storedContentCompatibility: readAccountStoredContentCompatibilityForHttpRequest(request),
         };
         const isStatusProjection = request.query?.projection === V2_SESSION_STATUS_PROJECTION;
+        if (request.query?.projection === SESSION_BROWSER_POLICY_PROJECTION) {
+            if (request.authTokenKind === "restricted_machine" || request.restrictedMachineSessionAdmission) {
+                return reply.code(403).send({ error: "credential_scope_denied" });
+            }
+            const result = await captureReadSnapshot(async tx => {
+                const decision = await resolveSessionAccessForOperation(tx, { accountId: request.userId,
+                    sessionId: input.sessionId, capability: 'readTranscript', authentication: input.authentication });
+                if (decision.status !== 'allowed') return sessionDetailDenial(decision.status);
+                const policy = await readAdmittedSessionBrowserPolicyInTx(tx, input.sessionId);
+                return policy ? { status: 200, body: policy } as const : sessionDetailDenial('unavailable');
+            });
+            return reply.code(result.status).send(result.body);
+        }
         if (request.authTokenKind === "restricted_machine" || request.restrictedMachineSessionAdmission?.kind === "runtime-detail") {
             const result = await captureReadSnapshot(async tx => {
                 const admission = await resolveRestrictedMachineSessionDetailAdmissionInTx(tx, request);

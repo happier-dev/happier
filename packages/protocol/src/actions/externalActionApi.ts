@@ -1,6 +1,7 @@
 import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from './actionIds.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
+import { AdmittedSessionBrowserPolicyV1Schema } from '../sessions/access/sessionBrowserAccessV1.js';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
@@ -1752,6 +1753,7 @@ export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restricte
 }
 
 const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
+    browserSessionPolicy: z.optional(AdmittedSessionBrowserPolicyV1Schema),
     serverIdentityId: ExternalActionServerPrincipalIdV1Schema,
     machineId: ExternalActionTargetIdV1Schema,
     /** Requester identity remains accountId; custody is bound independently. */

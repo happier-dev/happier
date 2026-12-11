@@ -72,6 +72,20 @@ describe('setTeamPolicy', () => {
         });
     });
 
+    it('publishes the Browser policy from the existing Team policy Action', async () => {
+        const targetTeam = await target();
+        const team = teamSummaryFixture({ policy: teamPolicyFixture({ userBrowserExtension: 'capture_only' }) });
+        const path = '/v1/teams/policy/set';
+        harness.answer(targetTeam.scope.serverId, path, { body: team });
+
+        await expect(setTeamPolicy({ ...targetTeam, userBrowserExtension: 'capture_only' }))
+            .resolves.toEqual({ kind: 'succeeded', team });
+        expect(harness.requestsFor(path).map(request => request.input)).toEqual([
+            { v: 1, teamId: 'team-1', userBrowserExtension: 'capture_only' },
+        ]);
+        expect(getTeamSnapshot(targetTeam.scope, targetTeam.address)?.data?.policy.userBrowserExtension).toBe('capture_only');
+    });
+
     it('submits the prior authentication value and replacement as one policy patch', async () => {
         const confirmation = await target();
         const authenticationPolicy = {

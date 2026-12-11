@@ -18,6 +18,11 @@ import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/session
 import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionTranscriptSurfaceItemReferenceInputV1Schema, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, SessionExternalIdentityClaimConflictV1Schema, SessionExternalIdentityClaimRequestV1Schema, SessionExternalIdentityClaimResponseV1Schema, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, V2SessionMessageResponseSchema, type SessionExternalIdentityClaimConflictV1, type SessionExternalIdentityClaimResponseV1 } from '@happier-dev/protocol/sessions/control/contract';
+import {
+  AdmittedSessionBrowserPolicyV1Schema,
+  SESSION_BROWSER_POLICY_PROJECTION,
+  type AdmittedSessionBrowserPolicyV1,
+} from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { SessionMetadataActiveConflictV1Schema, SessionMetadataInactiveModelIntentPatchSuccessV1Schema, SessionMetadataInactiveModelIntentVersionConflictV1Schema, SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -54,7 +59,7 @@ import {
   type SessionSnapshotRefreshReason,
 } from '@/api/session/sessionSnapshotRefreshReason';
 import { configuration } from '@/configuration';
-import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { SessionDetailInvalidResponseError } from './sessionDetailInvalidResponse';
 
 export type RawSessionRecord = V2SessionByIdResponse['session'];
@@ -187,6 +192,27 @@ function parseOrThrow<T>(schema: { safeParse: (value: unknown) => { success: boo
 
 function encodeSessionIdPathSegment(sessionId: string): string {
   return encodeURIComponent(String(sessionId ?? ''));
+}
+
+export async function fetchAdmittedSessionBrowserPolicy(params: Readonly<{
+  token: string;
+  sessionId: string;
+  serverHttpBaseUrl: string;
+  signal: AbortSignal;
+}>): Promise<AdmittedSessionBrowserPolicyV1 | null> {
+  const path = `/v2/sessions/${encodeSessionIdPathSegment(params.sessionId)}`;
+  const response = await axios.get<unknown>(`${normalizeServerHttpBaseUrl(params.serverHttpBaseUrl)}${path}`, {
+    headers: { Authorization: `Bearer ${params.token}` },
+    params: { projection: SESSION_BROWSER_POLICY_PROJECTION },
+    signal: params.signal,
+    timeout: configuration.sessionControlHttpTimeoutMs,
+    validateStatus: () => true,
+  });
+  if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
+  if (response.status === 404) return null;
+  if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
+  const projected = AdmittedSessionBrowserPolicyV1Schema.safeParse(response.data);
+  return projected.success && projected.data.sessionId === params.sessionId ? projected.data : null;
 }
 
 function throwAuthenticationStatusError(status: 401 | 403, body: unknown): never {

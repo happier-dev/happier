@@ -1,11 +1,19 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import nacl from 'tweetnacl';
 
 import { startDaemonControlServer } from '@/daemon/controlServer';
 import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import type { ExternalActionExecutor } from '@/daemon/externalActions/executeExternalAction';
 import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createBrowserRoutePublication } from '../control/routePublication';
 import type { BrowserDaemonControlRoutes } from '../control/routes';
@@ -57,6 +65,57 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       if (dir) {
         await rm(dir, { recursive: true, force: true }).catch(() => {});
       }
+    }
+  });
+
+  it('carries the authenticated terminal and Home Action requesters to Browser bridge status', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-bridge-status-'));
+    tempDirs.push(homeDir);
+    const custodianAccountId = 'account-owner';
+    const machineId = 'machine-browser';
+    const serverIdentityId = 'srv_browser_home';
+    const installationId = 'browser-installation';
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const executeBrowserAction = createBrowserDaemonRuntimeActionExecutor({
+      bridge: createExtensionBridgeActionHandler({ bridge, custodianAccountId, homeDir, platform: 'linux' }),
+    });
+    const actionId = 'browser.bridge.status';
+    const executor: ExternalActionExecutor = {
+      execute: async (_actionId, input, context) => {
+        const result = await executeBrowserAction({ actionId, input, context: context ?? { surface: 'cli' } });
+        return parseActionExecuteFailure(result) ?? { ok: true, result };
+      },
+    };
+    const target = { kind: 'machine', machineId } as const;
+    const envelope = { v: 1, input: {}, requestId: 'bridge-status', target } as const;
+    const request = {
+      actionId, envelope, currentMachineId: machineId, currentAccountId: custodianAccountId,
+      currentInstallationId: installationId, currentServerId: serverIdentityId,
+      resolveTarget: async () => target,
+      executor,
+    };
+    const ready = { kind: 'response', response: { execution: { ok: true,
+      result: { status: 'not_installed', attachedTabCount: 0 } } } };
+    const refused = { kind: 'response', response: { execution: { ok: false, errorCode: 'permission_denied' } } };
+    const terminal = { ...request, surface: 'cli', principal: { authority: 'present_user' } } as const;
+    await expect(executeExternalAction(terminal)).resolves.toMatchObject(refused);
+    await expect(executeExternalAction({ ...terminal, authenticatedLocalRootCustody: {
+      accountId: custodianAccountId, machineId, installationId, serverIdentityId,
+    } })).resolves.toMatchObject(ready);
+
+    const authentication = { kind: 'account', tokenEpoch: 1 } as const;
+    const externalActionMachineRequestPrivateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).secretKey;
+    for (const accountId of [custodianAccountId, 'account-guest']) {
+      await expect(executeExternalAction({ ...request, surface: 'ui',
+        principal: { accountId, authentication, authority: 'present_user' },
+        executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+          accountId, authentication, actionId, requestId: envelope.requestId, target, custodianAccountId,
+          machineId, serverIdentityId, installationId, admittedMachineRole: accountId === custodianAccountId ? 'manage' : 'use',
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } }),
+        externalActionMachineRequestPrivateKey,
+        verifyExecutionAuthorization: async () => true,
+      })).resolves.toMatchObject(accountId === custodianAccountId ? ready : refused);
     }
   });
 
@@ -577,6 +636,19 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     }
 
     // (b) Bound via routePublication: both subscribeCaptures (capture_submit) and captureToTarget deliver redacted payloads
+    const home = createServer((request, response) => {
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      if (url.pathname !== '/v2/sessions/sess-bound' || url.searchParams.get('projection') !== 'browser-policy') {
+        response.writeHead(404).end();
+        return;
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ sessionId: 'sess-bound' }));
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Home fixture did not bind TCP');
+    const homeUrl = `http://127.0.0.1:${address.port}`;
     const boundBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const deliveredCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
     const credentials = { token: 'fixture', encryption: null } as const;
@@ -596,7 +668,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       params: {
         machineId: 'machine-bound-capture',
         credentials,
-        serverBaseUrl: 'http://127.0.0.1:3030',
+        serverBaseUrl: homeUrl,
         processEnv: {},
         getApiMachineForSessions: () => null,
         daemonSessionMutationCustody: createDaemonSessionMutationCustody({ credentials }),
@@ -698,6 +770,8 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       await publication.dispose();
       boundBridge.dispose();
       await boundServer.stop();
+      home.close();
+      await once(home, 'close');
     }
   });
 
@@ -706,18 +780,18 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const custodianContext = {
       authorization: {
         kind: 'session.browser' as const,
+        sessionId: 'sess-policy',
+        userBrowserExtension: 'allow' as 'allow' | 'capture_only' | 'deny',
         actorAccountId: custodianAccountId,
         custodianAccountId,
       },
     };
     const bridge = createExtensionCdpControlTransport({ custodianAccountId });
     const acceptedCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
-    let currentPolicy: 'allow' | 'capture_only' | 'deny' = 'allow';
 
     const handler = createExtensionBridgeActionHandler({
       bridge,
       custodianAccountId,
-      userBrowserExtensionPolicy: () => currentPolicy,
       homeDir: join(tmpdir(), 'happier-browser-policy-test-no-native-host'),
       onCaptureAccepted: (capture) => {
         acceptedCaptures.push(capture);
@@ -756,7 +830,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         bridge: handler,
         featureGate: { isEnabled: () => true, refresh: async () => {} },
       });
-      currentPolicy = 'capture_only';
+      custodianContext.authorization.userBrowserExtension = 'capture_only';
       expect(
         await enabledFeatureExecute({
           actionId: 'browser.bridge.attachTab',
@@ -787,7 +861,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       expect(acceptedCaptures).toHaveLength(1);
 
       // 3. Team policy = deny refuses both attachTab and captureToTarget, reports policy_disabled on status, and preserves detachAll.
-      currentPolicy = 'deny';
+      custodianContext.authorization.userBrowserExtension = 'deny';
       expect(
         await enabledFeatureExecute({
           actionId: 'browser.bridge.attachTab',

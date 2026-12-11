@@ -318,9 +318,13 @@ describe('whole external Action encryption', () => {
         envelope: { ...envelope, deploymentNativeAdmission: admission }, binding: root, material })).toBeNull();
     }
   });
-  it('binds Browser Session routing to the sealed operands before execution', () => {
-    const browserBinding = { ...binding, actionId: 'browser.view.open' };
-    const input = { browserSessionId: 'owner-session', viewId: 'view' };
+  it.each([
+    { actionId: 'browser.view.open', input: { browserSessionId: 'owner-session', viewId: 'view' } },
+    { actionId: 'browser.bridge.captureToTarget', input: {
+      sessionId: 'owner-session', destination: 'active_session', mode: 'tab', payload: { textExcerpt: 'private' },
+    } },
+  ])('binds the Session in sealed $actionId operands before execution', ({ actionId, input }) => {
+    const browserBinding = { ...binding, actionId };
     const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: browserBinding, input, material, randomBytes });
     expect(request).toMatchObject({ browserSessionId: 'owner-session' });

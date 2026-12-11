@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ManagedDefaultsV1Schema, ManagedSessionDefaultsV1Schema } from './managedDefaults.js';
+import { BrowserUserBrowserExtensionPolicyV1Schema } from '../browser/permissions/v1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 
@@ -90,6 +91,7 @@ export const TeamPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   authenticationPolicyStatus: z.optional(z.enum(['available', 'repair_required'])),
   managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
   managedDefaultsStatus: z.optional(z.enum(['available', 'repair_required'])),
+  userBrowserExtension: z.optional(BrowserUserBrowserExtensionPolicyV1Schema),
   /** Home-administered Session defaults, readable as a preselect by Team members. */
   homeDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
 }));
@@ -225,6 +227,7 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   externalSharingPolicy: z.optional(TeamExternalSharingPolicyV1Schema),
   defaultSessionHistoryAccess: z.optional(SessionHistoryAccessV1Schema),
   admissionMode: z.optional(TeamAdmissionModeV1Schema),
+  userBrowserExtension: z.optional(BrowserUserBrowserExtensionPolicyV1Schema),
   previousAuthenticationPolicy: z.optional(TeamAuthenticationPolicyComparisonBasisV1Schema),
   authenticationPolicy: z.optional(z.nullable(TeamAuthenticationPolicyV1Schema)),
   managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
@@ -248,6 +251,7 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
     || input.externalSharingPolicy !== undefined
     || input.defaultSessionHistoryAccess !== undefined
     || input.admissionMode !== undefined
+    || input.userBrowserExtension !== undefined
     || input.managedDefaults !== undefined
     || input.managedGroupDefaults !== undefined
     || input.authenticationPolicy !== undefined, { message: 'Team policy patch changes nothing' })));

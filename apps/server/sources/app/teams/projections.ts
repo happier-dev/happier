@@ -2,11 +2,12 @@ import { z } from "zod/mini";
 import type { Prisma } from "@prisma/client";
 
 import { resolveTeamAdmissionProjectionV1, type TeamSummaryCountsV1, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
-import { isTeamPrincipalRoleV1, readManagedDefaultsV1, type TeamCapabilitiesV1, type TeamPolicyV1 } from '@happier-dev/protocol/teams';
+import { isTeamPrincipalRoleV1, type TeamCapabilitiesV1, type TeamPolicyV1 } from '@happier-dev/protocol/teams';
 import { normalizeTeamAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
 
 import type { HomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { projectTeamDirectoryMembershipFact, type DirectoryMembershipProjectionRow } from "./directory/directorySourceProjection";
+import { readStoredTeamPolicyDocument } from './storedPolicyDocument';
 import { projectPublicImageRef } from "@/storage/blob/files";
 import type {
     SessionHistoryAccess,
@@ -114,7 +115,7 @@ export function projectTeamLogoRefV1(team: Pick<TeamRecord, "id" | "logo">): Tea
 
 /** The closed policy projection; the stored columns are already the contract. */
 export function projectTeamPolicyV1(team: TeamRecord, homeDefaults?: TeamPolicyV1['homeDefaults']): TeamPolicyV1 {
-    const managedDefaults = readManagedDefaultsV1(team.managedDefaults ?? null);
+    const { managedDefaults, userBrowserExtension } = readStoredTeamPolicyDocument(team.managedDefaults);
     const parsedAuthenticationPolicy = team.authenticationPolicy === null
         ? null
         : TeamAuthenticationPolicyV1Schema.safeParse(team.authenticationPolicy);
@@ -136,6 +137,7 @@ export function projectTeamPolicyV1(team: TeamRecord, homeDefaults?: TeamPolicyV
             : "available",
         managedDefaults: managedDefaults.defaults,
         managedDefaultsStatus: managedDefaults.status,
+        ...(userBrowserExtension === undefined ? {} : { userBrowserExtension }),
         ...(homeDefaults !== undefined ? { homeDefaults } : {}),
     };
 }

@@ -5,7 +5,6 @@ import { DEFAULT_COMPUTER_USE_SETTINGS_V1, readComputerUseSettingsForMachine } f
 import type { ActionExecutorContext, SimulatorDeviceOperationV1, SimulatorDeviceResourceV1 } from '@happier-dev/protocol';
 
 import { createBrowserRoutePublication } from '@/daemon/browser/control/routePublication';
-import { resolveEffectiveUserBrowserExtensionPolicy } from '@/daemon/browser/extensionBridge/extensionBridgeBrokerAdapter';
 import type { BrowserSidecarControlAdapterFactoryResult } from '@/daemon/browser/sidecar/controlAdapter';
 import type { ComputerRequesterHost } from '@/daemon/computer/requester';
 import { createComputerRoutes, type ComputerRoutes } from '@/daemon/computer/routes';
@@ -183,18 +182,8 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
   // Machine registration may finish after startup: the core attachment cache keeps what these
   // callbacks publish and replays it onto each Machine transport as one owned RPC set.
   params.onComputerRoutesReady?.(resolveComputer);
-  const userBrowserExtensionPolicy =
-    params.userBrowserExtensionPolicy ??
-    (() =>
-      resolveEffectiveUserBrowserExtensionPolicy({
-        actionsSettings: getActiveAccountSettingsSnapshot()?.settings.actionsSettingsV1,
-        env: params.processEnv,
-      }));
   const browserRoutePublication = createBrowserRoutePublication({
-    params: {
-      ...params,
-      userBrowserExtensionPolicy,
-    },
+    params,
     runtimeActionRouteProviderTarget,
     resolveServerFeaturesSnapshot: ctx.resolveServerFeaturesSnapshot,
     readSessionAccountId: ctx.readSessionAccountId,

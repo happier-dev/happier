@@ -6,12 +6,6 @@ import type { BrowserExistingProfile } from '@/daemon/browser/control/types';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { BrowserRecordingSessionV1 } from '@happier-dev/protocol/browser/recording/v1';
-import {
-    evaluateUserBrowserExtensionPolicyV1,
-    type BrowserExtensionPolicyOperationV1,
-    type BrowserUserBrowserExtensionPolicyV1,
-} from '@happier-dev/protocol/browser/policy/v1';
-
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 
 type BrowserTarget = Readonly<{ browserSessionId: string }>;
@@ -43,13 +37,6 @@ export function createBrowserRawRequestAdmission(
         },
         allowsTarget: (target: BrowserTarget): boolean => !failureFor(target),
         allowsRecording: (recording: BrowserRecordingSessionV1): boolean => !failureFor(recording, recording),
-        requireUserBrowserExtension(
-            operation: BrowserExtensionPolicyOperationV1,
-            policy?: BrowserUserBrowserExtensionPolicyV1,
-        ): void {
-            const decision = evaluateUserBrowserExtensionPolicyV1(policy, operation);
-            if (!decision.allowed) throw new RpcError(decision.message, decision.errorCode);
-        },
         async requireRecording(routes: BrowserRecordingRoutes, recordingId: string) {
             // The lifecycle owner is the canonical recording→view lookup. Missing IDs retain
             // their existing not-found result; a caller never supplies the stored target.
