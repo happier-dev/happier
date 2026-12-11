@@ -112,13 +112,21 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
             const header = record(await open(share.content.header));
             const body = record(await open(share.content.body));
             if (!header || !body) return { status: "invalid_content" };
+            const review = share.review && guestSecret ? {
+                open: share.review, lookupId, fragmentSecret: secret, guestSecret, consent: input.consent === true,
+            } satisfies PublicShareViewerReview : undefined;
+            const artifactAccess = {
+                networkOff: share.networkOff,
+                encrypted: share.encryptionMode === 'e2ee',
+                ...(review ? { review } : {}),
+            };
             if (header.kind === 'widget-definition.v1') {
                 if (header.v !== 1 || typeof body.body !== 'string') return { status: 'invalid_content' };
                 const stored: unknown = JSON.parse(body.body);
                 const definition = WidgetDefinitionV1StoredSchema.parse(stored);
                 if (definition.id !== share.subject.id || getWidgetSharedInputIssuesV1({ id: definition.id,
                     definition: { kind: 'inline', definition: stored } }).length > 0) return { status: 'invalid_content' };
-                return { status: 'ready', title: definition.name, text: '', widgetDefinition: definition, networkOff: share.networkOff,
+                return { status: 'ready', title: definition.name, text: '', widgetDefinition: definition, ...artifactAccess,
                     nextBeforeSeq: null, messagesAccessToken: null };
             }
             let html: ArtifactHtmlBundleV1 | undefined;
@@ -144,10 +152,7 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                 html = artifactHtmlBundleFromBodyV1(body.body, typeof header.mime === 'string' ? header.mime : 'text/html', 'stored');
             }
             const text = typeof body.body === 'string' ? body.body : '';
-            return { status: "ready", title: typeof header.title === "string" ? header.title : "Shared Artifact", networkOff: share.networkOff,
-                encrypted: share.encryptionMode === 'e2ee',
-                ...(share.review && guestSecret ? { review: { open: share.review, lookupId, fragmentSecret: secret, guestSecret,
-                    consent: input.consent === true } } : {}),
+            return { status: "ready", title: typeof header.title === "string" ? header.title : "Shared Artifact", ...artifactAccess,
                 text, ...(html ? { html } : {}), ...(binary ? { binary } : {}),
                 ...(typeof header.kind === 'string' && !html ? { artifact: { kind: header.kind, header,
                     body: binary ? { kind: 'binary', ...binary } : typeof body.body === 'string' ? { kind: 'text', text } : null } } : {}),
@@ -506,19 +511,6 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
     if (result.status === "ready") {
         title.textContent = result.title;
         if (result.messages) { renderSessionMessages(root, result.messages, title, action); return; }
-        if (result.widgetDefinition) {
-            const definition = result.widgetDefinition;
-            const surface = document.createElement('div');
-            root.replaceChildren(title, surface);
-            const presentation: { active: boolean; dispose?: () => void } = { active: true };
-            widgetPresentations.set(root, presentation);
-            surface.textContent = 'Opening visual…';
-            void mountPublicWidgetDefinition(surface, definition, { networkOff: result.networkOff }).then(dispose => {
-                if (presentation.active) presentation.dispose = dispose;
-                else dispose();
-            }).catch(() => { if (presentation.active) surface.textContent = 'This visual could not be displayed.'; });
-            return;
-        }
         // Guest comments sit beside any Artifact surface (a sheet under it on phones) while the owner keeps them on.
         const reviewed = result.review && result.review.open.commentMode !== 'off' && options.review ? result.review : null;
         const mountReviewedSurface = (surface: HTMLElement) => {
@@ -528,6 +520,24 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             const review = mountReviewPanel(root, title, surface, result.encrypted === true, reviewed!, options.review!, controller);
             return { controller, presentation, review };
         };
+        if (result.widgetDefinition) {
+            const definition = result.widgetDefinition;
+            const surface = document.createElement('div');
+            if (reviewed) {
+                surface.setAttribute('data-artifact-viewer', '');
+                mountReviewedSurface(surface);
+            } else {
+                root.replaceChildren(title, surface);
+            }
+            const presentation: { active: boolean; dispose?: () => void } = { active: true };
+            widgetPresentations.set(root, presentation);
+            surface.textContent = 'Opening visual…';
+            void mountPublicWidgetDefinition(surface, definition, { networkOff: result.networkOff }).then(dispose => {
+                if (presentation.active) presentation.dispose = dispose;
+                else dispose();
+            }).catch(() => { if (presentation.active) surface.textContent = 'This visual could not be displayed.'; });
+            return;
+        }
         if (result.html) {
             if (reviewed && options.review) {
                 const surface = document.createElement('div');

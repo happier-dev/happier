@@ -233,6 +233,16 @@ describe("isolated public viewer browser boundary", () => {
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(definition) }) } };
         expect(await loadPublicShareViewerContent({ location, fetch: async () => new Response(JSON.stringify(payload)) }))
             .toMatchObject({ status: 'ready', widgetDefinition: definition });
+        const review = { commentMode: 'open', commentVisibility: 'everyone', sealedDiscussionKey: null, email: { mode: 'plain' } };
+        const reviewed = await loadPublicShareViewerContent({ location,
+            fetch: async () => new Response(JSON.stringify({ ...payload, review })), guestSecret: () => 'g'.repeat(43) });
+        const { root, elements } = createBrowserBoundary('isolated-origin');
+        const commentsFetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify({ ...review, comments: [], nextBeforeSeq: null })));
+        renderPublicShareViewer(root as unknown as HTMLElement, reviewed, undefined, {
+            review: { fetch: commentsFetch, origin: location.origin, storage: null, randomBytes: size => new Uint8Array(size) },
+        });
+        expect(attachedElements(elements).some(element => element.attributes['data-public-share-comments'] !== undefined)).toBe(true);
+        await vi.waitFor(() => expect(commentsFetch).toHaveBeenCalledOnce());
         const substituted = { ...payload, content: { ...payload.content,
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...definition, id: 'other' }) }) } };
         expect(await loadPublicShareViewerContent({ location, fetch: async () => new Response(JSON.stringify(substituted)) }))
