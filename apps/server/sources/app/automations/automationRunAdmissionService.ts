@@ -801,9 +801,12 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
             triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,
             executionInputEnvelope,
-            admittedPresetPlacement: withAdmittedTriggerDefinition(presetTarget
-                ? projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion)
-                : { kind: 'none' }, params.admission.triggerDefinitionEnvelope),
+            admittedPresetPlacement: withAdmittedTriggerDefinition(
+                presetTarget
+                    ? projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion)
+                    : { kind: 'none' },
+                terminal === null ? params.admission.triggerDefinitionEnvelope : null,
+            ),
             executionDispatchState: null,
             assignments: {
                 // Frozen assignment index also serves retained predecessor

@@ -30,7 +30,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { admitAutomationRunTx } from './automationRunAdmissionService';
-import { deleteAutomationTrigger } from './automationCrudService';
+import { deleteAutomationTrigger, inspectAutomationAccountEncryptionTransitionInTx } from './automationCrudService';
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { projectNativeJsonValueForTransport } from "@happier-dev/protocol/json/strictJsonValue";
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -733,18 +733,29 @@ describe("automationClaimService (integration)", () => {
             watcherMachineInstallationId: installationId, watcherPluginId: eventRef.pluginId,
             watcherMaterializationId: 'fixture-watcher', definitionEnvelope: original,
         } });
-        const now = new Date();
-        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
-            eventRef, sourceSelectorId, occurrenceId: randomUUID(), occurredAt: now.getTime(), payload: {},
-        });
-        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now,
-            recipeFeaturePolicy: { workflowsEnabled: true }, triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
-            cause: AutomationRunCauseSchema.parse({
-                kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
-                occurredAt: now.getTime(), occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
-                evidence: { eventRef, sourceSelectorId },
-            }) }));
+        const admitOccurrence = (terminalSkippedReason?: 'no_work') => {
+            const now = new Date();
+            const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+                eventRef, sourceSelectorId, occurrenceId: randomUUID(), occurredAt: now.getTime(), payload: {},
+            });
+            return inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now,
+                recipeFeaturePolicy: { workflowsEnabled: true }, triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+                terminalSkippedReason,
+                cause: AutomationRunCauseSchema.parse({
+                    kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+                    occurredAt: now.getTime(), occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+                    evidence: { eventRef, sourceSelectorId },
+                }) }));
+        };
+        const admitted = await admitOccurrence();
         if (admitted.kind !== 'admitted') throw new Error(`Fixture admission returned ${admitted.kind}`);
+        const skipped = await admitOccurrence('no_work');
+        expect(skipped).toMatchObject({ kind: 'admitted', run: { state: 'skipped' } });
+        const migration = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({ tx, accountId, sourceMode: 'plain' }));
+        expect(migration).toMatchObject({ status: 'complete' });
+        if (migration.status !== 'complete') throw new Error('Expected the Account transition inventory');
+        expect(migration.page.items).toContainEqual(expect.objectContaining({ kind: 'run', runId: admitted.run.id,
+            source: expect.objectContaining({ triggerDefinitionEnvelope: original }) }));
         await db.automationTrigger.update({ where: { id: triggerId }, data: {
             revision: 1, definitionEnvelope: definition(1, 'replacement-approval-profile'),
         } });
