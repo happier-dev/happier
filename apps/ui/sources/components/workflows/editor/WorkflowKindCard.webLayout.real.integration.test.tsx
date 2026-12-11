@@ -101,3 +101,51 @@ it('stands a first card beside its mark on the phone grid', async () => {
   expect(card.left - edge.left).toBeLessThanOrEqual(34);
   expect(Math.abs(card.right - edge.right)).toBeLessThanOrEqual(0.5);
 });
+
+/**
+ * Phones recompose (DESIGN.md, the inspector label column's Option A amendment): on the phone grid a card's rows stand
+ * each label above its value, so "How and where it runs" never squeezes its Machine and Folder fields to an ellipsis
+ * beside a 120 px label column at 390 (FINAL-UI-WORKFLOW live 390 pair).
+ */
+it("stacks a card row's label above its value on the phone grid, and keeps it beside its value when wide", async () => {
+  const { WorkflowCardGutterRow, WorkflowKindCard } = await import('./WorkflowKindCard');
+  const { renderWorkflowCardFieldRow } = await import('./workflowCardFieldRow');
+  const { WorkflowDocumentGridContext } = await import('./workflowEditorStyles');
+  const { Text } = await import('@/components/ui/text/Text');
+  const render = async (grid: 'phone' | 'wide') => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(
+      <View style={{ width: grid === 'phone' ? 390 : 720, paddingLeft: 18, paddingRight: 18 }}>
+        <WorkflowDocumentGridContext.Provider value={grid}>
+          <WorkflowCardGutterRow icon="laptop">
+            <WorkflowKindCard testID="card" title="How and where it runs" disclosure={{ expanded: true, onExpandedChange: () => {} }}>
+              {renderWorkflowCardFieldRow('machine', 'Machine',
+                <View testID="value" style={{ height: 32 }}><Text>Mac Studio</Text></View>)}
+              {renderWorkflowCardFieldRow('folder', 'Folder',
+                <View testID="next" style={{ height: 32 }}><Text>happier-web</Text></View>)}
+            </WorkflowKindCard>
+          </WorkflowCardGutterRow>
+        </WorkflowDocumentGridContext.Provider>
+      </View>,
+    ));
+    const layout = await measureWebLayout(host, { viewport: { width: 800, height: 600 }, settle: (replay) => act(replay) });
+    const label = [...host.querySelectorAll('div')].find((node) => node.textContent === 'Machine')!.getBoundingClientRect();
+    const value = layout.rect('value');
+    const nextLabel = [...host.querySelectorAll('div')].find((node) => node.textContent === 'Folder')!.getBoundingClientRect();
+    await act(async () => root?.unmount());
+    root = null;
+    host.remove();
+    host = null;
+    return { label, value, nextLabel };
+  };
+  const phone = await render('phone');
+  expect(phone.value.top).toBeGreaterThanOrEqual(phone.label.bottom - 0.5);
+  // A pair reads as one thing and the next pair stands clearly apart (DESIGN-7 N5).
+  const withinPair = phone.value.top - phone.label.bottom;
+  expect(phone.nextLabel.top - phone.value.bottom).toBeGreaterThanOrEqual(withinPair + 8);
+  const wide = await render('wide');
+  expect(wide.value.left).toBeGreaterThanOrEqual(wide.label.right - 0.5);
+  expect(Math.abs(wide.value.top - wide.label.top)).toBeLessThan(wide.value.height);
+});

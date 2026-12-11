@@ -8,7 +8,7 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 
-import { WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
+import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import { useWorkflowDocumentGridStyles, WorkflowDocumentGridContext, workflowEditorStyles } from './workflowEditorStyles';
 
 /** A stacked header's first line (mark, title and sentence, actions); other cards keep their single row. */
@@ -111,7 +111,9 @@ export function WorkflowKindCard(props: Readonly<{
         </View>
     );
     return (
-        <WorkflowKindCardLabelTrack.Provider value={track}>
+        // Phones recompose (DESIGN.md, the inspector label column): on a phone's page or a narrow pane each row's label
+        // stands above its value, so a 390 card never squeezes its fields beside a label column (DESIGN-7 N5).
+        <WorkflowKindCardLabelTrack.Provider value={compactGrid ? WORKFLOW_STACKED_LABEL_TRACK : track}>
         {/* In flow on the page's paper: a flat card (DESIGN.md Materials), no glass material. */}
         <View testID={props.testID} style={[workflowEditorStyles.kindCard, workflowEditorStyles.kindCardPaper, grid.blockCard]}>
             {props.header === false ? null : (

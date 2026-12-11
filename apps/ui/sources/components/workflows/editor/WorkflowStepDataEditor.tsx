@@ -361,8 +361,10 @@ export function WorkflowFieldPair(props: Readonly<{
     const stacked = track?.stacked === true;
     // The column is measured in text: at a larger text size it widens with its labels, so "Command" never runs into its value.
     const { metricScale } = useHappierTextPresentation({ textScale: useLocalSetting('uiFontScale') });
+    // One wrapper at every width, so crossing the phone breakpoint restyles the pair rather than remounting its value: a row
+    // (label beside value) when wide; stacked, one column (label, then value) that reads the same in any row that holds it.
     return (
-        <>
+        <View style={[workflowEditorStyles.actionFieldPair, stacked ? workflowEditorStyles.actionFieldStack : null]}>
             <View
                 style={[workflowEditorStyles.actionFieldLabelColumn, stacked
                     ? { flexBasis: '100%' }
@@ -380,7 +382,7 @@ export function WorkflowFieldPair(props: Readonly<{
                 <HappierPageRowFieldLayoutContext.Provider value={VALUE_TRACK_FIELD_LAYOUT}>{props.children}</HappierPageRowFieldLayoutContext.Provider>
                 {props.note == null ? null : <View style={workflowEditorStyles.actionFieldNoteLine}>{props.note}</View>}
             </View>
-        </>
+        </View>
     );
 }
 

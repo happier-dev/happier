@@ -852,6 +852,27 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     actionFieldValueStacked: {
         flexBasis: '100%',
     },
+    /** A label and its value, filling the row that holds it with the row's own rhythm (`actionFieldRow`). */
+    actionFieldPair: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        columnGap: theme.space.s12,
+        rowGap: theme.space.s4,
+        flexGrow: 1,
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    /**
+     * A stacked pair (a phone): its label above its value as one column that fills whatever row holds it, so a row that
+     * keeps one line (`actionFieldRow`) never leaves the value beside a full-width label. A pair reads as one thing: its
+     * value right under its label, the next pair clearly further away (DESIGN-7 N5).
+     */
+    actionFieldStack: {
+        flexDirection: 'column',
+        alignItems: 'stretch',
+        flexBasis: '100%',
+        paddingBottom: theme.space.s8,
+    },
     /** Round 7c/7d: quiet 13/18 medium secondary ink field label. */
     actionFieldLabel: {
         ...Typography.variant('body', 'medium'),
