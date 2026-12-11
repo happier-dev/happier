@@ -172,7 +172,7 @@ const press = async (screen: Awaited<ReturnType<typeof renderScreen>>, testID: s
 };
 
 let fixtureSequence = 0;
-async function renderDiscoverWithOneJob(options?: { view: string; focused: boolean; visible: boolean; distinctJobChoices?: boolean; curatedUnavailable?: boolean; unusedApp?: boolean; communityFollowing?: boolean }, withFailures = false, allHealthy = false) {
+async function renderDiscoverWithOneJob(options?: { view: string; focused: boolean; visible: boolean; distinctJobChoices?: boolean; curatedUnavailable?: boolean; unusedApp?: boolean; communityFollowing?: boolean; holdCurated?: Promise<void> }, withFailures = false, allHealthy = false) {
   // A skill choice from another admitted Registry: the curated catalog only points at it.
   const reference = {
     type: 'registryItem' as const,
@@ -247,6 +247,7 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
             ? new Response(null, { status: 503 }) : Response.json(snapshot());
           return new Response(null, { status: 503 });
         }
+        if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL && options?.holdCurated) await options.holdCurated;
         if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return options?.curatedUnavailable ? new Response(null, { status: 503 }) : Response.json(catalog);
         throw new Error(`Discover must read only the admitted curated catalog: ${url}`);
       },
@@ -274,6 +275,17 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
   if (options) await waitForHomeGovernance(() => expect(sourcesReady).toBe(true));
   return { screen, reference, tree, catalogReads, itemReads, failureProbe, fixture };
 }
+
+it('holds Discover\'s card places while its curation first arrives: cards, not list rows', async () => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  onTestFinished(() => release());
+  const { screen } = await renderDiscoverWithOneJob({ view: 'discover', focused: true, visible: true, holdCurated: held });
+  await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.discover.loading').length).toBeGreaterThan(0));
+  expect(screen.findAllByTestId('store.discover.loading:skeleton-row')).toHaveLength(0);
+  expect(screen.findAllByTestId('store.discover.loading.featured:skeleton-card').length).toBeGreaterThan(0);
+  expect(screen.findAllByTestId('store.discover.loading.cards:skeleton-card').length).toBeGreaterThan(0);
+});
 
 it.each(['jobs', 'job', 'category'])('acquires only the displayed choices on the %s page', async view => {
   const { screen, itemReads } = await renderDiscoverWithOneJob({ view, focused: true, visible: true, unusedApp: true });

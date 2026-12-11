@@ -40,6 +40,8 @@ describe('Store directory states', () => {
         ] });
         expect(screen.findByTestId('store.kind.bot.empty')).toBeTruthy();
         expect(screen.findAllByType(SurfaceStateCard)[0]!.props.size).toBe('line');
+        // The line says why the page is empty: the page state does not also say no catalog is added.
+        expect(screen.findAllByType(EmptyState)[0]!.props.subtitle).toBeUndefined();
     });
 
     it('lets a section keep its own empty state instead of the page state', async () => {

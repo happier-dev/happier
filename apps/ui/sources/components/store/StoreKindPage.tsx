@@ -1232,13 +1232,14 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           primaryAction={{ label: t('capabilities.store.clear'), onPress: onClear }}
         />
       ) : empty && section ? props.emptyState : empty ? (
-        // Nothing around it: the page's own state, not a line waiting for rows that aren't there.
+        // Nothing around it: the page's own state, not a line waiting for rows that aren't there. Under an outage line
+        // the line says why it is empty, so the state does not also say no catalog has been added.
         <EmptyState
           testID={`store.kind.${props.kind}.empty`}
           layout="page"
           scene="noPlugins"
           title={t('capabilities.store.emptyTitle')}
-          subtitle={t('capabilities.store.emptyBody')}
+          {...(failures.length === 0 ? { subtitle: t('capabilities.store.emptyBody') } : {})}
         />
       ) : (
         <CoreCollectionScope renderPageScroller={passThroughScroller}>

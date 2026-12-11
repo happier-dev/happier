@@ -212,6 +212,8 @@ function StoreJobShelf(
     description?: string;
     jobs: readonly StoreDiscoverJob[];
     all?: boolean;
+    /** The jobs are still arriving: the shelf holds their cards' places. */
+    loading?: boolean;
     onOpen: (job: StoreDiscoverJob) => void;
     browseAll?: Readonly<{ label: string; onPress: () => void }>;
   }>,
@@ -223,7 +225,7 @@ function StoreJobShelf(
       {...(props.description ? { description: props.description } : {})}
       items={props.jobs}
       projection={jobProjection}
-      loading={false}
+      loading={props.loading === true}
       where={jobFacts}
       glyph={(job) => <JobGlyph job={job} />}
       headerRight={(job) => <JobMarks job={job} />}
@@ -376,6 +378,35 @@ function DiscoverLoading(props: Readonly<{ testID: string }>) {
   );
 }
 
+const NO_JOBS: readonly StoreDiscoverJob[] = [];
+const NO_ITEMS: readonly StoreDiscoverItem[] = [];
+const noOpen = () => {};
+
+/**
+ * Discover is a page of cards: while its curation first arrives, the featured card and a row of job cards hold their
+ * places, drawn by the same shelves (and so the same card sizes) that replace them.
+ */
+function DiscoverCardsLoading(props: Readonly<{ testID: string }>) {
+  return (
+    <View testID={props.testID} accessibilityLabel={t('common.loading')}>
+      <RegistryShelf<StoreDiscoverItem>
+        testID={`${props.testID}.featured`}
+        title=""
+        items={NO_ITEMS}
+        perRow={1}
+        projection={itemProjection}
+        loading
+        where={(item) => storeKindWord(item.kind)}
+        glyph={(item) => <StoreDiscoverItemMark item={item} size={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx} />}
+        action={noAction}
+        onOpen={noOpen}
+        columnTitle={t('capabilities.store.discover.featured')}
+      />
+      <StoreJobShelf testID={`${props.testID}.cards`} title="" jobs={NO_JOBS} loading onOpen={noOpen} />
+    </View>
+  );
+}
+
 /**
  * Store → Discover (S40 §9 order): header, search, one featured card, project suggestions, Browse by job, Happier
  * picks, then the category directories. Every slot is the admitted curation's; an absent slot is simply absent.
@@ -472,7 +503,7 @@ const DiscoverBody = React.memo(function DiscoverBody(
     [nav],
   );
   if (curation.loading && !held && !curationOut)
-    return <DiscoverLoading testID="store.discover.loading" />;
+    return <DiscoverCardsLoading testID="store.discover.loading" />;
   return (
     <>
       {/* Falling back to the catalogs, the shelves say the curated outage on their one line with the others'. */}
@@ -591,7 +622,7 @@ export const StoreJobsPage = React.memo(function StoreJobsPage() {
           {({ curation }) => {
             const jobs = listStoreDiscoverJobs(curation.curation);
             if (curation.loading && jobs.length === 0)
-              return <DiscoverLoading testID="store.jobs.loading" />;
+              return <StoreJobShelf testID="store.jobs.loading" title="" jobs={NO_JOBS} all loading onOpen={openJob} />;
             return (
               <>
                 <CurationUnavailable
