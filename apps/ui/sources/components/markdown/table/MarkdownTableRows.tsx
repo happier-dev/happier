@@ -6,7 +6,11 @@ import { Typography } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 
 import type { MarkdownTableAlignment } from '../parseMarkdown';
-import { estimateMarkdownTableLayout, type MarkdownTableLayout } from './estimateMarkdownTableLayout';
+import {
+    createMarkdownTableLayoutEstimator,
+    type MarkdownTableLayout,
+    type MarkdownTableLayoutEstimator,
+} from './estimateMarkdownTableLayout';
 
 const CELL_FONT_SIZE = 16;
 const CELL_PADDING_HORIZONTAL = 16;
@@ -71,8 +75,12 @@ export function useMarkdownTableLayout(headers: readonly string[], rows: readonl
     const uiFontScale = useLocalSetting('uiFontScale');
     const fontScale = uiFontScale * readSystemFontScale();
     const previousLayoutRef = React.useRef<MarkdownTableLayout | null>(null);
+    const estimatorRef = React.useRef<MarkdownTableLayoutEstimator | null>(null);
     return React.useMemo(() => {
-        const next = estimateMarkdownTableLayout({
+        if (!estimatorRef.current) {
+            estimatorRef.current = createMarkdownTableLayoutEstimator();
+        }
+        const next = estimatorRef.current.estimate({
             headers,
             rows,
             fontSize: CELL_FONT_SIZE,

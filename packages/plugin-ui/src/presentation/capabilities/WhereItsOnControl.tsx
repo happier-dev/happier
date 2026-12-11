@@ -101,24 +101,57 @@ function stateRules(state: HappierWhereItsOnState): readonly HappierReachRule[] 
 
 /** Without an engine every stated rule reads: a plain partition by Agent and on/off. */
 function statedGroups(rules: readonly HappierReachRule[]): HappierReachGrouped {
-  const base = rules.find((rule) => rule.target.t === 'allMachines' && rule.agentId === undefined);
-  const split = (items: readonly HappierReachRule[]) => ({
-    turnedOnIn: items.filter((rule) => rule.target.t !== 'allMachines' && rule.enabled),
-    except: items.filter((rule) => rule.target.t !== 'allMachines' && !rule.enabled),
-  });
-  const agentIds = [...new Set(rules.flatMap((rule) => (rule.agentId === undefined ? [] : [rule.agentId])))];
+  let base: HappierReachRule | undefined;
+  const generalTurnedOnIn: HappierReachRule[] = [];
+  const generalExcept: HappierReachRule[] = [];
+  const agentsById = new Map<
+    string,
+    {
+      agentId: string;
+      everywhere: 'on' | 'off' | null;
+      turnedOnIn: HappierReachRule[];
+      except: HappierReachRule[];
+    }
+  >();
+
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i]!;
+    if (rule.agentId === undefined) {
+      if (rule.target.t === 'allMachines') {
+        if (base === undefined) base = rule;
+      } else if (rule.enabled) {
+        generalTurnedOnIn.push(rule);
+      } else {
+        generalExcept.push(rule);
+      }
+      continue;
+    }
+    let entry = agentsById.get(rule.agentId);
+    if (!entry) {
+      entry = {
+        agentId: rule.agentId,
+        everywhere: null,
+        turnedOnIn: [],
+        except: [],
+      };
+      agentsById.set(rule.agentId, entry);
+    }
+    if (rule.target.t === 'allMachines') {
+      if (entry.everywhere === null) entry.everywhere = rule.enabled ? 'on' : 'off';
+    } else if (rule.enabled) {
+      entry.turnedOnIn.push(rule);
+    } else {
+      entry.except.push(rule);
+    }
+  }
+
   return {
     base: base ? (base.enabled ? 'on' : 'off') : 'none',
-    ...split(rules.filter((rule) => rule.agentId === undefined)),
-    agents: agentIds.map((agentId) => {
-      const items = rules.filter((rule) => rule.agentId === agentId);
-      const everywhere = items.find((rule) => rule.target.t === 'allMachines');
-      return { agentId, everywhere: everywhere ? (everywhere.enabled ? 'on' : 'off') : null, ...split(items) };
-    }),
+    turnedOnIn: generalTurnedOnIn,
+    except: generalExcept,
+    agents: [...agentsById.values()],
   };
 }
-
-const samePlace = (left: HappierReachPlace, right: HappierReachPlace) => placeKey(left) === placeKey(right);
 
 export type HappierWhereItsOnChangeResult =
   | Readonly<{ ok: true }>
@@ -449,7 +482,7 @@ const WHOLE_NAME = Platform.select<NonNullable<HappierWhereItsOnTextProps['style
 });
 
 /** "Available to [Claude], [Codex] and [OpenCode] on MacBook Pro and nl2", then the notes. */
-function ConsequenceLine(
+const ConsequenceLine = React.memo(function ConsequenceLine(
   props: Readonly<{
     kind: HappierWhereItsOnItemKind;
     projection: readonly HappierWhereItsOnProjectionRow[] | null;
@@ -475,17 +508,20 @@ function ConsequenceLine(
       })) ?? [],
     [props.projection],
   );
-  const consequence =
-    props.projection === null
-      ? null
-      : describeHappierReach(
-          props.projection,
-          props.machines,
-          props.names,
-          props.agentTakes,
-          props.kind,
-          props.labels,
-        );
+  const consequence = React.useMemo(
+    () =>
+      props.projection === null
+        ? null
+        : describeHappierReach(
+            props.projection,
+            props.machines,
+            props.names,
+            props.agentTakes,
+            props.kind,
+            props.labels,
+          ),
+    [props.projection, props.machines, props.names, props.agentTakes, props.kind, props.labels],
+  );
   if (
     consequence === null ||
     (consequence.availabilityUnknown && props.anyRuleOn)
@@ -556,7 +592,7 @@ function ConsequenceLine(
       ))}
     </View>
   );
-}
+});
 
 /** The sheet's own row hairline, full width, where the disclosure body ends. */
 function SheetHairline() {
@@ -596,15 +632,54 @@ export const HappierWhereItsOnControl = React.memo(
       [state, names, labels],
     );
     const baseOn = state.everywhere === 'on';
-    // Broadest first (an Agent everywhere, then machines, projects, folders), as the sentence reads them.
-    const ruleRows = state.rules
-      .filter((rule) => !(rule.place.t === 'allMachines' && rule.agentId === undefined))
-      .sort((left, right) => PLACE_RANK[left.place.t] - PLACE_RANK[right.place.t]);
-    const onRows = ruleRows.filter((rule) => rule.on);
-    const offRows = ruleRows.filter((rule) => !rule.on);
-    const exceptedAgentIds = offRows
-      .filter((rule) => rule.place.t === 'allMachines' && rule.agentId !== undefined)
-      .map((rule) => rule.agentId!);
+    const anyRuleOn = React.useMemo(() => {
+      if (baseOn) return true;
+      for (let i = 0; i < state.rules.length; i += 1) {
+        if (state.rules[i]!.on) return true;
+      }
+      return false;
+    }, [baseOn, state.rules]);
+
+    // Index and partition rules only while the disclosure body is open.
+    const expandedRuleModel = React.useMemo(() => {
+      if (!expanded) return null;
+      const ruleRows: HappierWhereItsOnRuleState[] = [];
+      const existingRuleIndex = new Set<string>();
+      const enabledAgentAtPlace = new Map<string, Set<string>>();
+      for (let i = 0; i < state.rules.length; i += 1) {
+        const rule = state.rules[i]!;
+        const pKey = placeKey(rule.place);
+        existingRuleIndex.add(`${pKey}\u0000${rule.agentId ?? ''}`);
+        if (rule.on && rule.agentId !== undefined) {
+          let agents = enabledAgentAtPlace.get(pKey);
+          if (!agents) {
+            agents = new Set<string>();
+            enabledAgentAtPlace.set(pKey, agents);
+          }
+          agents.add(rule.agentId);
+        }
+        if (!(rule.place.t === 'allMachines' && rule.agentId === undefined)) {
+          ruleRows.push(rule);
+        }
+      }
+      // Broadest first (an Agent everywhere, then machines, projects, folders), as the sentence reads them.
+      ruleRows.sort((left, right) => PLACE_RANK[left.place.t] - PLACE_RANK[right.place.t]);
+      const onRows: HappierWhereItsOnRuleState[] = [];
+      const offRows: HappierWhereItsOnRuleState[] = [];
+      const exceptedAgentIds: string[] = [];
+      for (let i = 0; i < ruleRows.length; i += 1) {
+        const rule = ruleRows[i]!;
+        if (rule.on) {
+          onRows.push(rule);
+        } else {
+          offRows.push(rule);
+          if (rule.place.t === 'allMachines' && rule.agentId !== undefined) {
+            exceptedAgentIds.push(rule.agentId);
+          }
+        }
+      }
+      return { onRows, offRows, exceptedAgentIds, existingRuleIndex, enabledAgentAtPlace };
+    }, [expanded, state.rules]);
 
     const { onIntent } = props;
     const commit = React.useCallback(
@@ -623,25 +698,26 @@ export const HappierWhereItsOnControl = React.memo(
     );
 
     const addGroups = React.useMemo(() => {
-      const has = (place: HappierReachPlace, agentId?: string) =>
-        state.rules.some(
-          (rule) => rule.agentId === agentId && samePlace(rule.place, place),
-        );
-      const agentItems = props.places.agentIds
-        .filter((agentId) => !has({ t: 'allMachines' }, agentId))
-        .map((agentId): HappierWhereItsOnMenuItem => ({
+      if (!expanded || !editable || !expandedRuleModel) return [];
+      const { existingRuleIndex } = expandedRuleModel;
+      const agentItems: HappierWhereItsOnMenuItem[] = [];
+      for (let i = 0; i < props.places.agentIds.length; i += 1) {
+        const agentId = props.places.agentIds[i]!;
+        if (existingRuleIndex.has(`all\u0000${agentId}`)) continue;
+        agentItems.push({
           id: `agent:${agentId}`,
           title: names.agentName(agentId),
           testID: `${props.testID}:add:agent:${agentId}`,
           ...(host.hasAgentMark(agentId)
             ? { mark: { kind: 'agent', agentId } }
             : {}),
-        }));
-      const machineItems = props.places.machines
-        .filter(
-          (machine) => !has({ t: 'machine', machineId: machine.machineId }),
-        )
-        .map((machine): HappierWhereItsOnMenuItem => ({
+        });
+      }
+      const machineItems: HappierWhereItsOnMenuItem[] = [];
+      for (let i = 0; i < props.places.machines.length; i += 1) {
+        const machine = props.places.machines[i]!;
+        if (existingRuleIndex.has(`machine:${machine.machineId}\u0000`)) continue;
+        machineItems.push({
           id: `machine:${machine.machineId}`,
           title: machine.name,
           testID: `${props.testID}:add:machine:${machine.machineId}`,
@@ -656,12 +732,13 @@ export const HappierWhereItsOnControl = React.memo(
                       : words.unknown(),
                 },
               }),
-        }));
-      const projectItems = props.places.projects
-        .filter(
-          (project) => !has({ t: 'project', projectKey: project.projectKey }),
-        )
-        .map((project): HappierWhereItsOnMenuItem => ({
+        });
+      }
+      const projectItems: HappierWhereItsOnMenuItem[] = [];
+      for (let i = 0; i < props.places.projects.length; i += 1) {
+        const project = props.places.projects[i]!;
+        if (existingRuleIndex.has(`project:${project.projectKey}\u0000`)) continue;
+        projectItems.push({
           id: `project:${project.projectKey}`,
           title: project.name,
           testID: `${props.testID}:add:project:${project.projectKey}`,
@@ -670,7 +747,8 @@ export const HappierWhereItsOnControl = React.memo(
             text: words.machineCount(project.machineCount),
             tabular: true,
           },
-        }));
+        });
+      }
       // Under On everywhere the commonest exception is an Agent; under Off, a project (it follows you to every machine).
       const groups = baseOn
         ? [
@@ -684,7 +762,7 @@ export const HappierWhereItsOnControl = React.memo(
             { title: words.menuAgentEverywhere(), items: agentItems },
           ];
       return groups.filter((group) => group.items.length > 0);
-    }, [state.rules, props.places, names, baseOn, props.testID, host, words]);
+    }, [expanded, editable, expandedRuleModel, props.places, names, baseOn, props.testID, host, words]);
 
     const onAdd = React.useCallback(
       (itemId: string) => {
@@ -796,20 +874,19 @@ export const HappierWhereItsOnControl = React.memo(
         />
       ) : null;
       // A place turned on for all agents never re-enables an excepted Agent there; say so under the row.
-      const staysOff =
+      let staysOff: string[] = [];
+      if (
+        expandedRuleModel &&
+        expandedRuleModel.exceptedAgentIds.length > 0 &&
         rule.enabled &&
         rule.agentId === undefined &&
         rule.target.t !== 'allMachines'
-          ? exceptedAgentIds.filter(
-              (agentId) =>
-                !state.rules.some(
-                  (other) =>
-                    other.agentId === agentId &&
-                    other.on &&
-                    samePlace(other.place, rule.target),
-                ),
-            )
-          : [];
+      ) {
+        const reEnabledHere = expandedRuleModel.enabledAgentAtPlace.get(placeKey(rule.target));
+        staysOff = reEnabledHere
+          ? expandedRuleModel.exceptedAgentIds.filter((agentId) => !reEnabledHere.has(agentId))
+          : expandedRuleModel.exceptedAgentIds;
+      }
       const mark =
         rule.target.t === 'allMachines' &&
         rule.agentId !== undefined &&
@@ -872,81 +949,85 @@ export const HappierWhereItsOnControl = React.memo(
       paddingHorizontal: space.s16,
       paddingBottom: space.s8,
     };
-    const body = (
-      <View testID={`${props.testID}:body`}>
-        <SheetHairline />
-        <host.Everywhere
-          testID={`${props.testID}:everywhere`}
-          title={labels.where.everywhere()}
-          subtitle={
-            baseOn
-              ? labels.where.effect.everywhereOn()
-              : labels.where.effect.everywhereOff()
-          }
-          options={[
-            { id: 'on', label: words.on() },
-            { id: 'off', label: words.off() },
-          ]}
-          value={baseOn ? 'on' : 'off'}
-          disabled={!editable}
-          onChange={(next) => choose({ kind: 'everywhere', state: next })}
-        />
-        {/* The rules are their own list: their marks align the rule titles without moving the sentence or Everywhere. */}
-        <host.RuleList>
-          {baseOn
-            ? [
-                group(words.except(), offRows, 'except'),
-                group(words.turnedOnIn(), onRows, 'turnedOnIn'),
-              ]
-            : [
-                group(words.turnedOnIn(), onRows, 'turnedOnIn'),
-                group(words.except(), offRows, 'except'),
-              ]}
-          {!baseOn && onRows.length === 0 ? (
-            <View>
-              <GroupLabel title={words.turnedOnIn()} />
-              <Text
-                variant="body"
-                tone="secondary"
-                style={quietInset}
-                testID={`${props.testID}:nowhere`}
-              >
-                {words.nowhereYet()}
-              </Text>
-            </View>
-          ) : null}
-        </host.RuleList>
-        {editable && addGroups.length > 0 ? (
-          <View
-            style={[
-              ADD,
-              {
-                paddingHorizontal: space.s12,
-                paddingTop: space.s4,
-                paddingBottom: space.s12,
-              },
+    const renderBody = (): React.ReactNode => {
+      if (!expandedRuleModel) return null;
+      const { onRows, offRows } = expandedRuleModel;
+      return (
+        <View testID={`${props.testID}:body`}>
+          <SheetHairline />
+          <host.Everywhere
+            testID={`${props.testID}:everywhere`}
+            title={labels.where.everywhere()}
+            subtitle={
+              baseOn
+                ? labels.where.effect.everywhereOn()
+                : labels.where.effect.everywhereOff()
+            }
+            options={[
+              { id: 'on', label: words.on() },
+              { id: 'off', label: words.off() },
             ]}
-          >
-            <host.AddMenu
-              testID={`${props.testID}:add`}
-              title={baseOn ? words.addException() : words.addPlace()}
-              groups={addGroups}
-              onSelect={onAdd}
-            />
-          </View>
-        ) : props.readOnlyReason !== undefined ? (
-          <Text
-            variant="meta"
-            tone="tertiary"
-            style={quietInset}
-            testID={`${props.testID}:readOnly`}
-          >
-            {props.readOnlyReason}
-          </Text>
-        ) : null}
-        <SheetHairline />
-      </View>
-    );
+            value={baseOn ? 'on' : 'off'}
+            disabled={!editable}
+            onChange={(next) => choose({ kind: 'everywhere', state: next })}
+          />
+          {/* The rules are their own list: their marks align the rule titles without moving the sentence or Everywhere. */}
+          <host.RuleList>
+            {baseOn
+              ? [
+                  group(words.except(), offRows, 'except'),
+                  group(words.turnedOnIn(), onRows, 'turnedOnIn'),
+                ]
+              : [
+                  group(words.turnedOnIn(), onRows, 'turnedOnIn'),
+                  group(words.except(), offRows, 'except'),
+                ]}
+            {!baseOn && onRows.length === 0 ? (
+              <View>
+                <GroupLabel title={words.turnedOnIn()} />
+                <Text
+                  variant="body"
+                  tone="secondary"
+                  style={quietInset}
+                  testID={`${props.testID}:nowhere`}
+                >
+                  {words.nowhereYet()}
+                </Text>
+              </View>
+            ) : null}
+          </host.RuleList>
+          {editable && addGroups.length > 0 ? (
+            <View
+              style={[
+                ADD,
+                {
+                  paddingHorizontal: space.s12,
+                  paddingTop: space.s4,
+                  paddingBottom: space.s12,
+                },
+              ]}
+            >
+              <host.AddMenu
+                testID={`${props.testID}:add`}
+                title={baseOn ? words.addException() : words.addPlace()}
+                groups={addGroups}
+                onSelect={onAdd}
+              />
+            </View>
+          ) : props.readOnlyReason !== undefined ? (
+            <Text
+              variant="meta"
+              tone="tertiary"
+              style={quietInset}
+              testID={`${props.testID}:readOnly`}
+            >
+              {props.readOnlyReason}
+            </Text>
+          ) : null}
+          <SheetHairline />
+        </View>
+      );
+    };
 
     return (
       <host.Section
@@ -974,7 +1055,7 @@ export const HappierWhereItsOnControl = React.memo(
             ? { changeLabel: words.change() }
             : {})}
         >
-          {expanded ? body : null}
+          {expanded ? renderBody() : null}
         </host.Disclosure>
         {props.projection === undefined ? null : (
         <host.ConsequenceRow
@@ -991,7 +1072,7 @@ export const HappierWhereItsOnControl = React.memo(
             labels={labels}
             host={host}
             agentTakes={props.agentTakes ?? takesEverything}
-            anyRuleOn={baseOn || state.rules.some((rule) => rule.on)}
+            anyRuleOn={anyRuleOn}
             gap={space.s4}
             testID={`${props.testID}:consequence`}
           />

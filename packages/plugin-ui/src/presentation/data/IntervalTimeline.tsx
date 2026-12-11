@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { useHappierNativeMinimumInteractiveTargetSize } from '../../environment/interactiveTarget.js';
@@ -183,27 +183,50 @@ function packIntervalLanes(intervals: readonly IntervalTimelineInterval[], markO
       if (members.length > 0) spans.push({ start, end, members });
     }
     spans.sort((a, b) => a.start - b.start);
-    const tracks: { end: number; members: IntervalTimelineInterval[] }[] = [];
-    for (const span of spans) {
-      const track = tracks.find((candidate) => candidate.end + gap <= span.start);
-      if (track) {
-        track.end = span.end;
-        for (const member of span.members) track.members.push(member);
+    const spanCount = spans.length;
+    if (spanCount === 0) continue;
+    // Leftmost-fit iterative min-segment-tree over track end coordinates: exact same
+    // track assignment as linear tracks.find(c => c.end + gap <= span.start) in O(S log T).
+    let treeCap = 1;
+    while (treeCap < spanCount) treeCap <<= 1;
+    const minEndTree = new Float64Array(treeCap * 2);
+    minEndTree.fill(Infinity);
+    const trackMembers: IntervalTimelineInterval[][] = [];
+    for (let s = 0; s < spanCount; s += 1) {
+      const span = spans[s]!;
+      let trackIndex: number;
+      if (trackMembers.length > 0 && minEndTree[1]! + gap <= span.start) {
+        let node = 1;
+        while (node < treeCap) {
+          const left = node << 1;
+          node = minEndTree[left]! + gap <= span.start ? left : left | 1;
+        }
+        trackIndex = node - treeCap;
+        const target = trackMembers[trackIndex]!;
+        for (let m = 0; m < span.members.length; m += 1) target.push(span.members[m]!);
       } else {
-        tracks.push({ end: span.end, members: span.members });
+        trackIndex = trackMembers.length;
+        trackMembers.push(span.members);
+      }
+      let node = treeCap + trackIndex;
+      minEndTree[node] = span.end;
+      for (let parent = node >> 1; parent >= 1; parent >>= 1) {
+        const leftVal = minEndTree[parent << 1]!;
+        const rightVal = minEndTree[(parent << 1) | 1]!;
+        minEndTree[parent] = leftVal <= rightVal ? leftVal : rightVal;
       }
     }
-    if (tracks.length === 0) continue;
     const first = runs.values().next().value?.[0];
     // Texture last, so a wait reads on top of the run it interrupts.
     packed.push({
       label,
       ...(first?.laneTitle ? { title: first.laneTitle } : {}),
       ...(first?.laneDetail ? { detail: first.laneDetail } : {}),
-      tracks: tracks.map((track) => {
+      tracks: trackMembers.map((members) => {
         const solid: IntervalTimelineInterval[] = [];
         const hatched: IntervalTimelineInterval[] = [];
-        for (const member of track.members) {
+        for (let m = 0; m < members.length; m += 1) {
+          const member = members[m]!;
           if (member.pattern === 'hatched') hatched.push(member);
           else solid.push(member);
         }
@@ -270,8 +293,48 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
       ? props.formatValue?.(value) ?? formatHappierDataValue(value, text.locale) : unknown;
     return label && label !== exact ? `${label} (${exact})` : exact;
   };
-  const hasIntervals = props.intervals.some(interval => interval.kind !== 'point');
   const lanesLayout = props.layout === 'lanes';
+  const bodyFontSize = text.body.fontSize ?? props.theme.typography.body.fontSize;
+  const captionFontSize = text.caption.fontSize ?? props.theme.typography.caption.fontSize;
+  const captionLine = text.caption.lineHeight ?? props.theme.typography.caption.lineHeight;
+  const captionWidth = captionFontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
+
+  const intervalSummary = useMemo(() => {
+    const byId = new Map<string, IntervalTimelineInterval>();
+    let hasNonPoint = false;
+    let hasRowValues = false;
+    let hasPointMarkLabel = false;
+    const bodyCharWidth = bodyFontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
+    let forceFullLabelWidth = false;
+    let maxLabelWidth = 0;
+
+    for (let i = 0; i < props.intervals.length; i += 1) {
+      const interval = props.intervals[i]!;
+      byId.set(interval.id, interval);
+      if (interval.kind !== 'point') hasNonPoint = true;
+      else if (interval.markLabel) hasPointMarkLabel = true;
+      if (interval.value !== undefined) hasRowValues = true;
+      if (!forceFullLabelWidth) {
+        if (interval.glyph || interval.flag || interval.identifier) {
+          forceFullLabelWidth = true;
+        } else {
+          const labelLength = (interval.labelLead ? interval.labelLead.length + 1 : 0) + interval.label.length;
+          const estimated = (interval.depth ?? 0) * HAPPIER_DATA_METRICS.blockGapPx + labelLength * bodyCharWidth;
+          if (estimated > maxLabelWidth) maxLabelWidth = estimated;
+        }
+      }
+    }
+
+    const rowLabelWidth = forceFullLabelWidth
+      ? HAPPIER_DATA_METRICS.intervalRowLabelWidthPx
+      : Math.min(HAPPIER_DATA_METRICS.intervalRowLabelWidthPx, Math.ceil(maxLabelWidth) + HAPPIER_DATA_METRICS.columnGapPx);
+
+    return { byId, hasNonPoint, hasRowValues, hasPointMarkLabel, rowLabelWidth };
+  }, [props.intervals, bodyFontSize]);
+
+  const hasIntervals = intervalSummary.hasNonPoint;
+  const rowValuesShown = intervalSummary.hasRowValues;
+  const rowLabelWidth = intervalSummary.rowLabelWidth;
   const fullLabel = (interval: IntervalTimelineInterval) => interval.labelLead ? `${interval.labelLead} ${interval.label}` : interval.label;
   // An end that reads as its start (a span shorter than the labels resolve) says nothing new: the row keeps the start.
   const rowEnd = (interval: IntervalTimelineInterval) => {
@@ -290,44 +353,28 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
     interval.annotation ?? ''];
   const describe = (interval: IntervalTimelineInterval) => [fullLabel(interval), interval.flag, lanesLayout ? interval.lane : null, `${startLabel}: ${format(interval.start, interval.startLabel)}`,
     interval.kind === 'point' ? null : `${endLabel}: ${format(interval.end, interval.endLabel)}`, interval.value, interval.annotation, props.basis].filter(Boolean).join(', ');
-  const selected = props.intervals.find((interval) => interval.id === selectedId);
+  const selected = selectedId === null ? undefined : intervalSummary.byId.get(selectedId);
   const width = props.geometry?.width ?? measuredWidth;
   const axisLabel = (value: number) => props.formatTick ? props.formatTick(value) : format(value);
   const axisStart = axisLabel(props.domain.start) ?? '';
   const axisEnd = axisLabel(props.domain.end) ?? '';
-  const captionWidth = (text.caption.fontSize ?? props.theme.typography.caption.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
   const axisFits = width === null || Number.isFinite(width) && width >= (axisStart.length + axisEnd.length) * captionWidth + HAPPIER_DATA_METRICS.columnGapPx;
-  // Beside its bar a row's label column is as wide as its longest label, up to the waterfall's column: two "Turn 1" rows
-  // start their bars beside their names, not a third of the way across the card (C93-18). A row that leads with a
-  // glyph, a flag or an identifier in the code face keeps the full column, whose ink this estimate cannot measure.
-  const rowLabelWidth = (() => {
-    const bodyCharWidth = (text.body.fontSize ?? props.theme.typography.body.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
-    let maxWidth = 0;
-    for (const interval of props.intervals) {
-      if (interval.glyph || interval.flag || interval.identifier) {
-        return HAPPIER_DATA_METRICS.intervalRowLabelWidthPx;
-      }
-      const labelLength = (interval.labelLead ? interval.labelLead.length + 1 : 0) + interval.label.length;
-      const estimated = (interval.depth ?? 0) * HAPPIER_DATA_METRICS.blockGapPx + labelLength * bodyCharWidth;
-      if (estimated > maxWidth) maxWidth = estimated;
-    }
-    return Math.min(HAPPIER_DATA_METRICS.intervalRowLabelWidthPx, Math.ceil(maxWidth) + HAPPIER_DATA_METRICS.columnGapPx);
-  })();
+  const validDomain = validDomainFor(props.domain);
   // Consumer ticks between the ends, dropped where their label would crowd an end or the previous tick.
-  const axisTicks = (() => {
-    if (!validDomainFor(props.domain) || !props.ticks) return [];
+  const axisTicks = useMemo(() => {
+    if (!validDomain || !props.ticks) return [];
     const span = props.domain.end - props.domain.start;
     const room = (label: string) => label.length * captionWidth + HAPPIER_DATA_METRICS.columnGapPx * 2;
     const axisWidth = width === null ? null : width < HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx ? width
-      : props.layout === 'lanes' ? width - HAPPIER_DATA_METRICS.laneLabelWidthPx - HAPPIER_DATA_METRICS.blockGapPx
+      : lanesLayout ? width - HAPPIER_DATA_METRICS.laneLabelWidthPx - HAPPIER_DATA_METRICS.blockGapPx
       : width - rowLabelWidth - HAPPIER_DATA_METRICS.blockGapPx
-        - (props.intervals.some((interval) => interval.value !== undefined) ? HAPPIER_DATA_METRICS.intervalRowValueWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0);
+        - (rowValuesShown ? HAPPIER_DATA_METRICS.intervalRowValueWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0);
     const kept: { value: number; fraction: number; label: string; width: number }[] = [];
     let previousEdge = axisWidth === null ? 0 : room(axisStart);
     for (const value of [...props.ticks].sort((a, b) => a - b)) {
       if (!Number.isFinite(value) || value <= props.domain.start || value >= props.domain.end) continue;
       const fraction = (value - props.domain.start) / span;
-      const label = axisLabel(value);
+      const label = props.formatTick ? props.formatTick(value) : format(value);
       if (label === null) continue;
       const labelWidth = room(label);
       if (axisWidth !== null) {
@@ -338,20 +385,17 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
       kept.push({ value, fraction, label, width: labelWidth });
     }
     return kept;
-  })();
+  }, [validDomain, props.ticks, props.domain.start, props.domain.end, captionWidth, width, lanesLayout, rowLabelWidth, rowValuesShown, axisStart, axisEnd, props.formatTick, props.formatValue, text.locale, unknown]);
   // A row is its label line and its proportion bar; rows stack flush, each its own hit area.
   const rowHeight = (text.body.lineHeight ?? props.theme.typography.body.lineHeight) + HAPPIER_DATA_METRICS.cellPaddingVerticalPx * 2;
-  const validDomain = Number.isFinite(props.domain.start) && Number.isFinite(props.domain.end) && props.domain.start < props.domain.end;
   const sideLabels = width === null || width >= HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx;
-  const rowValuesShown = props.intervals.some((interval) => interval.value !== undefined);
   const plotWidth = width === null ? null : Math.max(1, width - (sideLabels ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0));
   const marksOf = (interval: IntervalTimelineInterval) => projectIntervalMarks(interval, props.domain);
   // A track is the dense bar on every pointer. On native the whole track is a single target selecting the
   // run under the finger (press and drag), so packed runs never share overlapping targets; its hit area
   // reaches half the gap to the next track, never a taller track (DESIGN.md → touch targets are hit areas).
-  const captionLine = text.caption.lineHeight ?? props.theme.typography.caption.lineHeight;
   // A track holding words beside its marks is a caption line tall, so neighbouring tracks' words never touch.
-  const labelled = lanesLayout && props.intervals.some((interval) => interval.kind === 'point' && interval.markLabel);
+  const labelled = lanesLayout && intervalSummary.hasPointMarkLabel;
   const trackHeight = labelled ? Math.max(HAPPIER_DATA_METRICS.laneBarHeightPx, captionLine) : HAPPIER_DATA_METRICS.laneBarHeightPx;
   const trackGap = HAPPIER_DATA_METRICS.laneTrackGapPx;
   // A labelled point holds its mark and its word: after the mark, or before it where the word would pass the plot's end.
@@ -361,12 +405,20 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
     return mark.from + room <= 1 ? { side: 'after' as const, from: mark.from, to: mark.from + room }
       : { side: 'before' as const, from: mark.from - room, to: mark.from };
   };
-  const laneExtentOf = (interval: IntervalTimelineInterval) => {
-    const mark = laneMarkOf(marksOf(interval));
-    return mark === null ? null : markLabelPlacement(interval, mark) ?? mark;
-  };
-  const lanes = lanesLayout && validDomain
-    ? packIntervalLanes(props.intervals, laneExtentOf, HAPPIER_DATA_METRICS.barStubPx / (plotWidth ?? 800)) : [];
+  const lanes = useMemo(() => {
+    if (!lanesLayout || !validDomain) return [];
+    const domain = props.domain;
+    const effectivePlotWidth = plotWidth ?? 800;
+    const extentOf = (interval: IntervalTimelineInterval) => {
+      const mark = laneMarkOf(projectIntervalMarks(interval, domain));
+      if (mark === null) return null;
+      if (interval.kind !== 'point' || !interval.markLabel) return mark;
+      const room = (trackHeight / 2 + HAPPIER_DATA_METRICS.axisGapPx + interval.markLabel.length * captionWidth) / effectivePlotWidth;
+      return mark.from + room <= 1 ? { from: mark.from, to: mark.from + room }
+        : { from: mark.from - room, to: mark.from };
+    };
+    return packIntervalLanes(props.intervals, extentOf, HAPPIER_DATA_METRICS.barStubPx / effectivePlotWidth);
+  }, [lanesLayout, validDomain, props.intervals, props.domain, plotWidth, trackHeight, captionWidth]);
   const nowFraction = lanesLayout && props.now ? resolveHappierDataDomainFraction(props.now.at, props.domain.start, props.domain.end) : null;
   const trackStep = trackHeight + trackGap;
   const requiredHeight = (lanesLayout

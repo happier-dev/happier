@@ -2,7 +2,7 @@ import type { DiffHunkInfo, DiffViewerProps } from '../diffViewerTypes';
 import { formatPatch, structuredPatch } from 'diff';
 import { buildReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
-import { buildCodeLinesFromTextDiff } from '@/components/ui/code/model/buildCodeLinesFromTextDiff';
+import { buildCodeLinesFromTextUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromTextDiff';
 import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 
 export type DiffHunkTable = Readonly<{
@@ -20,7 +20,10 @@ export function buildDiffHunkTable(props: DiffViewerProps): DiffHunkTable {
     const units = props.reviewUnits ?? buildReviewUnits(path, null, unifiedDiff);
     const lines = props.mode === 'unified'
         ? props.precomputedLines ?? buildCodeLinesFromUnifiedDiff({ unifiedDiff, hideFilePrelude: true })
-        : buildCodeLinesFromTextDiff({ oldText: props.oldText, newText: props.newText, contextLines: props.contextLines ?? 3 });
+        : buildCodeLinesFromTextUnifiedDiff({
+            unifiedDiff,
+            intraLineDiff: { enabled: false, maxLines: 0, maxLineLength: 0 },
+        });
     const lineIndices = new Map<string, number>();
     for (let index = 0; index < lines.length; index += 1) {
         const line = lines[index]!;
@@ -33,27 +36,27 @@ export function buildDiffHunkTable(props: DiffViewerProps): DiffHunkTable {
     for (const unit of units) {
         const hunk = unit.hunk;
         if (hunk.firstChange < 0) continue;
+        // The label names the lines the change lands on: new-side lines, or the removed lines of a pure deletion.
         let oldLine = hunk.oldStart;
         let newLine = hunk.newStart;
-        for (const line of hunk.lines.slice(0, hunk.firstChange)) {
+        let firstChangeOldLine = hunk.oldStart;
+        let firstChangeNewLine = hunk.newStart;
+        let added: [number, number] | null = null;
+        let removed: [number, number] | null = null;
+        for (let idx = 0; idx < hunk.lines.length; idx += 1) {
+            const line = hunk.lines[idx]!;
+            if (idx === hunk.firstChange) {
+                firstChangeOldLine = oldLine;
+                firstChangeNewLine = newLine;
+            }
+            if (line.kind === 'add') added = added ? [added[0], newLine] : [newLine, newLine];
+            if (line.kind === 'remove') removed = removed ? [removed[0], oldLine] : [oldLine, oldLine];
             if (line.kind !== 'add') oldLine += 1;
             if (line.kind !== 'remove') newLine += 1;
         }
-        // The label names the lines the change lands on: new-side lines, or the removed lines of a pure deletion.
-        let added: [number, number] | null = null;
-        let removed: [number, number] | null = null;
-        {
-            let o = hunk.oldStart; let n = hunk.newStart;
-            for (const line of hunk.lines) {
-                if (line.kind === 'add') added = added ? [added[0], n] : [n, n];
-                if (line.kind === 'remove') removed = removed ? [removed[0], o] : [o, o];
-                if (line.kind !== 'add') o += 1;
-                if (line.kind !== 'remove') n += 1;
-            }
-        }
         const range = added ?? removed ?? [hunk.newStart, hunk.newStart];
         const firstChange = hunk.lines[hunk.firstChange]!;
-        const lineIndex = lineIndices.get(`${unit.hunkIndex}:${firstChange.kind}:${firstChange.kind === 'add' ? newLine : oldLine}`);
+        const lineIndex = lineIndices.get(`${unit.hunkIndex}:${firstChange.kind}:${firstChange.kind === 'add' ? firstChangeNewLine : firstChangeOldLine}`);
         if (lineIndex === undefined) throw new Error('Review unit has no matching diff line');
         const firstLine = lines[lineIndex]!;
         const changeLineIds: string[] = [];

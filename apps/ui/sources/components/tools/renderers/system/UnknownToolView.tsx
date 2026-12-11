@@ -64,17 +64,80 @@ function getResultTextFromParsed(parsed: unknown): string | null {
     return null;
 }
 
-function getUnknownToolFullDisplay(tool: ToolViewProps['tool']) {
+type UnknownToolSummaryDisplay = Readonly<{
+    subtitle: string;
+    resultText: string | null;
+}>;
+
+type UnknownToolFullDisplay = Readonly<{
+    subtitle: string;
+    input: string;
+    output: string;
+    resultText: string | null;
+}>;
+
+type UnknownToolDisplayCacheEntry = {
+    input: unknown;
+    result: unknown;
+    state: ToolViewProps['tool']['state'];
+    parsedInput: unknown;
+    hasCompletedResult: boolean;
+    parsedResult: unknown;
+    subtitle: string;
+    resultText: string | null;
+    fullDisplay: UnknownToolFullDisplay | null;
+};
+
+const unknownToolDisplayCache = new WeakMap<object, UnknownToolDisplayCacheEntry>();
+
+function readUnknownToolDisplayCache(tool: ToolViewProps['tool']): UnknownToolDisplayCacheEntry {
+    const cached = unknownToolDisplayCache.get(tool);
+    if (
+        cached
+        && cached.input === tool.input
+        && cached.result === tool.result
+        && cached.state === tool.state
+    ) {
+        return cached;
+    }
     const parsedInput = maybeParseJson(tool.input);
     const hasCompletedResult = tool.state === 'completed' && tool.result != null;
     const parsedResult = hasCompletedResult ? maybeParseJson(tool.result) : null;
     const resultText = hasCompletedResult ? getResultTextFromParsed(parsedResult) : null;
-    return {
+    const entry: UnknownToolDisplayCacheEntry = {
+        input: tool.input,
+        result: tool.result,
+        state: tool.state,
+        parsedInput,
+        hasCompletedResult,
+        parsedResult,
         subtitle: formatSubtitleFromParsed(parsedInput),
-        input: JSON.stringify(parsedInput, null, 2) ?? '',
-        output: hasCompletedResult ? (resultText ?? JSON.stringify(parsedResult, null, 2) ?? '') : '',
         resultText,
+        fullDisplay: null,
     };
+    unknownToolDisplayCache.set(tool, entry);
+    return entry;
+}
+
+function getUnknownToolSummaryDisplay(tool: ToolViewProps['tool']): UnknownToolSummaryDisplay {
+    const entry = readUnknownToolDisplayCache(tool);
+    return {
+        subtitle: entry.subtitle,
+        resultText: entry.resultText,
+    };
+}
+
+function getUnknownToolFullDisplay(tool: ToolViewProps['tool']): UnknownToolFullDisplay {
+    const entry = readUnknownToolDisplayCache(tool);
+    if (entry.fullDisplay) return entry.fullDisplay;
+    const fullDisplay: UnknownToolFullDisplay = {
+        subtitle: entry.subtitle,
+        input: JSON.stringify(entry.parsedInput, null, 2) ?? '',
+        output: entry.hasCompletedResult ? (entry.resultText ?? JSON.stringify(entry.parsedResult, null, 2) ?? '') : '',
+        resultText: entry.resultText,
+    };
+    entry.fullDisplay = fullDisplay;
+    return fullDisplay;
 }
 
 export const projectUnknownDisplayText: ToolDisplayTextProjector = (tool) => {
@@ -91,13 +154,20 @@ export const projectUnknownDisplayText: ToolDisplayTextProjector = (tool) => {
 
 export const UnknownToolView = React.memo<ToolViewProps>(({ tool, detailLevel, messageId }) => {
     const find = useToolFindState(messageId);
+    const isSummaryMode = detailLevel === 'summary' && !find.active;
+    const summaryDisplay = React.useMemo(
+        () => (detailLevel !== 'title' && isSummaryMode ? getUnknownToolSummaryDisplay(tool) : null),
+        [detailLevel, isSummaryMode, tool, tool.input, tool.result, tool.state],
+    );
+    const fullDisplay = React.useMemo(
+        () => (detailLevel !== 'title' && !isSummaryMode ? getUnknownToolFullDisplay(tool) : null),
+        [detailLevel, isSummaryMode, tool, tool.input, tool.result, tool.state],
+    );
+
     if (detailLevel === 'title') return null;
 
-    if (detailLevel === 'summary' && !find.active) {
-        const subtitle = formatSubtitleFromParsed(maybeParseJson(tool.input));
-        const resultText = tool.state === 'completed' && tool.result != null
-            ? getResultTextFromParsed(maybeParseJson(tool.result))
-            : null;
+    if (isSummaryMode && summaryDisplay) {
+        const { subtitle, resultText } = summaryDisplay;
         return (
             <ToolSectionView>
                 <View style={styles.container}>
@@ -112,7 +182,7 @@ export const UnknownToolView = React.memo<ToolViewProps>(({ tool, detailLevel, m
         );
     }
 
-    const { subtitle, input, output: resultCode } = getUnknownToolFullDisplay(tool);
+    const { subtitle, input, output: resultCode } = fullDisplay ?? getUnknownToolFullDisplay(tool);
 
     return (
         <ToolSectionView fullWidth>

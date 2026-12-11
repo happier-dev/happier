@@ -101,6 +101,11 @@ function glyphEmNonAscii(char: string, codePoint: number): number {
 }
 
 type CellEstimate = Readonly<{ lineEm: number; longestWordEm: number }>;
+type CachedCellEstimate = { raw: string; estimate: CellEstimate };
+
+export type MarkdownTableLayoutEstimator = Readonly<{
+    estimate: (input: EstimateMarkdownTableLayoutInput) => MarkdownTableLayout;
+}>;
 
 /** Cells render inline markdown: drop link targets and emphasis markers, which take no width. */
 function stripInlineMarkdownSyntax(markdown: string): string {
@@ -158,6 +163,81 @@ function estimateCell(markdown: string): CellEstimate {
     return { lineEm, longestWordEm };
 }
 
+function finalizeMarkdownTableColumn(
+    lineEm: number,
+    longestWordEm: number,
+    pxPerEm: number,
+    cellHorizontalChrome: number,
+): MarkdownTableColumnLayout {
+    const floorEm = lineEm <= SHORT_COLUMN_EM
+        ? lineEm
+        : Math.min(lineEm, Math.min(FLOOR_MAX_EM, Math.max(FLOOR_MIN_EM, longestWordEm, lineEm * FLOOR_SHARE)));
+
+    const natural = Math.max(MIN_COLUMN_WIDTH, Math.ceil((lineEm + COLUMN_SLACK_EM) * pxPerEm) + cellHorizontalChrome);
+    const floor = Math.max(MIN_COLUMN_WIDTH, Math.ceil((floorEm + COLUMN_SLACK_EM) * pxPerEm) + cellHorizontalChrome);
+    return { natural, floor, shrink: natural > floor ? (natural - floor) / natural : 0 };
+}
+
+/**
+ * Per-table incremental estimator for streaming tables: reuses settled cell width estimates
+ * when a header or body cell string is unchanged across chunks, strictly bounded to the
+ * table's current dimensions.
+ */
+export function createMarkdownTableLayoutEstimator(): MarkdownTableLayoutEstimator {
+    const headerCache: CachedCellEstimate[] = [];
+    const rowCache: CachedCellEstimate[][] = [];
+
+    return {
+        estimate(input: EstimateMarkdownTableLayoutInput): MarkdownTableLayout {
+            const pxPerEm = input.fontSize * input.fontScale;
+            const columnCount = input.headers.length;
+            const rowCount = input.rows.length;
+            headerCache.length = columnCount;
+            rowCache.length = rowCount;
+
+            const columns: MarkdownTableColumnLayout[] = new Array(columnCount);
+            let naturalWidth = 0;
+            let floorWidth = 0;
+
+            for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
+                const rawHeader = input.headers[columnIndex] ?? '';
+                let cachedHeader = headerCache[columnIndex];
+                if (!cachedHeader || cachedHeader.raw !== rawHeader) {
+                    cachedHeader = { raw: rawHeader, estimate: estimateCell(rawHeader) };
+                    headerCache[columnIndex] = cachedHeader;
+                }
+                let lineEm = cachedHeader.estimate.lineEm * HEADER_WEIGHT_FACTOR;
+                let longestWordEm = cachedHeader.estimate.longestWordEm * HEADER_WEIGHT_FACTOR;
+
+                for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+                    let cachedRow = rowCache[rowIndex];
+                    if (!cachedRow) {
+                        cachedRow = new Array(columnCount);
+                        rowCache[rowIndex] = cachedRow;
+                    } else if (columnIndex === 0 && cachedRow.length !== columnCount) {
+                        cachedRow.length = columnCount;
+                    }
+                    const rawCell = input.rows[rowIndex]![columnIndex] ?? '';
+                    let cachedCell = cachedRow[columnIndex];
+                    if (!cachedCell || cachedCell.raw !== rawCell) {
+                        cachedCell = { raw: rawCell, estimate: estimateCell(rawCell) };
+                        cachedRow[columnIndex] = cachedCell;
+                    }
+                    if (cachedCell.estimate.lineEm > lineEm) lineEm = cachedCell.estimate.lineEm;
+                    if (cachedCell.estimate.longestWordEm > longestWordEm) longestWordEm = cachedCell.estimate.longestWordEm;
+                }
+
+                const column = finalizeMarkdownTableColumn(lineEm, longestWordEm, pxPerEm, input.cellHorizontalChrome);
+                columns[columnIndex] = column;
+                naturalWidth += column.natural;
+                floorWidth += column.floor;
+            }
+
+            return { columns, naturalWidth, floorWidth };
+        },
+    };
+}
+
 export function estimateMarkdownTableLayout(input: EstimateMarkdownTableLayoutInput): MarkdownTableLayout {
     const pxPerEm = input.fontSize * input.fontScale;
     const columns: MarkdownTableColumnLayout[] = [];
@@ -174,15 +254,10 @@ export function estimateMarkdownTableLayout(input: EstimateMarkdownTableLayoutIn
             if (cell.longestWordEm > longestWordEm) longestWordEm = cell.longestWordEm;
         }
 
-        const floorEm = lineEm <= SHORT_COLUMN_EM
-            ? lineEm
-            : Math.min(lineEm, Math.min(FLOOR_MAX_EM, Math.max(FLOOR_MIN_EM, longestWordEm, lineEm * FLOOR_SHARE)));
-
-        const natural = Math.max(MIN_COLUMN_WIDTH, Math.ceil((lineEm + COLUMN_SLACK_EM) * pxPerEm) + input.cellHorizontalChrome);
-        const floor = Math.max(MIN_COLUMN_WIDTH, Math.ceil((floorEm + COLUMN_SLACK_EM) * pxPerEm) + input.cellHorizontalChrome);
-        columns.push({ natural, floor, shrink: natural > floor ? (natural - floor) / natural : 0 });
-        naturalWidth += natural;
-        floorWidth += floor;
+        const column = finalizeMarkdownTableColumn(lineEm, longestWordEm, pxPerEm, input.cellHorizontalChrome);
+        columns.push(column);
+        naturalWidth += column.natural;
+        floorWidth += column.floor;
     }
 
     return { columns, naturalWidth, floorWidth };

@@ -361,67 +361,81 @@ export function describeHappierReach(
   kind: HappierWhereItsOnItemKind,
   labels: HappierWhereItsOnLabels,
 ): HappierWhereItsOnConsequence {
-  const online = new Map(
-    machines.map((machine) => [machine.machineId, machine.online]),
-  );
-  const available: string[] = [];
-  const onlineMachineNames: string[] = [];
-  const offlineMachineNames: string[] = [];
-  const cannotTake: string[] = [];
+  const online = new Map<string, boolean | null>();
+  for (let i = 0; i < machines.length; i += 1) {
+    const machine = machines[i]!;
+    online.set(machine.machineId, machine.online);
+  }
+  const takesByAgent = new Map<string, 'full' | 'index' | 'none'>();
+  const resolveTakes = (agentId: string): 'full' | 'index' | 'none' => {
+    let cached = takesByAgent.get(agentId);
+    if (cached === undefined) {
+      cached = agentTakes(agentId);
+      takesByAgent.set(agentId, cached);
+    }
+    return cached;
+  };
+  const availableSet = new Set<string>();
+  const onlineMachineNameSet = new Set<string>();
+  const offlineMachineNameSet = new Set<string>();
+  const cannotTakeSet = new Set<string>();
   const projectKeys = new Set<string>();
   let availableOutsideProjects = false;
-  for (const row of projection) {
-    const enabled = row.agents.filter((agent) => agent.enabled);
-    for (const agent of enabled) {
-      if (
-        agentTakes(agent.agentId) === 'none' &&
-        !cannotTake.includes(agent.agentId)
-      )
-        cannotTake.push(agent.agentId);
+  let hasUnknownRow = false;
+
+  for (let rowIndex = 0; rowIndex < projection.length; rowIndex += 1) {
+    const row = projection[rowIndex]!;
+    const machineOnline = online.get(row.machineId);
+    if (
+      !hasUnknownRow &&
+      (machineOnline == null ||
+        (row.agentInventoryComplete === false && machineOnline === true))
+    ) {
+      hasUnknownRow = true;
     }
-    const taking = enabled.filter(
-      (agent) => agentTakes(agent.agentId) !== 'none',
-    );
-    if (taking.length === 0) continue;
-    if (online.get(row.machineId) === false) {
-      const machineName = names.machineName(row.machineId);
-      if (!offlineMachineNames.includes(machineName))
-        offlineMachineNames.push(machineName);
+    let hasTaking = false;
+    for (let agentIndex = 0; agentIndex < row.agents.length; agentIndex += 1) {
+      const agent = row.agents[agentIndex]!;
+      if (!agent.enabled) continue;
+      if (resolveTakes(agent.agentId) === 'none') {
+        cannotTakeSet.add(agent.agentId);
+      } else {
+        hasTaking = true;
+        if (machineOnline === true) {
+          availableSet.add(agent.agentId);
+        }
+      }
+    }
+    if (!hasTaking) continue;
+    if (machineOnline === false) {
+      offlineMachineNameSet.add(names.machineName(row.machineId));
       continue;
     }
-    if (online.get(row.machineId) !== true) continue;
+    if (machineOnline !== true) continue;
     if (row.projectKey) projectKeys.add(row.projectKey);
     else availableOutsideProjects = true;
-    const machineName = names.machineName(row.machineId);
-    if (!onlineMachineNames.includes(machineName))
-      onlineMachineNames.push(machineName);
-    for (const agent of taking)
-      if (!available.includes(agent.agentId)) available.push(agent.agentId);
+    onlineMachineNameSet.add(names.machineName(row.machineId));
   }
+  const available = [...availableSet];
+  const onlineMachineNames = [...onlineMachineNameSet];
+  const offlineMachineNames = [...offlineMachineNameSet];
   const offlineNote = describeHappierOfflineMachines(
     offlineMachineNames,
     labels,
   );
+  const notes: string[] = [];
+  if (offlineNote) notes.push(offlineNote);
+  for (const agentId of cannotTakeSet) {
+    notes.push(labels.where.cantTake(names.agentName(agentId), kind));
+  }
   return {
-    availabilityUnknown:
-      available.length === 0 &&
-      projection.some(
-        (row) =>
-          online.get(row.machineId) == null ||
-          (row.agentInventoryComplete === false &&
-            online.get(row.machineId) === true),
-      ),
+    availabilityUnknown: available.length === 0 && hasUnknownRow,
     availableAgentIds: available,
     onlineMachineNames,
     onlyProjectNames: availableOutsideProjects
       ? []
       : [...projectKeys].map(names.projectName),
-    notes: [
-      ...(offlineNote ? [offlineNote] : []),
-      ...cannotTake.map((agentId) =>
-        labels.where.cantTake(names.agentName(agentId), kind),
-      ),
-    ],
+    notes,
   };
 }
 

@@ -3,17 +3,12 @@ import { formatPatch, structuredPatch } from 'diff';
 import type { CodeLine } from './codeLineTypes';
 import { buildCodeLinesFromUnifiedDiff } from './buildCodeLinesFromUnifiedDiff';
 
-export function buildCodeLinesFromTextDiff(params: {
-    oldText: string;
-    newText: string;
-    contextLines: number;
+export function buildCodeLinesFromTextUnifiedDiff(params: {
+    unifiedDiff: string;
     intraLineDiff?: Parameters<typeof buildCodeLinesFromUnifiedDiff>[0]['intraLineDiff'];
 }): CodeLine[] {
-    const patch = structuredPatch('diff', 'diff', params.oldText, params.newText, undefined, undefined, {
-        context: params.contextLines,
-    });
     const lines = buildCodeLinesFromUnifiedDiff({
-        unifiedDiff: formatPatch(patch),
+        unifiedDiff: params.unifiedDiff,
         intraLineDiff: params.intraLineDiff ?? { enabled: true, maxLines: Number.POSITIVE_INFINITY, maxLineLength: 0 },
     });
     const out: CodeLine[] = [];
@@ -31,4 +26,19 @@ export function buildCodeLinesFromTextDiff(params: {
     }
 
     return out;
+}
+
+export function buildCodeLinesFromTextDiff(params: {
+    oldText: string;
+    newText: string;
+    contextLines: number;
+    intraLineDiff?: Parameters<typeof buildCodeLinesFromUnifiedDiff>[0]['intraLineDiff'];
+}): CodeLine[] {
+    const patch = structuredPatch('diff', 'diff', params.oldText, params.newText, undefined, undefined, {
+        context: params.contextLines,
+    });
+    return buildCodeLinesFromTextUnifiedDiff({
+        unifiedDiff: formatPatch(patch),
+        intraLineDiff: params.intraLineDiff,
+    });
 }

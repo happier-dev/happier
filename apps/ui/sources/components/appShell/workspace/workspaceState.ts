@@ -50,8 +50,16 @@ export type WorkspacePresentationVisibility = Readonly<{
 /** Keep background previews out of the tab strip and saved layout. */
 export function hideBackgroundWorkspacePreviews(state: WorkspaceState, group: WorkspaceGroup): WorkspaceGroup {
     const shownPreview = group.mru.find(id => state.tabs[id]?.preview);
+    let hasHiddenPreview = false;
+    for (let index = 0; index < group.tabIds.length; index += 1) {
+        const id = group.tabIds[index]!;
+        if (id !== shownPreview && state.tabs[id]?.preview) {
+            hasHiddenPreview = true;
+            break;
+        }
+    }
+    if (!hasHiddenPreview) return group;
     const tabIds = group.tabIds.filter(id => id === shownPreview || !state.tabs[id]?.preview);
-    if (tabIds.length === group.tabIds.length) return group;
     const keptTabIds = new Set(tabIds);
     return { ...group, tabIds, mru: group.mru.filter(id => keptTabIds.has(id)) };
 }
@@ -59,18 +67,38 @@ export function hideBackgroundWorkspacePreviews(state: WorkspaceState, group: Wo
 /** Presentation filters a layout without changing shared membership or its saved selection. */
 export function selectWorkspaceVisibleGroup(state: WorkspaceState, group: WorkspaceGroup,
     presentation: WorkspacePresentationVisibility = {}, includeBackgroundPreviews = false): WorkspaceGroup {
-    const hidden = new Set(presentation.transferringTabIds);
-    for (const placed of presentation.placedTabs ?? []) {
-        if (presentation.scope && placed.windowId !== presentation.windowId && placed.serverId === presentation.scope.serverId
-            && placed.accountId === presentation.scope.accountId) hidden.add(placed.tabId);
+    let hidden: Set<string> | null = null;
+    if (presentation.transferringTabIds && presentation.transferringTabIds.length > 0) {
+        hidden = new Set(presentation.transferringTabIds);
+    }
+    if (presentation.scope && presentation.placedTabs && presentation.placedTabs.length > 0) {
+        for (const placed of presentation.placedTabs) {
+            if (placed.windowId !== presentation.windowId && placed.serverId === presentation.scope.serverId
+                && placed.accountId === presentation.scope.accountId) {
+                if (!hidden) hidden = new Set<string>();
+                hidden.add(placed.tabId);
+            }
+        }
+    }
+    let allVisible = true;
+    for (let index = 0; index < group.tabIds.length; index += 1) {
+        const id = group.tabIds[index]!;
+        const tab = state.tabs[id];
+        if (!tab || (hidden !== null && hidden.has(id)) || (tab.presentation && tab.presentation.windowId !== presentation.windowId)) {
+            allVisible = false;
+            break;
+        }
+    }
+    if (allVisible) {
+        return includeBackgroundPreviews ? group : hideBackgroundWorkspacePreviews(state, group);
     }
     const tabIds = group.tabIds.filter(id => {
         const tab = state.tabs[id];
-        return tab && !hidden.has(id) && (!tab.presentation || tab.presentation.windowId === presentation.windowId);
+        return tab && !(hidden !== null && hidden.has(id)) && (!tab.presentation || tab.presentation.windowId === presentation.windowId);
     });
     const visible = new Set(tabIds);
     const mru = group.mru.filter(id => visible.has(id));
-    const presented = tabIds.length === group.tabIds.length ? group : { ...group, tabIds, mru,
+    const presented = { ...group, tabIds, mru,
         activeTabId: visible.has(group.activeTabId) ? group.activeTabId : mru[0] ?? tabIds[0] ?? '' };
     return includeBackgroundPreviews ? presented : hideBackgroundWorkspacePreviews(state, presented);
 }
@@ -131,9 +159,29 @@ function fromCanvas(state: WorkspaceState, canvas: WorkspaceCanvas): WorkspaceSt
     };
 }
 
-function withoutTabs<T>(values: Readonly<Record<string, T>>, removed: readonly string[]): Record<string, T> {
+function withoutTabs<T>(values: Readonly<Record<string, T>>, removed: readonly string[]): Readonly<Record<string, T>> {
+    if (removed.length === 0) return values;
+    let hasAnyRemoved = false;
+    for (let index = 0; index < removed.length; index += 1) {
+        if (Object.prototype.hasOwnProperty.call(values, removed[index]!)) {
+            hasAnyRemoved = true;
+            break;
+        }
+    }
+    if (!hasAnyRemoved) return values;
+    if (removed.length === 1) {
+        const next = { ...values } as Record<string, T>;
+        delete next[removed[0]!];
+        return next;
+    }
     const excluded = new Set(removed);
-    return Object.fromEntries(Object.entries(values).filter(([id]) => !excluded.has(id)));
+    const next: Record<string, T> = {};
+    for (const key in values) {
+        if (Object.prototype.hasOwnProperty.call(values, key) && !excluded.has(key)) {
+            next[key] = values[key]!;
+        }
+    }
+    return next;
 }
 
 function groupContaining(state: WorkspaceState, tabId: string): WorkspaceGroup | null {
@@ -272,14 +320,14 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
                 : { group, removedTabIds: [] };
             const nextGroup = insertGroupTab(preview.group, action.tab.id, action.beforeTabId);
             const focused = splitCanvasReduce(canvasFor(state), { type: 'focusLeaf', leafId: group.id });
+            const baseFallbackTitles = withoutTabs(state.fallbackTitlesByTabId, preview.removedTabIds);
             return {
                 ...fromCanvas(state, focused),
                 tabs: { ...withoutTabs(state.tabs, preview.removedTabIds), [action.tab.id]: action.tab },
                 groups: { ...state.groups, [group.id]: nextGroup as WorkspaceGroup },
-                fallbackTitlesByTabId: {
-                    ...withoutTabs(state.fallbackTitlesByTabId, preview.removedTabIds),
-                    ...(action.fallbackTitle === undefined ? {} : { [action.tab.id]: action.fallbackTitle }),
-                },
+                fallbackTitlesByTabId: action.fallbackTitle === undefined
+                    ? baseFallbackTitles
+                    : { ...baseFallbackTitles, [action.tab.id]: action.fallbackTitle },
                 tabPairs: removePairMembers(state, preview.removedTabIds),
             };
         }
@@ -315,16 +363,115 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
             const group = state.groups[action.groupId];
             const tabIds = selectWorkspaceClosableTabIds(state, action.groupId, action.tabIds);
             if (!group || tabIds.length === 0) return state;
-            if (tabIds.length === group.tabIds.length && Object.keys(state.groups).length === 1
+            const singleGroup = Object.keys(state.groups).length === 1;
+            if (tabIds.length === group.tabIds.length && singleGroup
                 && (action.newTab.target.kind !== 'newTab' || state.tabs[action.newTab.id])) return state;
-            let next = state;
-            for (const tabId of tabIds) next = reduceWorkspaceState(next, {
-                type: 'closeTab', groupId: group.id, tabId, newTab: action.newTab,
-            });
-            // The one published batch keeps positions from the original strip for Reopen.
-            const closed = new Set(tabIds);
-            return { ...next, recentlyClosed: next.recentlyClosed.map(entry => closed.has(entry.tab.id)
-                ? { ...entry, index: group.tabIds.indexOf(entry.tab.id) } : entry) };
+            const originalIndexById = new Map<string, number>();
+            const memberSet = new Set<string>();
+            for (let index = 0; index < group.tabIds.length; index += 1) {
+                const id = group.tabIds[index]!;
+                originalIndexById.set(id, index);
+                memberSet.add(id);
+            }
+            const seenMru = new Set<string>();
+            const normalizedMru: string[] = [];
+            const pushMru = (id: string | null | undefined) => {
+                if (id != null && memberSet.has(id) && !seenMru.has(id)) {
+                    seenMru.add(id);
+                    normalizedMru.push(id);
+                }
+            };
+            pushMru(group.activeTabId);
+            for (let index = 0; index < group.mru.length; index += 1) pushMru(group.mru[index]);
+            for (let index = group.tabIds.length - 1; index >= 0; index -= 1) pushMru(group.tabIds[index]);
+
+            const removedSet = new Set<string>();
+            const closedInOrder: string[] = [];
+            let firstStep = true;
+            let parkedPruned = false;
+            for (let index = 0; index < tabIds.length; index += 1) {
+                const tabId = tabIds[index]!;
+                if (removedSet.has(tabId)) continue;
+                const tab = state.tabs[tabId];
+                if (!tab) continue;
+                if (tab.preview && !parkedPruned) {
+                    const mruSource = firstStep ? group.mru : normalizedMru;
+                    let shownPreview: string | undefined;
+                    for (let m = 0; m < mruSource.length; m += 1) {
+                        const candidateId = mruSource[m]!;
+                        if (!removedSet.has(candidateId) && state.tabs[candidateId]?.preview) {
+                            shownPreview = candidateId;
+                            break;
+                        }
+                    }
+                    if (shownPreview === tabId) {
+                        parkedPruned = true;
+                        for (let g = 0; g < group.tabIds.length; g += 1) {
+                            const id = group.tabIds[g]!;
+                            if (id !== tabId && state.tabs[id]?.preview) removedSet.add(id);
+                        }
+                    }
+                }
+                removedSet.add(tabId);
+                closedInOrder.push(tabId);
+                firstStep = false;
+            }
+
+            const remainingTabIds: string[] = [];
+            for (let index = 0; index < group.tabIds.length; index += 1) {
+                const id = group.tabIds[index]!;
+                if (!removedSet.has(id)) remainingTabIds.push(id);
+            }
+            if (remainingTabIds.length === 0 && singleGroup
+                && (action.newTab.target.kind !== 'newTab' || state.tabs[action.newTab.id])) return state;
+
+            const removedList = [...removedSet];
+            const tabs = withoutTabs(state.tabs, removedList);
+            const titles = withoutTabs(state.fallbackTitlesByTabId, removedList);
+            const tabPairs = removePairMembers(state, removedList);
+
+            const recordedIds = new Set<string>();
+            const prependedClosed: ClosedWorkspaceTab[] = [];
+            const placement = remainingTabIds.length === 0 ? closedPanePlacement(state.root, group.id) : undefined;
+            for (let index = closedInOrder.length - 1; index >= 0; index -= 1) {
+                const tabId = closedInOrder[index]!;
+                const tab = state.tabs[tabId]!;
+                if (tab.target.kind === 'newTab' || recordedIds.has(tabId)) continue;
+                recordedIds.add(tabId);
+                const fallbackTitle = state.fallbackTitlesByTabId[tabId];
+                prependedClosed.push({
+                    tab,
+                    groupId: group.id,
+                    index: originalIndexById.get(tabId)!,
+                    ...(fallbackTitle === undefined ? {} : { fallbackTitle }),
+                    ...(remainingTabIds.length === 0 && index === closedInOrder.length - 1 ? { placement } : {}),
+                });
+            }
+            const recentlyClosed = prependedClosed.length === 0
+                ? state.recentlyClosed
+                : [...prependedClosed, ...state.recentlyClosed.filter(entry => !recordedIds.has(entry.tab.id))];
+
+            if (remainingTabIds.length > 0) {
+                const remainingMru: string[] = [];
+                for (let index = 0; index < normalizedMru.length; index += 1) {
+                    const id = normalizedMru[index]!;
+                    if (!removedSet.has(id)) remainingMru.push(id);
+                }
+                const activeTabId = removedSet.has(group.activeTabId) ? (remainingMru[0] ?? '') : group.activeTabId;
+                const nextGroup: WorkspaceGroup = { ...group, tabIds: remainingTabIds, activeTabId, mru: remainingMru };
+                return { ...state, recentlyClosed, tabs, fallbackTitlesByTabId: titles, groups: { ...state.groups, [group.id]: nextGroup }, tabPairs };
+            }
+            if (singleGroup) {
+                const replacement = insertGroupTab({ ...group, tabIds: [], activeTabId: null, mru: [] }, action.newTab.id);
+                return {
+                    ...state, recentlyClosed, tabs: { ...tabs, [action.newTab.id]: action.newTab },
+                    groups: { [group.id]: replacement as WorkspaceGroup }, fallbackTitlesByTabId: titles, tabPairs,
+                };
+            }
+            const closed = splitCanvasReduce(canvasFor(state), { type: 'closeLeaf', leafId: group.id });
+            const groups = { ...state.groups };
+            delete groups[group.id];
+            return { ...fromCanvas(state, closed), recentlyClosed, tabs, groups, fallbackTitlesByTabId: titles, tabPairs };
         }
         case 'closeTab': {
             const group = state.groups[action.groupId];

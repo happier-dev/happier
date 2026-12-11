@@ -107,9 +107,18 @@ function sanitizeTabKeys(
     group: DetailsWorkspaceGroupState,
     tabsByKey: Readonly<Record<string, DetailsTabState>>,
 ): DetailsWorkspaceGroupState {
-    const tabKeys = group.tabKeys.filter((tabKey) => (
-        getOwnDetailsWorkspaceRecordEntry(tabsByKey, tabKey) != null
-    ));
+    let allPresent = true;
+    for (let index = 0; index < group.tabKeys.length; index += 1) {
+        if (getOwnDetailsWorkspaceRecordEntry(tabsByKey, group.tabKeys[index]!) == null) {
+            allPresent = false;
+            break;
+        }
+    }
+    const tabKeys = allPresent
+        ? group.tabKeys
+        : group.tabKeys.filter((tabKey) => (
+            getOwnDetailsWorkspaceRecordEntry(tabsByKey, tabKey) != null
+        ));
     const activeTabKey = group.activeTabKey && tabKeys.includes(group.activeTabKey)
         ? group.activeTabKey
         : tabKeys.at(-1) ?? null;
@@ -155,8 +164,25 @@ function removePreviewTabsFromGroup(
     const group = getOwnDetailsWorkspaceRecordEntry(details.groupsById, groupId);
     if (!group) return details;
 
-    const groupTabs = Object.fromEntries(Object.entries(details.tabsByKey).map(([id, tab]) => [id,
-        tab.presentation ? { ...asGroupTab(tab), preview: false } : asGroupTab(tab)]));
+    let hasRemovablePreview = false;
+    for (let index = 0; index < group.tabKeys.length; index += 1) {
+        const id = group.tabKeys[index]!;
+        if (id === exceptTabKey) continue;
+        const tab = getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, id);
+        if (tab && tab.isPreview && !tab.presentation) {
+            hasRemovablePreview = true;
+            break;
+        }
+    }
+    if (!hasRemovablePreview) return details;
+
+    const groupTabs: Record<string, ReturnType<typeof asGroupTab>> = {};
+    for (let index = 0; index < group.tabKeys.length; index += 1) {
+        const id = group.tabKeys[index]!;
+        const tab = getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, id);
+        if (!tab) continue;
+        groupTabs[id] = tab.presentation ? { ...asGroupTab(tab), preview: false } : asGroupTab(tab);
+    }
     const previewResult = removeGroupPreviewTabs(asTabGroup(group), groupTabs, exceptTabKey);
     const removedKeys = previewResult.removedTabIds;
     if (removedKeys.length === 0) return details;
@@ -179,26 +205,105 @@ function removePreviewTabsFromGroup(
 }
 
 function cleanupDetailsState(details: PaneDetailsState): PaneDetailsState {
-    const groupIdsInTree = new Set(listDetailsWorkspaceGroupIds(details.root));
-    const nextGroupsById = Object.fromEntries(
-        Object.entries(details.groupsById)
-            .filter(([groupId]) => groupIdsInTree.has(groupId))
-            .map(([groupId, group]) => [groupId, sanitizeTabKeys(group, details.tabsByKey)]),
-    ) as Record<string, DetailsWorkspaceGroupState>;
+    const groupIdsList = listDetailsWorkspaceGroupIds(details.root);
+    const groupIdsInTree = new Set(groupIdsList);
+    let groupsChanged = false;
+    let groupCount = 0;
+    let maxObservedOrdinal = 0;
+    let mutableGroupsById: Record<string, DetailsWorkspaceGroupState> | null = null;
 
-    const referencedTabKeys = new Set(
-        Object.values(nextGroupsById).flatMap((group) => group.tabKeys),
-    );
+    const existingGroupEntries = Object.entries(details.groupsById);
+    for (let index = 0; index < existingGroupEntries.length; index += 1) {
+        const [groupId, group] = existingGroupEntries[index]!;
+        if (!groupIdsInTree.has(groupId)) {
+            if (!groupsChanged) {
+                groupsChanged = true;
+                mutableGroupsById = {};
+                for (let prev = 0; prev < index; prev += 1) {
+                    const [prevId, prevGroup] = existingGroupEntries[prev]!;
+                    mutableGroupsById[prevId] = prevGroup;
+                }
+            }
+            continue;
+        }
+        const sanitized = sanitizeTabKeys(group, details.tabsByKey);
+        if (sanitized !== group && !groupsChanged) {
+            groupsChanged = true;
+            mutableGroupsById = {};
+            for (let prev = 0; prev < index; prev += 1) {
+                const [prevId, prevGroup] = existingGroupEntries[prev]!;
+                mutableGroupsById[prevId] = prevGroup;
+            }
+        }
+        if (mutableGroupsById) {
+            mutableGroupsById[groupId] = sanitized;
+        }
+        groupCount += 1;
+        const ordinal = extractGroupOrdinal(groupId);
+        if (ordinal > maxObservedOrdinal) maxObservedOrdinal = ordinal;
+    }
 
-    const nextTabsByKey = Object.fromEntries(
-        Object.entries(details.tabsByKey).filter(([tabKey]) => referencedTabKeys.has(tabKey)),
-    ) as Record<string, DetailsTabState>;
+    const nextGroupsById = mutableGroupsById ?? details.groupsById;
+    const nextGroupOrdinal = Math.max(details.nextGroupOrdinal, maxObservedOrdinal + 1, 1);
 
-    const nextTabState = Object.fromEntries(
-        Object.entries(details.tabState).filter(([tabKey]) => referencedTabKeys.has(tabKey)),
-    ) as Record<string, unknown>;
+    if (groupCount === 0 || details.root == null) {
+        return {
+            ...createEmptyPaneDetailsState(),
+            // A full-bleed overlay may be the only visible Details content.
+            // Do not let routine tab/group cleanup erase its qualified user
+            // selection or its return facts.
+            isOpen: details.overlay ? true : false,
+            overlay: details.overlay,
+            nextGroupOrdinal,
+        };
+    }
 
-    const firstGroupId = getFirstGroupId(details);
+    const referencedTabKeys = new Set<string>();
+    for (const groupId in nextGroupsById) {
+        if (!Object.prototype.hasOwnProperty.call(nextGroupsById, groupId)) continue;
+        const tabKeys = nextGroupsById[groupId]!.tabKeys;
+        for (let index = 0; index < tabKeys.length; index += 1) {
+            referencedTabKeys.add(tabKeys[index]!);
+        }
+    }
+
+    let tabsChanged = false;
+    let nextTabsByKey: Readonly<Record<string, DetailsTabState>> = details.tabsByKey;
+    for (const tabKey in details.tabsByKey) {
+        if (Object.prototype.hasOwnProperty.call(details.tabsByKey, tabKey) && !referencedTabKeys.has(tabKey)) {
+            tabsChanged = true;
+            break;
+        }
+    }
+    if (tabsChanged) {
+        const filtered: Record<string, DetailsTabState> = {};
+        for (const tabKey in details.tabsByKey) {
+            if (Object.prototype.hasOwnProperty.call(details.tabsByKey, tabKey) && referencedTabKeys.has(tabKey)) {
+                filtered[tabKey] = details.tabsByKey[tabKey]!;
+            }
+        }
+        nextTabsByKey = filtered;
+    }
+
+    let tabStateChanged = false;
+    let nextTabState: Readonly<Record<string, unknown>> = details.tabState;
+    for (const tabKey in details.tabState) {
+        if (Object.prototype.hasOwnProperty.call(details.tabState, tabKey) && !referencedTabKeys.has(tabKey)) {
+            tabStateChanged = true;
+            break;
+        }
+    }
+    if (tabStateChanged) {
+        const filtered: Record<string, unknown> = {};
+        for (const tabKey in details.tabState) {
+            if (Object.prototype.hasOwnProperty.call(details.tabState, tabKey) && referencedTabKeys.has(tabKey)) {
+                filtered[tabKey] = details.tabState[tabKey];
+            }
+        }
+        nextTabState = filtered;
+    }
+
+    const firstGroupId = groupIdsList[0] ?? null;
     const focusedGroupId =
         details.focusedGroupId && getOwnDetailsWorkspaceRecordEntry(nextGroupsById, details.focusedGroupId)
             ? details.focusedGroupId
@@ -209,21 +314,15 @@ function cleanupDetailsState(details: PaneDetailsState): PaneDetailsState {
             ? details.maximizedGroupId
             : null;
 
-    const maxObservedOrdinal = Math.max(
-        0,
-        ...Object.keys(nextGroupsById).map(extractGroupOrdinal),
-    );
-
-    if (Object.keys(nextGroupsById).length === 0 || details.root == null) {
-        return {
-            ...createEmptyPaneDetailsState(),
-            // A full-bleed overlay may be the only visible Details content.
-            // Do not let routine tab/group cleanup erase its qualified user
-            // selection or its return facts.
-            isOpen: details.overlay ? true : false,
-            overlay: details.overlay,
-            nextGroupOrdinal: Math.max(details.nextGroupOrdinal, maxObservedOrdinal + 1, 1),
-        };
+    if (
+        !groupsChanged
+        && !tabsChanged
+        && !tabStateChanged
+        && focusedGroupId === details.focusedGroupId
+        && maximizedGroupId === details.maximizedGroupId
+        && nextGroupOrdinal === details.nextGroupOrdinal
+    ) {
+        return details;
     }
 
     return {
@@ -233,7 +332,7 @@ function cleanupDetailsState(details: PaneDetailsState): PaneDetailsState {
         groupsById: nextGroupsById,
         focusedGroupId,
         maximizedGroupId,
-        nextGroupOrdinal: Math.max(details.nextGroupOrdinal, maxObservedOrdinal + 1, 1),
+        nextGroupOrdinal,
     };
 }
 
@@ -668,11 +767,31 @@ export function applyMoveDetailsTabToGroup(
     const targetGroup = getOwnDetailsWorkspaceRecordEntry(details.groupsById, params.targetGroupId);
     if (!sourceGroup || !targetGroup) return detailsState;
 
-    const groupTabs = Object.fromEntries(Object.entries(details.tabsByKey).map(([id, tab]) => [id, asGroupTab(tab)]));
+    const groupTabs: Record<string, ReturnType<typeof asGroupTab>> = {};
+    if (movingTab.isPreview) {
+        for (let index = 0; index < targetGroup.tabKeys.length; index += 1) {
+            const id = targetGroup.tabKeys[index]!;
+            const tab = getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, id);
+            if (tab) groupTabs[id] = asGroupTab(tab);
+        }
+    }
     const moved = moveGroupTab(asTabGroup(sourceGroup), asTabGroup(targetGroup), asGroupTab(movingTab), groupTabs);
-    const replacedPreviewTabIds = new Set(moved.replacedPreviewTabIds);
-    const nextTabsByKey = Object.fromEntries(Object.entries(details.tabsByKey).filter(([id]) => !replacedPreviewTabIds.has(id)));
-    const nextTabState = Object.fromEntries(Object.entries(details.tabState).filter(([id]) => !replacedPreviewTabIds.has(id)));
+    let nextTabsByKey: Readonly<Record<string, DetailsTabState>> = details.tabsByKey;
+    let nextTabState: Readonly<Record<string, unknown>> = details.tabState;
+    if (moved.replacedPreviewTabIds.length > 0) {
+        const mutableTabs = { ...details.tabsByKey } as Record<string, DetailsTabState>;
+        let mutableTabState: Record<string, unknown> | null = null;
+        for (let index = 0; index < moved.replacedPreviewTabIds.length; index += 1) {
+            const id = moved.replacedPreviewTabIds[index]!;
+            delete mutableTabs[id];
+            if (hasOwnDetailsWorkspaceRecordEntry(details.tabState, id)) {
+                if (!mutableTabState) mutableTabState = { ...details.tabState } as Record<string, unknown>;
+                delete mutableTabState[id];
+            }
+        }
+        nextTabsByKey = mutableTabs;
+        if (mutableTabState) nextTabState = mutableTabState;
+    }
 
     let nextGroupsById = { ...details.groupsById } as Record<string, DetailsWorkspaceGroupState>;
     nextGroupsById = setOwnDetailsWorkspaceRecordEntry<DetailsWorkspaceGroupState>(nextGroupsById, sourceGroupId, asDetailsGroup(moved.source));
@@ -736,28 +855,63 @@ export function applySetDetailsSplitRatio(
 export function applyCloseDetailsGroup(detailsState: PaneDetailsState, groupId: string): PaneDetailsState {
     const group = getOwnDetailsWorkspaceRecordEntry(detailsState.groupsById, groupId);
     if (!group) return detailsState;
-    let next = detailsState;
-    for (const tabKey of group.tabKeys) {
-        next = applyCloseDetailsTab(next, tabKey);
+
+    let nextTabsByKey: Readonly<Record<string, DetailsTabState>> = detailsState.tabsByKey;
+    let nextTabState: Readonly<Record<string, unknown>> = detailsState.tabState;
+    if (group.tabKeys.length > 0) {
+        const removedTabKeys = new Set(group.tabKeys);
+        const filteredTabs: Record<string, DetailsTabState> = {};
+        for (const tabKey in detailsState.tabsByKey) {
+            if (Object.prototype.hasOwnProperty.call(detailsState.tabsByKey, tabKey) && !removedTabKeys.has(tabKey)) {
+                filteredTabs[tabKey] = detailsState.tabsByKey[tabKey]!;
+            }
+        }
+        nextTabsByKey = filteredTabs;
+
+        let tabStateRemoved = false;
+        for (let index = 0; index < group.tabKeys.length; index += 1) {
+            if (hasOwnDetailsWorkspaceRecordEntry(detailsState.tabState, group.tabKeys[index]!)) {
+                tabStateRemoved = true;
+                break;
+            }
+        }
+        if (tabStateRemoved) {
+            const filteredTabState: Record<string, unknown> = {};
+            for (const tabKey in detailsState.tabState) {
+                if (Object.prototype.hasOwnProperty.call(detailsState.tabState, tabKey) && !removedTabKeys.has(tabKey)) {
+                    filteredTabState[tabKey] = detailsState.tabState[tabKey];
+                }
+            }
+            nextTabState = filteredTabState;
+        }
     }
-    if (getOwnDetailsWorkspaceRecordEntry(next.groupsById, groupId)) {
-        const nextGroupsById = { ...next.groupsById } as Record<string, DetailsWorkspaceGroupState>;
-        delete nextGroupsById[groupId];
-        next = cleanupDetailsState(applyDetailsWorkspaceSplitCanvasAction({
-            ...next,
-            groupsById: nextGroupsById,
-        }, {
-            type: 'closeLeaf',
-            leafId: groupId,
-        }));
-    }
-    return next;
+
+    const nextGroupsById = { ...detailsState.groupsById } as Record<string, DetailsWorkspaceGroupState>;
+    delete nextGroupsById[groupId];
+
+    const closedCanvas = applyDetailsWorkspaceSplitCanvasAction({
+        ...detailsState,
+        tabsByKey: nextTabsByKey,
+        tabState: nextTabState,
+        groupsById: nextGroupsById,
+    }, {
+        type: 'closeLeaf',
+        leafId: groupId,
+    });
+
+    return cleanupDetailsState({
+        ...closedCanvas,
+        isOpen: Object.keys(nextGroupsById).length > 0 || closedCanvas.overlay !== null
+            ? detailsState.isOpen
+            : false,
+    });
 }
 
 function areTabStateRecordsEqual(
     left: Readonly<Record<string, unknown>>,
     right: Readonly<Record<string, unknown>>,
 ): boolean {
+    if (left === right) return true;
     const leftKeys = Object.keys(left);
     const rightKeys = Object.keys(right);
     if (leftKeys.length !== rightKeys.length) return false;
@@ -772,6 +926,7 @@ function areDetailsTabStatesEqual(
     left: DetailsTabState | undefined,
     right: DetailsTabState | undefined,
 ): boolean {
+    if (left === right) return true;
     if (!left || !right) return false;
     return (
         left.key === right.key
@@ -788,6 +943,7 @@ function areGroupStatesEqual(
     left: DetailsWorkspaceGroupState | undefined,
     right: DetailsWorkspaceGroupState | undefined,
 ): boolean {
+    if (left === right) return true;
     if (!left || !right) return false;
     if (left.id !== right.id || left.activeTabKey !== right.activeTabKey) return false;
     if (left.tabKeys.length !== right.tabKeys.length) return false;
@@ -833,6 +989,7 @@ function areOverlayStatesEqual(
 }
 
 export function arePaneDetailsStatesEqual(left: PaneDetailsState, right: PaneDetailsState): boolean {
+    if (left === right) return true;
     if (
         left.isOpen !== right.isOpen
         || left.focusedGroupId !== right.focusedGroupId

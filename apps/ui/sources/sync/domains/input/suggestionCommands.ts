@@ -14,7 +14,8 @@ import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeSlashCommandName } from '@happier-dev/protocol/sessions/slashCommands';
 import { storage } from '../state/storage';
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
+import { getLocaleBundleRevision } from '@/text/localeBundlesSync';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { BUILT_IN_PROMPTS } from './slashCommands/builtInPrompts';
 import type { PromptInvocationSuggestionMetadata } from './slashCommands/promptInvocationSuggestion';
@@ -228,21 +229,104 @@ const COMMAND_DESCRIPTIONS: Readonly<Record<string, () => string>> = {
     cancel: () => t('agentInput.commands.cancel'),
 };
 
+const EMPTY_CONTRIBUTED_ACTIONS: readonly PluginContributedActionDescriptor[] = [];
+const EMPTY_NATIVE_COMMANDS: readonly Pick<CommandItem, 'command' | 'description'>[] = [];
+
+type CatalogCacheEntry = Readonly<{
+    sessionId: string | null;
+    session: unknown;
+    metadata: unknown;
+    settings: unknown;
+    experiments: unknown;
+    featureToggles: unknown;
+    actionsSettingsV1: unknown;
+    contributedActions: readonly PluginContributedActionDescriptor[];
+    nativeCommands: readonly Pick<CommandItem, 'command' | 'description'>[];
+    invocations: PromptInvocationsV1 | null | undefined;
+    compaction: AgentSessionCompactionCapability | null | undefined;
+    compactionAvailability: AgentSessionCompactionAvailabilityV1 | undefined;
+    language: string | null;
+    localeBundleRevision: number;
+    commands: readonly CommandItem[];
+}>;
+
+type SearchIndexCacheEntry = Readonly<{
+    baseCommands: readonly CommandItem[];
+    hasSideQuestion: boolean;
+    sideQuestionSessionId: string | null;
+    sideQuestionServerId: string | null;
+    sideQuestionAccountId: string | null;
+    threshold: number;
+    commands: readonly CommandItem[];
+    fuse: Fuse<CommandItem> | null;
+}>;
+
+let lastCatalogCache: CatalogCacheEntry | null = null;
+let lastSearchIndexCache: SearchIndexCacheEntry | null = null;
+
+const FUSE_BASE_OPTIONS = {
+    keys: [
+        { name: 'command', weight: 0.6 },
+        { name: 'description', weight: 0.2 },
+        { name: 'searchTerms', weight: 0.2 },
+    ],
+    includeScore: true,
+    shouldSort: true,
+    minMatchCharLength: 1,
+    ignoreLocation: true,
+    useExtendedSearch: true,
+};
+
+function readActiveLocaleKey(): Readonly<{ language: string | null; localeBundleRevision: number }> {
+    return {
+        language: typeof getPreferredLanguage === 'function' ? getPreferredLanguage() : null,
+        localeBundleRevision: typeof getLocaleBundleRevision === 'function' ? getLocaleBundleRevision() : -1,
+    };
+}
+
 // Get commands from session metadata.
 // `sessionId` is null before a session exists (the new-session composer): action, built-in and
 // default commands plus global prompt templates are still available; session-only templates and session-published
 // commands are absent — which is the truth, not a degraded case.
 function getCommandsFromSession(
     sessionId: string | null,
-    contributedActions: readonly PluginContributedActionDescriptor[] = [],
-    nativeCommands: readonly Pick<CommandItem, 'command' | 'description'>[] = [],
+    contributedActions: readonly PluginContributedActionDescriptor[] = EMPTY_CONTRIBUTED_ACTIONS,
+    nativeCommands: readonly Pick<CommandItem, 'command' | 'description'>[] = EMPTY_NATIVE_COMMANDS,
     invocations?: PromptInvocationsV1 | null,
     compaction?: AgentSessionCompactionCapability | null,
     compactionAvailability?: AgentSessionCompactionAvailabilityV1,
-): CommandItem[] {
+): readonly CommandItem[] {
     const state = storage.getState();
     const session = sessionId ? state.sessions?.[sessionId] : undefined;
     const metadata = session ? readSessionOwnerMetadataView(session) : null;
+    const normalizedContributed = contributedActions.length === 0 ? EMPTY_CONTRIBUTED_ACTIONS : contributedActions;
+    const normalizedNative = nativeCommands.length === 0 ? EMPTY_NATIVE_COMMANDS : nativeCommands;
+    const { language, localeBundleRevision } = readActiveLocaleKey();
+    const settings = state.settings;
+    const experiments = settings?.experiments;
+    const featureToggles = settings?.featureToggles;
+    const actionsSettingsV1 = settings?.actionsSettingsV1;
+
+    if (
+        lastCatalogCache !== null
+        && lastCatalogCache.sessionId === sessionId
+        && lastCatalogCache.session === session
+        && lastCatalogCache.metadata === metadata
+        && lastCatalogCache.settings === settings
+        && lastCatalogCache.experiments === experiments
+        && lastCatalogCache.featureToggles === featureToggles
+        && lastCatalogCache.actionsSettingsV1 === actionsSettingsV1
+        && lastCatalogCache.contributedActions === normalizedContributed
+        && lastCatalogCache.nativeCommands === normalizedNative
+        && lastCatalogCache.invocations === invocations
+        && lastCatalogCache.compaction === compaction
+        && lastCatalogCache.compactionAvailability === compactionAvailability
+        && lastCatalogCache.language === language
+        && lastCatalogCache.localeBundleRevision === localeBundleRevision
+    ) {
+        return lastCatalogCache.commands;
+    }
+
     // Sibling composers use the same owner; raw descriptor callers provide only
     // declaration evidence, refined by any opened-runtime publication.
     const effectiveCompaction = compactionAvailability ?? evaluateAgentSessionCompactionAvailability({
@@ -269,7 +353,7 @@ function getCommandsFromSession(
     const sessionCommands = Array.isArray(details) && details.length > 0
         ? details
         : (metadata?.slashCommands ?? []).map((command) => ({ command }));
-    for (const entry of [...sessionCommands, ...nativeCommands]) {
+    for (const entry of [...sessionCommands, ...normalizedNative]) {
         const command = normalizeSlashCommandName(entry.command);
         if (!command || seen.has(command)) continue;
         seen.add(command);
@@ -281,7 +365,30 @@ function getCommandsFromSession(
         });
     }
 
-    return [...commands, ...buildContributedActionSlashCommands(commands, contributedActions)];
+    const result = normalizedContributed.length === 0
+        ? commands
+        : [...commands, ...buildContributedActionSlashCommands(commands, normalizedContributed)];
+
+    const postBuildLocale = readActiveLocaleKey();
+    lastCatalogCache = {
+        sessionId,
+        session,
+        metadata,
+        settings,
+        experiments,
+        featureToggles,
+        actionsSettingsV1,
+        contributedActions: normalizedContributed,
+        nativeCommands: normalizedNative,
+        invocations,
+        compaction,
+        compactionAvailability,
+        language: postBuildLocale.language,
+        localeBundleRevision: postBuildLocale.localeBundleRevision,
+        commands: result,
+    };
+
+    return result;
 }
 
 // Main export: search commands with fuzzy matching
@@ -290,49 +397,85 @@ export async function searchCommands(
     query: string,
     options: SearchOptions = {}
 ): Promise<CommandItem[]> {
-    const { limit = 10, threshold = 0.3, contributedActions = [] } = options;
-    
-    // Get commands from session metadata (no caching)
-    const commands = getCommandsFromSession(sessionId, contributedActions, options.nativeCommands, options.invocations, options.compaction, options.compactionAvailability);
-    
+    const { limit = 10, threshold = 0.3, contributedActions = EMPTY_CONTRIBUTED_ACTIONS } = options;
+
+    const baseCommands = getCommandsFromSession(
+        sessionId,
+        contributedActions,
+        options.nativeCommands ?? EMPTY_NATIVE_COMMANDS,
+        options.invocations,
+        options.compaction,
+        options.compactionAvailability,
+    );
+
     const sideQuestionTarget = sessionId && options.accountScope ? { sessionId, scope: options.accountScope } : null;
-    if (sideQuestionTarget && readLastSessionSideQuestion(sideQuestionTarget)) {
-        commands.unshift({
-            key: 'last-side-question',
-            command: 'btw',
-            description: 'Last side question',
-            searchTerms: ['last side question'],
-            sideQuestionRecall: sideQuestionTarget,
-        });
+    const hasSideQuestion = Boolean(sideQuestionTarget && readLastSessionSideQuestion(sideQuestionTarget));
+    const sideQuestionSessionId = hasSideQuestion ? sideQuestionTarget!.sessionId : null;
+    const sideQuestionServerId = hasSideQuestion ? sideQuestionTarget!.scope.serverId : null;
+    const sideQuestionAccountId = hasSideQuestion ? sideQuestionTarget!.scope.accountId : null;
+
+    let entry = lastSearchIndexCache;
+    if (
+        entry === null
+        || entry.baseCommands !== baseCommands
+        || entry.hasSideQuestion !== hasSideQuestion
+        || entry.sideQuestionSessionId !== sideQuestionSessionId
+        || entry.sideQuestionServerId !== sideQuestionServerId
+        || entry.sideQuestionAccountId !== sideQuestionAccountId
+        || entry.threshold !== threshold
+    ) {
+        const commands: readonly CommandItem[] = hasSideQuestion
+            ? [
+                {
+                    key: 'last-side-question',
+                    command: 'btw',
+                    description: 'Last side question',
+                    searchTerms: ['last side question'],
+                    sideQuestionRecall: sideQuestionTarget!,
+                },
+                ...baseCommands,
+            ]
+            : baseCommands;
+        entry = {
+            baseCommands,
+            hasSideQuestion,
+            sideQuestionSessionId,
+            sideQuestionServerId,
+            sideQuestionAccountId,
+            threshold,
+            commands,
+            fuse: null,
+        };
+        lastSearchIndexCache = entry;
     }
 
     // If query is empty, return all commands
     if (!query || query.trim().length === 0) {
-        return commands.slice(0, limit);
+        return entry.commands.slice(0, limit);
     }
-    
-    // Setup Fuse for fuzzy search
-    const fuseOptions = {
-        keys: [
-            { name: 'command', weight: 0.6 },
-            { name: 'description', weight: 0.2 },
-            { name: 'searchTerms', weight: 0.2 },
-        ],
-        threshold,
-        includeScore: true,
-        shouldSort: true,
-        minMatchCharLength: 1,
-        ignoreLocation: true,
-        useExtendedSearch: true
-    };
-    
-    const fuse = new Fuse(commands, fuseOptions);
+
+    let fuse = entry.fuse;
+    if (fuse === null) {
+        fuse = new Fuse(entry.commands, {
+            ...FUSE_BASE_OPTIONS,
+            threshold,
+        });
+        lastSearchIndexCache = { ...entry, fuse };
+    }
+
     const results = fuse.search(query, { limit });
-    
+
     return results.map(result => result.item);
 }
 
 // Get all available commands for a session
 export function getAllCommands(sessionId: string | null, options: Pick<SearchOptions, 'contributedActions' | 'invocations' | 'compaction' | 'compactionAvailability'> = {}): CommandItem[] {
-    return getCommandsFromSession(sessionId, options.contributedActions, [], options.invocations, options.compaction, options.compactionAvailability);
+    return [...getCommandsFromSession(
+        sessionId,
+        options.contributedActions ?? EMPTY_CONTRIBUTED_ACTIONS,
+        EMPTY_NATIVE_COMMANDS,
+        options.invocations,
+        options.compaction,
+        options.compactionAvailability,
+    )];
 }

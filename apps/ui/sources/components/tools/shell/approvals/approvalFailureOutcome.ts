@@ -37,13 +37,128 @@ import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetail
 /** Both Action executions and durable operation failures carry these same diagnostic facts. */
 export type ApprovalFailureDiagnostics = Pick<ActionExecuteFailure, 'error' | 'errorCode' | 'details' | 'failureCause' | 'effectAttempted' | 'requestId'>;
 
-/** Project only named facts and owner-redacted diagnostics from the failure schemas, never arbitrary details. */
-export function presentActionFailureTechnicalDetails(failure: ApprovalFailureDiagnostics, scope?: 'deployment'): readonly TechnicalDetailsLine[] {
+type ParsedFailureDetails = Readonly<{
+    presentation: ReturnType<typeof readActionFailurePresentationV1>;
+    finiteCommand: ReturnType<typeof FiniteCommandFailureDetailsV1Schema.safeParse> | null;
+    machineSetup: ReturnType<typeof MachineSetupFailureDetailsV1Schema.safeParse> | null;
+    projectOpen: ReturnType<typeof OpenProjectRefusalV1Schema.safeParse> | null;
+    execution: ReturnType<typeof DeploymentExecutionFailureDetailsV1Schema.safeParse> | null;
+    conflict: ReturnType<typeof DeploymentReviewConflictFailureDetailsV1Schema.safeParse> | null;
+    domain: ReturnType<typeof DeploymentDomainFailureDetailsV1Schema.safeParse> | null;
+    environmentRemoval: ReturnType<typeof DeploymentTeardownEnvironmentPartialDetailsV1Schema.safeParse> | null;
+    backup: ReturnType<typeof DeploymentBackupFailureDetailsV1Schema.safeParse> | null;
+    directSourceAdmission: ReturnType<typeof DeploymentSourceAdmissionFailureV1Schema.safeParse> | null;
+    authoredRecovery: unknown;
+}>;
+
+function asDetailsRecord(details: unknown): Record<string, unknown> | null {
+    return details !== null && typeof details === 'object' && !Array.isArray(details)
+        ? details as Record<string, unknown>
+        : null;
+}
+
+function parseFailureDetails(failure: ApprovalFailureDiagnostics, scope?: 'deployment'): ParsedFailureDetails {
+    const presentation = readActionFailurePresentationV1(failure.errorCode, failure.details);
+    if (presentation) {
+        return {
+            presentation,
+            finiteCommand: null,
+            machineSetup: null,
+            projectOpen: null,
+            execution: null,
+            conflict: null,
+            domain: null,
+            environmentRemoval: null,
+            backup: null,
+            directSourceAdmission: null,
+            authoredRecovery: null,
+        };
+    }
+    const detailsRecord = asDetailsRecord(failure.details);
+    if (!detailsRecord) {
+        return {
+            presentation: null,
+            finiteCommand: null,
+            machineSetup: null,
+            projectOpen: null,
+            execution: null,
+            conflict: null,
+            domain: null,
+            environmentRemoval: null,
+            backup: null,
+            directSourceAdmission: null,
+            authoredRecovery: null,
+        };
+    }
+    const hasFailure = 'failure' in detailsRecord;
+    const hasStep = 'step' in detailsRecord;
+    const finiteCommand = ('phase' in detailsRecord || 'exitCode' in detailsRecord || 'signal' in detailsRecord || hasStep)
+        ? FiniteCommandFailureDetailsV1Schema.safeParse(detailsRecord)
+        : null;
+    const machineSetup = hasFailure ? MachineSetupFailureDetailsV1Schema.safeParse(detailsRecord) : null;
+    const projectOpen = ('code' in detailsRecord || 'reason' in detailsRecord || 'remediation' in detailsRecord)
+        ? OpenProjectRefusalV1Schema.safeParse(detailsRecord)
+        : null;
+    const execution = hasFailure ? DeploymentExecutionFailureDetailsV1Schema.safeParse(detailsRecord) : null;
+    const conflict = 'currentEnvironmentRevision' in detailsRecord
+        ? DeploymentReviewConflictFailureDetailsV1Schema.safeParse(detailsRecord)
+        : null;
+    const domain = hasStep ? DeploymentDomainFailureDetailsV1Schema.safeParse(detailsRecord) : null;
+    const environmentRemoval = hasStep ? DeploymentTeardownEnvironmentPartialDetailsV1Schema.safeParse(detailsRecord) : null;
+    const backup = scope === 'deployment' && hasStep
+        ? DeploymentBackupFailureDetailsV1Schema.safeParse(detailsRecord)
+        : null;
+    const receiptFailure = execution?.success ? execution.data.failure : null;
+    const directSourceAdmission = ('reason' in detailsRecord || 'phase' in detailsRecord)
+        ? DeploymentSourceAdmissionFailureV1Schema.safeParse(detailsRecord)
+        : null;
+    const sourceAdmission = directSourceAdmission?.success ? directSourceAdmission.data : receiptFailure?.sourceAdmission;
+
+    let authoredRecovery: unknown = conflict?.success ? conflict.data
+        : domain?.success ? domain.data
+        : environmentRemoval?.success ? environmentRemoval.data
+        : sourceAdmission
+        ?? (backup?.success ? backup.data : undefined);
+    if (authoredRecovery === undefined) {
+        const genericRecovery = DeploymentFailureRecoveryV1Schema.safeParse(detailsRecord);
+        if (genericRecovery.success) {
+            authoredRecovery = genericRecovery.data;
+        } else {
+            const settlementRecovery = DeploymentReceiptSettlementFailureDetailsV1Schema.safeParse(detailsRecord);
+            if (settlementRecovery.success) {
+                authoredRecovery = settlementRecovery.data;
+            } else {
+                const partial = DeploymentTemplateInstantiationPartialV1Schema.safeParse(detailsRecord);
+                authoredRecovery = partial.success ? partial.data : receiptFailure;
+            }
+        }
+    }
+
+    return {
+        presentation: null,
+        finiteCommand,
+        machineSetup,
+        projectOpen,
+        execution,
+        conflict,
+        domain,
+        environmentRemoval,
+        backup,
+        directSourceAdmission,
+        authoredRecovery,
+    };
+}
+
+function buildActionFailureTechnicalDetails(
+    failure: ApprovalFailureDiagnostics,
+    parsed: ParsedFailureDetails,
+    scope?: 'deployment',
+): readonly TechnicalDetailsLine[] {
     const lines: TechnicalDetailsLine[] = [];
     const add = (key: string, label: string, value: string | number | boolean | null | undefined) => {
         if (value !== undefined && value !== null) lines.push({ key, label, value: String(value) });
     };
-    if (readActionFailurePresentationV1(failure.errorCode, failure.details)) {
+    if (parsed.presentation) {
         add('failure-code', t('common.error'), failure.errorCode);
         add('failure-request-id', t('approvals.failureTechnicalLabels.requestId'), failure.requestId);
         add('failure-effect-attempted', t('approvals.failureTechnicalLabels.effectAttempted'), failure.effectAttempted);
@@ -54,39 +169,35 @@ export function presentActionFailureTechnicalDetails(failure: ApprovalFailureDia
         add('failure-message', t('detailPages.approval.failureTitle'), failure.error);
     }
     add('failure-code', t('common.error'), presented.code);
-    const finiteCommand = FiniteCommandFailureDetailsV1Schema.safeParse(failure.details);
-    const machineSetup = MachineSetupFailureDetailsV1Schema.safeParse(failure.details);
-    const setupFailure = machineSetup.success ? machineSetup.data.failure : undefined;
-    const projectOpen = OpenProjectRefusalV1Schema.safeParse(failure.details);
-    const execution = DeploymentExecutionFailureDetailsV1Schema.safeParse(failure.details);
-    const conflict = DeploymentReviewConflictFailureDetailsV1Schema.safeParse(failure.details);
-    const domain = DeploymentDomainFailureDetailsV1Schema.safeParse(failure.details);
-    const environmentRemoval = DeploymentTeardownEnvironmentPartialDetailsV1Schema.safeParse(failure.details);
-    const backup = scope === 'deployment' ? DeploymentBackupFailureDetailsV1Schema.safeParse(failure.details) : null;
-    const receiptFailure = execution.success ? execution.data.failure : null;
-    const directSourceAdmission = DeploymentSourceAdmissionFailureV1Schema.safeParse(failure.details);
-    const sourceAdmission = directSourceAdmission.success ? directSourceAdmission.data : receiptFailure?.sourceAdmission;
-    const domainFailure = domain.success && 'failure' in domain.data ? domain.data.failure : undefined;
-    const genericRecovery = DeploymentFailureRecoveryV1Schema.safeParse(failure.details);
-    const settlementRecovery = DeploymentReceiptSettlementFailureDetailsV1Schema.safeParse(failure.details);
-    const partial = DeploymentTemplateInstantiationPartialV1Schema.safeParse(failure.details);
-    const authoredRecovery = conflict.success ? conflict.data : domain.success ? domain.data
-        : environmentRemoval.success ? environmentRemoval.data : sourceAdmission ?? (backup?.success ? backup.data : genericRecovery.success ? genericRecovery.data
-            : settlementRecovery.success ? settlementRecovery.data : partial.success ? partial.data : receiptFailure);
+    const {
+        finiteCommand,
+        machineSetup,
+        projectOpen,
+        execution,
+        conflict,
+        domain,
+        environmentRemoval,
+        backup,
+        directSourceAdmission,
+        authoredRecovery,
+    } = parsed;
+    const setupFailure = machineSetup?.success ? machineSetup.data.failure : undefined;
+    const receiptFailure = execution?.success ? execution.data.failure : null;
+    const sourceAdmission = directSourceAdmission?.success ? directSourceAdmission.data : receiptFailure?.sourceAdmission;
+    const domainFailure = domain?.success && 'failure' in domain.data ? domain.data.failure : undefined;
     // A deployment failure no named schema matched still carries its typed cause (a Compose file the revision lacks):
     // the recovery owner reads it, so the stored remedy line and the reason are one decision.
-    const unnamedDeploymentFacts = scope === 'deployment' && typeof failure.details === 'object' && failure.details !== null
-        && !Array.isArray(failure.details) ? failure.details as Record<string, unknown> : {};
+    const unnamedDeploymentFacts = scope === 'deployment' ? asDetailsRecord(failure.details) ?? {} : {};
     const cause = failure.failureCause ?? receiptFailure?.failureCause;
     const recovery = scope === 'deployment' || authoredRecovery
-        ? projectDeploymentFailureRecoveryV1(authoredRecovery ?? unnamedDeploymentFacts, failure.errorCode, cause) : null;
-    add('failure-phase', t('approvals.failureTechnicalLabels.phase'), finiteCommand.success ? finiteCommand.data.phase
-        : setupFailure && 'phase' in setupFailure ? setupFailure.phase : receiptFailure?.phase ?? (domain.success ? domain.data.step
-        : environmentRemoval.success ? environmentRemoval.data.step : sourceAdmission?.phase ?? (backup?.success ? backup.data.step : undefined)));
-    add('failure-step', t('approvals.failureTechnicalLabels.step'), finiteCommand.success && finiteCommand.data.step !== undefined
+        ? projectDeploymentFailureRecoveryV1((authoredRecovery as Record<string, unknown> | null) ?? unnamedDeploymentFacts, failure.errorCode, cause) : null;
+    add('failure-phase', t('approvals.failureTechnicalLabels.phase'), finiteCommand?.success ? finiteCommand.data.phase
+        : setupFailure && 'phase' in setupFailure ? setupFailure.phase : receiptFailure?.phase ?? (domain?.success ? domain.data.step
+        : environmentRemoval?.success ? environmentRemoval.data.step : sourceAdmission?.phase ?? (backup?.success ? backup.data.step : undefined)));
+    add('failure-step', t('approvals.failureTechnicalLabels.step'), finiteCommand?.success && finiteCommand.data.step !== undefined
         ? finiteCommand.data.step + 1 : setupFailure && 'stepId' in setupFailure ? setupFailure.stepId : undefined);
     add('failure-request-id', t('approvals.failureTechnicalLabels.requestId'), failure.requestId);
-    add('failure-signal', t('approvals.failureTechnicalLabels.signal'), finiteCommand.success && finiteCommand.data.signal !== 0
+    add('failure-signal', t('approvals.failureTechnicalLabels.signal'), finiteCommand?.success && finiteCommand.data.signal !== 0
         ? finiteCommand.data.signal : undefined);
     add('failure-reason', t('approvals.failureTechnicalLabels.reason'), domainFailure?.reason ?? sourceAdmission?.reason);
     add('failure-cause-phase', t('approvals.failureTechnicalLabels.causePhase'), cause?.phase ?? sourceAdmission?.phase
@@ -95,19 +206,24 @@ export function presentActionFailureTechnicalDetails(failure: ApprovalFailureDia
     // A cause code equal to the Error code says nothing new: the code is named once.
     const causeCode = cause?.errorCode ?? (domainFailure && 'errorCode' in domainFailure ? domainFailure.errorCode : undefined);
     add('failure-cause-code', t('approvals.failureTechnicalLabels.causeCode'), causeCode === presented.code ? undefined : causeCode);
-    const nativeFailure = scope === 'deployment'
+    const nativeFailure = scope === 'deployment' && asDetailsRecord(failure.details) !== null
         ? readDeploymentBackupMaintenanceFailureEvidenceV1({ details: failure.details })?.nativeFailure : undefined;
-    add('failure-native-exit-code', t('tools.structuredResult.exit'), finiteCommand.success ? finiteCommand.data.exitCode : nativeFailure?.exitCode);
+    add('failure-native-exit-code', t('tools.structuredResult.exit'), finiteCommand?.success ? finiteCommand.data.exitCode : nativeFailure?.exitCode);
     add('failure-native-stderr', t('tools.structuredResult.stderr'), nativeFailure?.stderr);
     add('failure-native-stderr-truncated', t('browserDiagnostics.host.fields.truncated'), nativeFailure?.stderrTruncated);
     add('failure-http-status', t('approvals.failureTechnicalLabels.httpStatus'), cause?.httpStatus ?? receiptFailure?.validation?.httpStatus);
     add('failure-effect-attempted', t('approvals.failureTechnicalLabels.effectAttempted'), failure.effectAttempted ?? receiptFailure?.effectAttempted);
     add('failure-required-fact', t('approvals.failureTechnicalLabels.requiredFact'), recovery?.requiredFact);
     add('failure-domain', t('projects.deployments.domainFieldHost'),
-        domain.success && domain.data.step === 'removeDomain' ? domain.data.domainHostname ?? domain.data.domainId : undefined);
-    add('failure-current-revision', t('approvals.failureTechnicalLabels.currentEnvironmentRevision'), conflict.success ? conflict.data.currentEnvironmentRevision : undefined);
-    add('failure-remedy', t('approvals.failureTechnicalLabels.remedy'), setupFailure && 'remedy' in setupFailure ? setupFailure.remedy : projectOpen.success ? projectOpen.data.remediation?.label : recovery?.remedy);
+        domain?.success && domain.data.step === 'removeDomain' ? domain.data.domainHostname ?? domain.data.domainId : undefined);
+    add('failure-current-revision', t('approvals.failureTechnicalLabels.currentEnvironmentRevision'), conflict?.success ? conflict.data.currentEnvironmentRevision : undefined);
+    add('failure-remedy', t('approvals.failureTechnicalLabels.remedy'), setupFailure && 'remedy' in setupFailure ? setupFailure.remedy : projectOpen?.success ? projectOpen.data.remediation?.label : recovery?.remedy);
     return lines;
+}
+
+/** Project only named facts and owner-redacted diagnostics from the failure schemas, never arbitrary details. */
+export function presentActionFailureTechnicalDetails(failure: ApprovalFailureDiagnostics, scope?: 'deployment'): readonly TechnicalDetailsLine[] {
+    return buildActionFailureTechnicalDetails(failure, parseFailureDetails(failure, scope), scope);
 }
 
 export type ApprovalServiceStartFailure = Readonly<{
@@ -117,11 +233,16 @@ export type ApprovalServiceStartFailure = Readonly<{
     recovery: LocalServiceOutputRecovery | null;
 }>;
 
+let storedLauncherStartRequestSchema: ReturnType<typeof createStoredReadSchema<typeof DaemonLocalServiceLauncherStartRequestV1Schema>> | null = null;
+let storedLauncherStartResponseSchema: ReturnType<typeof createStoredReadSchema<typeof DaemonLocalServiceLauncherStartResponseV1Schema>> | null = null;
+
 /** Read the native receipt, never a current feed that could describe a later retry. */
 function readServiceStartFailure(approval: ApprovalRequest, failure: ActionExecuteFailure): ApprovalServiceStartFailure | null {
     if (approval.actionId !== 'localServices.launcher.start' || failure.errorCode !== 'plugin_managed_service_establishment_failed') return null;
-    const request = createStoredReadSchema(DaemonLocalServiceLauncherStartRequestV1Schema).safeParse(approval.actionArgs);
-    const response = createStoredReadSchema(DaemonLocalServiceLauncherStartResponseV1Schema).safeParse(approval.execution?.result);
+    storedLauncherStartRequestSchema ??= createStoredReadSchema(DaemonLocalServiceLauncherStartRequestV1Schema);
+    storedLauncherStartResponseSchema ??= createStoredReadSchema(DaemonLocalServiceLauncherStartResponseV1Schema);
+    const request = storedLauncherStartRequestSchema.safeParse(approval.actionArgs);
+    const response = storedLauncherStartResponseSchema.safeParse(approval.execution?.result);
     if (!request.success || !response.success || response.data.status === 'succeeded'
         || response.data.reasonCode !== failure.errorCode || response.data.machineId !== request.data.machineId
         || response.data.targetId !== request.data.targetId) return null;
@@ -134,9 +255,22 @@ function readServiceStartFailure(approval: ApprovalRequest, failure: ActionExecu
     };
 }
 
+let cachedActionSpecsRef: ReturnType<typeof listActionSpecs> | null = null;
+let cachedActionTitlesById: Map<string, string> | null = null;
+
 /** The Action's title, which names what was asked wherever the request is shown. */
 export function resolveApprovalActionTitle(approval: ApprovalRequest): string {
-    return listActionSpecs().find((spec) => spec.id === approval.actionId)?.title || approval.actionId;
+    const specs = listActionSpecs();
+    if (specs !== cachedActionSpecsRef || cachedActionTitlesById === null) {
+        const index = new Map<string, string>();
+        for (let i = 0; i < specs.length; i += 1) {
+            const spec = specs[i]!;
+            if (spec.title && !index.has(spec.id)) index.set(spec.id, spec.title);
+        }
+        cachedActionSpecsRef = specs;
+        cachedActionTitlesById = index;
+    }
+    return cachedActionTitlesById.get(approval.actionId) || approval.actionId;
 }
 
 /** A request that never reached its effect must not name that effect as attempted. */
@@ -156,8 +290,10 @@ function readFailureHeadline(approval: ApprovalRequest, failure: ActionExecuteFa
 
 /** The same failure reason and diagnostic projection for direct Actions and settled approvals. */
 export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics, scope?: 'deployment' | 'workflowCheck', fallbackReason?: string) {
-    const technicalDetails = presentActionFailureTechnicalDetails(failure, scope === 'deployment' ? scope : undefined);
-    const refusal = readActionFailurePresentationV1(failure.errorCode, failure.details);
+    const deploymentScope = scope === 'deployment' ? scope : undefined;
+    const parsedDetails = parseFailureDetails(failure, deploymentScope);
+    const technicalDetails = buildActionFailureTechnicalDetails(failure, parsedDetails, deploymentScope);
+    const refusal = parsedDetails.presentation;
     if (refusal) return {
         reason: refusal.message ?? t('common.requestFailed'), message: null, code: failure.errorCode ?? null,
         technicalDetails, recoveryAction: null,
@@ -179,8 +315,7 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
         message: null, code: failure.errorCode ?? null, technicalDetails, recoveryAction: null,
     };
     const presented = presentApprovalFailure(failure, fallbackReason ?? failure.errorCode, '');
-    const finiteCommand = FiniteCommandFailureDetailsV1Schema.safeParse(failure.details);
-    const machineSetup = MachineSetupFailureDetailsV1Schema.safeParse(failure.details);
+    const { finiteCommand, machineSetup } = parsedDetails;
     const retiredDomain = technicalDetails.find(line => line.key === 'failure-domain')?.value;
     const remedy = technicalDetails.find(line => line.key === 'failure-remedy')?.value;
     const deploymentRecovery = scope === 'deployment'
@@ -188,22 +323,22 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
             { failureCause: failure.failureCause })
         : null;
     // A deploy refused before review names the required secrets that have no value (names only, never values).
-    const missingSecrets = scope === 'deployment' && failure.errorCode === 'secret_missing'
+    const missingSecrets = scope === 'deployment' && failure.errorCode === 'secret_missing' && asDetailsRecord(failure.details) !== null
         ? DeploymentMissingRequiredSecretsV1Schema.safeParse(failure.details) : null;
     const targetReason = scope === 'deployment'
         ? (failure.errorCode === 'target_unavailable' || cause?.errorCode === 'target_unavailable'
             ? resolveActionExecutionFailureMessage(failure, '', { closedCodesOnly: true }) || null
             : resolveTeardownPreviewUnavailableMessage(failure.errorCode, failure.error, cause))
         : null;
-    const stoppedSetupStep = failure.errorCode === 'machine_setup_setup_failed' && finiteCommand.success && finiteCommand.data.step !== undefined
+    const stoppedSetupStep = failure.errorCode === 'machine_setup_setup_failed' && finiteCommand?.success && finiteCommand.data.step !== undefined
         ? describeMachineSetupStoppedCommand(t('projects.scripts.setup.step', { n: finiteCommand.data.step + 1 }), finiteCommand.data)
         : null;
     // With only a code, retain its shared Action copy ahead of the generic deployment remedy.
     const fallback = scope === 'deployment' && failure.details != null
         ? remedy || presented.reason : presented.reason || remedy;
-    const reason = targetReason ?? stoppedSetupStep ?? (finiteCommand.success && finiteCommand.data.exitCode !== null
+    const reason = targetReason ?? stoppedSetupStep ?? (finiteCommand?.success && finiteCommand.data.exitCode !== null
             ? t('localServices.actions.failure.exitCode', { code: String(finiteCommand.data.exitCode) })
-            : machineSetup.success && remedy ? remedy
+            : machineSetup?.success && remedy ? remedy
             : missingSecrets?.success
             ? t('projects.deployments.receipt.missingSecrets', { names: missingSecrets.data.missingRequiredSecretNames.join(', ') })
             : retiredDomain ? `${retiredDomain} · ${remedy}`
