@@ -699,16 +699,23 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSITORY_ID,
             githubSearchResponse } = await import('../../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses');
         const { githubChecksBatchResponse } = await import('../../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support');
-        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        const { createDesktopHostInternals } = await import('@/dev/testkit/harness/desktopHttpHost');
+        const { readRuntimeFetchHost, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const repository = `${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`.toLowerCase();
         const responses = new Map<string, unknown>([
             ['/user', { login: GITHUB_FIXTURE_OWNER }],
             ['/search/issues', githubSearchResponse({ items: [GITHUB_SEARCH_PULL_REQUEST_ITEM] })],
             [`/repos/${repository}`, GITHUB_REPOSITORY_RESPONSE],
             [`/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`, GITHUB_REPOSITORY_RESPONSE],
+            [`/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}/pulls/1284`, GITHUB_PULL_REQUEST_RESPONSE],
             [`/repos/${repository}/pulls/1284`, GITHUB_PULL_REQUEST_RESPONSE],
         ]);
-        // Only HTTP leaves are substituted: credential acquisition and API decoding stay real.
+        // Desktop can execute credentialed Account reads locally. Keep placement,
+        // credential acquisition and decoding real, and substitute the HTTP leaves.
+        const desktop = createDesktopHostInternals(call => { throw new Error(`Unexpected desktop IPC: ${call.command}`); });
+        vi.stubGlobal('__TAURI_INTERNALS__', desktop.internals);
+        onTestFinished(() => vi.unstubAllGlobals());
+        expect(await readRuntimeFetchHost('https://api.github.com')).toBe('native');
         setRuntimeFetch(async (input, init) => {
             const url = input instanceof Request ? input.url : String(input);
             if (new URL(url).origin !== 'https://api.github.com') return account.home.request(input, init);
@@ -998,10 +1005,12 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
     } });
     let refuseChannelsCollectionRead = false;
     let channelsCollectionRead = false;
+    let channelsCollectionRefused = false;
     account.home.answer(account.serverId, 'POST /v1/plugins/data/query', { select: value => {
         const request = PluginCollectionQueryRequestV1Schema.parse(value);
         if (request.pluginId === 'happier.channels') channelsCollectionRead = true;
         if (refuseChannelsCollectionRead && request.pluginId === 'happier.channels') {
+            channelsCollectionRefused = true;
             return { status: 503, body: { error: 'collection_unavailable' } };
         }
         const index = contracts.find(contract => contract.pluginId === request.pluginId && contract.collectionId === request.collectionId)?.indexes.find(index => index.id === request.indexId);
@@ -1010,8 +1019,9 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
         // has no prefix and must observe its own empty Collection.
         const candidates = request.pluginId === 'happier.channels' ? [...channelsRows.values()]
             : request.collectionId === sourceContract.collectionId ? [...rows.values()] : [];
-        return { body: { rows: candidates.filter(row => (request.prefix ?? []).every((part, position) =>
-            row.projection[index.fields[position]!.field] === part)), changeCursor: 1 } };
+        const prefixes = request.prefixes ?? [request.prefix ?? []];
+        return { body: { rows: candidates.filter(row => prefixes.some(prefix => prefix.every((part, position) =>
+            row.projection[index.fields[position]!.field] === part))), changeCursor: 1 } };
     } });
     replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
         snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId: declaration.pluginId,
@@ -1165,17 +1175,15 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                 });
             }
             vi.mocked(Modal.show).mockClear();
-            const openedPicker = () => vi.mocked(Modal.show).mock.calls.find(([request]) => {
-                const props = request.props as { selectionOnly?: boolean; sourceServerId?: string } | undefined;
-                return props?.selectionOnly === true && props.sourceServerId === lifetime.scope.serverId;
-            })?.[0];
-            const pressing = pressTestInstanceAsync(send, 'Send to a Session…');
-            try {
-                await vi.waitFor(() => expect(openedPicker()?.onRequestClose).toBeTypeOf('function'));
-            } finally {
-                await act(async () => { openedPicker()?.onRequestClose?.(); });
-                await pressing;
-            }
+            vi.mocked(Modal.show).mockImplementationOnce(request => {
+                request.onRequestClose?.();
+                return 'task-send-session-picker';
+            });
+            await pressTestInstanceAsync(send, 'Send to a Session…');
+            expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ selectionOnly: true, sourceServerId: lifetime.scope.serverId }),
+                onRequestClose: expect.any(Function),
+            }));
             expect(packaged.machineRpc).not.toHaveBeenCalled();
             return;
         }
@@ -1261,15 +1269,11 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             const { readTriageEntryDetailState } = await import('../../../../../../../packages/plugins/triage/src/ui/detail/useTriageEntryDetail');
             const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
             const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
-            let actionRequestId: string | undefined;
             const adapter = createCanonicalPluginReactNativeHostApiAdapter({
                 surface: createPluginSurfaceContextFixture({ accountEncryptionMode: e2eeSecret ? 'e2ee' : 'plain' }),
                 requestSurface: controller.surfaceContext,
                 installedMethods: controller.hostApi.installedMethods,
-                handleRequest: (request, options) => {
-                    if (request.method === 'executeAction') actionRequestId = request.requestId;
-                    return controller.hostApi.handleRequest(request, options);
-                },
+                handleRequest: (request, options) => controller.hostApi.handleRequest(request, options),
             });
             try {
             const host = adapter.api;
@@ -1285,7 +1289,8 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                     expect(snapshot.error).toBeUndefined();
                     const linked = decodeTriageSessionLinksResource(snapshot.value!.bytes);
                     if (!linked) throw new Error('Expected the declared Session Resource result');
-                    expect(linked.links).toEqual([expect.objectContaining({ sessionId: 'linked-resource-session', entryRef: expect.objectContaining({ entryId: '1284' }) })]);
+                    expect(linked.links, JSON.stringify({ lanes: linked.lanes, homeReads: account.home.requests.map(request => request.path) }))
+                        .toEqual([expect.objectContaining({ sessionId: 'linked-resource-session', entryRef: expect.objectContaining({ entryId: '1284' }) })]);
                     expect(linked.lanes).toEqual(expect.arrayContaining([expect.objectContaining({ displayLabel: 'Unavailable source',
                         health: expect.objectContaining({ kind: 'failed', invocationError: {
                             code: 'sessionLinksSourceNotAdmitted', requestId: expect.any(String),
@@ -1305,11 +1310,17 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             const configured = await corpus.collections.sourceInstances.query({ index: 'by-lifecycle', order: 'asc' });
             const instance = configured.rows.find(row => row.value.configured.instance.source.pluginId === GITHUB_PLUGIN_ID)!.value.configured;
             const { TriageGetResultV1Schema } = await import('@happier-dev/triage-protocol/v1');
-            // Open refreshes the exact source through its compiled Account Action.
-            const get = TriageGetResultV1Schema.parse(await host.executeAction({ pluginId: GITHUB_PLUGIN_ID,
+            const refreshExactEntry = () => host.executeAction({ pluginId: GITHUB_PLUGIN_ID,
                 localId: GITHUB_TRIAGE_ACTION_IDS_V1.get }, { v: 1, instance,
-                localRef: { kindId: row.entryRef.kindId, collisionScope: row.entryRef.collisionScope, entryId: row.entryRef.entryId } }));
-            expect(get.kind, JSON.stringify(get)).toBe('present');
+                localRef: { kindId: row.entryRef.kindId, collisionScope: row.entryRef.collisionScope, entryId: row.entryRef.entryId } });
+            if (sessionGithub) {
+                // This mounted Session snapshot omits GitHub's callable declaration.
+                // Triage's declared Resource can still resolve its own Account child reads.
+                await expect(refreshExactEntry()).rejects.toMatchObject({ code: 'admission_unavailable' });
+            } else {
+                const get = TriageGetResultV1Schema.parse(await refreshExactEntry());
+                expect(get.kind, JSON.stringify({ get, githubHttpRequests })).toBe('present');
+            }
             const outcome = row.observation.outcome;
             const source = {
                 selection: { entryRef: row.entryRef, sourceInstanceId: row.observation.sourceInstanceId },
@@ -1322,8 +1333,8 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                 observation: { snapshot: { title: 'Stream terminal frames without a full re-render' } },
             }, linkedSessions: [{ sessionId: 'linked-resource-session' }] });
             expect(channelsCollectionRead, 'linked Sessions must come from the canonical Channels Collection').toBe(true);
-            // A real Collection refusal follows the same physical host settlement
-            // as the successful read, preserving the generated Request ID.
+            // The Session Resource retains the source error and its request ID.
+            // Detail keeps the entry visible and marks the linked Sessions incomplete.
             refuseChannelsCollectionRead = true;
             if (sessionGithub) {
                 const { createPluginDeclaredResourceStore } = await import('@/components/plugins/surfaces/PluginContextualResourceStoreProvider');
@@ -1340,12 +1351,11 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                     expect(failure).toMatchObject({ kind: 'failed', invocationError: { requestId: expect.any(String) } });
                 } finally { store.dispose(); }
             }
-            const refused = await readTriageEntryDetailState(host, source);
-            expect(refused).toMatchObject({ kind: 'unreachable', failure: {
-                code: 'unavailable', details: { requestId: actionRequestId },
-            } });
-            expect(actionRequestId).toEqual(expect.any(String));
-            expect(actionRequestId).not.toBe('');
+            const partialDetail = await readTriageEntryDetailState(host, source);
+            expect(channelsCollectionRefused).toBe(true);
+            expect(partialDetail, JSON.stringify(partialDetail)).toMatchObject({
+                kind: 'ready', linkedSessions: [], linkedSessionsAttention: true,
+            });
             if (sessionGithub) expect(packaged.machineRpc.mock.calls.filter(([request]) =>
                 request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)).toHaveLength(0);
             else expect(packaged.machineRpc).not.toHaveBeenCalled();
