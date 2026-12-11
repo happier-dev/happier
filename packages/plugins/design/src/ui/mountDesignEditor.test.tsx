@@ -10,9 +10,11 @@ import { importDesignHtml } from '../artifacts/designMarkup.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
-import { designMediaActions } from '../actions/designMediaActions.js';
 import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
@@ -69,7 +71,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.textContent).toContain('--sc-checkout-ink: green');
     });
 
-    it('saves an exact image, opens Social with its receipt, and runs preflight in Studio', async () => {
+    it('checks a fresh Work before saving and sending its exact image with alternative text into Composer', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -79,7 +81,33 @@ describe('hosted Design editor mounted observation', () => {
         const revision = { headerVersion: 1, bodyVersion: 3 };
         const digest = 'c'.repeat(64);
         const capture = { artifactRef: { serverId: 'home', artifactId: 'saved-png', revision },
-            mime: 'image/png', digest, byteSize: 64 };
+            mime: 'image/png' as const, digest, byteSize: 64 };
+        const altText = 'Plans that grow with your agents. Start free on your own machines. Bring your Team when sessions get shared.';
+        let missingAlt = true;
+        const storageRead = vi.fn(async () => { throw new Error('An exact receipt needs no Artifact read'); });
+        const { manifest, plugin } = await import('../../../social/src/manifest.js');
+        const { default: surface } = await import('../../../social/src/ui/SocialPostsSurface.js');
+        const social = await createPluginTestkit({ manifest, module: plugin, services: {
+            actions: { execute: storageRead },
+        } as never });
+        let composer: PluginUiTestkit | undefined;
+        const effects: DesignRenderEffects = {
+            requesterAccountId: 'designer', signal: lifetime.signal,
+            open: storageRead, openRepo: storageRead, render: storageRead,
+            persist: vi.fn(async () => capture),
+            async reverse(request) {
+                return {
+                    v: 1, status: 'rendered', target: request.target, requesterAccountId: request.requesterAccountId,
+                    engine: 'chromium', viewport: { width: 1440, height: 900 },
+                    observation: request.operation.kind === 'lint/geometry' ? { kind: 'lint/geometry', nodes: [{
+                        nodeId: work.frames[frameId]!.layerTree.roots[0]!, bounds: { x: 0, y: 0, width: 100, height: 60 },
+                        ...(missingAlt
+                            ? { missingAlt: true }
+                            : { text: { color: 'rgb(20, 20, 20)', fontSize: 24, fontWeight: '700', backgrounds: [] } }),
+                    }] } : { kind: 'screenshot', pngBase64: 'capture' },
+                };
+            },
+        };
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<h1>Pricing</h1>' };
@@ -87,16 +115,38 @@ describe('hosted Design editor mounted observation', () => {
                 frameRevision: work.frames[frameId]!.frameRevision };
             if (id === DESIGN_ACTION_IDS.lint) {
                 expect(value).toMatchObject(exact);
-                return { summary: { errors: 0, warnings: 1 }, issues: [{ message: 'A layer needs more contrast.' }] };
+                return runDesignRenderAction(id, value, effects);
             }
-            expect(id).toBe(DESIGN_ACTION_IDS.screenshot);
+            if (id !== DESIGN_ACTION_IDS.screenshot) throw new Error(id);
             expect(value).toMatchObject({ ...exact, destination: 'artifact' });
-            return capture;
+            return runDesignRenderAction(id, value, effects);
         });
-        const openSurface = vi.fn(async () => {});
+        const openSurface = vi.fn(async (_surface: unknown, launchInput: JsonValue) => {
+            composer = await createPluginUiTestkit({
+                identity: { instanceId: 'social-design-journey', mountNonce: 'compose' },
+                authorPlugin: { id: 'happier.social', version: '0.0.0' },
+                surface, launchInput,
+                surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+                handlers: {
+                    executeAction: ({ action, input }) => {
+                        const id = typeof action === 'string' ? action : action.localId;
+                        if (id === 'media/prepare') return social.invokeAction(id, input, { surface: 'ui' });
+                        if (id === 'scheduled-list') return { items: [], nextCursor: null };
+                        if (id === 'connectedServices.accounts.list') return { accounts: [{
+                            account: { ref: { accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } },
+                                displayName: 'Designer', status: 'connected' },
+                        }] };
+                        return null;
+                    },
+                },
+            });
+        });
         let detach: (() => void) | undefined;
         onTestFinished(async () => {
             await act(async () => detach?.());
+            await composer?.dispose();
+            await social.dispose();
             lifetime.abort();
             host.remove();
             vi.unstubAllGlobals();
@@ -115,15 +165,28 @@ describe('hosted Design editor mounted observation', () => {
         }
         await click('Export / Code');
         await click('Save as image');
+        expect(host.textContent).toContain('Image needs non-empty alternative text.');
+        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.screenshot)).toHaveLength(0);
+        expect(openSurface).not.toHaveBeenCalled();
+
+        missingAlt = false;
+        await click('Preflight');
+        expect(host.textContent).toContain('The text backdrop could not be measured.');
+        await click('Save as image');
         expect(host.textContent).toContain('Image saved to Artifacts.');
         expect(openSurface).not.toHaveBeenCalled();
         await click('Send to Social');
+        await act(async () => { await openSurface.mock.results[0]?.value; });
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
             text: 'Pricing is live.', media: [{ artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
-                mimeType: 'image/png', size: 64 }],
+                mimeType: 'image/png', size: 64, altText }],
         } }, { signal: lifetime.signal });
-        await click('Preflight');
-        expect(host.textContent).toContain('A layer needs more contrast.');
+        expect(host.textContent).toContain('The text backdrop could not be measured.');
+        const altField = document.querySelector<HTMLInputElement>('[data-testid="social.compose.media.0.altText"]');
+        expect(altField?.value).toBe(altText);
+        expect(effects.persist).toHaveBeenCalledTimes(2);
+        expect(storageRead).not.toHaveBeenCalled();
+        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)).toHaveLength(2);
     });
 
     it('adopts an acknowledged mounted edit at the bound revision and undoes it through the editor', async () => {

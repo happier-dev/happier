@@ -3,7 +3,8 @@ import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/acti
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 import { DESIGN_FRAME_PRESETS } from '../artifacts/designFramePresets.js';
-import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { inlineDesignCascade } from '../artifacts/designCode.js';
 import type { DesignMarkupStroke } from './editor/designEditorParts.js';
 
 /**
@@ -162,6 +163,38 @@ export const SOCIAL_POSTS_SURFACE = {
 } as const;
 
 const SHA256 = /^[a-f0-9]{64}$/u;
+
+/** Draft the capture's description from the rendered scene's headline and supporting text. */
+export function designCaptureAltText(frame: DesignFrameV1): string {
+  const styles = inlineDesignCascade(frame);
+  const { roots, nodes } = frame.layerTree;
+  const pending = [...roots].reverse();
+  const fallback: string[] = [];
+  const headline: string[] = [];
+  const body: string[] = [];
+  while (pending.length) {
+    const nodeId = pending.pop()!;
+    const node = nodes[nodeId]!;
+    if (node.kind === 'text') {
+      if (node.text.trim()) fallback.push(node.text.trim());
+      continue;
+    }
+    const computed = styles.get(nodeId);
+    if (computed?.display === 'none' || computed?.visibility === 'hidden' || node.tag === 'defs'
+        || Object.hasOwn(node.attributes, 'hidden') || node.attributes['aria-hidden'] === 'true') continue;
+    const text = node.children.flatMap(id => {
+      const child = nodes[id];
+      return child?.kind === 'text' && child.text.trim() ? [child.text.trim()] : [];
+    }).join(' ');
+    if (/^h[1-6]$/u.test(node.tag) && text) headline.push(text);
+    if (node.tag === 'p' && text) body.push(text);
+    if (node.tag === 'img' && node.attributes.alt?.trim()) fallback.push(node.attributes.alt.trim());
+    for (let index = node.children.length - 1; index >= 0; index--) pending.push(node.children[index]!);
+  }
+  const [lead, detail] = headline.length ? [headline[0], body[0]] : fallback;
+  if (!lead || !detail) return lead ?? '';
+  return `${lead}${/[.!?]$/u.test(lead) ? ' ' : '. '}${detail}`;
+}
 
 export function readDesignCaptureReceipt(result: unknown) {
   if (!isRecord(result) || !isRecord(result.artifactRef)) return null;

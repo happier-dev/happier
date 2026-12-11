@@ -1,19 +1,25 @@
 import { compositeThemeColor, parseThemeColorValue, themeContrastRatio } from '@happier-dev/plugin-sdk/ui';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
+import { z } from 'zod/v4';
 import { designViewports } from '../ui/editor/designWorkProjection.js';
 import { inlineDesignCascade } from './designCode.js';
 import { designPresetSafeZone } from './designFramePresets.js';
 import type { DesignLayerTreeV1 } from './designMarkup.js';
 import type { DesignWorkV1 } from './designWorkV1.js';
 
-export type DesignLintIssueV1 = {
-    code: 'font_size_too_small' | 'low_contrast' | 'contrast_not_checked' | 'safe_zone_overflow' | 'outside_frame'
-        | 'missing_alt' | 'low_resolution_image';
-    severity: 'error' | 'warning';
-    frameId: string;
-    nodeId: string;
-    message: string;
-};
+const issue = z.strictObject({
+    code: z.enum(['font_size_too_small', 'low_contrast', 'contrast_not_checked', 'safe_zone_overflow', 'outside_frame',
+        'missing_alt', 'low_resolution_image']),
+    severity: z.enum(['error', 'warning']),
+    frameId: z.string(),
+    nodeId: z.string(),
+    message: z.string(),
+});
+export const DesignLintResultV1Schema = z.object({
+    issues: z.array(issue),
+    summary: z.strictObject({ errors: z.number().int().nonnegative(), warnings: z.number().int().nonnegative() }),
+});
+export type DesignLintIssueV1 = z.output<typeof issue>;
 
 type Size = Readonly<{ width: number; height: number }>;
 type Viewport = Size & Readonly<{ id: string }>;

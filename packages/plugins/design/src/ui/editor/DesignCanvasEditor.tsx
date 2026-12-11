@@ -160,6 +160,7 @@ import {
 } from './designWorkProjection.js';
 import { designClearCamera, designFitCamera, designPinPoint, designPlayCamera, isPhoneDesignViewport, preferDesignViewport, type DesignCanvasInsets } from './designCanvasFit.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import type { DesignLintIssueV1 } from '../../artifacts/designLint.js';
 
 const editorExportFormats = [...DESIGN_CODE_EXPORT_FORMATS, ...DESIGN_TOKEN_EXPORT_FORMATS];
 type DesignEditorExportFormat = typeof editorExportFormats[number];
@@ -167,9 +168,9 @@ type DesignEditorExportFormat = typeof editorExportFormats[number];
 type DesignExportTarget = Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
 type DesignRenderExports = Readonly<{
   pdf(target: DesignExportTarget): Promise<Blob>;
-  preflight(target: DesignExportTarget): Promise<readonly string[]>;
-  saveImage?(target: DesignExportTarget): Promise<void>;
-  sendToSocial?(target: DesignExportTarget): Promise<void>;
+  preflight(target: DesignExportTarget): Promise<readonly DesignLintIssueV1[]>;
+  saveImage?(target: DesignExportTarget): Promise<readonly DesignLintIssueV1[] | void>;
+  sendToSocial?(target: DesignExportTarget): Promise<readonly DesignLintIssueV1[] | void>;
 }>;
 
 export type DesignEditorChrome = 'studio' | 'details' | 'touch';
@@ -4208,17 +4209,18 @@ function CodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, 
 }) {
   const [downloadFailed, setDownloadFailed] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [exportStatus, setExportStatus] = useState<{ key: string; revision: typeof revision; message: string; issues?: readonly string[]; failed?: true }>();
+  const [exportStatus, setExportStatus] = useState<{ key: string; revision: typeof revision; message: string; issues?: readonly DesignLintIssueV1[]; failed?: true }>();
   const renderKey = JSON.stringify([frameId, viewportId, modeId]);
   const frame = work.frames[frameId];
   const target = viewportId && frame ? { frameId, frameRevision: frame.frameRevision, viewportId, modeId } : undefined;
   const currentStatus = exportStatus?.key === renderKey && exportStatus.revision === revision ? exportStatus : undefined;
-  const run = async (label: string, operation: () => Promise<readonly string[] | void>, success: string) => {
+  const run = async (label: string, operation: () => Promise<readonly DesignLintIssueV1[] | void>, success: string) => {
     setPending(true);
     setExportStatus({ key: renderKey, revision, message: label });
     try {
       const issues = await operation();
-      setExportStatus({ key: renderKey, revision, message: success, ...(issues?.length ? { issues } : {}) });
+      setExportStatus({ key: renderKey, revision, message: success, ...(issues?.length ? { issues } : {}),
+        ...(issues?.some(issue => issue.severity === 'error') ? { failed: true } : {}) });
     } catch (error) {
       setExportStatus({ key: renderKey, revision, failed: true,
         message: error instanceof Error ? error.message : 'The Design action could not be completed.' });
@@ -4329,7 +4331,9 @@ function CodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, 
           onClick={() => { void run('Checking frame…', () => renderExports.preflight(target), 'Preflight complete.'); }}>Preflight</button>
       </div> : null}
       {currentStatus ? <div role={currentStatus.failed ? 'alert' : 'status'}>
-        {currentStatus.issues?.length ? <ul>{currentStatus.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul> : currentStatus.message}
+        {currentStatus.failed && currentStatus.issues?.length ? null : currentStatus.message}
+        {currentStatus.issues?.length ? <ul>{currentStatus.issues.map(issue =>
+          <li key={JSON.stringify([issue.frameId, issue.nodeId, issue.code])}>{issue.message}</li>)}</ul> : null}
       </div> : null}
       {copyFailed && <p role="status">Clipboard access failed. Select and copy the code below.</p>}
       {downloadFailed && <p role="alert">{downloadFailed}</p>}

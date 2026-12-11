@@ -34,8 +34,9 @@ import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesign
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
+import { DesignLintResultV1Schema } from '../artifacts/designLint.js';
 import {
-  createDesignPackageAssetV1, decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
+  decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
 } from '../artifacts/designPackageV1.js';
 import { importDesignSvg } from '../artifacts/designMarkup.js';
 import {
@@ -59,7 +60,7 @@ import {
   type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import type { connectMountedDesignRender } from '../render/mountedDesignRender.js';
-import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens } from '../render/resolveDesignRenderScene.js';
+import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import {
   DesignCanvasEditor,
   type DesignEditOptions,
@@ -92,7 +93,7 @@ import { CopyToRepoForm, readRepoDesignEditor, RepoDesignEditorNotice, type Copy
 import { designHandoffOutcome, errorMessage } from './designMessages.js';
 import {
   designFormatRows, designMarkupHandoff, designPanelEngines, designPanelEnginesRequest, designPanelFrames, designPanelStartInput,
-  designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignViewportsChange,
+  designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignViewportsChange,
 } from './designWorkIntents.js';
 
 type ExecuteAction = (
@@ -1170,8 +1171,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return { ...scene, ref, revision };
   }
 
-  async function captureImage(target: ExportTarget) {
-    const result = await input.executeAction(DESIGN_ACTION_IDS.screenshot, { ...renderTarget(target), destination: 'artifact' }, options);
+  type AddressedExport = ReturnType<typeof renderTarget>;
+  async function checkFrame(target: AddressedExport) {
+    const result = await input.executeAction(DESIGN_ACTION_IDS.lint, target, options);
+    input.signal.throwIfAborted();
+    const parsed = DesignLintResultV1Schema.safeParse(result);
+    if (!parsed.success) throw new Error('Preflight results are unavailable.');
+    lastCheck = { target, result: parsed.data };
+    return parsed.data;
+  }
+  let lastCheck: { target: AddressedExport; result: Awaited<ReturnType<typeof checkFrame>> } | undefined;
+
+  function checkedFrame(target: AddressedExport) {
+    return lastCheck && pluginJsonValuesEqual(lastCheck.target, target) ? lastCheck.result : checkFrame(target);
+  }
+
+  async function captureImage(target: AddressedExport) {
+    const result = await input.executeAction(DESIGN_ACTION_IDS.screenshot, { ...target, destination: 'artifact' }, options);
     input.signal.throwIfAborted();
     if (isPluginActionApprovalRequestCreated(result)) throw new Error('Approve the capture to save the image.');
     return result;
@@ -1192,20 +1208,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     },
     async preflight(target) {
-      const result = await input.executeAction(DESIGN_ACTION_IDS.lint, renderTarget(target), options);
-      if (!isRecord(result) || !Array.isArray(result.issues)) throw new Error('Preflight results are unavailable.');
-      return result.issues.map(issue => {
-        if (!isRecord(issue) || typeof issue.message !== 'string') throw new Error('Preflight results are unavailable.');
-        return issue.message;
-      });
+      return (await checkFrame(renderTarget(target))).issues;
     },
     ...(!input.readOnly ? { saveImage: async (target: ExportTarget) => {
-      if (!readDesignCaptureReceipt(await captureImage(target))) throw new Error('The saved image receipt is unavailable.');
+      const addressed = renderTarget(target);
+      const check = await checkedFrame(addressed);
+      if (check.summary.errors === 0 && !readDesignCaptureReceipt(await captureImage(addressed))) {
+        throw new Error('The saved image receipt is unavailable.');
+      }
+      return check.issues;
     } } : {}),
     ...(!input.readOnly && openSurface ? { sendToSocial: async (target: ExportTarget) => {
-      const launch = designSocialLaunch([{ result: await captureImage(target) }], input.socialDraftText);
+      const addressed = renderTarget(target);
+      const scene = resolveDesignRenderScene(work, addressed, breakpointProjection, repoTokenModes);
+      if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The selected Design frame is unavailable.' });
+      const check = await checkedFrame(addressed);
+      if (check.summary.errors > 0) return check.issues;
+      const altText = designCaptureAltText(scene.frame);
+      if (!altText) throw new PluginError({ code: 'missing_alt', message: 'Add text describing this frame before sending it to Social.' });
+      const launch = designSocialLaunch([{ result: await captureImage(addressed), altText }], input.socialDraftText);
       if (!launch) throw new Error('The saved image could not be attached.');
       await openSurface(SOCIAL_POSTS_SURFACE, launch, options);
+      return check.issues;
     } } : {}),
   };
 
