@@ -806,9 +806,12 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
   let skipCompilerSetup = false;
   if ((facts.component === 'apps/cli' || policy.kind === 'runtime') && policy.workerTool === 'vitest'
     && policy.runnerKnown === '1' && facts.resolverOverride === '0' && policy.generatorCheck === '0'
-    && facts.config === commandBasename(facts.config)) {
-    const preparation = readVitestSourcePreparation(repoRoot, join(repoRoot, facts.component, facts.config),
-      { ...env, ...facts.commandEnvironment });
+    && !win32.isAbsolute(facts.config)) {
+    // Resolve the config from Vitest's package cwd, including sibling config
+    // files that travel with the checkout to the worker.
+    const configPath = posix.join(facts.component, facts.config);
+    const preparation = configPath === '..' || configPath.startsWith('../') ? null
+      : readVitestSourcePreparation(repoRoot, join(repoRoot, configPath), { ...env, ...facts.commandEnvironment });
     const skipBuild = isCliTestBuildSkipped(env);
     if (preparation && (!preparation.buildsDist || skipBuild)) {
       policy.kind = 'source-test';

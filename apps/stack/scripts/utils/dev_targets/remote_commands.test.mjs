@@ -4065,13 +4065,16 @@ test('source-test classification follows the configured resolver contract rather
   assert.equal(resolveRemoteValidationKind(['vitest', 'run'], { cwd: 'apps/ui' }), 'source-test');
   for (const args of [
     ['vitest', 'run', '--config', 'vitest.integration.config.ts'],
+    ['pnpm', '--dir', 'apps/ui', 'exec', 'vitest', 'run', '--config', '../ui/vitest.config.ts',
+      'sources/sync/ops/sessionDrafts/sessionDraftPersistenceStorage.test.ts'],
     ['corepack', 'yarn', '-s', 'vitest:local', 'run', '--config=vitest.integration.config.ts'],
   ]) {
-    assert.equal(resolveRemoteValidationKind(args, { cwd: 'apps/ui' }), 'source-test');
+    const cwd = args[0] === 'pnpm' ? '.' : 'apps/ui';
+    assert.equal(resolveRemoteValidationKind(args, { cwd }), 'source-test', JSON.stringify(args));
     if (process.platform !== 'win32') {
       const root = fileURLToPath(new URL('../../../../../', import.meta.url));
       const artifact = fileURLToPath(new URL('./native_command_policy.sh', import.meta.url));
-      const native = spawnSync('/bin/sh', ['-c', '. "$1"; repo_root=$2; invoked_cwd=$2/apps/ui; shift 2; resolve_native_command_policy "$@"; printf "%s,%s" "$policy_bootstrap" "$policy_kind"', 'policy', artifact, root, ...args], { encoding: 'utf8' });
+      const native = spawnSync('/bin/sh', ['-c', '. "$1"; repo_root=$2; invoked_cwd=$2/$3; shift 3; resolve_native_command_policy "$@"; printf "%s,%s" "$policy_bootstrap" "$policy_kind"', 'policy', artifact, root, cwd, ...args], { encoding: 'utf8' });
       assert.equal(native.status, 0, native.stderr);
       assert.equal(native.stdout, '1,source-test');
     }
