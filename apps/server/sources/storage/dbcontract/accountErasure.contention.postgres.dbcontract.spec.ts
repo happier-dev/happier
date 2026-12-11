@@ -42,7 +42,7 @@ it("erases a member while a Home administrator has an unrelated Session in fligh
     const session = await db.session.create({ data: {
         accountId: administrator.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
     } });
-    const token = await auth.createToken(target.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+    const token = await auth.createToken(target.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
     const ready = deferred<number>();
     const release = deferred<void>();
     const writer = db.$transaction(async tx => {

@@ -1878,6 +1878,7 @@ model AccountChange {
     @@id([accountId, kind, entityId])
     @@index([accountId, cursor])
     @@index([changedAt, accountId, cursor])
+    @@index([sessionId])
 }
 
 model TerminalAuthRequest {

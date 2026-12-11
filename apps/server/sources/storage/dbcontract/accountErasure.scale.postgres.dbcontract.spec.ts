@@ -25,6 +25,21 @@ afterAll(async () => {
     vi.unstubAllEnvs();
 });
 
+it("indexes the Session foreign key when retirement clears retained AccountChange pointers", async () => {
+    const [result] = await db.$queryRaw<Array<{ indexed: boolean }>>`
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_index AS i
+            JOIN pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+            WHERE i.indrelid = '"AccountChange"'::regclass
+              AND a.attname = 'sessionId'
+              AND i.indisvalid
+              AND i.indpred IS NULL
+        ) AS indexed
+    `;
+    expect(result?.indexed).toBe(true);
+});
+
 it("purges the 800-Session Usage cohort without issuing a Session delete for each row", async () => {
     await withAuthenticatedTestApp(app => {
         app.decorate("disconnectAccountSockets", () => {});
@@ -40,6 +55,12 @@ it("purges the 800-Session Usage cohort without issuing a Session delete for eac
                 sessionId, seq, content: { t: "plain", v: {} },
             }))) });
             const observedAt = new Date();
+            const observer = await db.account.create({ data: { encryptionMode: "plain" } });
+            await db.accountChange.createMany({
+                data: sessionIds.map((sessionId, index) => ({
+                    accountId: observer.id, kind: "session", entityId: sessionId, cursor: index + 1, sessionId,
+                })),
+            });
             await db.usageEvent.createMany({
                 data: [...sessionIds, ...Array.from({ length: nativeCount }, () => null)].map(sessionId => ({
                     accountId: account.id, sessionId, observedAt, agentId: "codex",
@@ -47,7 +68,7 @@ it("purges the 800-Session Usage cohort without issuing a Session delete for eac
                 })),
             });
             const token = await auth.createToken(account.id, undefined, {
-                signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+                signIn: "new", kind: "account", authority: "present_user",
             });
             let sessionDeletes = 0;
             const stop = observePrismaRequests(db, { before: request => {
@@ -62,7 +83,7 @@ it("purges the 800-Session Usage cohort without issuing a Session delete for eac
                     headers: { authorization: `Bearer ${token}` },
                     payload: { confirmation: "DELETE", storeCancellationAcknowledged: true },
                 });
-                return { accountId: account.id, sessionIds, sessionDeletes, response };
+                return { accountId: account.id, observerId: observer.id, sessionIds, sessionDeletes, response };
             } finally {
                 stop();
             }
@@ -78,5 +99,6 @@ it("purges the 800-Session Usage cohort without issuing a Session delete for eac
         await expect(db.session.count({ where: { accountId: scale.accountId } })).resolves.toBe(0);
         await expect(db.sessionMessage.count({ where: { sessionId: { in: scale.sessionIds } } })).resolves.toBe(0);
         await expect(db.usageEvent.count({ where: { accountId: scale.accountId } })).resolves.toBe(0);
+        await expect(db.accountChange.count({ where: { accountId: scale.observerId, sessionId: null } })).resolves.toBe(800);
     }, { authentication: "real" });
 });
