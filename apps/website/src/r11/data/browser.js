@@ -311,7 +311,7 @@ export default {
           text: 'Tap Mark up to freeze the page, then pick the exact element, number the steps, add notes, draw arrows and boxes, crop, and blur anything private before you attach it.',
           points: [
             '<b>The agent knows what you picked.</b> Point at a button and it gets the exact element and component, plus a crop.',
-            '<b>On-demand browser extension capture.</b> Open the capture menu from the toolbar or its browser shortcut. Send a tab, selected element, or console error to a chosen Session or Side Chat under your capture policy.',
+            '<b>On-demand browser extension capture.</b> Open the capture menu from the toolbar or its browser shortcut. Send a tab, selected element, or console error to a chosen Session or Side Chat. Team policy can allow signed-in control, limit it to capture, or block the extension for that Team’s Sessions.',
             '<b>Blur that stays blurred.</b> Hide emails or tokens before the image leaves your device.',
             '<b>Works with your agents.</b> Claude Code, Codex, OpenCode and Antigravity get the picture and your notes. <a href="/use-cases/design-to-code">See Browser Preview in Design-to-Code →</a>',
           ],

@@ -337,6 +337,12 @@ for new members, not a rewrite of the history existing members already have. The
 choice works at whole-session granularity — it does not reveal only the messages
 created after somebody joined.
 
+In unreleased 0.3, people who manage Team settings can use the `teams.policy.set`
+Action to set `userBrowserExtension` to `allow`, `capture_only`, or `deny`. The
+choice applies to the signed-in Browser extension for Sessions admitted under
+that Team. A capture directed to a new personal Side Chat follows the personal
+default.
+
 The Team's name, description and logo are saved together: **Cancel** and **Save**
 appear beside the section title while you have changes. People who cannot change
 these settings see the current values and who can change them.
