@@ -324,6 +324,17 @@ describe('Account Workflow Library and settings', () => {
             expect(writes()).toHaveLength(0);
         } else {
             expect(writes()).toMatchObject([{ expectedTemplateVersion: 7 }]);
+            await screen.pressByTestIdAsync('transcript-automation-draft-history');
+            const historyDestination = new URL(navigate.mock.calls[1]![0], 'https://happier.test');
+            expect(historyDestination.pathname).toBe('/workflows');
+            expect(historyDestination.searchParams.get('serverId')).toBe(serverId);
+            expect(historyDestination.searchParams.get('trigger')).toBe(set.automationId);
+            expect(historyDestination.searchParams.get('triggerId')).toBe('t1');
+            routeState.params = Object.fromEntries(historyDestination.searchParams);
+            const history = await renderAccountScreen(<AccountTriggersSection />);
+            await waitForHomeGovernance(() => expect(history.findByTestId(`session-work-trigger-history:${set.automationId}`)).not.toBeNull());
+            expect(writes()).toHaveLength(1);
+            await history.unmount();
         }
         expect(rows[0]?.triggers.find(value => value.id === 't1')?.enabled).toBe(!superseded);
         await screen.unmount();

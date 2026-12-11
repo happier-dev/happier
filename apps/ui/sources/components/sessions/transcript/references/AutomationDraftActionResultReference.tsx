@@ -78,10 +78,10 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
                 : set.project?.directory;
     const body = then?.kind === 'sendPrompt' ? then.prompt : then?.kind === 'notifyMe' ? then.message
         : set.target?.kind === 'workflow' ? set.target.ref : describeTriggerTarget(set.target, () => null);
-    const review = binding && source?.navigate ? () => {
+    const openTrigger = binding && source?.navigate ? (view?: 'history') => {
         if (!binding.isCurrent()) return;
         source.navigate?.(resolveHref(resolveTriggerEditorHref({ automationId: set.automationId, triggerId: trigger.id,
-            scopeSessionId: set.scopeSessionId, serverId: binding.scope.serverId })));
+            scopeSessionId: set.scopeSessionId, serverId: binding.scope.serverId, view })));
     } : undefined;
     const enable = async () => {
         if (!binding) return;
@@ -117,9 +117,11 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
         details={<HappierWorkUpdateDetailTable testID="transcript-automation-draft-detail" rows={details} theme={theme} host={WORK_HOST} />}
         // One quiet promise, then Edit and the one primary (lab A5): nothing starts until the person turns it on.
         facts={on ? undefined : [{ id: 'note', label: t('botTemplates.automationDraftNothingRuns') }]}
-        actions={review || canEnable ? <>
-            {review ? <RoundButton testID="transcript-automation-draft-review" size="small"
-                display="secondary" title={t('common.edit')} onPress={review} /> : null}
+        actions={openTrigger || canEnable ? <>
+            {openTrigger ? <RoundButton testID="transcript-automation-draft-review" size="small"
+                display="secondary" title={t('common.edit')} onPress={() => openTrigger()} /> : null}
+            {on && openTrigger ? <RoundButton testID="transcript-automation-draft-history" size="small"
+                display="secondary" title={t('workflows.destination.history.title')} onPress={() => openTrigger('history')} /> : null}
             {canEnable ? <RoundButton
                 testID="transcript-automation-draft-enable"
                 size="small"

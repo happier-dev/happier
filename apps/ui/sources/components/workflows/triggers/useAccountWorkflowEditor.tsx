@@ -24,6 +24,7 @@ import { readWorkflowTriggerSetForm } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import type { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
+import type { TriggerEditorIntent } from './triggerEditorDestination';
 
 export type AccountWorkflowEditorOpenState = Readonly<{
     set: WorkflowTriggerSetV1;
@@ -112,7 +113,7 @@ export function useAccountWorkflowEditor(props: Readonly<{
     };
     const [pending, setPending] = React.useState<ReadonlySet<string>>(() => new Set());
     const openRow = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'> & Partial<Pick<AccountTriggerRow, 'legacy'>>,
-        anchor: React.RefObject<View | null>, intent?: 'review') => {
+        anchor: React.RefObject<View | null>, intent?: TriggerEditorIntent) => {
         const lifetime = captureLifetime();
         let set: WorkflowTriggerSetV1;
         try {
@@ -123,8 +124,12 @@ export function useAccountWorkflowEditor(props: Readonly<{
         }
         if (!lifetime?.isCurrent()) return;
         if (isWorkflowTriggerSourceGone(set)) {
-            if (intent === 'review') setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.legacy.notAvailable') });
+            if (intent !== undefined) setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.legacy.notAvailable') });
             else void remove(row);
+            return;
+        }
+        if (intent === 'history' && set.triggers.some(trigger => trigger.id === row.triggerId)) {
+            setOpen({ set, triggerId: row.triggerId, anchor, history: true });
             return;
         }
         if (set.legacy?.lockedReason === 'review_required') {

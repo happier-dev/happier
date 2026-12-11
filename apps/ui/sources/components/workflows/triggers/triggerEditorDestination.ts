@@ -1,7 +1,9 @@
+export type TriggerEditorIntent = 'review' | 'history';
+
 export type TriggerEditorHref =
-    | Readonly<{ pathname: '/session/[id]/triggers'; params: Readonly<{ id: string; serverId: string; trigger?: string; triggerId?: string }> }>
+    | Readonly<{ pathname: '/session/[id]/triggers'; params: Readonly<{ id: string; serverId: string; trigger?: string; triggerId?: string; view?: 'history' }> }>
     | Readonly<{ pathname: '/workflows/[id]'; params: Readonly<{ id: string; intent: 'schedule'; serverId: string }> }>
-    | Readonly<{ pathname: '/workflows'; params: Readonly<{ serverId: string; trigger?: string; triggerId?: string }> }>;
+    | Readonly<{ pathname: '/workflows'; params: Readonly<{ serverId: string; trigger?: string; triggerId?: string; view?: 'history' }> }>;
 
 /**
  * Where a FIN trigger set is edited: a session's triggers live in that session's Work tab, a saved
@@ -14,9 +16,10 @@ export function resolveTriggerEditorHref(input: Readonly<{
     serverId: string;
     scopeSessionId?: string | null;
     workflowDefinitionId?: string | null;
+    view?: 'history';
 }>): TriggerEditorHref {
     const selection = input.automationId ? { trigger: input.automationId,
-        ...(input.triggerId ? { triggerId: input.triggerId } : {}) } : {};
+        ...(input.triggerId ? { triggerId: input.triggerId, ...(input.view === 'history' ? { view: input.view } : {}) } : {}) } : {};
     if (input.scopeSessionId) {
         return { pathname: '/session/[id]/triggers', params: { id: input.scopeSessionId, serverId: input.serverId, ...selection } };
     }

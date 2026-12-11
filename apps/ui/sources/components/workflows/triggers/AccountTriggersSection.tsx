@@ -90,11 +90,14 @@ export const AccountTriggersSection = React.memo(function AccountTriggersSection
 });
 
 function AccountTriggersContent(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>) {
-    const params = useGlobalSearchParams<{ trigger?: string; triggerId?: string }>();
+    const params = useGlobalSearchParams<{ trigger?: string; triggerId?: string; view?: string }>();
     if (props.answersLink !== false && params.triggerId !== undefined) {
         const reference = AutomationTriggerReferenceV1Schema.safeParse({ automationId: params.trigger, triggerId: params.triggerId });
-        if (reference.success) return <AccountTriggerReviewLink key={JSON.stringify(reference.data)} {...reference.data}
-            accountLifetime={props.accountLifetime} />;
+        if (reference.success) {
+            const intent = params.view === 'history' ? 'history' : 'review';
+            return <AccountTriggerReviewLink key={JSON.stringify([reference.data, intent])} {...reference.data}
+                intent={intent} accountLifetime={props.accountLifetime} />;
+        }
         return <SurfaceStateCard size="line" kind="unavailable" title={t('workflows.triggers.legacy.notAvailable')} />;
     }
     return <AccountTriggerRows {...props} />;
@@ -108,19 +111,21 @@ function AccountTriggerRows(props: Readonly<{ first?: boolean; answersLink?: boo
 const NO_TRIGGER_LIST = { sets: [], retry: () => {}, attachedPage: undefined } as const;
 
 /** A transcript link opens the one saved trigger through the editor's exact read. */
-function AccountTriggerReviewLink({ automationId, triggerId, accountLifetime }: AutomationTriggerReferenceV1 & Readonly<{
+function AccountTriggerReviewLink({ automationId, triggerId, intent, accountLifetime }: AutomationTriggerReferenceV1 & Readonly<{
+    intent: TriggerEditorIntent;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>) {
     const anchor = React.useRef<View>(null);
     const { open, popover } = useAccountWorkflowEditor({ accountLifetime, read: NO_TRIGGER_LIST });
     React.useEffect(() => {
         if (accountLifetime === null) return;
-        void open({ automationId, triggerId }, anchor, 'review');
-    }, [accountLifetime, automationId, open, triggerId]);
+        void open({ automationId, triggerId }, anchor, intent);
+    }, [accountLifetime, automationId, intent, open, triggerId]);
     return <View ref={anchor} collapsable={false}>{popover}</View>;
 }
 
 /** Hydrate an interacted row through its admitted scope; opening the list never inventories private bodies. */
+import type { TriggerEditorIntent } from './triggerEditorDestination';
 import { useAccountWorkflowEditor, type AccountWorkflowEditorOpenState } from './useAccountWorkflowEditor';
 
 export { useAccountWorkflowEditor };
