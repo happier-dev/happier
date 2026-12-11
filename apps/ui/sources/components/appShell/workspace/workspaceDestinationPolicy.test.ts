@@ -34,6 +34,19 @@ describe('workspace destination admission', () => {
         expect(colliding.tabsById.first).toBe(first);
         expect(colliding.tabsById.duplicate).toBe(duplicate);
     });
+    it('keeps an explicit Workflows tab when this device retargeted the shared Workflows tab to a Run', () => {
+        const catalog = [{ id: 'workflows', kind: 'builtin', title: 'Workflows', icon: 'tree-structure', order: 0,
+            placement: { kind: 'rail', region: 'app' }, activation: 'navigate', availability: 'available', routePath: '/workflows',
+        }] satisfies readonly CompactAppDestination[];
+        // A passive retarget stays local, so the shared record still names the first tab as Workflows.
+        const retargeted = { id: 'first', target: { kind: 'workflows', params: {} }, pinned: false };
+        const explicit = { id: 'explicit', target: { kind: 'workflows', params: {} }, pinned: false };
+        const record: SharedWorkspaceTabs = { v: 1, order: ['first', 'explicit'], pairs: [], tabsById: { first: retargeted, explicit } };
+        const device = { first: { target: { kind: 'workflowRun', params: { runId: 'run-1' } } }, explicit: { target: explicit.target } };
+        expect(normalizeWorkspaceSingletonTabs(record, catalog, device)).toBe(record);
+        // Without the device's own targets the shared kinds collide, as they do on a device that never retargeted.
+        expect(normalizeWorkspaceSingletonTabs(record, catalog).order).toEqual(['first']);
+    });
     it('uses the catalog resource identity for navigation and portable rebase, excluding in-tab state and index qualifiers', () => {
         const catalog = [{ id: 'resources', kind: 'builtin', title: 'Resources', icon: 'desktop', order: 0,
             placement: { kind: 'rail', region: 'account' }, activation: 'navigate', availability: 'available', routePath: '/resources',

@@ -109,7 +109,8 @@ export function useWorkspaceTabSync(input: Readonly<{
         const request = createServerFetchAtEndpoint({ endpointUrl: server.serverUrl, serverId: server.serverId,
             ...(server.runtimeOrigin ? { runtimeOrigin: server.runtimeOrigin } : {}),
             ...(carrier ? { homeCarrier: carrier } : {}), credentials, isCurrent: shouldContinue, accountEncryptionObservation });
-        const normalizeRecord = (record: SharedWorkspaceTabs) => normalizeWorkspaceSingletonTabs(record, latest.current.catalog);
+        const normalizeRecord = (record: SharedWorkspaceTabs) => normalizeWorkspaceSingletonTabs(record, latest.current.catalog,
+            latest.current.local.getState().tabs);
         const controller = syncEnabled ? createWorkspaceTabsSync({
             transport: createAccountKvJsonTransport({ credentials, request, key: 'workspace:tabs:v1', shouldContinue }),
             shouldContinue, normalizeRecord,

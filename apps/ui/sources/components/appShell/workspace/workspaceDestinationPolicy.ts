@@ -80,8 +80,13 @@ function destinationAdmissionKey(target: DestinationRef, singletonKinds: Readonl
     return null;
 }
 
-/** Navigation admission and portable CAS rebase share one singleton policy. */
-export function normalizeWorkspaceSingletonTabs(record: SharedWorkspaceTabs, catalog: readonly CompactAppDestination[]): SharedWorkspaceTabs {
+/**
+ * Navigation admission and portable CAS rebase share one singleton policy. A passive retarget stays out of the
+ * shared record, so `deviceTabs` supplies this device's current targets: a tab it left for another destination
+ * no longer holds that singleton, and the tab opened there since survives.
+ */
+export function normalizeWorkspaceSingletonTabs(record: SharedWorkspaceTabs, catalog: readonly CompactAppDestination[],
+    deviceTabs?: Readonly<Record<string, Readonly<{ target: DestinationRef }>>>): SharedWorkspaceTabs {
     const firstByDestination = new Map<string, string>();
     const singletonKinds = new Set(workspaceSingletonDestinationIds(catalog));
     const retiredIds = new Map<string, string>();
@@ -89,7 +94,7 @@ export function normalizeWorkspaceSingletonTabs(record: SharedWorkspaceTabs, cat
     const order: string[] = [];
     for (const id of record.order) {
         const tab = record.tabsById[id];
-        const key = destinationAdmissionKey(tab.target, singletonKinds);
+        const key = destinationAdmissionKey(deviceTabs?.[id]?.target ?? tab.target, singletonKinds);
         const first = key === null ? undefined : firstByDestination.get(key);
         if (first) {
             tabsById ??= { ...record.tabsById };
