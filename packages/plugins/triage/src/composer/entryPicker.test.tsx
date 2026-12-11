@@ -874,6 +874,34 @@ describe('the mounted Composer entry picker', () => {
             .toBeLessThan(names.indexOf('View details Replace the duplicated normalizer'));
     });
 
+    it('moves keyboard focus between rows, from a row or from a control in it, and never attaches', async () => {
+        const harness = createHarness();
+        const picker = await mountPicker(harness, COMPOSER_A, 'triage-picker-roving');
+
+        const rowNamed = (name: string) => document.querySelector<HTMLElement>(`[role="group"][aria-label="${name}"]`)!;
+        const first = rowNamed('Replace the duplicated normalizer');
+        const second = rowNamed('Older change');
+        const press = (target: HTMLElement, key: string) => act(() => {
+            target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        });
+
+        act(() => first.focus());
+        press(first, 'ArrowDown');
+        expect(document.activeElement).toBe(second);
+        press(second, 'ArrowUp');
+        expect(document.activeElement).toBe(first);
+
+        const attachFirst = document.querySelector<HTMLElement>('[aria-label="Attach Replace the duplicated normalizer"]')!;
+        act(() => attachFirst.focus());
+        press(attachFirst, 'ArrowDown');
+        expect(document.activeElement).toBe(second);
+
+        // Enter on a row commits nothing: only its own Attach control attaches.
+        press(second, 'Enter');
+        await expect(picker.getByRole('button', { name: 'Attach Older change' })).resolves.toBeDefined();
+        await expect(picker.queryByRole('button', { name: 'Remove Older change' })).resolves.toBeUndefined();
+    });
+
     it('localizes each row action’s complete accessible name instead of concatenating English word order', async () => {
         const harness = createHarness();
         const picker = await mountPicker(harness, COMPOSER_A, 'triage-picker-ja-actions', {

@@ -41,6 +41,7 @@ import {
 } from './semantics.js';
 import { useHappierItemGroupItemBehavior } from './ItemGroup.js';
 import { ListItemFrame, ListItemOverlayActions, useHappierListRowHovered } from './ListItemFrame.js';
+import { useHappierRovingRowStop } from './rovingRowStop.js';
 export { HappierRowActionsReveal } from './ListItemFrame.js';
 import {
   HAPPIER_COLLECTION_LIST_METRICS,
@@ -918,6 +919,13 @@ export function HappierListItem({
     multiline: described,
   });
   const isInteractive = behavior.interactive;
+  // A collection's row with no press of its own (it holds sibling controls) is itself the roving stop.
+  const rovingStop = useHappierRovingRowStop({
+    roving: isInteractive ? undefined : rovingCollectionItem,
+    tabIndex: behavior.tabIndex,
+    focusRingColor: resolvedTheme?.colors.focus,
+  });
+  const frameLabel = accessibilityLabel ?? (rovingStop !== null && typeof title === 'string' ? title : undefined);
   const requestedRowHeight = minimumTouchTarget ?? HAPPIER_ITEM_DENSITY_ROW_HEIGHT[behavior.density];
   // A row draws at its design height under every pointer. A full-width row is its own hit area and rows
   // stack flush, so a finger's target never grows the row or reaches into its neighbours (DESIGN.md →
@@ -1379,11 +1387,12 @@ export function HappierListItem({
         : isInteractive ? undefined : accessibilityPositionInSet}
       aria-setsize={suppressListItemRole && isGridRow && treeRow !== null ? treeRow.setSize
         : isInteractive ? undefined : accessibilitySetSize}
-      {...(!isInteractive && accessibilityLabel ? {
+      {...(!isInteractive && frameLabel ? {
         ...(parentOwnsMembership && !suppressListItemRole ? { role: 'group' as const } : {}),
-        'aria-label': accessibilityLabel,
-        accessibilityLabel,
+        'aria-label': frameLabel,
+        accessibilityLabel: frameLabel,
       } : {})}
+      {...(rovingStop?.frameProps)}
       {...(!isInteractive && accessibilityHint ? { accessibilityHint } : {})}
       {...(!isInteractive && rowDescriptionId ? { 'aria-describedby': rowDescriptionId } : {})}
       {...(!isInteractive && (disabled === true || busy === true)
@@ -1410,7 +1419,7 @@ export function HappierListItem({
         ...(collectionItem?.insetFill === true ? CATALOG_INSET_FILL_STYLE : null),
         ...(collectionItem?.insetFill === true && collectionItem.fillInsetPx !== undefined
           ? { marginHorizontal: collectionItem.fillInsetPx } : null),
-      } : undefined]}
+      } : undefined, rovingStop?.frameStyle]}
     >
       <HappierListRowTrailingCellContext.Provider value={trailingCellBeside}>{rowContent}</HappierListRowTrailingCellContext.Provider>
       {!replaceTrailingValue || (!isGridRow && pageSection !== null) ? overlaidRowActions : null}

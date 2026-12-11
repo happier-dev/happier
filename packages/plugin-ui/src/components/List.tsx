@@ -452,8 +452,12 @@ type NonSelectableVirtualizedListProps<Item> =
        * conversations): one web Tab stop, and arrow, J/K, Home/End and Page keys
        * move focus through every row, mounted or not, with the same reveal a
        * selectable List uses. Nothing is selected and the `list` role stays. A
-       * row reads it with `useListRowRoving`; `isItemFocusable` skips entries
-       * that are not rows, such as group labels mixed into `items`.
+       * `List.Item` takes part by itself: with an `onPress` its press target is the
+       * stop, and with none (a row that holds its own buttons, so Enter commits
+       * nothing) the named row is the stop, reached by the same keys from the row
+       * or from a control inside it, while Tab still enters its controls.
+       * `isItemFocusable` skips entries that are not rows, such as group labels
+       * mixed into `items`.
        */
       rovingFocus?: Readonly<{ isItemFocusable?: (item: Item, index: number) => boolean }>;
     }>;
@@ -2719,6 +2723,8 @@ function ListItemRow(props: ListItemProps): ReactElement {
     'More actions',
   );
   const { accessibilityLabelKey, accessibilityHintKey, showChevron, ...authorProps } = props;
+  // In a `rovingFocus` List the row is a traversal stop, whether or not it has a press of its own.
+  const listRoving = useListRowRoving();
   const theme = usePluginTheme();
   const canSelectRow =
     selection?.activatable === true && selection.multiSelectable;
@@ -2808,7 +2814,7 @@ function ListItemRow(props: ListItemProps): ReactElement {
   );
   if (selection === null)
     return renderListItem(
-      resolvedProps,
+      listRoving === null ? resolvedProps : { ...resolvedProps, rovingCollectionItem: listRoving },
       defaultSecondaryActionAccessibilityLabel,
     );
   // A grid row's controls are sibling cells by contract. Keeping this at the

@@ -552,6 +552,9 @@ export function TriageEntryPicker(context: RenderContext): React.ReactElement {
                 density="compact"
                 items={view.rows}
                 keyForItem={(row) => row.id}
+                // Rows hold their own Attach and View details and deliberately have no row press, so the List
+                // traverses them (arrows, J/K, Home/End) without ever committing one.
+                rovingFocus={{}}
                 renderItem={renderRow}
                 empty={(
                     <EmptyState

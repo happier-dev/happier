@@ -103,6 +103,14 @@ focused one in view. A row focused directly, by a click, is where the next key
 starts. `isItemRow` names the entries that are rows, and the keys skip group
 labels mixed into `items`. The Channels column uses this mode.
 
+In a `rovingFocus` List every `List.Item` is a stop without the author reading anything. A `List.Item`
+with no `onPress` (a row whose accessory holds its own Attach and View details buttons) renders its frame
+as the stop: a named group with the roving tab index, registered with the same traversal, with its own
+inset focus ring. The traversal keys (arrows, J/K, Home/End, Page) reach the next row from the row and
+from any control inside it, unless the target is a text field or a control already claimed the key.
+Enter and Space on the row do nothing, so such a row never commits. Native has no arrow keys, so the row
+renders as before there. The Triage composer picker uses this mode.
+
 **One filter for every collection (owner 2026-11-30, polish lab `filters:menu|tokens|operator`).** The
 one owner is `presentation/collection/CollectionConditionEditor.tsx` over the shared condition model: it
 projects a list's `CollectionConditionSource` into the filter menu (`buildCollectionConditionMenu`:

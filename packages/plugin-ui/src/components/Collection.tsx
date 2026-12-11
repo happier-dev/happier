@@ -119,6 +119,7 @@ import { useResizableSize } from '../presentation/layout/resize/useResizableSize
 import { HAPPIER_FOCUS_RING_V1 } from '../presentation/interaction/focusRingMetrics.js';
 import { useCollectionShownFields, type CollectionColumnsBinding } from './collectionColumnChoice.js';
 import { useOptionalPluginUiScrollActivityTracker } from '../presentationHost/scrollActivity.js';
+import { isHappierTextEntryTarget } from '../presentation/interaction/textEntryTarget.js';
 
 /**
  * The Collection (COLLECTION.md §3–§4, §7, §10.1): one item anatomy drawn as a `table` at rest and as a `list` beside
@@ -1226,7 +1227,7 @@ function useCollectionCreateKey(create: CollectionProps<unknown>['create'], root
       const active = document.activeElement;
       if (active === null || root?.contains?.(active) !== true) return;
       const element = event.target;
-      if (element instanceof HTMLElement && (element.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName))) return;
+      if (isHappierTextEntryTarget(element)) return;
       event.preventDefault();
       pressRef.current?.();
     };

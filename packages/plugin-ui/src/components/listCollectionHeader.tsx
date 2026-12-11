@@ -15,6 +15,7 @@ import { Row, Stack } from './Layout.js';
 import { usePluginUiFocusTarget, usePluginUiFocusTargetBindingInternal } from './Focus.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { useListHasAuthoredSelectionBar, useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from './ListMultiSelection.js';
+import { isHappierTextEntryTarget } from '../presentation/interaction/textEntryTarget.js';
 
 /** Package-private chrome shared by List and every Collection presentation. Filtering stays with the data owner. */
 export type ListCollectionSearch = Readonly<{
@@ -116,7 +117,7 @@ export function useListCollectionSearch(
       const root = rootRef.current as unknown as { contains?: (node: Node) => boolean } | null;
       const element = event.composedPath()[0];
       if (!(element instanceof Node) || !root?.contains?.(element)) return;
-      if (element instanceof HTMLElement && (element.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName))) return;
+      if (isHappierTextEntryTarget(element)) return;
       if (focusSearchRef.current) {
         focusSearchRef.current();
         event.preventDefault();

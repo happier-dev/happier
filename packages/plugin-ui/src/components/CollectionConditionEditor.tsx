@@ -28,6 +28,7 @@ import { Icon } from './Icon.js';
 import { Menu, Popover, SheetMenu, type MenuGroup, type MenuItem, type MenuRadioGroup } from './Overlay.js';
 import { PopoverTriggerShortcutContext } from './overlayFieldTrigger.js';
 import { usePluginTheme, usePluginTranslation, type PluginTranslate } from './PluginUiProvider.js';
+import { isHappierTextEntryTarget } from '../presentation/interaction/textEntryTarget.js';
 
 /**
  * The saved views a list keeps, as the filter menu's last section (`useCollectionSavedViewsSelection` gives the rows and
@@ -243,7 +244,7 @@ function isPresented(node: HTMLElement): boolean {
 function onFilterKey(event: KeyboardEvent): void {
   if (event.key.toUpperCase() !== FILTER_MENU_KEY || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.defaultPrevented) return;
   const target = event.composedPath()[0];
-  if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+  if (isHappierTextEntryTarget(target)) return;
   const from = target instanceof Node ? target : document.body;
   let best: Readonly<{ entry: FunnelEntry; depth: number }> | null = null;
   for (const entry of funnels) {
