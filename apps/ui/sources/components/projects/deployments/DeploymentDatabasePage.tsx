@@ -36,15 +36,10 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { StatusWord } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { FieldItem } from '@/components/ui/forms/FieldItem';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
-import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -64,7 +59,7 @@ import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark'
 import { StoreMachineScopeContext } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { DeploymentEnvironmentChooser } from './DeploymentEnvironmentCollection';
+import { DeploymentDatabaseConnectSheet } from './DeploymentDatabaseConnectSheet';
 import { deploymentDatabaseMoveReview } from './DeploymentDatabaseMoveSheet';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { deploymentActionRefusalRemedy, deploymentDeployAvailability } from './deploymentPresentation';
@@ -533,13 +528,12 @@ export function DeploymentDatabasePage(
   const databaseVariableNames = database.kind === 'selfHosted'
     ? Object.values(database.data.variables ?? {}).filter((name): name is string => !!name)
     : [];
-  // Connect to an app: another Environment reads this database through one of its shared exports.
+  // Connect to an app: one-review Workflow composition (P45 R26) for both unshared and shared self-hosted databases.
   const controller = props.controller;
   const connectExports = database.kind === 'selfHosted'
     ? (detail.content?.ownServer?.serviceExports ?? []).filter((entry) => entry.service === database.data.service
       && (isPrivateServiceExport(entry) || entry.exposure === 'public'))
     : [];
-  const setBindings = props.setBindings;
   // Sharing is authored in Settings › Private sharing; its owner decides whether this viewer can do it here.
   const sharing = privateServiceExportAuthoring(detail, detail.environment.capabilities.role === 'manager');
   // A repository-defined Environment shares from its Compose file; Settings › Private sharing holds the agent that edits
@@ -547,15 +541,14 @@ export function DeploymentDatabasePage(
   const openSharing = sharing.kind === 'ready' || (sharing.kind === 'unavailable' && sharing.reason === 'repository')
     ? () => props.onNavigate({ tab: 'settings', section: 'sharing' }) : null;
   const sharingBlocked = sharing.kind === 'unavailable' ? privateServiceExportUnavailableReason(sharing.reason) : null;
-  const openConnect = !redacted && database.kind === 'selfHosted' && setBindings && controller ? () => showDeploymentSheet({
-    component: DeploymentConnectSheet,
-    props: { controller, sourceEnvironmentId: detail.environment.id, exports: connectExports,
-      setBindings, review: props.review,
-      ...(openSharing ? { onOpenSettings: openSharing } : {}),
-      ...(sharingBlocked ? { sharingBlocked } : {}) },
-    title: t('projects.deployments.databaseConnectTitle'),
-    testID: 'project-deployments.connect.modal',
-  }) : null;
+  const openConnect = !redacted && database.kind === 'selfHosted' && controller && lifetime && detail.environment.capabilities.manage
+    ? () => showDeploymentSheet({
+        component: DeploymentDatabaseConnectSheet,
+        props: { controller, source: detail, data: database.data, lifetime },
+        title: t('projects.deployments.databaseConnectTitle'),
+        testID: 'project-deployments.connect.modal',
+      })
+    : null;
   const openMove = !redacted && database.kind === 'selfHosted' && controller && actions && lifetime
     ? deploymentDatabaseMoveReview({
       source: detail, data: database.data, actions,
@@ -892,109 +885,6 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
 }
 
 type DeploymentSetBindings = ReturnType<typeof createDeploymentActions>['setBindings'];
-type ConnectExport = NonNullable<NonNullable<NonNullable<Detail['content']>['ownServer']>['serviceExports']>[number];
-const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-
-/**
- * Connect to an app (P9): pick the app's Environment with the shared chooser, the address to give it and the
- * variable name; one `deployments.bindings.set` on that Environment adds a reference binding. Nothing deploys.
- */
-function DeploymentConnectSheet(props: Readonly<{
-  controller: DeploymentReadControllerV1;
-  sourceEnvironmentId: string;
-  exports: readonly ConnectExport[];
-  setBindings: DeploymentSetBindings;
-  review: DeploymentReviewHandle;
-  onOpenSettings?: () => void;
-  /** Why this Environment cannot share it from Settings, and what to do instead. */
-  sharingBlocked?: string;
-}> & CustomModalInjectedProps) {
-  const [destination, setDestination] = React.useState<Readonly<{ id: string; revision: number; title: string }> | null>(null);
-  const selectDestination = React.useCallback((row: DeploymentEnvironmentCollectionV1['items'][number]) => {
-    setDestination({ id: row.environment.id, revision: row.environment.revision, title: row.title });
-  }, []);
-  const [exportKey, setExportKey] = React.useState(props.exports[0]?.key ?? null);
-  const [variable, setVariable] = React.useState('DATABASE_URL');
-  const [done, setDone] = React.useState<string | null>(null);
-  const { onClose, review } = props;
-  const press = useDeploymentChangePress({ request: (artifactId) => { onClose(); review.request(artifactId); } },
-    () => { if (destination) setDone(destination.title); });
-  const valid = destination !== null && exportKey !== null && VARIABLE_NAME.test(variable);
-  const busy = press.running;
-  const connect = () => {
-    if (!valid || !destination || !exportKey) return;
-    void press.press(() => props.setBindings({ environmentId: destination.id, expectedRevision: destination.revision, remove: [],
-        set: [{ purpose: 'variable', name: variable, phase: 'runtime',
-          source: { kind: 'reference', environmentId: props.sourceEnvironmentId, export: exportKey, via: 'auto' } }] }));
-  };
-  const onConnect = useEventCallback(connect);
-  const hasExports = props.exports.length > 0;
-  const footer = React.useMemo(() => done ? (
-    <ModalCardFooterActions>
-      <RoundButton testID="project-deployments.connect.done" size="normal" title={t('common.done')} onPress={onClose} />
-    </ModalCardFooterActions>
-  ) : (
-    <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'project-deployments.connect.cancel', disabled: busy }}>
-      {hasExports ? <RoundButton testID="project-deployments.connect.confirm" size="normal"
-        title={t('projects.deployments.databaseConnectConfirm')} disabled={!valid || busy} loading={busy} onPress={onConnect} /> : null}
-    </ModalCardFooterActions>
-  ), [done, onClose, busy, hasExports, valid, onConnect]);
-  const { setChrome } = props;
-  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
-  useModalCardChrome(setChrome, chrome);
-  React.useEffect(() => () => setChrome?.(null), [setChrome]);
-  return (
-    <ListPresentationProvider value="page" pageInsets="contained">
-      <View testID="project-deployments.connect" style={deploymentSheetStyles.body}>
-        {done ? (
-          <SurfaceStateCard testID="project-deployments.connect.connected" size="details" layout="inline" kind="success"
-            title={t('projects.deployments.databaseConnectDone', { variable, name: done })} />
-        ) : props.exports.length === 0 ? (
-          <SurfaceStateCard testID="project-deployments.connect.needsShare" size="line" kind="empty"
-            title={t('projects.deployments.databaseConnectNeedsShare')}
-            {...(props.sharingBlocked ? { reason: props.sharingBlocked } : {})}
-            {...(props.onOpenSettings ? { action: {
-              label: t('projects.deployments.databaseShare'), testID: 'project-deployments.connect.openSettings',
-              onPress: () => { onClose(); props.onOpenSettings?.(); },
-            } } : {})} />
-        ) : (
-          <>
-            <Text style={deploymentSheetStyles.lead}>{t('projects.deployments.databaseConnectLead')}</Text>
-            <DeploymentEnvironmentChooser controller={props.controller} testID="project-deployments.connect.destination"
-              title={t('projects.deployments.databaseConnectDestination')}
-              eligible={(row) => row.environment.id !== props.sourceEnvironmentId && row.environment.capabilities.manage}
-              selectedId={destination?.id ?? null} disabled={busy}
-              onSelect={selectDestination}
-              loadFailedTitle={t('projects.deployments.promotion.loadFailed')}
-              emptyTitle={t('projects.deployments.databaseConnectEmptyTitle')}
-              emptyBody={t('projects.deployments.databaseConnectEmptyBody')} />
-            {props.exports.length > 1 ? (
-              <ItemGroup title={t('projects.deployments.databaseConnectExport')}>
-                {props.exports.map((entry) => (
-                  <Item key={entry.key} testID={`project-deployments.connect.export:${entry.key}`} accessibilityRole="radio"
-                    title={entry.exposure === 'public' ? t('projects.deployments.databasePublic') : t('projects.deployments.databasePrivate')}
-                    subtitle={`${entry.service}:${entry.containerPort}`} selected={exportKey === entry.key}
-                    showChevron={false} disabled={busy} onPress={() => setExportKey(entry.key)} />
-                ))}
-              </ItemGroup>
-            ) : null}
-            <FieldItem label={t('projects.deployments.databaseConnectVariable')}>
-              <FieldTextInput testID="project-deployments.connect.variable" value={variable} onChangeText={setVariable}
-                autoCapitalize="none" accessibilityLabel={t('projects.deployments.databaseConnectVariable')} />
-            </FieldItem>
-            {press.outcome?.kind === 'refused' ? (
-              <SurfaceStateCard testID="project-deployments.connect.refused" size="line" kind="error"
-                title={t('projects.deployments.databaseConnectRefused')} diagnosticCode={press.outcome.code}
-                reason={(press.outcome.failure ? presentActionFailureOutcome(press.outcome.failure, 'deployment').reason : null)
-                  ?? deploymentActionRefusalRemedy(press.outcome.code)} />
-            ) : null}
-          </>
-        )}
-        {setChrome ? null : footer}
-      </View>
-    </ListPresentationProvider>
-  );
-}
 
 function ConnectionSection(
   props: Readonly<{

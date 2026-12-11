@@ -42,6 +42,7 @@ export { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1, environmentSecretBindingInstallati
 export * from './secrets/sealMachineSecretGrantEnvelopeV1.js';
 
 export { buildMoveWorkflowDefinition, resolveStatelessDeploymentMoveSourceV1 } from './move/buildMoveWorkflowDefinition.js';
+export { buildDeploymentConnectWorkflowDefinition, type DeploymentConnectWorkflowInputV1 } from './connect/buildDeploymentConnectWorkflowDefinition.js';
 export { buildDeploymentFleetWorkflowDefinition, type DeploymentFleetWorkflowInput } from './fleet/buildDeploymentFleetWorkflowDefinition.js';
 
 export { resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from './targets/resolvePublishTargetRecommendation.js';

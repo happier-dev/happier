@@ -3468,6 +3468,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workflows/builtins/catalog': () => import('../../workflows/builtins/catalog.js'),
     '@happier-dev/protocol/workflows/builtins/debate': () => import('../../workflows/builtins/debate.js'),
     '@happier-dev/protocol/workflows/builtins/definitionParts': () => import('../../workflows/builtins/definitionParts.js'),
+    '@happier-dev/protocol/workflows/builtins/deploymentConnectV1': () => import('../../workflows/builtins/deploymentConnectV1.js'),
     '@happier-dev/protocol/workflows/builtins/deploymentDataMoveV1': () => import('../../workflows/builtins/deploymentDataMoveV1.js'),
     '@happier-dev/protocol/workflows/builtins/deploymentFleetV1': () => import('../../workflows/builtins/deploymentFleetV1.js'),
     '@happier-dev/protocol/workflows/builtins/deploymentMoveV1': () => import('../../workflows/builtins/deploymentMoveV1.js'),

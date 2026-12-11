@@ -3467,6 +3467,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/builtins/catalog': () => require('@happier-dev/protocol/workflows/builtins/catalog'),
     '@happier-dev/protocol/workflows/builtins/debate': () => require('@happier-dev/protocol/workflows/builtins/debate'),
     '@happier-dev/protocol/workflows/builtins/definitionParts': () => require('@happier-dev/protocol/workflows/builtins/definitionParts'),
+    '@happier-dev/protocol/workflows/builtins/deploymentConnectV1': () => require('@happier-dev/protocol/workflows/builtins/deploymentConnectV1'),
     '@happier-dev/protocol/workflows/builtins/deploymentDataMoveV1': () => require('@happier-dev/protocol/workflows/builtins/deploymentDataMoveV1'),
     '@happier-dev/protocol/workflows/builtins/deploymentFleetV1': () => require('@happier-dev/protocol/workflows/builtins/deploymentFleetV1'),
     '@happier-dev/protocol/workflows/builtins/deploymentMoveV1': () => require('@happier-dev/protocol/workflows/builtins/deploymentMoveV1'),

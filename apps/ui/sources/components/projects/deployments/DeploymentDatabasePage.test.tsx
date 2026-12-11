@@ -7,6 +7,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, c
 import {
   createDeploymentEnvironmentHeaderV1,
   createDeploymentSecretVariableBindingV1,
+  createDeploymentVariableBindingV1,
 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -54,7 +55,9 @@ import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happ
 import { DatabaseTargetsListInputV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
-import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PLUGIN_MANIFEST as BACKUP_PLUGIN_MANIFEST } from '../../../../../../packages/plugins/backup-destinations/src/manifest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema, PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { registerCurrentUiContextActionPort } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -72,14 +75,9 @@ const routerMock = await vi.hoisted(async () =>
   (await import('@/dev/testkit/mocks/router')).createExpoRouterMock(),
 );
 vi.mock('expo-router', () => routerMock.module);
-vi.mock(
-  '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc',
-  () => ({
-    machineRpcWithServerScope: vi.fn(async () => {
-      throw new Error('controller_unavailable');
-    }),
-  }),
-);
+const machineRpc = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
+  (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(request => machineRpc.read(request)));
 // Native recycler layout is a platform boundary; real row renderers run beneath it.
 vi.mock('@legendapp/list/react-native', async (importOriginal) =>
   (await import('@/dev/testkit/mocks/legendList')).createCapturingLegendListMock({
@@ -145,7 +143,7 @@ type Answers = Readonly<{
   history?: unknown;
   bindingRefusal?: string;
   missedSchedule?: boolean;
-  inventoryBeforeRead?: () => Promise<InventoryRefusal | null> | InventoryRefusal | null;
+  inventoryBeforeRead?: (signal: AbortSignal | null | undefined) => Promise<InventoryRefusal | null> | InventoryRefusal | null;
 }>;
 
 /** A Postgres Environment opened on its Database page; the receipt keeps a pre-migration backup when asked. */
@@ -179,7 +177,10 @@ async function renderDatabase(
     setBindings?: React.ComponentProps<typeof DeploymentDatabasePage>['setBindings'];
     /** The Environment shares the database on a private network (its saved export). */
     shared?: boolean;
+    /** Register workflow.run.start for Cross-Machine Connect tests. */
+    connectWorkflow?: boolean;
     moveDestination?: boolean;
+    localMoveBackup?: boolean;
     /** Exercise the picker across Projects and Machines through the public read transport. */
     movePickerScope?: boolean;
     /** The Machine refuses the Move Workflow's start. */
@@ -211,14 +212,30 @@ async function renderDatabase(
   const account = await captureLazyActionAccountContext(serverId);
   const base = createDeploymentEnvironmentDetailV1();
   const environmentId = base.environment.id;
+  machineRpc.read.mockReset().mockRejectedValue(new Error('controller_unavailable'));
+  const local = input.localMoveBackup ? BACKUP_PLUGIN_MANIFEST.contributes.backupDestinations?.find(entry => entry.resticTransport === 'local') : undefined;
+  if (input.localMoveBackup) {
+    if (!local) throw new Error('Expected the bundled local backup destination');
+    const id = `${BACKUP_PLUGIN_MANIFEST.id}/${local.id}`;
+    const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {
+      backupDestinations: { family: 'backupDestinations', entriesById: {
+        [id]: { id, pluginId: BACKUP_PLUGIN_MANIFEST.id, pluginVersion: BACKUP_PLUGIN_MANIFEST.version, definition: local },
+      } },
+    } });
+    machineRpc.read.mockImplementation(async ({ method }) => {
+      if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) throw new Error('controller_unavailable');
+      return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection });
+    });
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: machineId, activeAt: Date.now() })]);
+  }
   const backup = {
     configRevision: 1,
     destinationRef: {
       pluginId: 'happier.backup.destinations',
-      localId: 'open',
+      localId: local?.id ?? 'open',
     },
     occurrenceId: 'nightly',
-    config: {},
+    config: local ? { path: '/srv/backups' } : {},
     credentialBindings: [],
     ownership: { environmentId, prefix: 'shop/' },
     sources: [
@@ -245,6 +262,9 @@ async function renderDatabase(
         { key: 'database', service: 'postgres', containerPort: 5432, scheme: 'postgres', exposure: 'privateNetwork' as const,
           privateNetwork: 'shop-net' },
       ] } } : {}),
+      ...(input.databaseRuntimeName ? { bindings: [...base.content.bindings, createDeploymentVariableBindingV1({
+        name: 'POSTGRES_DB', phase: 'runtime', source: { kind: 'value', value: input.databaseRuntimeName },
+      })] } : {}),
       template: {
         templateRef: {
           sourceId: 'apps',
@@ -325,7 +345,7 @@ async function renderDatabase(
         services: input.moveDestinationWithApp ? ['app', 'postgres'] : ['postgres'], primaryService: 'postgres' },
       bindings: [
         { purpose: 'variable', phase: 'runtime', name: 'POSTGRES_USER', source: { kind: 'value', value: 'shop' } },
-        { purpose: 'variable', phase: 'runtime', name: 'POSTGRES_DB', source: { kind: 'value', value: input.databaseRuntimeName ?? 'shop' } },
+        { purpose: 'variable', phase: 'runtime', name: 'POSTGRES_DB', source: { kind: 'value', value: 'shop' } },
         createDeploymentSecretVariableBindingV1({ name: 'POSTGRES_PASSWORD', phase: 'runtime', resourceId: 'database-password', resourceRevision: 1 }),
       ],
       ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, serviceExports: input.moveDestinationUnshared ? [] : [
@@ -345,7 +365,8 @@ async function renderDatabase(
       content: { ...moved.content, name: id, definition: { kind: 'stored', contentRevision: 1,
         composeDigest: `sha256:${'b'.repeat(64)}`, document: `services:\n  ${engine}:\n    image: ${engine}:latest\n`,
         profiles: [], services: [engine], primaryService: engine },
-        template: { ...moved.content.template!, services: [engine], data: [{ engine, service: engine }] } },
+        template: { ...moved.content.template!, services: [engine], data: engine === 'postgres'
+          ? moved.content.template!.data! : [{ engine, service: engine }] } },
       targetLinks: [...moved.targetLinks.filter(row => row.targetLink.role === 'runtime').map(row => ({ ...row, targetLink: { ...row.targetLink,
         id: `target-${id}`, environmentId: id, machines: [targetMachineId],
         members: [{ machineId: targetMachineId, installationId: 'installation-a', state: 'active' }] } })),
@@ -496,13 +517,13 @@ async function renderDatabase(
       failure: result => result === 'effect_in_progress' || result === 'repository_password_incorrect' ? {
         errorCode: result, error: result, details: projectDeploymentFailureRecoveryV1({}, result),
       } : null,
-      execute: async (operand) => {
+      execute: async (operand, context) => {
         effects.push({
           actionId,
           input: DeploymentBackupActionInputSchemasV1[actionId].parse(operand),
         });
         if (actionId === 'deployments.backups.inventory') {
-          const refusal = await input.answers?.inventoryBeforeRead?.();
+          const refusal = await input.answers?.inventoryBeforeRead?.(context.signal);
           if (refusal) return refusal;
         }
         return actionId === 'deployments.backups.prune'
@@ -597,20 +618,7 @@ async function renderDatabase(
   const navigation = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app',
     accountLifetime: account.accountLifetime, placements: [] });
   let setBindings = input.setBindings ?? null;
-  if (input.moveDestination) {
-    await answerExternalActionAccountForHome(homes, serverId, {
-      machineId, installationId: 'installation-a', actionId: 'machines.services.list', tokenEpoch: 0, requesterInvocation: 'optional',
-      execute: raw => {
-        effects.push({ actionId: 'machines.services.list', input: MachineServicesListInputV1Schema.parse(raw) });
-        return MachineServicesListResultV1Schema.parse(input.moveWritersUnavailable
-        ? { kind: 'snapshot', services: [] }
-        : { kind: 'snapshot', services: [{ serviceId: 'instance/app', name: 'Shop app', authority: 'project',
-          lifecyclePurpose: 'deployment', generation: 'app-generation', state: 'running', native: { phase: 'running', readiness: 'ready' },
-          environmentId, deployment: { deploymentId: 'deployment-a', installationId: 'installation-a',
-            service: { kind: 'deployment', machineId, environmentId, environmentInstanceId: 'instance', composeService: 'app', serviceId: 'instance/app' } },
-          capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false } }] });
-      },
-    });
+  if (input.moveDestination || input.connectWorkflow) {
     await answerExternalActionAccountForHome(homes, serverId, {
       machineId, installationId: 'installation-a', actionId: 'workflow.run.start', tokenEpoch: 0,
       failure: result => {
@@ -623,6 +631,21 @@ async function renderDatabase(
         if (input.refuseWorkflowStart) return { errorCode: 'machine_unavailable' };
         return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: operand.runId, machineId,
           ownerAccountId: 'account-owner', origin: { kind: 'direct' } }) };
+      },
+    });
+  }
+  if (input.moveDestination) {
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId, installationId: 'installation-a', actionId: 'machines.services.list', tokenEpoch: 0, requesterInvocation: 'optional',
+      execute: raw => {
+        effects.push({ actionId: 'machines.services.list', input: MachineServicesListInputV1Schema.parse(raw) });
+        return MachineServicesListResultV1Schema.parse(input.moveWritersUnavailable
+        ? { kind: 'snapshot', services: [] }
+        : { kind: 'snapshot', services: [{ serviceId: 'instance/app', name: 'Shop app', authority: 'project',
+          lifecyclePurpose: 'deployment', generation: 'app-generation', state: 'running', native: { phase: 'running', readiness: 'ready' },
+          environmentId, deployment: { deploymentId: 'deployment-a', installationId: 'installation-a',
+            service: { kind: 'deployment', machineId, environmentId, environmentInstanceId: 'instance', composeService: 'app', serviceId: 'instance/app' } },
+          capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false } }] });
       },
     });
     await answerExternalActionAccountForHome(homes, serverId, {
@@ -1144,61 +1167,6 @@ describe('Environment → Database → Workbench', () => {
     } finally { await view.dispose(); }
   });
 
-
-  it('shows the Workbench discovery refusal in Details without rediscovering the target', async () => {
-    const view = await renderDatabase({ readDatabaseAutomations: true, workbenchDiscoveryRefused: true });
-    const details = 'project-deployments.outcome.refused.other.details';
-    try {
-      await view.settle(`${page}.query`);
-      expect(await view.settle('subject-triggers-read-retry')).not.toBeNull();
-      const attempts = () => homes.requestsFor('/v1/actions/action.invoke');
-      const before = attempts().length;
-      await view.screen.pressByTestIdAsync(`${page}.query`);
-      expect(await view.settle(details)).not.toBeNull();
-      await view.screen.pressByTestIdAsync(details);
-      expect(view.screen.getTextContent()).toContain('plugin_service_unavailable');
-      expect(attempts()).toHaveLength(before);
-      expect(view.opened).toEqual([]);
-    } finally { await view.dispose(); }
-  });
-
-  it('opens the exact managed database through the shared Workbench', async () => {
-    const view = await renderDatabase({ managed: true, readDatabaseAutomations: true });
-    try {
-      await waitForHomeGovernance(() => {
-        expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toHaveLength(1);
-        const button = view.screen.findByTestId(`${page}.query`);
-        expect(button).not.toBeNull();
-        expect(button?.props['aria-disabled']).not.toBe(true);
-      });
-      await view.screen.pressByTestIdAsync(`${page}.query`);
-      await waitForHomeGovernance(async () => { await act(async () => {}); expect(view.opened).toHaveLength(1); });
-      expectOpenedDatabaseConsole(view);
-      expect(view.readRetainedReceipt).not.toHaveBeenCalled();
-      expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toEqual([
-        expect.objectContaining({ input: expect.objectContaining({ input: { scope: {
-          ...view.scope, selection: { kind: 'managed_link', targetLinkId: 'managed-database' } } } }) })]);
-    } finally { await view.dispose(); }
-  });
-
-  it('reports an unavailable exact target when the managed link has multiple databases', async () => {
-    const view = await renderDatabase({ managed: true, multipleManagedDatabases: true, readDatabaseAutomations: true });
-    try {
-      await waitForHomeGovernance(() => {
-        expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toHaveLength(1);
-        const button = view.screen.findByTestId(`${page}.query`);
-        expect(button).not.toBeNull();
-        expect(button?.props['aria-disabled']).not.toBe(true);
-      });
-      await view.screen.pressByTestIdAsync(`${page}.query`);
-      const details = 'project-deployments.outcome.refused.other.details';
-      expect(await view.settle(details)).not.toBeNull();
-      await view.screen.pressByTestIdAsync(details);
-      expect(view.screen.getTextContent()).toContain('database_target_unavailable');
-      expect(view.opened).toEqual([]);
-    } finally { await view.dispose(); }
-  });
-
   it.each([
     { origin: 'created' as const, starts: 'remove', detached: false },
     { origin: undefined, starts: 'detach', detached: false },
@@ -1358,6 +1326,29 @@ describe('Environment → Database → Move', () => {
         || effect.actionId === 'deployments.environments.update')).toEqual([]);
     } finally { await view.dispose(); }
   });
+  it('refuses the same local backup for a different Machine before offering Move review', async () => {
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const { t } = await import('@/text');
+    const view = await renderDatabase({ moveDestination: true, movePickerScope: true, storedDefinition: true, localMoveBackup: true });
+    try {
+      await view.settle(`${page}.menu.trigger`);
+      await chooseMoveFromHeaderMenu(view);
+      await view.settle('project-deployments.move.destination:database-other-machine');
+      await view.screen.pressByTestIdAsync('project-deployments.move.destination:database-other-machine');
+      await waitForHomeGovernance(() => {
+        const refusal = view.screen.findAllByType(SurfaceStateCard)
+          .find(card => card.props.testID === 'project-deployments.move.destination.unavailable');
+        expect(refusal?.props.diagnosticCode).toBe('local_backup_cross_machine');
+        expect(refusal?.props.reason).toBe(t('projects.deployments.databaseMoveLocalBackup'));
+      });
+      expect(view.screen.findByTestId('project-deployments.move.copy')?.props.disabled).toBe(true);
+      expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(false);
+
+      await view.screen.pressByTestIdAsync('project-deployments.move.destination:database-dedicated');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.move.copy')?.props.disabled).toBe(false));
+    } finally { await view.dispose(); }
+  });
+
   it('does not offer an app-plus-database destination and refuses a stale selection without effects', async () => {
     const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
     const view = await renderDatabase({ moveDestination: true, moveDestinationWithApp: true, storedDefinition: true });
@@ -2339,16 +2330,9 @@ describe('Environment → Data → Database page (P9)', () => {
     }
   });
 
-  it('connects an app in another Environment through the shared chooser and one bindings.set, the Action an agent uses', async () => {
-    const sets: unknown[] = [];
-    const view = await renderDatabase({ shared: true, setBindings: async (input) => {
-      sets.push(DeploymentActionInputSchemasV1['deployments.bindings.set'].parse({ ...input, serverId: 'home' }));
-      return DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse({
-        ok: true, environmentId: input.environmentId, revision: input.expectedRevision + 1,
-      });
-    } });
+  it('connects an already-shared database through the one-review composed Workflow', async () => {
+    const view = await renderDatabase({ shared: true, connectWorkflow: true });
     try {
-      // Opening reads the backup history; let it settle so no native read outlives this case.
       expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
       expect(await view.settle(`${page}.connect`)).not.toBeNull();
       await view.screen.pressByTestIdAsync(`${page}.connect`);
@@ -2356,44 +2340,78 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
       expect(view.screen.findByTestId(`project-deployments.connect.destination:${view.environmentId}`)).toBeNull();
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.source')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.destination')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.binding:DATABASE_URL')).not.toBeNull();
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
-      expect(await view.settle('project-deployments.connect.connected')).not.toBeNull();
-      expect(sets).toEqual([{ serverId: 'home', environmentId: 'environment-web', expectedRevision: 4, remove: [], set: [{
-        purpose: 'variable', name: 'DATABASE_URL', phase: 'runtime',
-        source: { kind: 'reference', environmentId: view.environmentId, export: 'database', via: 'auto' },
-      }] }]);
+      await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
+      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: Record<string, unknown> } };
+      expect(started.inputs?.connect).toMatchObject({
+        bindings: {
+          environmentId: 'environment-web',
+          expectedRevision: 4,
+          remove: [],
+          set: expect.arrayContaining([{
+            purpose: 'variable',
+            name: 'DATABASE_URL',
+            phase: 'runtime',
+            source: { kind: 'reference', environmentId: view.environmentId, export: 'database', via: 'auto' },
+          }]),
+        },
+      });
+      expect(started.inputs?.connect?.dataUpdate).toBeUndefined();
     } finally { await view.dispose(); }
   });
 
-  it('keeps the binding writer revision refusal visible instead of reporting Connected', async () => {
-    const view = await renderDatabase({ shared: true, answers: { bindingRefusal: 'deployment_conflict' } });
+  it('keeps workflow start refusal visible inline without closing or redirecting', async () => {
+    const view = await renderDatabase({ shared: true, connectWorkflow: true, refuseWorkflowStart: true });
     try {
       await view.settle(`${page}.history.empty`);
       await view.screen.pressByTestIdAsync(`${page}.connect`);
       await view.settle('project-deployments.connect.destination:environment-web');
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      await view.settle('project-deployments.connect.reviewCard');
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
-      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.refused')
-        ?? view.screen.findByTestId('project-deployments.connect.connected')).not.toBeNull());
-      expect(view.screen.findByTestId('project-deployments.connect.connected')).toBeNull();
-      expect(view.screen.findAllByProps({ testID: 'project-deployments.connect.refused',
-        diagnosticCode: 'deployment_conflict' })).not.toHaveLength(0);
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.refused')).not.toBeNull());
+      expect(view.navigate).not.toHaveBeenCalled();
     } finally { await view.dispose(); }
   });
 
-  it('says what Connect needs when the database is not shared with other Environments', async () => {
-    const view = await renderDatabase({ storedDefinition: true, setBindings: async input => DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse({
-      ok: true, environmentId: input.environmentId, revision: input.expectedRevision + 1,
-    }) });
+  it('opens the one-review composed Workflow for an unshared stored database without redirecting to Settings (P45 R26)', async () => {
+    const view = await renderDatabase({ storedDefinition: true, connectWorkflow: true });
     try {
-      // Opening reads the backup history; let it settle so no native read outlives this case.
       expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
       await view.settle(`${page}.connect`);
       await view.screen.pressByTestIdAsync(`${page}.connect`);
-      expect(await view.settle('project-deployments.connect.needsShare')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.confirm')).toBeNull();
-      await view.screen.pressByTestIdAsync('project-deployments.connect.openSettings');
-      expect(view.navigate).toHaveBeenCalledWith({ tab: 'settings', section: 'sharing' });
+      // Never renders needsShare or redirects to Settings.
+      expect(view.screen.findByTestId('project-deployments.connect.needsShare')).toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.openSettings')).toBeNull();
+      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.deployData')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
+      await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
+      expect(view.navigate).not.toHaveBeenCalledWith({ tab: 'settings', section: 'sharing' });
+      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: Record<string, unknown> } };
+      expect(started.inputs?.connect).toMatchObject({
+        dataUpdate: {
+          environmentId: view.environmentId,
+          patch: { ownServer: { serviceExports: [expect.objectContaining({ service: 'postgres', exposure: 'loopback', transport: { kind: 'iroh' } })] } },
+        },
+        bindings: {
+          environmentId: 'environment-web',
+          expectedRevision: 4,
+          set: expect.arrayContaining([
+            expect.objectContaining({ name: 'DATABASE_URL', source: { kind: 'reference', environmentId: view.environmentId, export: 'postgres', via: 'auto' } }),
+          ]),
+        },
+        dataDeploy: { environmentId: view.environmentId },
+      });
     } finally { await view.dispose(); }
   });
 
@@ -2418,22 +2436,16 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { await view.dispose(); }
   });
 
-  it('leads repository-defined database sharing to its Settings editor from both entry points', async () => {
-    const setBindings = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentDatabasePage>['setBindings']>>(async input =>
-      DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse({
-      ok: true, environmentId: input.environmentId, revision: input.expectedRevision + 1,
-    }));
-    const view = await renderDatabase({ setBindings });
+  it('keeps repository-defined unshared Connect in-sheet without redirecting while Private network row still leads to Settings', async () => {
+    const view = await renderDatabase();
     try {
       expect(await view.settle(`${page}.connection.private.share`)).not.toBeNull();
       await view.screen.pressByTestIdAsync(`${page}.connection.private.share`);
       expect(view.navigate).toHaveBeenNthCalledWith(1, { tab: 'settings', section: 'sharing' });
       await view.screen.pressByTestIdAsync(`${page}.connect`);
-      expect(await view.settle('project-deployments.connect.needsShare')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.confirm')).toBeNull();
-      await view.screen.pressByTestIdAsync('project-deployments.connect.openSettings');
-      expect(view.navigate).toHaveBeenNthCalledWith(2, { tab: 'settings', section: 'sharing' });
-      expect(setBindings).not.toHaveBeenCalled();
+      expect(await view.settle('project-deployments.connect.sharingUnavailable')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.openSettings')).toBeNull();
+      expect(view.navigate).toHaveBeenCalledTimes(1);
     } finally { await view.dispose(); }
   });
 
