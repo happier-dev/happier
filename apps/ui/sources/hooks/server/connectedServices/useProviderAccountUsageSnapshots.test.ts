@@ -696,56 +696,75 @@ describe('useProviderAccountUsageSnapshots', () => {
         const { SidebarUsagePopoverView, useUsagePopoverData } = await import('@/components/navigation/shell/sidebarFooter/SidebarUsagePopoverContent');
         const { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4: projectQuota } =
             await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
-        const snapshot = quotaTestProviderUsageSnapshot();
-        boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(projectQuota({ snapshot, ref: quotaTestRef }))));
+        const connected = quotaTestProviderUsageSnapshot();
+        const nativeRecordKey = { ...connected.recordKey, providerId: 'openai-codex', accountSubjectId: 'native-user' };
+        const native = ProviderAccountUsageSnapshotV1Schema.parse({
+            ...connected,
+            recordKey: nativeRecordKey,
+            recordId: buildProviderAccountUsageRecordId(nativeRecordKey),
+            providerId: nativeRecordKey.providerId,
+            accountSubject: { kind: 'providerSubject', id: nativeRecordKey.accountSubjectId },
+            source: 'runtimeSignal',
+        });
+        boundary.read.mockImplementation(async () => Response.json({ error: 'connected_account_service_unavailable' }, { status: 400 }));
         boundary.usageRead.mockImplementation(async () => new Response('{}', { status: 503 }));
         storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [{ ref: quotaTestRef,
             status: 'connected', authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: 'revision-1',
             configurationReady: true, configurationRevision: null, scopes: [] }] });
         storage.getState().applySettingsLocal({ sessionProviderUsageGaugeMode: 'auto' });
-        // Only these Session attributes are used by the real usage and context owners.
+        // The Session owns a native sign-in and the rail observes the separate connected Account.
         const session = { id: 'usage-fixture', active: true, seq: 1, agentState: {}, encryptionMode: 'plain',
-            metadata: writeProviderAccountUsageRecordIdToMetadata({ flavor: 'claude', host: 'fixture', path: '/fixture' },
-                { recordId: snapshot.recordId, updatedAtMs: snapshot.fetchedAtMs }) } as Session;
+            metadata: writeProviderAccountUsageRecordIdToMetadata({
+                flavor: 'codex', host: 'fixture', path: '/fixture',
+                connectedServices: {
+                    v: 2,
+                    bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' } },
+                },
+            }, { recordId: native.recordId, updatedAtMs: native.fetchedAtMs }) } as Session;
         function Popover() {
             const data = useUsagePopoverData();
             return React.createElement(SidebarUsagePopoverView, { ...data, onOpenUsage() {}, onOpenConnectedServices() {} });
         }
-        const sessionUsage = await renderHook(() => {
-            const sessionRead = useSessionProviderUsage({
-                session, serverId: getActiveServerSnapshot().serverId, agentId: snapshot.providerId, activeModelId: null,
-            });
-            const providerRead = useProviderAccountUsageSnapshots([snapshot.recordId]);
-            return {
-                ...sessionRead,
-                readState: providerRead.stateByRecordId[snapshot.recordId],
-                snapshot: providerRead.snapshotsByRecordId[snapshot.recordId],
-            };
-        }, { wrapper: Wrapper });
+        const sessionUsage = await renderHook(() => useSessionProviderUsage({
+            session, serverId: getActiveServerSnapshot().serverId, agentId: 'codex', activeModelId: null,
+        }), { wrapper: Wrapper });
         const screen = await renderScreen(React.createElement(Wrapper, null, React.createElement(Popover)));
         await flushHookEffects({ cycles: 16, turns: 16 });
-        expect(boundary.usageRead).toHaveBeenCalledWith(snapshot.recordId);
-        expect(sessionUsage.getCurrent()).toMatchObject({ gauge: null, quotaReadFailed: true, readState: 'failed' });
+        expect(boundary.usageRead).toHaveBeenCalledWith(native.recordId);
+        expect(boundary.read).toHaveBeenCalledWith(quotaTestRef);
+        expect(sessionUsage.getCurrent()).toMatchObject({ gauge: null, quotaReadFailed: true });
         expect(screen.findByTestId('sidebar-usage-refresh-error')).toBeTruthy();
 
-        boundary.usageRead.mockImplementation(async () => Response.json({ ...quotaTestProviderUsageResponse(snapshot),
-            sources: [{ bindingKind: 'account', ref: quotaTestRef }] }));
+        function answerUsage(nativeObservation = native, connectedObservation = connected) {
+            boundary.usageRead.mockImplementation(async recordId => {
+                if (recordId === native.recordId) return Response.json(quotaTestProviderUsageResponse(nativeObservation));
+                if (recordId === connected.recordId) return Response.json({
+                    ...quotaTestProviderUsageResponse(connectedObservation),
+                    sources: [{ bindingKind: 'account', ref: quotaTestRef }],
+                });
+                return new Response('{}', { status: 404 });
+            });
+        }
+        answerUsage();
+        boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(projectQuota({ snapshot: connected, ref: quotaTestRef }))));
         await act(async () => { wake(); });
         await flushHookEffects({ cycles: 16, turns: 16 });
-        expect(sessionUsage.getCurrent()).toMatchObject({ quotaReadFailed: false, readState: 'loaded_data', snapshot });
+        expect(sessionUsage.getCurrent()).toMatchObject({ quotaReadFailed: false, accountUsageSnapshot: native });
         expect(screen.findByTestId('sidebar-usage-refresh-error')).toBeNull();
 
-        const reads = boundary.usageRead.mock.calls.length;
-        const nextAsOf = snapshot.fetchedAtMs + 1_000;
+        const usageReads = (recordId: string) => boundary.usageRead.mock.calls.filter(([id]) => id === recordId).length;
+        const nativeReads = usageReads(native.recordId);
+        const connectedReads = usageReads(connected.recordId);
+        const nextAsOf = connected.fetchedAtMs + 1_000;
         const tick = () => publishHomeAccountChange(getActiveServerSnapshot().serverId,
             [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1], {
-                changeKinds: ['account'], providerAccountUsageRecordIds: [snapshot.recordId],
+                changeKinds: ['account'], providerAccountUsageRecordIds: [native.recordId, connected.recordId],
             });
         const { openProviderAccountUsageRecordV4 } = await import('@happier-dev/protocol/connect/providerAccountUsageHistory');
-        const cold = openProviderAccountUsageRecordV4({ recordId: snapshot.recordId, accountMode: 'plain',
-            record: quotaTestProviderUsageResponse({ ...snapshot, fetchedAtMs: nextAsOf, observedAtMs: nextAsOf }) });
-        boundary.usageRead.mockImplementation(async () => Response.json({ ...quotaTestProviderUsageResponse(cold),
-            sources: [{ bindingKind: 'account', ref: quotaTestRef }] }));
+        const cold = openProviderAccountUsageRecordV4({ recordId: native.recordId, accountMode: 'plain',
+            record: quotaTestProviderUsageResponse({ ...native, fetchedAtMs: nextAsOf, observedAtMs: nextAsOf }) });
+        const connectedAt = { ...connected, fetchedAtMs: nextAsOf, observedAtMs: nextAsOf };
+        answerUsage(cold, connectedAt);
         await act(async () => { tick(); });
         await flushHookEffects({ cycles: 16, turns: 16 });
         expect(sessionUsage.getCurrent().accountUsageSnapshot, 'composer equals a cold opening').toEqual(cold);
@@ -753,17 +772,19 @@ describe('useProviderAccountUsageSnapshots', () => {
         await act(async () => { tick(); });
         await flushHookEffects({ cycles: 8, turns: 8 });
         expect(sessionUsage.getCurrent().accountUsageSnapshot?.fetchedAtMs).toBe(nextAsOf);
-        expect(boundary.usageRead).toHaveBeenCalledTimes(reads + 2);
+        expect(usageReads(native.recordId)).toBe(nativeReads + 2);
+        expect(usageReads(connected.recordId)).toBe(connectedReads + 2);
 
-        const changed = { ...snapshot, fetchedAtMs: nextAsOf + 1_000, observedAtMs: nextAsOf + 1_000,
-            meters: snapshot.meters.map(meter => ({ ...meter, used: 50 })) };
-        boundary.usageRead.mockImplementation(async () => Response.json({ ...quotaTestProviderUsageResponse(changed),
-            sources: [{ bindingKind: 'account', ref: quotaTestRef }] }));
+        const changed = { ...cold, fetchedAtMs: nextAsOf + 1_000, observedAtMs: nextAsOf + 1_000,
+            meters: cold.meters.map(meter => ({ ...meter, used: 50 })) };
+        answerUsage(changed, { ...connectedAt, fetchedAtMs: changed.fetchedAtMs, observedAtMs: changed.observedAtMs,
+            meters: changed.meters });
         await act(async () => { tick(); });
         await flushHookEffects({ cycles: 16, turns: 16 });
         expect(sessionUsage.getCurrent().accountUsageSnapshot).toEqual(changed);
         expect(screen.findAllByType(SurfaceAsOfLabel).find(node => node.props.testID === 'sidebar-usage-as-of')?.props.at).toBe(changed.fetchedAtMs);
-        expect(boundary.usageRead).toHaveBeenCalledTimes(reads + 3);
+        expect(usageReads(native.recordId)).toBe(nativeReads + 3);
+        expect(usageReads(connected.recordId)).toBe(connectedReads + 3);
         await screen.unmount();
         await sessionUsage.unmount();
     });

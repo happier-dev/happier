@@ -5,7 +5,6 @@ import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/d
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { __resetQualifiedConnectedAccountQuotaSnapshotStore } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
 import { reloadQualifiedQuotaSnapshotAfterRecovery } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
 import { createQualifiedQuotaTestHarness, quotaTestRef as ref, quotaTestSnapshot as snapshot, quotaTestResponse, quotaTestProviderUsageSnapshot } from './qualifiedConnectedAccountQuotaTestHarness';
@@ -320,13 +319,12 @@ describe('useQualifiedConnectedAccountQuota', () => {
     it('keeps last-known-good quota and localizes a daemon refusal', async () => {
         const hook = await renderHook(() => useQualifiedConnectedAccountQuota(ref), { wrapper: Wrapper });
         await vi.waitFor(() => expect(hook.getCurrent().snapshot).toEqual(snapshot));
-        const failure = { code: 'quota_refresh_unavailable' };
-        boundary.control.mockResolvedValue({ status: 'unavailable', code: failure.code });
+        boundary.control.mockResolvedValue({ status: 'unavailable', code: 'quota_refresh_unavailable' });
         await act(async () => { await hook.getCurrent().refresh(); });
         expect(boundary.controls).toEqual([{ machineId: 'machine-selected', command: expect.objectContaining({
             operation: 'describeService', service: ref.service,
         }) }]);
-        expect(hook.getCurrent()).toMatchObject({ snapshot, refreshing: false, error: resolveConnectedServiceSettingsErrorMessage(failure) });
+        expect(hook.getCurrent()).toMatchObject({ snapshot, refreshing: false, error: t('connectedServices.errors.quotaRefreshFailed') });
         expect(boundary.refresh).not.toHaveBeenCalled();
     });
 
