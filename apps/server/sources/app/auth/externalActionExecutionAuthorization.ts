@@ -5750,9 +5750,14 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (verified.restrictedMachineSpawn === true && proof.restrictedMachineSessionRoute) {
         // The signed proof carries the root. HTTP route admission binds its installed Session operand.
     } else if (isExternalActionApprovalArtifactPurpose({ binding: verified.binding, effectActionId: verified.effectActionId,
-        method: proof.method, path: proof.path, body: proof.body })) {
-        // The Action's deterministic Ask is its own output. Artifact ownership,
-        // encryption and compare-and-set remain with the ordinary Artifact route.
+        method: proof.method, path: proof.path, body: proof.body })
+        || (isAccountEncryptionCurrentnessHttpRead(proof) && !proof.reviewedChild
+            && !('authentication' in verified.binding) && isApiTokenGrantRestrictedV1(verified.binding.grant)
+            && verified.binding.accountEncryptionMode === 'e2ee' && verified.effectActionId === verified.binding.actionId
+            && isRequesterOwnMachineRequest(verified))) {
+        // The Action's deterministic Ask is its own output. Its E2EE writer
+        // first reads the admitted requester's current public seal recipient.
+        // The currentness and Artifact routes retain recipient and ownership policy.
     } else if (isApiTokenOwnContentAccessHttpPurpose(verified, proof)) {
         // The token handlers resolve only the verified root's own content access.
     } else if (isDeploymentApprovalMetadataPreparationActionIdV1(verified.binding.actionId)

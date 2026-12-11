@@ -9864,6 +9864,55 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('serves the admitted requester’s current E2EE recipient for scoped Ask preparation', async () => {
+        const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
+        const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
+        const { prepareE2eeAccountApiTokenLabel } = await import('@/testkit/privateLabelFixture');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const owner = await createRotatedE2eeAccount({ existingAccountId: fixture.account.id, seed: 18 });
+        const machineKey = createMachineDataEncryptionKeyV1({
+            material: { type: 'dataKey', machineKey: owner.retiredContent.secretKey },
+            dataKeyPublicKey: owner.retiredContent.publicKey, randomBytes: tweetnacl.randomBytes,
+        });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            metadata: encodeBase64(await sealSessionDataKeyBundleV0(
+                decodePlainMachineStoredContent(fixture.machine.metadata), machineKey.encryptionKey)),
+            dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
+        } });
+        const actionId = 'widgets.definition.saveFromSession';
+        const tokenId = crypto.randomUUID();
+        const pat = await auth.createApiToken({ accountId: owner.accountId, tokenId,
+            label: await prepareE2eeAccountApiTokenLabel(owner.accountId, tokenId, 'Widget Ask'), grant: {
+                ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] }, approve: false, targets: null,
+            } });
+        const { app } = await createApp(fixture.team.id);
+        try {
+            const serverId = await getOrCreateServerIdentityId();
+            const session = await db.session.create({ data: { accountId: owner.accountId,
+                tag: crypto.randomUUID(), encryptionMode: 'e2ee', metadata: '{}', active: true } });
+            const root = await mint(app, fixture, actionId, { ...fixture.envelope,
+                input: { account: { serverId, accountId: owner.accountId }, session: { serverId, sessionId: session.id },
+                    itemId: 'widget-ask', artifactId: crypto.randomUUID() },
+            }, pat.token);
+            expect(root.binding).toMatchObject({ accountId: owner.accountId, accountEncryptionMode: 'e2ee' });
+            const read = (path: string, signer = fixture) => app.inject({ method: 'GET', url: path,
+                headers: createExternalActionAuthorizedRequestHeaders({ authorization: root, effectActionId: actionId,
+                    target: root.binding.target, installationId: signer.machine.installationId!, method: 'GET',
+                    path, privateKey: signer.keyPair.secretKey }) });
+            const currentnessPath = '/v1/account/encryption/currentness';
+            const currentness = await read(currentnessPath);
+            expect(currentness.statusCode, currentness.body).toBe(200);
+            expect(currentness.json()).toMatchObject({ mode: 'e2ee', signedXWingRecipient: {
+                binding: { homeId: serverId, accountId: owner.accountId,
+                    xWingDraft11Pk: encodeProtocolBase64(owner.currentRecipient.publicKey, 'base64url') },
+            } });
+            expect((await read(`${currentnessPath}?unexpected=1`)).statusCode).toBe(401);
+            expect((await read('/v1/account/profile')).statusCode).toBe(401);
+            const foreign = await createFixture({ qualifiedPat: false });
+            expect((await read(currentnessPath, foreign)).statusCode).toBe(401);
+        } finally { await app.close(); }
+    });
+
     it.each(['widgets.definition.saveFromSession', 'widgets.snapshot.post'] as const)(
         'spends only the scoped %s root for its Session Board effect', async actionId => {
             const fixture = await createFixture({ qualifiedPat: false });
