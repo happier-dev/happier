@@ -1677,6 +1677,9 @@ return { hunkReviewTranslations };
 const Domain_storeInstalledTranslations = (() => {
 const storeInstalledTranslations = {
   "ca": {
+    presentLoaded: ({ count }) => `Fins ara s’han carregat ${count === 1 ? '1 element gestionat' : `${count} elements gestionats`}.`,
+    noMatchLoaded: 'Cap coincidència entre els elements carregats fins ara',
+    searchRest: 'Pot haver-hi més coincidències. Carrega’n més a sota per cercar la resta.',
     title: 'Instal·lat',
     purpose:
       'Tot el que Happier gestiona, a cada Machine i a cada projecte: on s’executa, si va bé i què et necessita.',

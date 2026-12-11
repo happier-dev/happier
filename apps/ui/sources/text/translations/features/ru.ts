@@ -1669,6 +1669,9 @@ return { hunkReviewTranslations };
 const Domain_storeInstalledTranslations = (() => {
 const storeInstalledTranslations = {
   "ru": {
+    presentLoaded: ({ count }) => `Загружено управляемых элементов: ${count}.`,
+    noMatchLoaded: 'Среди загруженных элементов ничего не найдено',
+    searchRest: 'Совпадения могут быть и среди остальных элементов. Загрузите ещё ниже, чтобы искать по ним.',
     title: 'Установлено',
     purpose:
       'Всё, чем управляет Happier, на каждой Machine и в каждом проекте: где работает, всё ли в порядке и что требует вашего внимания.',

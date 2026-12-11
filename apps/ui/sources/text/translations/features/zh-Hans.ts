@@ -1640,6 +1640,9 @@ return { hunkReviewTranslations };
 const Domain_storeInstalledTranslations = (() => {
 const storeInstalledTranslations = {
   "zh-Hans": {
+    presentLoaded: ({ count }) => `目前已加载 ${count} 项。`,
+    noMatchLoaded: '已加载的项目中没有匹配内容',
+    searchRest: '可能还有更多匹配项。点击下方加载更多，以搜索其余内容。',
     title: '已安装',
     purpose:
       'Happier 管理的一切，覆盖每台 Machine 和每个项目：在哪里运行、是否正常，以及需要你处理什么。',

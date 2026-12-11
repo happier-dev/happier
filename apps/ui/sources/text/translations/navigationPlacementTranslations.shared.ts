@@ -1,9 +1,8 @@
-import type { SelectionBarListType } from '@/components/ui/selection/selectionBarListTypes';
 
 
 export type NavigationPlacementTranslation = Readonly<{
     customizeSelectionBarTitle: (params: { surface: string }) => string;
-    selectionBarSurfaces: Readonly<Record<SelectionBarListType, string>>;
+    selectionBarSurfaces: Readonly<Record<string, string>>;
     customizeBar: string; customizeBarTitle: string; inBar: string; selectionBarDescription: string;
     customize: string; title: string; description: string;
     auto: string; pinned: string; overflow: string; hidden: string; reset: string;

@@ -1661,6 +1661,9 @@ return { hunkReviewTranslations };
 const Domain_storeInstalledTranslations = (() => {
 const storeInstalledTranslations = {
   "zh-Hant": {
+    presentLoaded: ({ count }) => `目前已載入 ${count} 項。`,
+    noMatchLoaded: '已載入的項目中沒有相符的內容',
+    searchRest: '可能還有更多相符項目。請在下方載入更多，以搜尋其餘內容。',
     title: '已安裝',
     purpose:
       'Happier 管理的一切，涵蓋每台 Machine 與每個專案：在哪裡執行、是否正常，以及需要你處理什麼。',

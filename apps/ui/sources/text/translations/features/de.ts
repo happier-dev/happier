@@ -1674,6 +1674,9 @@ return { hunkReviewTranslations };
 const Domain_storeInstalledTranslations = (() => {
 const storeInstalledTranslations = {
   "de": {
+    presentLoaded: ({ count }) => `Bisher geladen: ${count === 1 ? '1 verwaltetes Element' : `${count} verwaltete Elemente`}.`,
+    noMatchLoaded: 'Keine Treffer unter den bisher geladenen Elementen',
+    searchRest: 'Weitere Elemente könnten passen. Lade unten mehr, um den Rest zu durchsuchen.',
     title: 'Installiert',
     purpose:
       'Alles, was Happier verwaltet, auf jeder Machine und in jedem Projekt: wo es läuft, ob alles in Ordnung ist und was dich braucht.',

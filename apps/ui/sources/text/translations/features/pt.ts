@@ -1675,6 +1675,9 @@ return { hunkReviewTranslations };
 const Domain_storeInstalledTranslations = (() => {
 const storeInstalledTranslations = {
   "pt": {
+    presentLoaded: ({ count }) => `Itens gerenciados carregados até agora: ${count}.`,
+    noMatchLoaded: 'Nenhuma correspondência entre os itens carregados até agora',
+    searchRest: 'Pode haver mais correspondências. Carregue mais abaixo para pesquisar o restante.',
     title: 'Instalado',
     purpose:
       'Tudo o que o Happier gerencia, em cada Machine e em cada projeto: onde roda, se está tudo bem e o que precisa de você.',

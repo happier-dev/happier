@@ -1656,6 +1656,9 @@ return { hunkReviewTranslations };
 const Domain_storeInstalledTranslations = (() => {
 const storeInstalledTranslations = {
   "ja": {
+    presentLoaded: ({ count }) => `ここまでに ${count} 件を読み込みました。`,
+    noMatchLoaded: 'ここまでに読み込んだ項目に一致するものはありません',
+    searchRest: '他にも一致する項目があるかもしれません。下の「さらに読み込む」で残りも検索できます。',
     title: 'インストール済み',
     purpose:
       'Happier が管理しているすべてを、すべての Machine とプロジェクトにわたって。どこで動いているか、問題ないか、対応が必要なものを表示します。',

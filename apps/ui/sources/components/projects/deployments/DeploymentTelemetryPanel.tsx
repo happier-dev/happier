@@ -216,7 +216,7 @@ function telemetryWindowTabs(includeMonth: boolean): readonly { id: WindowId; la
     { id: 'day', label: t('deploymentTelemetry.window.day') },
     { id: 'week', label: t('deploymentTelemetry.window.week') },
   ];
-  if (includeMonth) tabs.push({ id: 'month', label: t('last30Days') });
+  if (includeMonth) tabs.push({ id: 'month', label: t('usage.last30Days') });
   return tabs;
 }
 
