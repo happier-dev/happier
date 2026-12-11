@@ -193,17 +193,16 @@ function appendQueryParams(baseUri: string, params: Record<string, string | unde
     return url.toString();
 }
 
-function pruneExpiredCodes(store: Map<string, PendingMcpOAuthAuthorizationCode>, nowMs: number): void {
+function deleteExpiredEntries<T extends Readonly<{ expiresAtMs: number }>>(store: Map<string, T>, nowMs: number): void {
     for (const [key, entry] of store) {
         if (entry.expiresAtMs <= nowMs) {
             store.delete(key);
         }
     }
-    while (store.size >= MCP_OAUTH_MAX_PENDING_CODES) {
-        const oldestKey = store.keys().next().value;
-        if (oldestKey === undefined) break;
-        store.delete(oldestKey);
-    }
+}
+
+function pruneExpiredCodes(store: Map<string, PendingMcpOAuthAuthorizationCode>, nowMs: number): void {
+    pruneExpiredEntries(store, nowMs);
 }
 
 /**
@@ -233,11 +232,7 @@ function readCookieValue(cookieHeader: string | undefined, name: string): string
 }
 
 function pruneExpiredEntries<T extends Readonly<{ expiresAtMs: number }>>(store: Map<string, T>, nowMs: number): void {
-    for (const [key, entry] of store) {
-        if (entry.expiresAtMs <= nowMs) {
-            store.delete(key);
-        }
-    }
+    deleteExpiredEntries(store, nowMs);
     while (store.size >= MCP_OAUTH_MAX_PENDING_CODES) {
         const oldestKey = store.keys().next().value;
         if (oldestKey === undefined) break;
@@ -251,6 +246,10 @@ export function registerRemoteMcpOAuthRoutes(
 ): void {
     const pendingCodes = new Map<string, PendingMcpOAuthAuthorizationCode>();
     const pendingConsentSessions = new Map<string, PendingMcpOAuthConsentSession>();
+    app.addHook("onClose", async () => {
+        pendingCodes.clear();
+        pendingConsentSessions.clear();
+    });
 
     const buildProtectedResourceMetadata = async (request: FastifyRequest) => {
         const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
@@ -563,11 +562,13 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                         if (!consentToken) {
                             return reply.code(401).send({ error: "Missing authorization header" });
                         }
+                        const nowMs = Date.now();
+                        deleteExpiredEntries(pendingConsentSessions, nowMs);
                         const tokenKey = digestAuthCode(consentToken);
                         const session = pendingConsentSessions.get(tokenKey);
                         // Single-use: consume immediately to prevent replay.
                         pendingConsentSessions.delete(tokenKey);
-                        if (!session || session.expiresAtMs <= Date.now()) {
+                        if (!session || session.expiresAtMs <= nowMs) {
                             return reply.code(401).send({ error: "Invalid or expired consent session" });
                         }
                         const parsedConsentBody = AuthorizeConsentBodySchema.safeParse(request.body);
@@ -744,6 +745,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                 }
 
                 const nowMs = Date.now();
+                deleteExpiredEntries(pendingCodes, nowMs);
                 const key = digestAuthCode(body.code);
                 const pending = pendingCodes.get(key);
                 // Always burn the code on first lookup (single-use + brute-force resistance).

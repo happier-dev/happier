@@ -5,6 +5,8 @@ import { formatSavedSecretCatalogFingerprintV1, formatSavedSecretCatalogReferenc
 import type { SavedSecret, SavedSecretLegacyImportResult } from '@/sync/domains/settings/savedSecretTypes';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     isAuthoritativeScopedSnapshotRefusal,
     reachabilityForScopedSnapshotError,
@@ -37,11 +39,35 @@ const snapshots = new Map<string, SavedSecretCatalogSnapshot>();
 const receiptOrdering = createRowInventoryReceiptOrdering();
 const references = createSavedSecretCatalogReferences();
 const listeners = new Set<() => void>();
+let unsubscribeCredentialChange: (() => void) | null = null;
 
 const key = (scope: ServerAccountScope): string => serverAccountScopeKeySuffix(scope);
 
 function notify(): void {
     for (const listener of [...listeners]) listener();
+}
+
+function teardownCredentialChangeSubscriptionIfEmpty(): void {
+    if (snapshots.size > 0 || !unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange();
+    unsubscribeCredentialChange = null;
+}
+
+function ensureCredentialChangeSubscription(): void {
+    if (unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        let removed = false;
+        for (const [snapshotKey, entry] of [...snapshots]) {
+            if (!areServerProfileIdentifiersEquivalent(entry.scope.serverId, event.serverId)) continue;
+            snapshots.delete(snapshotKey);
+            receiptOrdering.clearScope(entry.scope);
+            references.clearScope(entry.scope);
+            removed = true;
+        }
+        teardownCredentialChangeSubscriptionIfEmpty();
+        if (removed) notify();
+    });
 }
 
 function publish(next: SavedSecretCatalogSnapshot, notifyInventory = true,
@@ -55,10 +81,12 @@ function publish(next: SavedSecretCatalogSnapshot, notifyInventory = true,
         // The refresh owner may read its observation time without publishing unchanged catalog content.
         const observed = Object.freeze({ ...previous, lastObservedAt: next.lastObservedAt });
         snapshots.set(key(next.scope), observed);
+        ensureCredentialChangeSubscription();
         references.publish(observed, referenceFacts);
         return;
     }
     snapshots.set(key(next.scope), Object.freeze(next));
+    ensureCredentialChangeSubscription();
     references.publish(next, referenceFacts);
     if (notifyInventory) notify();
 }
@@ -231,6 +259,8 @@ export function resetSavedSecretCatalogSnapshotsForTests(): void {
     receiptOrdering.reset();
     references.reset();
     listeners.clear();
+    unsubscribeCredentialChange?.();
+    unsubscribeCredentialChange = null;
 }
 
 const EMPTY_MATERIALIZED_SECRETS: readonly SavedSecret[] = Object.freeze([]);

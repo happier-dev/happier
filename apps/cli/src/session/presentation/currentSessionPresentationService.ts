@@ -46,18 +46,32 @@ export function createCurrentSessionPresentationHost(params: Readonly<{
     controller: AbortController;
     presentation: HostCurrentSessionPresentationService;
   }> | null = null;
-  const retire = () => {
+  let listening = false;
+  const retireCurrent = () => {
     current?.controller.abort();
     current = null;
   };
-  params.signal.addEventListener('abort', retire, { once: true });
+  const retire = () => {
+    if (listening) {
+      params.signal.removeEventListener('abort', retire);
+      listening = false;
+    }
+    retireCurrent();
+  };
+  const ensureListening = () => {
+    if (listening || params.signal.aborted) return;
+    params.signal.addEventListener('abort', retire, { once: true });
+    listening = true;
+  };
+  ensureListening();
   return Object.freeze({
     retire,
     bindCurrentSession: () => {
       params.signal.throwIfAborted();
       const sessionId = params.session.sessionId;
       if (current?.sessionId === sessionId) return current.presentation;
-      retire();
+      retireCurrent();
+      ensureListening();
       const controller = new AbortController();
       const assertSessionCurrent = () => {
         if (params.session.sessionId !== sessionId) {

@@ -196,6 +196,8 @@ function createProviderBrokerCarrierDispatch(input: Readonly<{
             }),
             onRelease: cleanup,
         });
+        let handedOffToResponseBody = false;
+        try {
         if (signal.aborted) {
             await relay.stream.abort('request_cancelled');
             return { ok: false, error: 'request_cancelled', failureDetail: { stage: 'relay_admission' } };
@@ -314,7 +316,11 @@ function createProviderBrokerCarrierDispatch(input: Readonly<{
                 finally { cleanup(); }
             }
         }
+        handedOffToResponseBody = true;
         return { ok: true, statusCode, headers, body: responseBody() };
+        } finally {
+            if (!handedOffToResponseBody) cleanup();
+        }
     };
 }
 

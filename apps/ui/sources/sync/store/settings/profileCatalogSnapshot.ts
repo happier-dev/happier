@@ -2,6 +2,8 @@ import type { ProfileCatalogSnapshotV1, ProfileCatalogRecordV1 } from '@happier-
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { AiLaunchProfile, AiLaunchProfileReadDiagnostic, LegacyProfileRecordPreparationV1 } from '@happier-dev/protocol/profiles/read';
 import type { LegacyProfileTransferResultV1, ProfileTransferSourceCleanupResultV1 } from '@happier-dev/protocol/profiles/transferLegacyProfilesV1';
@@ -43,6 +45,29 @@ export type ProfileCatalogSnapshot = Readonly<{
 const snapshots = new Map<string, ProfileCatalogSnapshot>();
 const receiptOrdering = createRowInventoryReceiptOrdering();
 const listeners = new Set<() => void>();
+let unsubscribeCredentialChange: (() => void) | null = null;
+
+function teardownCredentialChangeSubscriptionIfEmpty(): void {
+    if (snapshots.size > 0 || !unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange();
+    unsubscribeCredentialChange = null;
+}
+
+function ensureCredentialChangeSubscription(): void {
+    if (unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        let removed = false;
+        for (const [scopeKey, entry] of [...snapshots]) {
+            if (!areServerProfileIdentifiersEquivalent(entry.scope.serverId, event.serverId)) continue;
+            snapshots.delete(scopeKey);
+            receiptOrdering.clearScope(entry.scope);
+            removed = true;
+        }
+        teardownCredentialChangeSubscriptionIfEmpty();
+        if (removed) for (const listener of [...listeners]) listener();
+    });
+}
 const emptyArtifacts: ReadonlyMap<string, ArtifactSharingResourceV1> = new Map();
 const loading: ProfileCatalogSnapshotV1 = Object.freeze({ status: 'loading' });
 function publish(next: ProfileCatalogSnapshot): void {
@@ -53,6 +78,7 @@ function publish(next: ProfileCatalogSnapshot): void {
         && previous.legacyProfiles === next.legacyProfiles && previous.legacyDiagnostics === next.legacyDiagnostics
         && previous.transfer === next.transfer && previous.cleanup === next.cleanup) return;
     snapshots.set(key, Object.freeze(next));
+    ensureCredentialChangeSubscription();
     for (const listener of [...listeners]) listener();
 }
 export function subscribeProfileCatalogSnapshots(listener: () => void): () => void {
@@ -149,4 +175,10 @@ export function applyAcknowledgedProfileArtifact(scope: ServerAccountScope, arti
 export function invalidateProfileCatalogsForServer(serverId: string): void {
     for (const snapshot of snapshots.values()) if (snapshot.scope.serverId === serverId) beginProfileCatalogLoad(snapshot.scope);
 }
-export function resetProfileCatalogSnapshotsForTests(): void { snapshots.clear(); receiptOrdering.reset(); listeners.clear(); }
+export function resetProfileCatalogSnapshotsForTests(): void {
+    snapshots.clear();
+    receiptOrdering.reset();
+    listeners.clear();
+    unsubscribeCredentialChange?.();
+    unsubscribeCredentialChange = null;
+}

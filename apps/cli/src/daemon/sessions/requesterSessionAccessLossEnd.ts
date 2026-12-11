@@ -147,14 +147,22 @@ export function createRequesterSessionAccessLossEnd(
     }
     if (ends.length === 0) return { kind: 'settled' };
     // The access-loss RPC reports what has settled; a running turn keeps its own end.
+    let onAbort: (() => void) | null = null;
     const aborted = new Promise<'aborted'>((resolve) => {
       if (input.signal.aborted) resolve('aborted');
-      else
-        input.signal.addEventListener('abort', () => resolve('aborted'), {
+      else {
+        onAbort = () => resolve('aborted');
+        input.signal.addEventListener('abort', onAbort, {
           once: true,
         });
+      }
     });
-    const outcomes = await Promise.race([Promise.all(ends), aborted]);
+    let outcomes: readonly SessionEndOutcome[] | 'aborted';
+    try {
+      outcomes = await Promise.race([Promise.all(ends), aborted]);
+    } finally {
+      if (onAbort) input.signal.removeEventListener('abort', onAbort);
+    }
     return outcomes !== 'aborted' &&
       outcomes.every((outcome) => outcome !== 'incomplete')
       ? { kind: 'settled' }

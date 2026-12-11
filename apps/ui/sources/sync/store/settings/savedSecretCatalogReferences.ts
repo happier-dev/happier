@@ -140,6 +140,17 @@ export function createSavedSecretCatalogReferences() {
             }
             for (const listener of notify) listener();
         },
+        clearScope(scope: ServerAccountScope): void {
+            const key = serverAccountScopeKeySuffix(scope);
+            if (!scopes.delete(key)) return;
+            const byRef = listeners.get(key);
+            if (!byRef) return;
+            const notify = new Set<() => void>();
+            for (const held of byRef.values()) {
+                for (const subscription of held) notify.add(subscription.listener);
+            }
+            for (const listener of notify) listener();
+        },
         reset(): void { scopes.clear(); listeners.clear(); },
     };
 }

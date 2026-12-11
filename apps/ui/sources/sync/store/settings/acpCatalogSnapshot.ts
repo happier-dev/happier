@@ -1,7 +1,8 @@
 import type { AcpCatalogRecordV1, AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
@@ -17,6 +18,37 @@ export type AcpCatalogSnapshot = Readonly<{ scope: ServerAccountScope; catalog: 
 const snapshots = new Map<string, AcpCatalogSnapshot>();
 const listeners = new Set<() => void>();
 const listenersByKey = new Map<string, Set<() => void>>();
+let unsubscribeCredentialChange: (() => void) | null = null;
+
+function teardownCredentialChangeSubscriptionIfEmpty(): void {
+    if (snapshots.size > 0 || !unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange();
+    unsubscribeCredentialChange = null;
+}
+
+function ensureCredentialChangeSubscription(): void {
+    if (unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        const evictedKeys: string[] = [];
+        for (const [scopeKey, entry] of [...snapshots]) {
+            if (!areServerProfileIdentifiersEquivalent(entry.scope.serverId, event.serverId)) continue;
+            snapshots.delete(scopeKey);
+            evictedKeys.push(scopeKey);
+        }
+        teardownCredentialChangeSubscriptionIfEmpty();
+        if (evictedKeys.length === 0) return;
+        for (const evictedKey of evictedKeys) {
+            const scoped = listenersByKey.get(evictedKey);
+            if (scoped && scoped.size > 0) {
+                for (const listener of [...scoped]) listener();
+            }
+        }
+        if (listeners.size > 0) {
+            for (const listener of [...listeners]) listener();
+        }
+    });
+}
 const loading: AcpCatalogSnapshotV1 = Object.freeze({ status: 'loading' });
 function projectBrandMarks(record: AcpCatalogRecordV1 | null, previous: AcpCatalogSnapshot | null) {
     if (!record) return undefined;
@@ -100,6 +132,7 @@ export function applyAcpCatalogSnapshot(requestedScope: ServerAccountScope, cata
         brandMarks: projectBrandMarks(data, previous),
         revision,
         ...(retainedCleanup ? { cleanup: retainedCleanup } : {}) }));
+    ensureCredentialChangeSubscription();
     const scoped = listenersByKey.get(key);
     if (scoped && scoped.size > 0) {
         for (const listener of [...scoped]) listener();
@@ -112,4 +145,10 @@ export function beginAcpCatalogLoad(scope: ServerAccountScope): void { applyAcpC
 export function invalidateAcpCatalogsForServer(serverId: string): void {
     for (const snapshot of snapshots.values()) if (snapshot.scope.serverId === serverId) beginAcpCatalogLoad(snapshot.scope);
 }
-export function resetAcpCatalogSnapshotsForTests(): void { snapshots.clear(); listeners.clear(); listenersByKey.clear(); }
+export function resetAcpCatalogSnapshotsForTests(): void {
+    snapshots.clear();
+    listeners.clear();
+    listenersByKey.clear();
+    unsubscribeCredentialChange?.();
+    unsubscribeCredentialChange = null;
+}

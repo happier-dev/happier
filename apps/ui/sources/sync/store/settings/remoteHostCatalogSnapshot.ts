@@ -4,6 +4,8 @@ import * as React from 'react';
 import { observeRemoteHostCatalog } from '@/sync/engine/settings/remoteHostCatalogEngine';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
 
@@ -16,6 +18,28 @@ export type RemoteHostCatalogSnapshot = Readonly<{
 }>;
 const snapshots = new Map<string, RemoteHostCatalogSnapshot>();
 const listeners = new Set<() => void>();
+let unsubscribeCredentialChange: (() => void) | null = null;
+
+function teardownCredentialChangeSubscriptionIfEmpty(): void {
+    if (snapshots.size > 0 || !unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange();
+    unsubscribeCredentialChange = null;
+}
+
+function ensureCredentialChangeSubscription(): void {
+    if (unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        let removed = false;
+        for (const [scopeKey, entry] of [...snapshots]) {
+            if (!areServerProfileIdentifiersEquivalent(entry.scope.serverId, event.serverId)) continue;
+            snapshots.delete(scopeKey);
+            removed = true;
+        }
+        teardownCredentialChangeSubscriptionIfEmpty();
+        if (removed) for (const listener of [...listeners]) listener();
+    });
+}
 const OMIT_UNDEFINED_MEMBERS = Object.freeze({ omitUndefinedObjectMembers: true as const });
 const loading: RemoteHostCatalogSnapshotV1 = Object.freeze({ status: 'loading' });
 function publish(next: RemoteHostCatalogSnapshot): void {
@@ -24,6 +48,7 @@ function publish(next: RemoteHostCatalogSnapshot): void {
     next = { ...next, revision: next.revision ?? retainCatalogRevision(next.catalog, previous?.revision) };
     if (previous && sameStrictJsonValue(previous, next)) return;
     snapshots.set(key, Object.freeze(next));
+    ensureCredentialChangeSubscription();
     for (const listener of [...listeners]) listener();
 }
 export function subscribeRemoteHostCatalogSnapshots(listener: () => void): () => void {
@@ -67,7 +92,12 @@ export function invalidateRemoteHostCatalog(scope: ServerAccountScope): void { b
 export function invalidateRemoteHostCatalogsForServer(serverId: string): void {
     for (const snapshot of snapshots.values()) if (snapshot.scope.serverId === serverId) beginRemoteHostCatalogLoad(snapshot.scope);
 }
-export function resetRemoteHostCatalogSnapshotsForTests(): void { snapshots.clear(); listeners.clear(); }
+export function resetRemoteHostCatalogSnapshotsForTests(): void {
+    snapshots.clear();
+    listeners.clear();
+    unsubscribeCredentialChange?.();
+    unsubscribeCredentialChange = null;
+}
 
 /** Exact Account selector; sibling catalog publications preserve this snapshot identity. */
 export function useRemoteHostCatalogSnapshot(scope: ServerAccountScope | null | undefined): RemoteHostCatalogSnapshot | null {

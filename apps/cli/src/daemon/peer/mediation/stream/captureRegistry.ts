@@ -70,18 +70,31 @@ export function createMachineLiveStreamCaptureRegistry(): MachineLiveStreamCaptu
         register: (source) => {
             const capabilities = source.capabilities && MachineLiveStreamCaptureSourceV1Schema.parse(source.capabilities);
             retirements.get(source.sourceId)?.abort();
+            if (source.retirementSignal?.aborted) {
+                retirements.delete(source.sourceId);
+                sourcesById.delete(source.sourceId);
+                return;
+            }
             const retirement = new AbortController();
-            retirements.set(source.sourceId, retirement);
-            const retire = () => retirement.abort();
-            source.retirementSignal?.addEventListener('abort', retire, { once: true });
-            retirement.signal.addEventListener('abort', () => source.retirementSignal?.removeEventListener('abort', retire), { once: true });
-            if (source.retirementSignal?.aborted) retirement.abort();
-            sourcesById.set(source.sourceId, {
+            const registered: MachineLiveStreamRegisteredCaptureSource = {
                 ...source,
                 capabilities,
                 retirementSignal: retirement.signal,
                 sourceOccurrenceId: randomUUID(),
-            });
+            };
+            retirements.set(source.sourceId, retirement);
+            sourcesById.set(source.sourceId, registered);
+            const retire = () => retirement.abort();
+            source.retirementSignal?.addEventListener('abort', retire, { once: true });
+            retirement.signal.addEventListener('abort', () => {
+                source.retirementSignal?.removeEventListener('abort', retire);
+                if (retirements.get(source.sourceId) === retirement) {
+                    retirements.delete(source.sourceId);
+                }
+                if (sourcesById.get(source.sourceId) === registered) {
+                    sourcesById.delete(source.sourceId);
+                }
+            }, { once: true });
         },
         unregister: (sourceId) => {
             retirements.get(sourceId)?.abort();

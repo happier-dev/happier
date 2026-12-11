@@ -3,6 +3,8 @@ import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/
 import { PromptLibraryCatalogKeyV1Schema, type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createRowInventoryReceiptOrdering } from './rowInventoryReceiptOrdering';
 import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 
@@ -22,6 +24,37 @@ const snapshots = new Map<string, StoredSnapshot>();
 const receiptOrdering = createRowInventoryReceiptOrdering();
 const listeners = new Set<() => void>();
 const rowListeners = new Map<string, Set<() => void>>();
+let unsubscribeCredentialChange: (() => void) | null = null;
+
+function teardownCredentialChangeSubscriptionIfEmpty(): void {
+    if (snapshots.size > 0 || !unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange();
+    unsubscribeCredentialChange = null;
+}
+
+function ensureCredentialChangeSubscription(): void {
+    if (unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        const evictedScopeKeys: string[] = [];
+        for (const [scopeKey, entry] of [...snapshots]) {
+            if (!areServerProfileIdentifiersEquivalent(entry.scope.serverId, event.serverId)) continue;
+            snapshots.delete(scopeKey);
+            receiptOrdering.clearScope(entry.scope);
+            evictedScopeKeys.push(scopeKey);
+        }
+        teardownCredentialChangeSubscriptionIfEmpty();
+        if (evictedScopeKeys.length === 0) return;
+        for (const listener of [...listeners]) listener();
+        for (const scopeKey of evictedScopeKeys) {
+            for (const key of PromptLibraryCatalogKeyV1Schema.options) {
+                const bucket = rowListeners.get(rowListenerKey(scopeKey, key));
+                if (!bucket) continue;
+                for (const listener of [...bucket]) listener();
+            }
+        }
+    });
+}
 const admissionLossReasons = ['account-mode-mismatch', 'encryption-material-unavailable', 'unauthorized', 'forbidden',
     'account-not-found', 'account-inconsistent', 'invalid-stored-content'];
 const loading = Object.freeze({ status: 'loading', value: null, revision: 'absent', sourceSettingsVersion: null, stale: true } as const);
@@ -110,6 +143,7 @@ export function publishPromptLibrarySkillRulesDraft(scope: ServerAccountScope, s
     if (rules === null) drafts.delete(skillId); else drafts.set(skillId, rules);
     const next = withSkillRuleDrafts(previous, drafts);
     snapshots.set(key, next);
+    ensureCredentialChangeSubscription();
     if (next.skillRulesView === previous.skillRulesView) return;
     notifyCatalogListeners(key, ['skill-rules']);
 }
@@ -135,6 +169,7 @@ export function applyPromptLibraryCatalogAcknowledgedRecord(scope: ServerAccount
     snapshots.set(scopeKey, withSkillRuleDrafts({ scope, values, skillRuleDrafts: previous?.skillRuleDrafts,
         skillRulesView: previous?.skillRulesView, projection: { catalog: nextCatalog,
         rawSettings: previous?.projection.rawSettings ?? {}, sourceSettingsVersion: previous?.projection.sourceSettingsVersion ?? 0 } }));
+    ensureCredentialChangeSubscription();
     notifyCatalogListeners(scopeKey, [record.key]);
 }
 /** Account admission and read freshness are separate: stale data can display, but grants no row write authority. */
@@ -211,6 +246,7 @@ export function applyPromptLibraryCatalogSnapshot(scope: ServerAccountScope, pro
     const nextSnapshot = withSkillRuleDrafts({ scope, projection, values, skillRuleDrafts: values.get('skill-rules')?.value ? previous?.skillRuleDrafts : undefined,
         skillRulesView: previous?.skillRulesView });
     snapshots.set(scopeKey, nextSnapshot);
+    ensureCredentialChangeSubscription();
     if (nextSnapshot.skillRulesView !== previous?.skillRulesView && !actualChangedKeys.includes('skill-rules')) {
         changed = true;
         actualChangedKeys.push('skill-rules');
@@ -233,6 +269,7 @@ export function beginPromptLibraryCatalogRowsLoad(scope: ServerAccountScope, key
     }
     if (actualChangedKeys.length === 0) return;
     snapshots.set(scopeKey, withSkillRuleDrafts({ ...previous, values }));
+    ensureCredentialChangeSubscription();
     notifyCatalogListeners(scopeKey, actualChangedKeys);
 }
 export function applyPromptLibraryCatalogRowsSnapshot(scope: ServerAccountScope, keys: readonly PromptLibraryCatalogKeyV1[],
@@ -269,4 +306,11 @@ export function beginPromptLibraryCatalogLoad(scope: ServerAccountScope): void {
 export function invalidatePromptLibraryCatalogsForServer(serverId: string): void {
     for (const snapshot of snapshots.values()) if (snapshot.scope.serverId === serverId) beginPromptLibraryCatalogLoad(snapshot.scope);
 }
-export function resetPromptLibraryCatalogSnapshotsForTests(): void { snapshots.clear(); receiptOrdering.reset(); listeners.clear(); rowListeners.clear(); }
+export function resetPromptLibraryCatalogSnapshotsForTests(): void {
+    snapshots.clear();
+    receiptOrdering.reset();
+    listeners.clear();
+    rowListeners.clear();
+    unsubscribeCredentialChange?.();
+    unsubscribeCredentialChange = null;
+}
