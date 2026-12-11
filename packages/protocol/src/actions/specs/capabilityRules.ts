@@ -87,6 +87,7 @@ export function createCapabilityRulesActionSpecV1<TId extends ActionId, TInput e
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     bindings: { rpcMethod: input.id, mcpToolName: input.id.replaceAll('.', '_') },
     inputSchema: input.inputSchema, outputSchema: input.outputSchema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     projectObservationInput: projectObservation, projectObservationOutput: projectObservation,
     // The deciding person reviews the complete rule intent; shared observations
     // retain only identity and receipt fields.

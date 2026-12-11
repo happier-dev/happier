@@ -34,6 +34,6 @@ describe('workspace file content search Action', () => {
       workspaceFilesSearch: async () => ({ ok: false, code: 'invalid_pattern' }),
     } as unknown as ActionExecutorDeps);
     await expect(executor.execute(id, { machineId: 'machine', rootPath: '/repo', query: '[', regex: true }, { surface: 'mcp' }))
-      .resolves.toEqual({ ok: true, result: { ok: false, code: 'invalid_pattern' } });
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_pattern', details: { ok: false, code: 'invalid_pattern' } });
   });
 });

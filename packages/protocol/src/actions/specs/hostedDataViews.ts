@@ -27,6 +27,7 @@ export const HOSTED_DATA_VIEW_ACTION_SPECS = lazyActionSpecArray(() => Object.fr
     method: 'POST', path: HOSTED_DATA_VIEW_REMOVE_PATH_V1,
     inputSchema: HostedDataViewRemoveInputV1Schema,
     outputSchema: HostedDataViewRemoveResultV1Schema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     inputHints: { fields: [homeDomainApprovalField('viewArtifactId', 'Saved view', { required: true })] },
   }),
   { ...homeDomainActionRow({
@@ -39,6 +40,7 @@ export const HOSTED_DATA_VIEW_ACTION_SPECS = lazyActionSpecArray(() => Object.fr
     method: 'GET', path: HOSTED_DATA_VIEW_RESULT_PATH_V1,
     inputSchema: HostedDataViewReadResultInputV1Schema,
     outputSchema: HostedDataViewReadResultV1Schema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     mcp: true,
     projectObservationOutput: () => ({ redacted: true }),
   }), bindings: { mcpToolName: 'data_views_hosted_result_read' } },
@@ -52,6 +54,7 @@ export const HOSTED_DATA_VIEW_ACTION_SPECS = lazyActionSpecArray(() => Object.fr
     method: 'POST', path: HOSTED_DATA_VIEW_PUBLISH_PATH_V1,
     inputSchema: HostedDataViewPublishInputV1Schema,
     outputSchema: HostedDataViewPublishResultV1Schema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     approvalInputCustody: 'live_only',
     projectObservationInput: publishReview,
     approvalPresentation: { summary: () => null, projectInput: publishReview,
@@ -67,6 +70,7 @@ export const HOSTED_DATA_VIEW_ACTION_SPECS = lazyActionSpecArray(() => Object.fr
     method: 'POST', path: HOSTED_DATA_VIEW_INVALIDATE_PATH_V1,
     inputSchema: HostedDataViewInvalidateInputV1Schema,
     outputSchema: HostedDataViewInvalidateResultV1Schema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     approvalPresentation: { summary: () => null, inputHints: { fields: [] } },
   }), surfaces: pluginOnlySurfaces },
 ] as const satisfies readonly PreNormalizedActionSpec[]));

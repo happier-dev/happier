@@ -264,6 +264,7 @@ function createRuntimeActionSpecFor<
     ...(actionId !== 'computer.secret.fill' && Object.hasOwn(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS, actionId)
       ? { projectObservationInput: projectComputerObservationInput } : {}),
     ...(actionId === 'computer.clipboard.read' || actionId === 'computer.clipboard.write' ? {
+      outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const,
       approvalInputCustody: 'live_only' as const,
       approvalResultCustody: 'live_only' as const,
       projectObservationInput: () => ({}),

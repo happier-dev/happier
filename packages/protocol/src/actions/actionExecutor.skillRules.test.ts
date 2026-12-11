@@ -94,7 +94,7 @@ describe('skill rules Action through prompt-library CAS', () => {
     expect(await f.executor.execute('skills.rules.set', { items: [{ skillId: 'lint-id' }], change }, presentUser))
       .toMatchObject({ ok: true, result: { ok: true, items: [{ skillId: 'lint-id' }] } });
     expect(await f.executor.execute('skills.rules.set', { items: [{ skillId: 'missing' }], change }, presentUser))
-      .toEqual({ ok: true, result: { ok: false, code: 'not_found' } });
+      .toMatchObject({ ok: false, errorCode: 'not_found', details: { ok: false, code: 'not_found' } });
   });
   it('preserves consumed legacy identity when a place is removed or the skill is deleted', async () => {
     const f = fixture();
@@ -125,12 +125,12 @@ describe('skill rules Action through prompt-library CAS', () => {
   it('refuses missing captured source currentness', async () => {
     const options = { inactive: true };
     const f = fixture(options);
-    expect(await f.executor.execute('skills.rules.set', request, presentUser)).toEqual({ ok: true, result: { ok: false, code: 'catalog_unavailable' } });
+    expect(await f.executor.execute('skills.rules.set', request, presentUser)).toMatchObject({ ok: false, errorCode: 'catalog_unavailable', details: { ok: false, code: 'catalog_unavailable' } });
     expect(f.writes).toEqual([]);
   });
   it('returns a lost CAS as conflict without replaying or publishing success', async () => {
     const f = fixture({ conflict: true });
-    expect(await f.executor.execute('skills.rules.set', request, presentUser)).toEqual({ ok: true, result: { ok: false, code: 'conflict' } });
+    expect(await f.executor.execute('skills.rules.set', request, presentUser)).toMatchObject({ ok: false, errorCode: 'conflict', details: { ok: false, code: 'conflict' } });
     expect(f.rules()).toEqual([original]);
     expect(f.writes).toHaveLength(1);
   });
@@ -143,9 +143,9 @@ describe('skill rules Action through prompt-library CAS', () => {
   it('refuses missing items and multi-item replacement without writing any item', async () => {
     const f = fixture();
     expect(await f.executor.execute('skills.rules.set', { ...request, items: [{ name: 'missing' }] }, presentUser))
-      .toEqual({ ok: true, result: { ok: false, code: 'not_found' } });
+      .toMatchObject({ ok: false, errorCode: 'not_found', details: { ok: false, code: 'not_found' } });
     expect(await f.executor.execute('skills.rules.set', { ...request, change: { kind: 'replace', rules: [] } }, presentUser))
-      .toEqual({ ok: true, result: { ok: false, code: 'replace_needs_one_item' } });
+      .toMatchObject({ ok: false, errorCode: 'replace_needs_one_item', details: { ok: false, code: 'replace_needs_one_item' } });
     expect(f.writes).toEqual([]);
   });
 });

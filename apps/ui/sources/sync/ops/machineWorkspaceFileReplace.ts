@@ -17,6 +17,14 @@ type Options = Readonly<{ serverId?: string | null; accountId?: string | null; s
 }>;
 type TransportFailure = Readonly<{ ok: false; errorCode: WorkspaceFileRpcErrorCode }>;
 
+function readReplaceRefusal<T extends { ok: boolean }>(
+    failure: ActionExecuteFailure,
+    schema: { safeParse: (input: unknown) => { success: true; data: T } | { success: false } },
+): T | ActionExecuteFailure {
+    const parsed = schema.safeParse(failure.details);
+    return parsed.success && !parsed.data.ok && 'code' in parsed.data && parsed.data.code === failure.errorCode ? parsed.data : failure;
+}
+
 export async function machineWorkspaceFileReplacePreview(machineId: string, input: DaemonWorkspaceFileReplacePreviewRequest, options?: Options): Promise<DaemonWorkspaceFileReplacePreviewResponse | TransportFailure | ActionExecuteFailure> {
     const payload = DaemonWorkspaceFileReplacePreviewRequestSchema.parse(input);
     try {
@@ -38,7 +46,7 @@ export async function machineWorkspaceFileReplacePreview(machineId: string, inpu
             ...(options?.accountId ? { expectedAccountId: options.accountId } : {}),
             ...(signal ? { signal } : {}),
         });
-        if (!execution.ok) return execution;
+        if (!execution.ok) return readReplaceRefusal(execution, DaemonWorkspaceFileReplacePreviewResponseSchema);
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
         let result: unknown = execution.result;
         if (approval.success) {
@@ -48,7 +56,7 @@ export async function machineWorkspaceFileReplacePreview(machineId: string, inpu
             const resumed = await resumeActionExecutionResult({ result: execution, actionId: 'workspace.files.replace.preview',
                 actionInput: { machineId, ...payload }, scope: { serverId: options.serverId, accountId: options.accountId },
                 signal: options.continuationSignal, onApprovalPending: options.onApprovalPending });
-            if (!resumed.ok) return resumed;
+            if (!resumed.ok) return readReplaceRefusal(resumed, DaemonWorkspaceFileReplacePreviewResponseSchema);
             result = resumed.result;
         }
         const parsed = DaemonWorkspaceFileReplacePreviewResponseSchema.safeParse(result);
@@ -76,7 +84,7 @@ export async function machineWorkspaceFileReplaceApply(machineId: string, input:
             actionRequestId: requestId,
             externalActionTarget: { kind: 'machine', machineId }, signal: options?.signal,
         });
-        if (!execution.ok) return execution;
+        if (!execution.ok) return readReplaceRefusal(execution, DaemonWorkspaceFileReplaceApplyResponseSchema);
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
         if (approval.success) {
             if (!options?.onApprovalPending) return { ok: false, errorCode: 'approval_required', error: 'approval_required', details: approval.data };
@@ -85,7 +93,9 @@ export async function machineWorkspaceFileReplaceApply(machineId: string, input:
                     scope: { serverId: account.serverId, accountId: account.accountId }, requestId, signal,
                     onApprovalPending: options.onApprovalPending!,
                 });
-                return resumed.ok ? await settleUiWorkspaceFileReplaceResult(account, actionInput, resumed.result, requestId, signal, options.signal) : resumed;
+                return resumed.ok
+                    ? await settleUiWorkspaceFileReplaceResult(account, actionInput, resumed.result, requestId, signal, options.signal)
+                    : readReplaceRefusal(resumed, DaemonWorkspaceFileReplaceApplyResponseSchema);
             });
         }
         const parsed = DaemonWorkspaceFileReplaceApplyResponseSchema.safeParse(execution.result);

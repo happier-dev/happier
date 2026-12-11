@@ -66,6 +66,7 @@ function createWorkspaceFileActionSpecs() {
     inputSchema: WorkspaceFilesSearchActionInputSchema,
     contextualDefaults: { rootPath: 'current_session_root' },
     outputSchema: DaemonWorkspaceFileSearchResponseSchema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
   } satisfies PreNormalizedActionSpec,
   {
     id: 'workspace.files.replace.preview', executionPlacement: 'machine', approval: { result: 'required' },
@@ -77,6 +78,7 @@ function createWorkspaceFileActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: WorkspaceFilesReplacePreviewActionInputSchema,
     outputSchema: DaemonWorkspaceFileReplacePreviewResponseSchema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     inputHints: { fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },
       { path: 'rootPath', title: 'Workspace root', widget: 'text' },
@@ -95,6 +97,7 @@ function createWorkspaceFileActionSpecs() {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: WorkspaceFilesReplaceActionInputSchema,
     outputSchema: WorkspaceFilesReplaceActionOutputSchema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     inputHints: { fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },
       { path: 'rootPath', title: 'Workspace root', widget: 'text' },

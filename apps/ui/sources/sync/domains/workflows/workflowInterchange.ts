@@ -13,6 +13,7 @@ import {
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 import { WorkflowDefinitionExportResultV1Schema, WorkflowDefinitionImportResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { callWorkflowAction } from './callWorkflowAction';
+import { WorkflowActionError } from './workflowActionError';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /**
@@ -85,9 +86,19 @@ type WorkflowImportParams = Readonly<{
 
 /** The mounted file-import flow consumes the same Action as CLI and agents. Picking stays local. */
 export async function importWorkflowDocumentViaAction(params: WorkflowImportParams): Promise<WorkflowImportResult> {
-  const parsed = await callWorkflowAction({ actionId: 'workflow.definition.import', input: readWorkflowDocumentSource(params.source),
-    parseResult: (value) => WorkflowDefinitionImportResultV1Schema.parse(value) });
-  return projectImportedWorkflowDocument(params, parsed);
+  try {
+    const parsed = await callWorkflowAction({ actionId: 'workflow.definition.import', input: readWorkflowDocumentSource(params.source),
+      parseResult: (value) => WorkflowDefinitionImportResultV1Schema.parse(value) });
+    return projectImportedWorkflowDocument(params, parsed);
+  } catch (error) {
+    if (error instanceof WorkflowActionError) {
+      const refusal = WorkflowDefinitionImportResultV1Schema.safeParse(error.rawDetails);
+      if (refusal.success && !refusal.data.ok && refusal.data.code === error.rawCode) {
+        return projectImportedWorkflowDocument(params, refusal.data);
+      }
+    }
+    throw error;
+  }
 }
 
 /** Export open authored content through the same validated Action as saved definitions. */

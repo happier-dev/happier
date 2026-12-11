@@ -640,6 +640,7 @@ function createSessionStateActionSpecs() {
       ],
     },
     outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionStatusActionResultV1Schema)),
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     inputSchema: SessionStatusGetInputSchema,
     surfaceBindings: { voice: {
       inputSchema: lazyZodSchema(() => z.partial(SessionStatusGetInputSchema, { sessionId: true })),

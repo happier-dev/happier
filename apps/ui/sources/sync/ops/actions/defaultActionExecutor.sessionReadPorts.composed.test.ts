@@ -76,7 +76,7 @@ it('waits on requester evidence for an idle Session and conceals a foreign Sessi
         agentState: { version: 2, value: '{"controlledByUser":false,"requests":{}}' },
     } });
     expect(await pending).toMatchObject({ ok: true, result: { ok: true, sessionId: visible, idle: true, observedAt: expect.any(Number) } });
-    expect(await execute('foreign-session')).toMatchObject({ ok: true, result: { ok: false, code: 'session_not_found' } });
+    expect(await execute('foreign-session')).toMatchObject({ ok: false, errorCode: 'session_not_found', details: { ok: false, code: 'session_not_found' } });
 });
 
 it('projects the Machine preview and preserves the Machine refusal', async () => {

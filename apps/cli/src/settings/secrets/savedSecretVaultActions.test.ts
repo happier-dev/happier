@@ -139,7 +139,7 @@ describe('Saved Secret vault Actions', () => {
             const result = await executor.execute(VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1,
                 { machineId: 'machine', subject: { kind: 'source', contribution: source.contribution, account: 'work' } },
                 { surface: 'cli', authority: 'account_automation' });
-            expect(result).toMatchObject({ ok: true, result: { ok: false, code: 'authentication_required', repair: 'unlock' } });
+            expect(result).toMatchObject({ ok: false, errorCode: 'authentication_required', details: { ok: false, code: 'authentication_required', repair: 'unlock' } });
             expect(warning).toHaveBeenCalled();
             expect(JSON.stringify({ result, warnings: warning.mock.calls })).not.toContain(privateDiagnostic);
         } finally { warning.mockRestore(); await source.dispose(); }

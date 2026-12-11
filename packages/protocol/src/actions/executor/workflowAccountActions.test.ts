@@ -216,9 +216,9 @@ describe('workflow Action refusal classification', () => {
     await expect(actions.execute('workflow.definition.import', { json }, { surface: 'mcp' }))
       .resolves.toEqual({ ok: true, result: { ...parseWorkflowDocumentJsonIngressV1(json), classification: 'unsaved_definition' } });
     await expect(actions.execute('workflow.definition.import', { json: '{' }, { surface: 'mcp' }))
-      .resolves.toEqual({ ok: true, result: { ok: false, code: 'workflow_document_invalid_json', issues: [] } });
+      .resolves.toMatchObject({ ok: false, errorCode: 'workflow_document_invalid_json', details: { ok: false, code: 'workflow_document_invalid_json', issues: [] } });
     await expect(actions.execute('workflow.definition.import', { json: JSON.stringify({ kind: 'happier.workflow', version: 2, definition }) }, { surface: 'mcp' }))
-      .resolves.toMatchObject({ ok: true, result: { ok: false, code: 'workflow_document_unsupported_version' } });
+      .resolves.toMatchObject({ ok: false, errorCode: 'workflow_document_unsupported_version', details: { ok: false, code: 'workflow_document_unsupported_version' } });
   });
 
   it('exports the saved definition through its authorized Artifact reader as canonical portable JSON', async () => {

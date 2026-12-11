@@ -39,6 +39,8 @@ import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openP
 import { computeWorkspaceSyncPolicyDigest } from '@/workspaces/sync/workspaceSyncTypes';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { getSessionStatus } from '@/session/services/getSessionStatus';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -64,6 +66,35 @@ afterEach(() => {
     vi.unstubAllEnvs();
     process.exitCode = priorExitCode;
   }
+});
+
+it('exits 1 and prints the failure code when Action status cannot find an exact Session', async () => {
+  const sessionId = 'c123456789012345678901234';
+  const endpoint = 'https://missing-session.example';
+  const credentials = { token: 'fixture', encryption: null, credentialProvenance: 'stored_session' } as const;
+  const home = Fastify();
+  home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+  home.get('/v2/sessions/:sessionId', async (_request, reply) => reply.code(404).send({ error: 'Session not found' }));
+  home.post('/v2/sessions/lookup-by-tags', async () => ({ sessions: [] }));
+  const emptyPage = async () => ({ sessions: [], nextCursor: null, hasNext: false });
+  home.get('/v2/sessions', emptyPage);
+  home.get('/v2/sessions/archived', emptyPage);
+  const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: endpoint });
+  onTestFinished(async () => { restoreHttp(); await home.close(); });
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    sessionStatusGet: ({ sessionId: idOrPrefix, live }) => runWithServerHttpBaseUrl(endpoint,
+      () => getSessionStatus({ credentials, idOrPrefix, live: live === true })),
+  });
+  const output = captureStdoutJsonOutput<unknown>();
+
+  await handleActionsCommand(['invoke', 'session.status.get', '--input-json', JSON.stringify({ sessionId }), '--json'], {
+    readCredentialsFn: async () => credentials,
+    createExecutorFn: () => ({ ...executor, resolveSessionTarget: async id => ({ ok: true, sessionId: id }) }),
+  });
+
+  expect(output.json(), output.chunks.join('')).toMatchObject({ ok: false, kind: 'actions_invoke', error: { code: 'session_not_found' } });
+  expect(process.exitCode).toBe(1);
 });
 
 it('accepts existing V2 history and rejects unvalidated diagnostic payloads', () => {

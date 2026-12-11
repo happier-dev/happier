@@ -899,6 +899,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       ],
     },
     outputSchema: ExecutionRunWaitResultSchema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     inputSchema: ExecutionRunWaitInputSchema,
     surfaceBindings: {
       api: {

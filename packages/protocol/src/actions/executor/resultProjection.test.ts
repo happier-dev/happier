@@ -129,10 +129,10 @@ describe('declared typed Action failures', () => {
       .toEqual({ ok: true, result: negative });
   });
 
-  it('retains undeclared negative data and unavailable/loading answers as successful data', () => {
+  it('settles run-wait refusals and retains unavailable/loading answers as successful data', () => {
     const negative = { ok: false, code: 'cancelled' };
     expect(settleActionOutput('execution.run.wait', completeActionResult(negative)))
-      .toEqual({ ok: true, result: negative });
+      .toMatchObject({ ok: false, errorCode: 'cancelled', details: negative });
     for (const result of [{ status: 'loading' }, { status: 'unavailable', reason: 'server_missing' }]) {
       expect(settleActionOutput('code.restart', completeActionResult(result))).toEqual({ ok: true, result });
     }

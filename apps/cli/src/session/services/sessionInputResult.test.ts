@@ -66,22 +66,22 @@ describe('exact Session input result', () => {
         if (projection === 'original') {
             failure = 'not_found';
             const absent = await read();
-            expect(absent).toEqual({ ok: true, result: { ok: false, code: 'result_read_failed', failureCause: {
+            expect(absent).toMatchObject({ ok: false, errorCode: 'result_read_failed', details: { ok: false, code: 'result_read_failed', failureCause: {
                 phase: 'session.input.result.get', errorClass: 'AxiosError', errorCode: null, httpStatus: 404,
             } } });
-            if (!absent.ok) throw new Error('Expected the public input-result Action output');
-            expect(outputSchema.parse(absent.result)).toEqual(absent.result);
+            if (absent.ok) throw new Error('Expected the public input-result Action refusal');
+            expect(outputSchema.parse(absent.details)).toEqual(absent.details);
             expect(await runWithServerHttpBaseUrl('https://input-result.test', () => readSessionInputResult({
                 credentials: { token: 'token', encryption: null }, idOrPrefix: sessionId, localId: 'original', callerPluginId: 'foreign.watch',
             }))).toEqual({ ok: false, code: 'result_read_failed' });
         }
         failure = 'refused';
         const result = await read();
-        expect(result).toEqual({ ok: true, result: { ok: false, code: 'result_read_failed', failureCause: {
+        expect(result).toMatchObject({ ok: false, errorCode: 'result_read_failed', details: { ok: false, code: 'result_read_failed', failureCause: {
             phase: 'session.input.result.get', errorClass: 'AxiosError', errorCode: 'not_authenticated', httpStatus: 403,
         } } });
-        if (!result.ok) throw new Error('Expected the public input-result Action output');
-        expect(outputSchema.parse(result.result)).toEqual(result.result);
+        if (result.ok) throw new Error('Expected the public input-result Action refusal');
+        expect(outputSchema.parse(result.details)).toEqual(result.details);
     });
     it.each(['plain', 'e2ee'] as const)('reads live Ask progress through the existing Action before an original materializes (%s)', async encryptionMode => {
         const sessionId = 'c1234567890123456789012345';

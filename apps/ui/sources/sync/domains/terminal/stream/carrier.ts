@@ -136,6 +136,9 @@ export function createMachineRpcTerminalStreamCarrier(
         const response = await execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: options.serverId, expectedAccountId: options.accountId, signal });
         if (!response.ok) {
+            const schema = actionId === 'machines.terminal.read' ? TerminalStreamReadResponseSchema : TerminalStreamInputResponseSchema;
+            const refusal = schema.safeParse(response.details);
+            if (refusal.success && !refusal.data.ok && refusal.data.code === response.errorCode) return refusal.data;
             const error = Object.assign(new Error(response.error), { code: response.errorCode ?? response.error });
             throw response.effectAttempted === false ? markRpcRequestDisposition(error, 'notSent') : error;
         }

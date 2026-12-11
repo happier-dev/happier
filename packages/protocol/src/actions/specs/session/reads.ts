@@ -326,6 +326,7 @@ function createSessionReadActionSpecs() {
       { path: 'projection', title: 'Projection', widget: 'select', options: [{ value: 'reply', label: 'Ask reply progress' }] },
     ] },
     inputSchema: SessionInputResultGetInputV1Schema, outputSchema: SessionInputResultGetResultV1Schema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.transcript.get', executionPlacement: 'machine', approval: {result: 'required'},
@@ -446,6 +447,7 @@ function createSessionReadActionSpecs() {
       ],
     },
     outputSchema: SessionWaitIdleResultSchema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     inputSchema: SessionWaitIdleInputSchema,
     cli: SESSION_WAIT_IDLE_CLI_PROJECTION,
     surfaceBindings: {

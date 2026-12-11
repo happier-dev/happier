@@ -71,6 +71,6 @@ it('does not read a reply when Home conceals an unreadable Session', async () =>
     homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { status: 404, body: { error: 'Session not found' } });
     const result = await createDefaultActionExecutor().execute('session.input.result.get', { sessionId, localId, projection: 'reply' },
         { surface: 'ui', serverId, expectedAccountId: 'owner' });
-    expect(result).toMatchObject({ ok: true, result: { ok: false, code: 'session_not_found' } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'session_not_found', details: { ok: false, code: 'session_not_found' } });
     expect(homes.requestsFor(`/v2/sessions/${sessionId}/messages/by-local-id/${localId}/reply`)).toHaveLength(0);
 });

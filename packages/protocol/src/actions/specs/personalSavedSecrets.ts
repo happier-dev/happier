@@ -51,6 +51,7 @@ function createPersonalSavedSecretActionSpecsV1() {
     inputHints: { fields: [{ path: 'ref', title: 'Saved Secret reference', widget: 'text' }] },
     cli: { acceptsServerId: true, commands: [{ path: ['secrets', 'used-by'], visibility: 'canonical' as const }] } },
   { ...secretSpec(VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1, 'Test Saved Secret source connection'),
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const,
     description: 'Check the configured account or vault from the selected Machine without fetching any secret value.',
     executionPlacement: 'machine' as const,
     requesterAccountContentDemandForInput: () => true,

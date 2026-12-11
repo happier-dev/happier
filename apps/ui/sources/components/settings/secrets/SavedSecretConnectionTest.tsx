@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import type { SavedSecretSourceVerifyInputV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
-import { PluginSecretSourceVerifyResultV1Schema, type PluginSecretSourceFailureV1, type PluginSecretSourceVerifyResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { PluginSecretSourceFailureV1Schema, PluginSecretSourceVerifyResultV1Schema, type PluginSecretSourceFailureV1, type PluginSecretSourceVerifyResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { SavedSecretVaultMachineSelector, savedSecretVaultRepairCopy, useSavedSecretVaultMachineChoice } from '@/components/secrets/vault/SavedSecretVaultFields';
 import { Item } from '@/components/ui/lists/Item';
@@ -93,8 +93,17 @@ function MachineConnectionTest(props: ConnectionTestRowProps & Readonly<{ subjec
                 signal: controller.signal, parse: value => PluginSecretSourceVerifyResultV1Schema.parse(value),
             });
             if (!controller.signal.aborted) {
-                setStatus(result.kind === 'succeeded' ? (result.value.ok ? { ...result.value, checkedAtMs: Date.now() } : result.value)
-                    : { ok: false, code: result.failure.code ?? 'source_unavailable' });
+                if (result.kind === 'succeeded') {
+                    setStatus(result.value.ok ? { ...result.value, checkedAtMs: Date.now() } : result.value);
+                } else {
+                    const code = result.failure.code ?? 'source_unavailable';
+                    const details = result.failure.details;
+                    const refusal = PluginSecretSourceFailureV1Schema.safeParse({
+                        ok: false, code,
+                        ...(typeof details === 'object' && details !== null && 'repair' in details ? { repair: details.repair } : {}),
+                    });
+                    setStatus(refusal.success ? refusal.data : { ok: false, code });
+                }
             }
         } catch (error) {
             if (!controller.signal.aborted) {
