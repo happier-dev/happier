@@ -10431,6 +10431,12 @@ Launch Profile defaults at admission and refuse nonportable profile behavior;
 dispatch does not look up execution-profile custody. Loaded-runtime and package
 validation of this finalization remains tracked by the implementation lane.
 
+In unreleased 0.3, a conditional Agent step in an accepted Workflow snapshot can
+carry an optional `unavailableEngine` admission result. The selected arm reports
+`engine_unavailable` before starting Agent work. Replays use the saved result.
+Existing snapshots remain readable when the field is absent. New snapshots with
+this field require matching strict Workflow readers.
+
 The internal Workflow storage admission operation accepts only a direct origin,
 and its authenticated publisher Machine must equal the target Machine. An
 Automation occurrence never enters through that route: its canonical Automation

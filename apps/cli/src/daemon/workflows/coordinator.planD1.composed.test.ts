@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import {
@@ -14,6 +16,44 @@ import {
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 
 describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step, successExitCodes, sessionAttentionResolution)', () => {
+  it.each([true, false])('settles the selected arm of an engine-less scheduled run (healthy = %s)', async (healthy) => {
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const definition = {
+      version: 1,
+      inputs: [{ name: 'healthy', valueType: 'boolean', required: true }],
+      defaults: {},
+      blocks: [{
+        kind: 'if', id: 'check', when: { kind: 'compare', operator: 'eq',
+          left: { kind: 'input', name: 'healthy' }, right: { kind: 'literal', value: true } },
+        then: [{ kind: 'finish', id: 'clear', outcome: 'no_work' }],
+        otherwise: [{ kind: 'step', id: 'investigate', execution: { roleId: 'scout', conversation: { kind: 'fresh' } },
+          document: { text: 'Investigate the deployment.', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+      }],
+    } satisfies WorkflowDefinitionV1;
+    const admission = { definition,
+      context: { source: { kind: 'inline' as const }, inputs: { healthy }, machineId: workspace.machineId,
+        executionTarget: { kind: 'session' as const }, workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' as const } } },
+      admission: { kind: 'trigger' as const, workDepth: 0, admitLeaf: async () => { throw new Error('No engine can be admitted'); } },
+      effects: { resolveTargetAvailability: async () => true },
+    };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1(admission);
+    expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, snapshot: { requiresMachineStartCapacity: false } });
+    if (!accepted.ok) return;
+    const replay = await materializeWorkflowAcceptedSnapshotV1({ ...admission, replay: { snapshot: accepted.snapshot },
+      effects: { ...admission.effects, readRoleSelection: async () => { throw new Error('Replay must consume the frozen refusal'); } },
+    });
+    expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: accepted.snapshot.materializedLeaves } });
+    if (!replay.ok) return;
+    const coordinator = createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('No engine can start'); },
+    });
+    const run = await coordinator.run({ ...replay.snapshot, runId: `d1-scheduled-check-${healthy}` });
+    expect(run).toMatchObject(healthy ? { state: 'skipped', skippedReason: 'no_work' }
+      : { state: 'failed', reason: 'engine_unavailable' });
+  });
+
   it('accepts command exit code 1 only when successExitCodes opts in', () => {
     expect(isAcceptedCommandExitCodeV1(0)).toBe(true);
     expect(isAcceptedCommandExitCodeV1(1)).toBe(false);

@@ -68,16 +68,18 @@ describe('workflow authoring starters through Actions', () => {
     }
     const example = readyExample(resolved.result);
     if (key === 'daily-health-digest') {
-      expect(example.definition.blocks[0]).toMatchObject({ kind: 'parallel', failurePolicy: 'collect_outcomes', branches: [
+      const digest = example.definition.blocks[0];
+      expect(digest).toMatchObject({ kind: 'parallel', failurePolicy: 'collect_outcomes', branches: [
         { blocks: [{ kind: 'action', actionId: 'projects.readiness.read' }] },
         { blocks: [{ kind: 'loop', repetition: { kind: 'items', items: { kind: 'input', name: 'backupAutomationIds' } },
-          body: [{ kind: 'action', actionId: 'workflow.trigger.list', input: {
-            automationId: { kind: 'item', field: 'value' }, review: { kind: 'literal', value: true },
-          } }] }] },
+          body: [{ kind: 'action', actionId: 'workflow.trigger.list' }] }] },
         { blocks: [{ kind: 'action', actionId: 'workflow.run.summaries', input: {
           automationIds: { kind: 'input', name: 'backupAutomationIds' },
         } }] },
       ] });
+      const schedules = digest?.kind === 'parallel' ? digest.branches[1]?.blocks[0] : undefined;
+      const scheduleRead = schedules?.kind === 'loop' ? schedules.body[0] : undefined;
+      expect(scheduleRead?.kind === 'action' && scheduleRead.input).toEqual({ automationId: { kind: 'item', field: 'value' } });
       expect(example.definition.inputs.map(input => input.name)).toEqual(['readinessScope', 'backupAutomationIds']);
     } else if (key === 'restore-drill') {
       expect(example.definition.blocks[0]).toMatchObject({ kind: 'parallel', failurePolicy: 'fail_stop' });

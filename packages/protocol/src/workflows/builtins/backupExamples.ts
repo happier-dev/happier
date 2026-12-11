@@ -1,11 +1,28 @@
 import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBackupActionsV1.js';
 import { DeploymentBackupRestorePrepareInputV1Schema } from '../../deployments/deploymentBackupRestoreV1.js';
 import { ProjectReadinessReadInputV1Schema } from '../../projects/readinessV1.js';
+import { PROJECT_READINESS_ACTION_IDS_V1 } from '../../actions/projectReadinessActionIdsV1.js';
 import type { WorkflowDefinitionV1 } from '../workflowV1.js';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { input, literal, result } from './definitionParts.js';
+
+export const projectReadinessScopeInput = { name: 'readinessScope', valueType: 'json', required: true } as const;
+export const backupAutomationIdsInput = { name: 'backupAutomationIds', valueType: 'json', required: true } as const;
+
+export function readProjectReadinessBlock() {
+  return { kind: 'action', id: 'readiness', name: 'Read Project readiness',
+    actionId: PROJECT_READINESS_ACTION_IDS_V1[0], input: Object.fromEntries(Object.keys(ProjectReadinessReadInputV1Schema.shape)
+      .map(name => [name, input(projectReadinessScopeInput.name, [name])])) } as const;
+}
+
+export function readSelectedBackupSchedulesBlock(): Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'loop' }> {
+  return { kind: 'loop', id: 'automationSchedules', name: 'Read each selected backup Automation', repetition: {
+    kind: 'items', items: input(backupAutomationIdsInput.name), execution: 'sequential', failurePolicy: 'fail_stop',
+  }, body: [{ kind: 'action', id: 'schedule', name: 'Read the saved schedule and its next due time',
+    actionId: 'workflow.trigger.list', input: { automationId: { kind: 'item', field: 'value' } } }] };
+}
 
 // The public backup schema owns the configured target fields. Each saved
 // Workflow supplies that exact target; no starter chooses a controller or host.
@@ -83,17 +100,10 @@ export function createRestoreDrillWorkflowV1(): WorkflowDefinitionV1 {
 
 export function createDailyHealthDigestWorkflowV1(): WorkflowDefinitionV1 {
   return {
-  version: 1, defaults: {}, inputs: [{ name: 'readinessScope', valueType: 'json', required: true },
-    { name: 'backupAutomationIds', valueType: 'json', required: true }],
+  version: 1, defaults: {}, inputs: [projectReadinessScopeInput, backupAutomationIdsInput],
   blocks: [{ kind: 'parallel', id: 'digest', name: 'Read current health and backup facts', failurePolicy: 'collect_outcomes', branches: [
-    { id: 'readinessBranch', name: 'Project readiness', blocks: [{ kind: 'action', id: 'readiness', name: 'Read Project readiness',
-      actionId: 'projects.readiness.read', input: Object.fromEntries(Object.keys(ProjectReadinessReadInputV1Schema.shape)
-        .map(name => [name, { kind: 'input' as const, name: 'readinessScope', path: [name] }])) }] },
-    { id: 'schedules', name: 'Enabled schedules and next due', blocks: [{ kind: 'loop', id: 'automationSchedules',
-      name: 'Read each selected backup Automation', repetition: { kind: 'items', items: input('backupAutomationIds'),
-        execution: 'sequential', failurePolicy: 'fail_stop' }, body: [{ kind: 'action', id: 'schedule',
-        name: 'Read the saved schedule and its next due time', actionId: 'workflow.trigger.list',
-        input: { automationId: { kind: 'item', field: 'value' }, review: literal(true) } }] }] },
+    { id: 'readinessBranch', name: 'Project readiness', blocks: [readProjectReadinessBlock()] },
+    { id: 'schedules', name: 'Enabled schedules and next due', blocks: [readSelectedBackupSchedulesBlock()] },
     { id: 'runs', name: 'Last started backup runs', blocks: [{ kind: 'action', id: 'startedRuns',
       name: 'Read actual backup run summaries', actionId: 'workflow.run.summaries',
       input: { automationIds: input('backupAutomationIds') } }] },

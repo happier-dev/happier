@@ -8,7 +8,8 @@ import { setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlo
 import type { AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
 import type { PluginUiOpenAutomationEventRequestV1 } from '../../plugins/ui/hostApiRequests.js';
 import { createDeploymentMoveWorkflowV1, createDeploymentDataMoveWorkflowV1 } from './deploymentMoveV1.js';
-import { createBackupVerifyWorkflowV1, createDailyHealthDigestWorkflowV1, createNightlyBackupsWorkflowV1, createRestoreDrillWorkflowV1 } from './backupExamples.js';
+import { createBackupVerifyWorkflowV1, createDailyHealthDigestWorkflowV1, createNightlyBackupsWorkflowV1, createRestoreDrillWorkflowV1,
+  backupAutomationIdsInput, projectReadinessScopeInput, readProjectReadinessBlock, readSelectedBackupSchedulesBlock } from './backupExamples.js';
 import { createPullRequestReviewWorkflowV1, REVIEW_PULL_REQUEST_WORKFLOW_V1 } from './pullRequestReview.js';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './repositoryReview.js';
 import { FIX_AN_INCIDENT_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1, WORK_A_LABELLED_QUEUE_EXAMPLE_V1 } from './taskWorkExamples.js';
@@ -603,16 +604,50 @@ const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({
   agentPrompt: 'Read-only first: analyze the supplied Sentry regression stack trace and recent commits, summarize user impact and root cause, and propose at most one minimal repair round in a draft PR. Never merge automatically.',
 });
 
-const checkFirstDeploymentHealth = createCheckFirstStarterWorkflowV1({
-  inputs: [{ name: 'health', valueType: 'json', required: true }],
+const deploymentReadiness = readProjectReadinessBlock();
+const deploymentBackupSchedules = readSelectedBackupSchedulesBlock();
+const deploymentHealthCheck = createCheckFirstStarterWorkflowV1({
+  inputs: [projectReadinessScopeInput, backupAutomationIdsInput],
   checkName: 'Check deployment health',
-  checkInput: [input('health')],
-  checkCode: 'const report = trigger?.health ?? trigger?.deployment ?? (Array.isArray(input) ? input[0] : input) ?? null; if (!report || typeof report !== "object") throw new Error("Deployment health report is required"); const findings = Array.isArray(report.findings) ? report.findings : (report.status && report.status !== "healthy" ? [report] : []); if (findings.length === 0) return { outcome: "no_work", fingerprint: String(report.revision ?? "deploy-healthy"), summary: "Deployment healthy", findings: "" }; return { outcome: "continue", fingerprint: `deploy:${report.revision ?? "unknown"}:${findings.length}`, summary: `Deployment health findings (${findings.length})`, findings: JSON.stringify(findings) };',
+  checkInput: [result(deploymentReadiness.id), result(deploymentBackupSchedules.id)],
+  checkCode: `
+const [report, schedules] = Array.isArray(input) ? input : [];
+if (!Array.isArray(report?.facts)) throw new Error('Project readiness facts are required');
+if (!Array.isArray(schedules)) throw new Error('Backup schedule results are required');
+const health = report.facts.filter(fact => fact.kind === 'health' || fact.kind === 'backups');
+const missed = [];
+let schedulesUnavailable = false;
+for (const row of schedules) {
+  const set = row.results?.[${JSON.stringify(deploymentBackupSchedules.body[0]!.id)}]?.sets?.[0];
+  if (set?.health !== 'available' || !Array.isArray(set.missedSchedules)) {
+    schedulesUnavailable = true;
+    continue;
+  }
+  for (const occurrence of set.missedSchedules) {
+    missed.push({ kind: 'backups', reason: 'backup_schedule_missed', automationId: set.automationId, ...occurrence });
+  }
+}
+const findings = [...health.filter(fact => fact.status === 'actionNeeded'), ...missed];
+if (findings.length) {
+  const keys = findings.map(({ environmentId, kind, reason, automationId, triggerId, dueAt }) =>
+    JSON.stringify([environmentId, kind, reason, automationId, triggerId, dueAt])).sort();
+  return { outcome: 'continue', fingerprint: JSON.stringify(keys),
+    summary: 'Deployment health findings (' + findings.length + ')', findings: JSON.stringify(findings) };
+}
+if (schedulesUnavailable || !health.some(fact => fact.kind === 'health') || health.some(fact => fact.status === 'unavailable')) {
+  throw new Error('Deployment health and backup observations are unavailable');
+}
+return { outcome: 'no_work', fingerprint: 'deploy-healthy', summary: 'Deployment healthy', findings: '' };
+`,
   dataField: 'findings',
   agentId: 'diagnose-deploy',
   agentName: 'Diagnose deployment health issue',
   agentPrompt: 'Read-only first: review the supplied deployment health findings, identify likely regressions or misconfigurations, and prepare an actionable incident summary with at most one proposed remediation round. Never merge or deploy automatically.',
 });
+const checkFirstDeploymentHealth: WorkflowDefinitionV1 = {
+  ...deploymentHealthCheck,
+  blocks: [deploymentReadiness, deploymentBackupSchedules, ...deploymentHealthCheck.blocks],
+};
 
 const checkFirstDependencyAdvisory = createCheckFirstStarterWorkflowV1({
   inputs: [{ name: 'advisories', valueType: 'json', required: true }],

@@ -187,6 +187,11 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   executionTarget: WorkflowRunExecutionTargetV1Schema,
   participant: z.optional(WorkflowAcceptedParticipantV1Schema),
   role: zMini.optional(ResolvedRoleV1Schema),
+  /** A conditional Agent leaf with a frozen no-effect admission result. */
+  unavailableEngine: z.optional(z.strictObject({
+    code: z.literal('target_unavailable'), reason: z.literal('engine_unavailable'),
+    roleId: z.string().check(z.minLength(1)), agentTargetKey: z.optional(z.string()),
+  })),
   /** Frame-local Session inputs or this Review leaf's explicit admitted roster. */
   sessionAuthorityBindings: z.optional(z.array(z.strictObject({
     inputName: z.optional(WorkflowInputNameSchema),

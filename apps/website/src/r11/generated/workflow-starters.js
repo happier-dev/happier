@@ -1533,6 +1533,27 @@ export const WORKFLOW_STARTERS = [
   },
   "nodes": [
    {
+    "k": "action",
+    "g": "rocket",
+    "label": "Read Project readiness",
+    "note": "Happier Action",
+    "depth": 0
+   },
+   {
+    "k": "loop",
+    "g": "pulse",
+    "label": "Read each selected backup Automation",
+    "note": "for each item",
+    "depth": 0
+   },
+   {
+    "k": "action",
+    "g": "rocket",
+    "label": "Read the saved schedule and its next due time",
+    "note": "Happier Action",
+    "depth": 1
+   },
+   {
     "k": "agent",
     "g": "agent",
     "label": "Check deployment health",
@@ -1561,7 +1582,7 @@ export const WORKFLOW_STARTERS = [
     "depth": 1
    }
   ],
-  "steps": 2
+  "steps": 4
  },
  {
   "key": "check-first-dependency-advisory",

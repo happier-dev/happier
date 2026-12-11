@@ -137,6 +137,7 @@ export function resolveWorkflowEngineSelectionV1(input: ResolveWorkflowStepSelec
 
 /** Invocation admission can choose only a concrete engine already approved in this leaf. */
 export function listWorkflowAcceptedLeafSelectionsV1(leaf: WorkflowMaterializedLeafV1): readonly WorkflowMaterializedLeafV1[] {
+  if (leaf.unavailableEngine) return [];
   const participants = leaf.participantBindings ? leaf.participantBindings.selections.map(selected => ({ ...leaf,
     participant: selected.participant, selection: selected.selection, executionTarget: selected.executionTarget,
     role: selected.role })) : [leaf];

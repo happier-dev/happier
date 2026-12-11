@@ -428,12 +428,6 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
         dataField: 'issue',
       },
       {
-        key: 'check-first-deployment-health',
-        healthy: { input: [], trigger: { health: { status: 'healthy', findings: [] } } },
-        actionable: { input: [], trigger: { health: { status: 'degraded', findings: ['5xx spike'] } } },
-        dataField: 'findings',
-      },
-      {
         key: 'check-first-dependency-advisory',
         healthy: { input: [], trigger: { advisories: [] } },
         actionable: { input: [], trigger: { advisories: [{ id: 'GHSA-1234', package: 'lodash' }] } },
@@ -463,6 +457,70 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     }
   });
 
+  it('uses the scheduled readiness result to distinguish healthy, unhealthy and unverified-backup observations', async () => {
+    const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'check-first-deployment-health')!;
+    const readiness = starter.definition.blocks.find(block => block.kind === 'action' && block.actionId === 'projects.readiness.read');
+    const decision = starter.definition.blocks.find(block => block.kind === 'code');
+    expect(readiness?.kind).toBe('action');
+    if (readiness?.kind !== 'action' || decision?.kind !== 'code') throw new Error('missing_readiness_decision');
+    expect(starter.definition.blocks.indexOf(readiness)).toBeLessThan(starter.definition.blocks.indexOf(decision));
+    expect(decision.input[0]).toEqual({ kind: 'result', producer: { blockId: readiness.id, scope: { kind: 'current' } }, path: [] });
+    expect(starter.definition.inputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'readinessScope', required: true }),
+    ]));
+    const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
+      ...args: string[]
+    ) => (input: unknown, steps: Record<string, unknown>, trigger: unknown) => Promise<Record<string, unknown>>;
+    const run = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + decision.code);
+    const project = { serverId: 'home', projectId: 'project' };
+    const healthy = { kind: 'health', owner: 'healthChecks', environmentId: 'env', status: 'ready', reason: 'healthy' };
+    const unhealthy = { ...healthy, status: 'actionNeeded', reason: 'probe_failed' };
+    const backup = { kind: 'backups', owner: 'deploymentBackups', environmentId: 'env', status: 'actionNeeded', reason: 'no_verified_backup_yet' };
+    const healthyRun = await run([{ ...project, status: 'ready', facts: [healthy] }, []], {}, null);
+    expect(healthyRun).toMatchObject({ outcome: 'no_work', findings: '' });
+    const unhealthyRun = await run([{ ...project, status: 'actionNeeded', facts: [unhealthy] }, []], {}, null);
+    expect(unhealthyRun).toMatchObject({ outcome: 'continue', findings: JSON.stringify([unhealthy]) });
+    const unverifiedRun = await run([{ ...project, status: 'actionNeeded', facts: [healthy, backup] }, []], {}, null);
+    expect(unverifiedRun).toMatchObject({ outcome: 'continue', findings: JSON.stringify([backup]) });
+    expect(new Set([healthyRun.fingerprint, unhealthyRun.fingerprint, unverifiedRun.fingerprint]).size).toBe(3);
+    await expect(run([], {}, { health: { status: 'healthy' } })).rejects.toThrow(/required/i);
+    await expect(run([{ ...project, status: 'unavailable', facts: [{ ...healthy, status: 'unavailable' }] }, []], {}, null))
+      .rejects.toThrow(/unavailable/i);
+  });
+
+  it('checks missed occurrences from explicitly selected Backup Automations despite healthy receipts', async () => {
+    const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'check-first-deployment-health')!;
+    const schedules = starter.definition.blocks.find(block => block.kind === 'loop');
+    expect(schedules?.kind).toBe('loop');
+    if (schedules?.kind !== 'loop') throw new Error('missing_backup_schedules');
+    expect(starter.definition.inputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'backupAutomationIds', required: true }),
+    ]));
+    expect(schedules.repetition).toMatchObject({ kind: 'items', items: { kind: 'input', name: 'backupAutomationIds' } });
+    const read = schedules.body.find(block => block.kind === 'action');
+    expect(read).toMatchObject({ kind: 'action', actionId: 'workflow.trigger.list',
+      input: { automationId: { kind: 'item', field: 'value' } } });
+    if (read?.kind !== 'action') throw new Error('missing_backup_schedule_read');
+    expect(read.input.review).toBeUndefined();
+    const decision = starter.definition.blocks.find(block => block.kind === 'code');
+    if (decision?.kind !== 'code') throw new Error('missing_readiness_decision');
+    expect(decision.input).toContainEqual({ kind: 'result', producer: { blockId: schedules.id, scope: { kind: 'current' } }, path: [] });
+    const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
+      ...args: string[]
+    ) => (input: unknown, steps: Record<string, unknown>, trigger: unknown) => Promise<Record<string, unknown>>;
+    const run = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + decision.code);
+    const healthy = { facts: [{ kind: 'health', status: 'ready' }, { kind: 'backups', status: 'ready' }] };
+    const occurrence = { triggerId: 'schedule', dueAt: 1_800_000_000_000, lastRunAt: null };
+    const scheduleResult = (missedSchedules: unknown[]) => [{ index: 0, status: 'completed', results: {
+      [read.id]: { sets: [{ automationId: 'backup', health: 'available', missedSchedules }] },
+    } }];
+    expect(await run([healthy, scheduleResult([])], {}, null)).toMatchObject({ outcome: 'no_work' });
+    const missed = await run([healthy, scheduleResult([occurrence])], {}, null);
+    expect(missed).toMatchObject({ outcome: 'continue' });
+    expect(JSON.parse(String(missed.findings))).toContainEqual({ kind: 'backups', reason: 'backup_schedule_missed',
+      automationId: 'backup', ...occurrence });
+  });
+
   it('D1-FD1: check-first starters declare required source inputs and reject missing source payloads instead of silent no_work', async () => {
     const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
       ...args: string[]
@@ -470,7 +528,6 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     const starterKeys = [
       'check-first-ci-failure',
       'check-first-sentry-regression',
-      'check-first-deployment-health',
       'check-first-dependency-advisory',
       'check-first-flaky-test-evidence',
     ] as const;

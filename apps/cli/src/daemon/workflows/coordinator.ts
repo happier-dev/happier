@@ -557,6 +557,7 @@ function effectiveLeaf(input: Readonly<{
   return { selection: { ...selection, workspace },
     participant: selected.participant,
     role: selected.role,
+    unavailableEngine: selected.unavailableEngine,
     executionTarget: selected.executionTarget, authoredDefinition,
     authoredStep: { ...authoredStep, execution: { ...authoredStep.execution, workspace } } };
 }
@@ -3692,6 +3693,7 @@ async function executeStepBlock(
   }
   const selectedLeaf = effectiveLeaf({ ...context, itemValue: frame.item?.value }, step);
   if (!selectedLeaf) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
+  if (selectedLeaf.unavailableEngine) throw new WorkflowLeafFailure('failed', selectedLeaf.unavailableEngine.reason);
   const { selection: selectedExecution, executionTarget } = selectedLeaf;
   const conversationBinding = selectedLeaf.participant?.kind === 'session'
     ? { kind: 'existing_session' as const, sessionId: selectedLeaf.participant.session.sessionId,

@@ -121,6 +121,24 @@ function invalidInput(blockId?: string, issues?: readonly WorkflowValidationIssu
   return { ok: false, error: { code: 'invalid_input', ...(blockId === undefined ? {} : { blockId }), ...(issues === undefined ? {} : { issues }) } };
 }
 
+function collectConditionalStepIds(definition: WorkflowDefinitionV1): ReadonlySet<string> {
+  const conditional = new Set<string>();
+  const pending = [...workflowDefinitionInvocationBlocksV1(definition)];
+  while (pending.length > 0) {
+    const block = pending.pop()!;
+    for (const { blocks, path } of workflowChildLists(block)) {
+      if (block.kind === 'if' && (path[0] === 'then' || path[0] === 'otherwise')) {
+        for (const child of walkWorkflowBlocks(blocks)) {
+          if (child.kind === 'step') conditional.add(child.id);
+        }
+      } else {
+        pending.push(...blocks);
+      }
+    }
+  }
+  return conditional;
+}
+
 function usesWorkflowContext(definition: WorkflowDefinitionV1, origin: 'session' | 'discussion'): boolean {
   const isContext = (reference: WorkflowValueReference) => origin === 'discussion'
     ? reference.kind === 'discussion_context'
@@ -725,11 +743,22 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       }
     }
     const targetById = new Map<string, WorkflowRunExecutionTargetV1>();
+    let conditionalStepIds: ReadonlySet<string> | undefined;
+    const retainLeaf = (sidecar: WorkflowMaterializedLeafV1) => {
+      targetById.set(sidecar.blockId, sidecar.executionTarget);
+      materializedLeaves.push(sidecar);
+      materializedLeafByKey.set(`${sourceKey}\u0000${sidecar.blockId}`, sidecar);
+    };
     // Semantic validation already proves producer order and lexical visibility.
     for (const leaf of leaves) {
       const leafKey = `${sourceKey}\u0000${leaf.id}`;
       const frozen = frozenLeafByKey?.get(leafKey);
       if (replay && (!frozen || frozen.kind !== leaf.kind)) return invalidInput(leaf.id);
+      if (leaf.kind === 'step' && frozen?.unavailableEngine) {
+        leaf.execution = structuredClone(frozen.selection);
+        retainLeaf(structuredClone(frozen));
+        continue;
+      }
       if (leaf.kind === 'finish') {
         const executionTarget = frozen?.executionTarget ?? input.context.executionTarget;
         const sidecar: WorkflowMaterializedLeafV1 = {
@@ -740,9 +769,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           executionTarget,
           authoredWorkspace: frozen?.authoredWorkspace ?? { kind: 'inherit' },
         };
-        targetById.set(leaf.id, executionTarget);
-        materializedLeaves.push(sidecar);
-        materializedLeafByKey.set(leafKey, sidecar);
+        retainLeaf(sidecar);
         continue;
       }
       if (!replay && leaf.kind === 'step' && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects) {
@@ -983,6 +1010,18 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         if (error instanceof WorkflowInputErrorV1) return invalidInput(leaf.id, error.issues);
         if (error instanceof WorkflowStepSelectionErrorV1) {
           const engine = readWorkflowEngineChoiceV1(definition.defaults, leaf.execution);
+          const refusal = error.refusal;
+          if (purpose === 'run' && !frozen && leaf.kind === 'step' && engine && 'roleId' in engine
+            && refusal.code === 'target_unavailable' && 'reason' in refusal && refusal.reason === 'engine_unavailable'
+            && (conditionalStepIds ??= collectConditionalStepIds(definition)).has(leaf.id)) {
+            retainLeaf({ sourceKey, blockId: leaf.id, kind: 'step', selection: {},
+              executionTarget: input.context.executionTarget,
+              authoredWorkspace: leaf.execution?.workspace ?? { kind: 'inherit' },
+              unavailableEngine: { ...refusal, code: refusal.code, reason: refusal.reason },
+            });
+            leaf.execution = {};
+            continue;
+          }
           return error.code === 'invalid_input' && engine && 'kind' in engine
             ? invalidInput(leaf.id, [{ code: 'invalid_input', blockId: leaf.id, path: `/blocks/${leaf.id}/execution/engine`,
               severity: 'error', message: 'The selection binding must resolve to a declared engine choice.' }])
@@ -1154,9 +1193,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         const { teamCredentialBindings: _bindings, ...actionSelection } = selection;
         leaf.execution = actionSelection;
       } else leaf.execution = selection;
-      targetById.set(leaf.id, executionTarget);
-      materializedLeaves.push(sidecar);
-      materializedLeafByKey.set(leafKey, sidecar);
+      retainLeaf(sidecar);
     }
     const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...defaults } = definition.defaults;
     concrete.set(sourceKey, { ...definition, defaults });
