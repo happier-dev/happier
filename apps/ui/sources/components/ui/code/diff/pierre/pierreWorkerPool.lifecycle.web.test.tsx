@@ -7,7 +7,8 @@ import { storage } from "@/sync/domains/state/storageStore";
 import { BrowserWorker } from "./pierreWorkerTestHelpers";
 import { PierreDiffViewer } from "./PierreDiffViewer.web";
 import { usePierreDiffRendererPreload } from "./pierreRendererLoader.web";
-import { getPierreDiffWorkerPoolFailed } from "./pierreWorkerPool.web";
+import { AttachedLanguages, AttachedThemes, isHighlighterLoaded, ResolvedLanguages } from "@pierre/diffs";
+import { getPierreDiffWorkerPool, getPierreDiffWorkerPoolFailed } from "./pierreWorkerPool.web";
 
 vi.mock("react-native", async () => (await import("@/dev/testkit/mocks/reactNative")).createReactNativeWebMock());
 vi.mock("react-native-unistyles", async () => (await import("@/dev/testkit/mocks/unistyles")).createUnistylesMock());
@@ -187,6 +188,62 @@ describe("Pierre worker pool consumer-driven lifecycle teardown", () => {
             expect(splitWorkers.every((w) => w.terminated)).toBe(true);
             const unifiedWorkers = BrowserWorker.instances.filter((w) => !w.terminated);
             expect(unifiedWorkers.length).toBe(1);
+        } finally {
+            await React.act(async () => root.unmount());
+            await Promise.resolve();
+            host.remove();
+        }
+    });
+
+    it("releases @pierre/diffs main-thread shared highlighter and resolved caches on idle while keeping workers on shiki-wasm", async () => {
+        const postMessageSpy = vi.spyOn(BrowserWorker.prototype, "postMessage");
+        const host = document.createElement("div");
+        document.body.append(host);
+        const root = createRoot(host);
+
+        try {
+            await React.act(async () => {
+                root.render(
+                    <PierreDiffViewer mode="unified" filePath="sample.txt" virtualized={false} unifiedDiff={SAMPLE_DIFF} />,
+                );
+            });
+
+            await vi.waitFor(() => {
+                expect(getPierreDiffWorkerPool({ style: "unified" })?.isInitialized()).toBe(true);
+            });
+
+            const initMessages = postMessageSpy.mock.calls
+                .map((call) => call[0] as { type?: string; preferredHighlighter?: string })
+                .filter((msg) => msg?.type === "initialize");
+            expect(initMessages.length).toBeGreaterThan(0);
+            expect(
+                initMessages.every((msg) => msg.preferredHighlighter === "shiki-wasm"),
+                "off-thread Pierre diff workers must keep shiki-wasm highlighting",
+            ).toBe(true);
+            expect(isHighlighterLoaded()).toBe(true);
+
+            // Unmounting the final viewer must dispose @pierre/diffs main-thread shared highlighter & resolved caches.
+            await React.act(async () => {
+                root.render(null);
+            });
+            await vi.waitFor(() => {
+                expect(isHighlighterLoaded(), "main-thread shared highlighter must dispose when idle").toBe(false);
+            });
+            expect(ResolvedLanguages.size, "resolved languages cache must clear on idle").toBe(0);
+            expect(AttachedLanguages.size, "attached languages cache must clear on idle").toBe(0);
+            expect(AttachedThemes.size, "attached themes cache must clear on idle").toBe(0);
+
+            // Immediately remounting after idle disposal must cleanly recreate a healthy pool and highlighter.
+            await React.act(async () => {
+                root.render(
+                    <PierreDiffViewer mode="unified" filePath="remount.txt" virtualized={false} unifiedDiff={SAMPLE_DIFF} />,
+                );
+            });
+            await vi.waitFor(() => {
+                expect(getPierreDiffWorkerPool({ style: "unified" })?.isInitialized()).toBe(true);
+                expect(isHighlighterLoaded()).toBe(true);
+            });
+            expect(getPierreDiffWorkerPoolFailed("unified")).toBe(false);
         } finally {
             await React.act(async () => root.unmount());
             await Promise.resolve();

@@ -1,4 +1,10 @@
-import type { SupportedLanguages } from '@pierre/diffs';
+import {
+    cleanUpResolvedLanguages,
+    cleanUpResolvedThemes,
+    disposeHighlighter,
+    preloadHighlighter,
+    type SupportedLanguages,
+} from '@pierre/diffs';
 import { WorkerPoolManager } from '@pierre/diffs/worker';
 
 import { ensureHappierPierreThemesRegistered, HAPPIER_PIERRE_THEME_IDS, type HappierPierreThemeIds } from './pierreThemeRegistry.web';
@@ -40,6 +46,51 @@ const teardownScheduledByStyle: Record<PierreDiffPresentationStyle, boolean> = {
     split: false,
 };
 
+let pendingMainThreadHighlighterDisposal: Promise<void> | null = null;
+let lastMainThreadThemeIds: HappierPierreThemeIds = HAPPIER_PIERRE_THEME_IDS;
+
+function hasAnyActivePierrePoolOrConsumer(): boolean {
+    return activeConsumersByStyle.unified > 0
+        || activeConsumersByStyle.split > 0
+        || poolByStyle.unified != null
+        || poolByStyle.split != null;
+}
+
+/**
+ * WorkerPoolManager initializes @pierre/diffs' main-thread shared_highlighter solely for plain-text
+ * placeholder ASTs (`forcePlainText: true`) and theme CSS vars, while syntax highlighting executes
+ * off-thread inside the Web Workers with `shiki-wasm`. Priming the main-thread singleton with
+ * `shiki-js` prevents @pierre/diffs from instantiating Oniguruma WASM (~16.48 MB HEAPU8) on the
+ * main thread while keeping `shiki-wasm` inside the idle-terminated Web Workers.
+ */
+function primeMainThreadPlainTextHighlighter(themeIds: HappierPierreThemeIds): void {
+    lastMainThreadThemeIds = themeIds;
+    void preloadHighlighter({
+        themes: [themeIds.light, themeIds.dark],
+        langs: ['text'],
+        preferredHighlighter: 'shiki-js',
+    }).catch(() => {});
+}
+
+function disposeIdleMainThreadHighlighterIfUnused(): void {
+    if (hasAnyActivePierrePoolOrConsumer()) return;
+    // Clear resolved theme/language caches synchronously before the async disposeHighlighter()
+    // microtask so an immediate remount awaits fresh resolution instead of racing the dying instance.
+    cleanUpResolvedLanguages();
+    cleanUpResolvedThemes();
+    const disposal = disposeHighlighter()
+        .catch(() => {})
+        .finally(() => {
+            if (pendingMainThreadHighlighterDisposal === disposal) {
+                pendingMainThreadHighlighterDisposal = null;
+            }
+            if (hasAnyActivePierrePoolOrConsumer()) {
+                primeMainThreadPlainTextHighlighter(lastMainThreadThemeIds);
+            }
+        });
+    pendingMainThreadHighlighterDisposal = disposal;
+}
+
 function scheduleIdleWorkerPoolTeardown(style: PierreDiffPresentationStyle): void {
     if (teardownScheduledByStyle[style]) return;
     teardownScheduledByStyle[style] = true;
@@ -51,6 +102,7 @@ function scheduleIdleWorkerPoolTeardown(style: PierreDiffPresentationStyle): voi
         poolByStyle[style] = undefined;
         poolThemeKeyByStyle[style] = undefined;
         idlePool.terminate();
+        disposeIdleMainThreadHighlighterIfUnused();
     });
 }
 
@@ -86,6 +138,7 @@ function failWorkerPool(style: PierreDiffPresentationStyle, error: unknown): voi
     poolByStyle[style] = null;
     poolThemeKeyByStyle[style] = undefined;
     failedPool?.terminate();
+    disposeIdleMainThreadHighlighterIfUnused();
     console.debug(`[pierre] ${style} worker pool failed; using Happier renderer`, error);
     for (const listener of poolListenersByStyle[style]) listener();
 }
@@ -137,6 +190,8 @@ export function getPierreDiffWorkerPool(params?: Readonly<{ style?: PierreDiffPr
         // as unhandled rejections in some environments.
         const probe = createPierreDiffWorker();
         probe.terminate();
+
+        primeMainThreadPlainTextHighlighter(themeIds);
 
         const created = new WorkerPoolManager(
             {
