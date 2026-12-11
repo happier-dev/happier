@@ -1,5 +1,6 @@
 import { recordPromptPreparationFailure } from '@/agent/prompts/library/homeReadPreparationError';
 import { $ZodError } from 'zod/v4/core';
+import { AccountScopedContentRootRequiredError } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import { readPromptLibraryCatalogRecordV1, readRetainedPromptLibraryRecordV1, type PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { isPromptExternalLinkForMachine } from '@happier-dev/protocol/prompts/library/promptExternalLinksV1';
@@ -43,7 +44,8 @@ function catalogReadFailure(error: unknown, aborted: boolean, current: boolean):
     : code === 'unauthorized' || code === 'forbidden' || code === 'unsupported' || code === 'account-mode-mismatch'
       || code === 'database_transaction_conflict_exhausted' ? code
     : isRetryableAccountEncryptionCurrentnessError(error) ? 'unreachable'
-    : code === 'account_storage_currentness_unavailable' || code === 'account_encryption_currentness_unavailable' ? 'encryption-material-unavailable'
+    : error instanceof AccountScopedContentRootRequiredError
+      || code === 'account_storage_currentness_unavailable' || code === 'account_encryption_currentness_unavailable' ? 'encryption-material-unavailable'
     : error instanceof $ZodError ? 'invalid-stored-content' : 'unreachable' };
 }
 

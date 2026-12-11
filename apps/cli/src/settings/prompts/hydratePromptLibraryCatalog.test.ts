@@ -1,9 +1,12 @@
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { logger } from '@/ui/logger';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { emptyPromptLibraryRecordV1, loadPromptLibraryCatalogV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowMutationV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowMutationV1Schema, PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { beginActivePromptLibraryCatalogRefresh, commitActivePromptLibraryCatalog, clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot, subscribeActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -60,6 +63,36 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
       builder: { workspaceWrites: 'deny' } } } } });
     expect(reads.filter(path => path !== '/v1/account/entity-rows/prompt-library'
       && path !== '/v1/account/encryption/currentness')).toEqual([]);
+  });
+  it('reports missing Account content custody when a valid v2 Prompt Library row cannot open', async () => {
+    const machineKey = new Uint8Array(32).fill(17);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const credentials: persistence.StoredCredentials = { ...seedAccount('prompt-root-required'),
+      encryption: { type: 'dataKey', machineKey, publicKey } };
+    const mode = 'e2ee';
+    const accountScopedWriteV2At = 1;
+    const content = sealPromptLibraryContentV1({ mode,
+      material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(9) },
+      writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At }),
+      record: emptyPromptLibraryRecordV1('coding', 1),
+    });
+    const logs = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode, version: 1, settingsVersion: 7, signingKeyFingerprint: 'signing-current',
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+        accountScopedWriteV2At, updatedAt: 1,
+      } };
+      expect(path).toBe('/v1/account/entity-rows/prompt-library');
+      return { status: 200, data: { status: 'listed', rows: [{ key: 'coding', revision: 1, content }] } };
+    });
+    expect(await refreshActivePromptLibraryCatalog({ credentials })).toEqual({
+      status: 'unavailable', reason: 'encryption-material-unavailable',
+    });
+    expect(logs).toHaveBeenCalledWith('[Session] Prompt preparation failed', expect.objectContaining({
+      step: 'prompt-library.read', errorClass: 'AccountScopedContentRootRequiredError', errorCode: 're_link_required',
+    }));
   });
   it('retains confirmed database rollback through prompt catalog hydration', async () => {
     const credentials = seedAccount('prompt-read-rollback');

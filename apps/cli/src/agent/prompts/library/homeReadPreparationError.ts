@@ -43,7 +43,7 @@ const diagnosticCodes: ReadonlySet<string> = new Set([
   'artifact_read_unavailable', 'artifact_read_invalid', 'artifact_encryption_material_unavailable',
   'artifact_account_mode_mismatch', 'account_encryption_mode_unavailable', 'artifact_content_unavailable', 'content_unavailable',
   'unauthorized', 'forbidden', 'unsupported', 'account-mode-mismatch', 'database_transaction_conflict_exhausted',
-  'scope-retired', 'catalog-unobserved', 'encryption-material-unavailable', 'invalid-stored-content',
+  'scope-retired', 'catalog-unobserved', 'encryption-material-unavailable', 'invalid-stored-content', 're_link_required',
   'unreachable', 'cancelled', 'profile_missing', 'profile_disabled', 'profile_ambiguous',
   'voice_target_binding_missing', 'voice_target_binding_invalid', 'voice_target_binding_target_is_carrier',
   'voice_target_binding_changed', 'voice_target_binding_control_retired',
@@ -51,7 +51,7 @@ const diagnosticCodes: ReadonlySet<string> = new Set([
 const diagnosticClasses: ReadonlySet<string> = new Set([
   'Error', 'TypeError', 'RangeError', 'SyntaxError', 'AbortError', 'AxiosError', 'ZodError', '$ZodError',
   'PromptStackPreparationError', 'HomeReadPreparationError', 'HomeTargetResolutionError',
-  'AccountEncryptionCurrentnessUnavailableError', 'ArtifactEncryptionMaterialUnavailableError',
+  'AccountEncryptionCurrentnessUnavailableError', 'ArtifactEncryptionMaterialUnavailableError', 'AccountScopedContentRootRequiredError',
   'VoicePromptTargetBindingError',
 ]);
 const diagnosticSchemaCodes: ReadonlySet<string> = new Set([
