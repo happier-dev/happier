@@ -2,6 +2,28 @@ import { expect, it } from 'vitest';
 import { createOpenCodeExternalSessionsContribution } from '../surfaces/sessions/external/contribution.js';
 import type { AgentExternalSessionsManagedEndpointRead, AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
 
+function accountingRequest(
+  managedEndpointRead: AgentExternalSessionsManagedEndpointRead,
+  directory?: string,
+): AgentExternalSessionsReadAccountingRequest {
+  const unavailable = () => { throw new Error('Accounting fixture only admits managed endpoint reads'); };
+  return {
+    source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096', ...(directory === undefined ? {} : { directory }) },
+    signal: new AbortController().signal,
+    managedEndpointRead,
+    ripgrep: { run: unavailable },
+    exec: {
+      agentCli: { checkReadiness: unavailable },
+      systemTools: { resolve: unavailable },
+      prepareNativeSocketDirectory: unavailable,
+      withSpawnAdmission: unavailable,
+      run: unavailable,
+      spawn: unavailable,
+      clients: { spawn: unavailable, connectJsonRpc: unavailable },
+    },
+  };
+}
+
 it('uses retained assistant API accounting once, including paid compaction, without part-summary duplication', async () => {
   let completed = 200;
   const managedEndpointRead: AgentExternalSessionsManagedEndpointRead = async ({ pathAndQuery }) => {
@@ -15,8 +37,11 @@ it('uses retained assistant API accounting once, including paid compaction, with
           parts: [{ type: 'step-finish', cost: 0.25, tokens: { input: 10, output: 5 } }] }] : []), { headers: { 'content-type': 'application/json' } });
     return { ok: response.ok, status: response.status, statusText: response.statusText, headers: Object.fromEntries(response.headers.entries()), body: response.body };
   };
-  const request = { source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' }, signal: new AbortController().signal,
-    deadlineAtMs: Date.now() + 30_000, maxSerializedBytes: 100_000, managedEndpointRead };
+  const request = {
+    ...accountingRequest(managedEndpointRead),
+    deadlineAtMs: Date.now() + 30_000,
+    maxSerializedBytes: 100_000,
+  };
   const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
   const result = await contribution.readAccounting?.(request);
   expect(await contribution.resolveSource?.(request)).toMatchObject({ ok: true, value: { accountingSource: { accountingSources: ['opencode-native-accounting'] } } });
@@ -63,7 +88,7 @@ it('reads only a changed Session among retained histories and no messages for an
     return { ok: response.ok, status: response.status, statusText: response.statusText, headers, body: response.body };
   };
   const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
-  const request = { source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' }, signal: new AbortController().signal, managedEndpointRead };
+  const request = accountingRequest(managedEndpointRead);
   const first = await contribution.readAccounting!(request);
   expect(first).toMatchObject({ ok: true, value: { outcome: 'advanced' } });
   if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Initial capture failed');
@@ -118,8 +143,7 @@ it('retains V2 paid compaction and disjoint reasoning through the shared wire no
     return { ok: true, status: 200, statusText: 'OK', headers: {}, body: response.body };
   };
   const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
-  const request = { source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' },
-    signal: new AbortController().signal, managedEndpointRead };
+  const request = accountingRequest(managedEndpointRead);
   const result = await contribution.readAccounting?.(request);
   expect(result).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'v2-compaction',
     accounting: { outputIncludesReasoning: false, inputIncludesCache: false },
@@ -145,8 +169,7 @@ it('does not read messages outside a consented directory on a shared endpoint in
     return { ok: response.ok, status: response.status, statusText: response.statusText, headers: {}, body: response.body };
   };
   const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
-  const request = { source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096', directory: '/included' },
-    signal: new AbortController().signal, managedEndpointRead };
+  const request = accountingRequest(managedEndpointRead, '/included');
   const first = await contribution.readAccounting!(request);
   if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Initial directory capture failed');
   messageReads.length = 0;
@@ -194,13 +217,7 @@ it('reads exact paid messages in a consented directory and walks all pages after
     return { ok: response.ok, status: response.status, statusText: response.statusText, headers: {}, body: response.body };
   };
   const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
-  const unavailable = () => { throw new Error('Accounting fixture only admits managed endpoint reads'); };
-  const request: AgentExternalSessionsReadAccountingRequest = { source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096', directory },
-    signal: new AbortController().signal, managedEndpointRead, ripgrep: { run: unavailable }, exec: {
-      agentCli: { checkReadiness: unavailable }, systemTools: { resolve: unavailable },
-      prepareNativeSocketDirectory: unavailable, withSpawnAdmission: unavailable, run: unavailable, spawn: unavailable,
-      clients: { spawn: unavailable, connectJsonRpc: unavailable },
-    } };
+  const request = accountingRequest(managedEndpointRead, directory);
   const initial = await contribution.readAccounting!(request);
   if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Initial capture failed');
   expect(initial.value.observations.map(row => row.inferenceId)).toEqual(['msg-head', 'msg-old']);
