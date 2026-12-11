@@ -319,9 +319,9 @@ export async function ensureHappyServerManagedInfra({
   }
   if (Number.isFinite(serverPort) && serverPort > 0) reservedPorts.add(serverPort);
 
+  const pinnedPgPort = coercePort(existingEnv.HAPPIER_STACK_PG_PORT ?? env.HAPPIER_STACK_PG_PORT);
   const pgPort = managedPostgres
-    ? coercePort(existingEnv.HAPPIER_STACK_PG_PORT ?? env.HAPPIER_STACK_PG_PORT) ??
-      (await pickNextFreeTcpPortImpl(serverPort + 1000, { reservedPorts }))
+    ? pinnedPgPort ?? (await pickNextFreeTcpPortImpl(serverPort + 1000, { reservedPorts }))
     : null;
   if (pgPort != null) reservedPorts.add(pgPort);
   const redisPort =
@@ -417,6 +417,7 @@ export async function ensureHappyServerManagedInfra({
     projectName,
     infraDir,
     secretFile,
+    unpinnedPostgresPort: pinnedPgPort == null ? pgPort : null,
     env: {
       DATABASE_URL: databaseUrl,
       REDIS_URL: redisUrl,

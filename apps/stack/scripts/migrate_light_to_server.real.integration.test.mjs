@@ -103,7 +103,12 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     `, otherDir);
     const keyPath = join(temp, 'master-secret');
     const targetEnvPath = join(temp, 'target-env');
-    await writeFile(targetEnvPath, `HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=${keyPath}\n`);
+    await writeFile(targetEnvPath, [
+      'HAPPIER_STACK_SERVER_COMPONENT=happier-server',
+      `DATABASE_URL=${target.url}`,
+      `HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=${keyPath}`,
+      '',
+    ].join('\n'));
     const recovery = sourceSecret => ({
       sourceSecret,
       baseDir: temp,

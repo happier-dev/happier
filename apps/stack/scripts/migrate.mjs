@@ -151,7 +151,11 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     provider: toProvider.provider,
     task: 'copy-light-to-server',
     source: { provider: 'pglite', pgliteDbDir: snapshotDbDir },
-    target: { provider: toProvider.provider, databaseUrl: infra.env.DATABASE_URL },
+    target: {
+      provider: toProvider.provider,
+      databaseUrl: infra.env.DATABASE_URL,
+      unpinnedPostgresPort: infra.unpinnedPostgresPort,
+    },
     force,
     recovery: {
       envPath: to.envPath,

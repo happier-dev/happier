@@ -152,10 +152,13 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
       if (process.argv.includes("migrate:deploy") && process.env.HAPPIER_DB_PROVIDER === "postgres"
           && process.env.DIRECT_URL === "postgresql://db.example.test/unrelated") process.exit(1);
       if (process.argv.includes("migrate:deploy") && process.env.HAPPIER_DB_PROVIDER === "pglite"
-          && process.env.HSTACK_TEST_ROTATE_TARGET_SECRET) {
-        const path = process.env.HSTACK_TEST_ROTATE_TARGET_SECRET;
+          && process.env.HSTACK_TEST_CHANGE_TARGET_ENV) {
+        const [path, updates] = JSON.parse(process.env.HSTACK_TEST_CHANGE_TARGET_ENV);
         const { readFileSync, writeFileSync } = require('node:fs');
-        writeFileSync(path, readFileSync(path, 'utf8').replace('HANDY_MASTER_SECRET=source-secret', 'HANDY_MASTER_SECRET=rotated-secret'));
+        const lines = readFileSync(path, 'utf8').split('\\n')
+          .filter(line => !Object.hasOwn(updates, line.split('=')[0]));
+        const entries = Object.entries(updates).map(([key, value]) => key + '=' + value);
+        writeFileSync(path, [...lines, ...entries, ''].join('\\n'));
       }
     `,
   });
@@ -289,13 +292,29 @@ test('light-to-server allows a forced merge into an account-only target with a m
 test('light-to-server rejects a forced merge when the configured target master secret changes during staging', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createCopyFixture(t, 0, 1);
   await appendFile(fixture.toEnvPath, 'HANDY_MASTER_SECRET=source-secret\n');
-  fixture.env.HSTACK_TEST_ROTATE_TARGET_SECRET = fixture.toEnvPath;
+  fixture.env.HSTACK_TEST_CHANGE_TARGET_ENV = JSON.stringify([fixture.toEnvPath, { HANDY_MASTER_SECRET: 'rotated-secret' }]);
 
   const result = await runMigration(fixture, '--force');
 
   assert.equal(await readEnvValueFromFile(fixture.toEnvPath, 'HANDY_MASTER_SECRET'), 'rotated-secret');
   assert.notEqual(result.code, 0);
   assert.match(result.stderr, /cannot merge.*effective master secret/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
+});
+
+test('light-to-server rejects a forced merge when the target switches databases during staging', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 1);
+  await appendFile(fixture.toEnvPath, 'HANDY_MASTER_SECRET=target-secret\n');
+  const otherDatabaseUrl = 'postgresql://db.example.test/other-target';
+  fixture.env.HSTACK_TEST_CHANGE_TARGET_ENV = JSON.stringify([fixture.toEnvPath, {
+    DATABASE_URL: otherDatabaseUrl, HANDY_MASTER_SECRET: 'source-secret',
+  }]);
+
+  const result = await runMigration(fixture, '--force');
+
+  assert.equal(await readEnvValueFromFile(fixture.toEnvPath, 'DATABASE_URL'), otherDatabaseUrl);
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /target database configuration changed during staging/);
   await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
 });
 

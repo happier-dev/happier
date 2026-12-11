@@ -12,6 +12,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseEnvToObject } from '../env/dotenv.mjs';
 import { ensureEnvFileUpdated } from '../env/env_file.mjs';
 import { getEnvValue } from '../env/values.mjs';
+import { isCanonicalManagedPostgresAuthority, resolveEffectiveDbProvider } from './effective_db_provider.mjs';
+import { coercePort } from './port.mjs';
 
 const RESULT_KEY = 'happierServerDatabaseTask';
 const serverDir = process.cwd();
@@ -154,8 +156,25 @@ async function readKeyringForMigration({ raw, path, key }) {
   }
 }
 
-async function publishRecovery({ envPath, baseDir, keyrings, sourceSecret }, occupied) {
+function matchesLockedDestination(env, { databaseUrl, unpinnedPostgresPort }) {
+  const serverComponentName = getEnvValue(env, 'HAPPIER_STACK_SERVER_COMPONENT') || 'happier-server-light';
+  const provider = resolveEffectiveDbProvider({ serverComponentName, env });
+  if (serverComponentName !== 'happier-server' || !provider.ok || provider.provider !== 'postgres') return false;
+  const configuredUrl = getEnvValue(env, 'DATABASE_URL');
+  if (configuredUrl) return configuredUrl === databaseUrl.trim();
+  if (getEnvValue(env, 'DIRECT_URL')) return false;
+  // An ephemeral managed port is held by the infrastructure started for this copy.
+  return isCanonicalManagedPostgresAuthority({
+    databaseUrl,
+    env: { ...env, HAPPIER_STACK_PG_PORT: coercePort(env.HAPPIER_STACK_PG_PORT) ?? unpinnedPostgresPort },
+  });
+}
+
+async function publishRecovery({ envPath, baseDir, keyrings, sourceSecret }, occupied, target) {
   const targetEnv = parseEnvToObject(await readFile(envPath, 'utf8'));
+  if (!matchesLockedDestination(targetEnv, target)) {
+    throw new Error('[migrate] target database configuration changed during staging');
+  }
   const managed = targetEnv.HAPPIER_STACK_MANAGED_INFRA !== '0';
   // Light uses a configured sealing secret verbatim. Managed targets trim both input forms.
   if (managed && sourceSecret !== sourceSecret.trim()) {
@@ -197,7 +216,7 @@ async function publishRecovery({ envPath, baseDir, keyrings, sourceSecret }, occ
   await ensureEnvFileUpdated({ envPath, updates, mode });
 }
 
-async function copyLightToServer(sourceDb, targetDb, { force, access, recovery }) {
+async function copyLightToServer(sourceDb, targetDb, { force, access, recovery, target }) {
   // Keep the destination admission exclusive through recovery publication and commit.
   const [{ acquired }] = await targetDb.$queryRaw`
     SELECT pg_try_advisory_xact_lock(hashtextextended('happier-stack:light-to-server', 0)) AS acquired
@@ -220,7 +239,7 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery }
   if (occupied && !recovery) {
     throw new Error('[migrate] cannot merge into an occupied target unless its effective master secret matches the source');
   }
-  if (recovery) await publishRecovery(recovery, occupied);
+  if (recovery) await publishRecovery(recovery, occupied, target);
   const copyAll = async (model, projectRows) => {
     const rows = await sourceDb[model].findMany();
     if (rows.length) await targetDb[model].createMany({ data: projectRows ? projectRows(rows) : rows, skipDuplicates: true });
@@ -279,6 +298,7 @@ const TASKS = {
         access: request.access,
         force: request.force === true,
         recovery: request.recovery,
+        target: request.target,
       }), { timeout: 2_147_483_647, isolationLevel: 'ReadCommitted' });
     }),
 };
