@@ -21,11 +21,7 @@ import {
   readClaudeConnectedServiceHomeProvenance,
   writeClaudeConnectedServiceHomeProvenance,
 } from '../claudeConnectedServiceHomeProvenance';
-import {
-  readClaudeOauthAccountIdentity,
-  readClaudeRootConfigFile,
-  reconcileClaudeAccountScopedRootConfigFile,
-} from '../claudeRootConfig';
+import { reconcileClaudeAccountScopedRootConfigFile } from '../claudeRootConfig';
 import { materializeClaudeWorkspaceTrust } from '../materializeClaudeWorkspaceTrust';
 import {
   buildClaudeCodeCredentialPayload,
@@ -389,34 +385,23 @@ function scheduleStaleClaudeCodeMacOsKeychainCredentialSweep(params: Readonly<{
   timer.unref?.();
 }
 
-async function shouldPreserveClaudeAccountScopedState(params: Readonly<{
-  record: ConnectedServiceCredentialRecordV1;
+async function canPreserveClaudeCredentialState(params: Readonly<{
+  incomingCredential: ClaudeCodeNativeCredentialPayload;
+  hasProviderIdentity: boolean;
   targetClaudeConfigDir: string;
 }>): Promise<boolean> {
-  const credentialIdentity = readClaudeSubscriptionCredentialIdentity(params.record);
-  if (!credentialIdentity) return false;
-  const provenance = await readClaudeConnectedServiceHomeProvenance(params.targetClaudeConfigDir);
-  if (provenance?.credentialProfileId !== params.record.profileId) return false;
   const existingCredential = await readClaudeCodeNativeCredentialFile(params.targetClaudeConfigDir);
-  const incomingCredential = buildClaudeCodeCredentialPayload(params.record);
-  if (!existingCredential || incomingCredential.status !== 'ok') return false;
+  if (!existingCredential) return false;
   // A setup token (or OAuth record without identity) cannot prove a changed credential belongs
   // to the same account. Preserve its account caches only while the exact credential is unchanged.
-  if (!credentialIdentity.providerAccountId && !credentialIdentity.providerEmail) {
+  if (!params.hasProviderIdentity) {
     return computeClaudeCodeCredentialFingerprint(existingCredential.payload)
-      === computeClaudeCodeCredentialFingerprint(incomingCredential.payload);
+      === computeClaudeCodeCredentialFingerprint(params.incomingCredential);
   }
   const existingOauth = existingCredential.payload.claudeAiOauth;
-  const incomingOauth = incomingCredential.payload.claudeAiOauth;
-  if (
-    existingOauth.subscriptionType !== incomingOauth.subscriptionType
-    || existingOauth.rateLimitTier !== incomingOauth.rateLimitTier
-  ) return false;
-  const root = await readClaudeRootConfigFile(join(params.targetClaudeConfigDir, '.claude.json'));
-  const identity = readClaudeOauthAccountIdentity(root?.oauthAccount);
-  if (credentialIdentity.providerAccountId && identity.accountId !== credentialIdentity.providerAccountId) return false;
-  if (credentialIdentity.providerEmail && identity.email !== credentialIdentity.providerEmail) return false;
-  return true;
+  const incomingOauth = params.incomingCredential.claudeAiOauth;
+  return existingOauth.subscriptionType === incomingOauth.subscriptionType
+    && existingOauth.rateLimitTier === incomingOauth.rateLimitTier;
 }
 
 async function stripLegacyRefreshTokensFromManagedClaudeHome(claudeConfigDir: string): Promise<void> {
@@ -484,10 +469,6 @@ export async function materializeClaudeSubscriptionNativeAuthHome(params: Readon
   });
   const health = classifyClaudeCodeCredentialHealth(params.record);
   const builtCredentialPayload = buildClaudeCodeCredentialPayload(params.record);
-  const preserveExistingAccountState = await shouldPreserveClaudeAccountScopedState({
-    record: params.record,
-    targetClaudeConfigDir: params.targetClaudeConfigDir,
-  });
   const oauthIdentity = readClaudeSubscriptionCredentialIdentity(params.record)
     ?? { providerAccountId: null, providerEmail: null, providerOrganizationId: null };
   const identityDiagnostic = buildClaudeSubscriptionNativeAuthIdentityDiagnostic({
@@ -550,6 +531,12 @@ export async function materializeClaudeSubscriptionNativeAuthHome(params: Readon
         identityDiagnostic,
       };
     }
+    const preserveExistingAccountState = existingProvenance?.credentialProfileId === params.record.profileId
+      && await canPreserveClaudeCredentialState({
+        incomingCredential: builtCredentialPayload.payload,
+        hasProviderIdentity: Boolean(oauthIdentity.providerAccountId || oauthIdentity.providerEmail),
+        targetClaudeConfigDir: params.targetClaudeConfigDir,
+      });
     const syncDiagnostics = params.sessionStateMode === 'existing' ? [] : (await syncClaudeConnectedServiceHome({
       sourceEnv: params.sourceEnv,
       targetDir: params.targetClaudeConfigDir,

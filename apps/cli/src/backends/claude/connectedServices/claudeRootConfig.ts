@@ -69,10 +69,15 @@ export function reconcileClaudeAccountScopedRootConfig(params: Readonly<{
     ...params.rootConfig,
     hasCompletedOnboarding: true,
   };
-  const existingOrganizationId = readClaudeOauthAccountIdentity(params.rootConfig.oauthAccount).providerOrganizationId;
+  const existingIdentity = readClaudeOauthAccountIdentity(params.rootConfig.oauthAccount);
+  const accountMatches = params.providerAccountId === null
+    || existingIdentity.accountId === params.providerAccountId;
+  const emailMatches = params.providerEmail === null || existingIdentity.email === params.providerEmail;
   const organizationMatches = params.providerOrganizationId === undefined
-    || existingOrganizationId === params.providerOrganizationId;
-  if (params.preserveExistingAccountState && organizationMatches) return sanitizeClaudeRootConfig(providerReadyRoot);
+    || existingIdentity.providerOrganizationId === params.providerOrganizationId;
+  if (params.preserveExistingAccountState && accountMatches && emailMatches && organizationMatches) {
+    return sanitizeClaudeRootConfig(providerReadyRoot);
+  }
   const next: ClaudeRootConfigJson = { ...providerReadyRoot };
   for (const key of CLAUDE_ACCOUNT_SCOPED_ROOT_KEYS) delete next[key];
   const oauthAccount = {
