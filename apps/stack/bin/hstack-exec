@@ -1744,7 +1744,7 @@ read_fresh_cache() {
     fi
     available=1
   fi
-  printf '%s %s %s %s %s\n' "$available" "$score" "$capacity" "$(printf '%s\n' "$cached_sample" | awk '{print $(NF-1), ($27 ~ /^[0-9]+$/ ? $27 : "-")}')"
+  printf '%s %s %s %s\n%s\n' "$available" "$score" "$capacity" "$(printf '%s\n' "$cached_sample" | awk '{print $(NF-1), ($27 ~ /^[0-9]+$/ ? $27 : "-")}')" "$cached_sample"
 }
 
 report_placement_exclusion() {
@@ -1798,14 +1798,17 @@ probe_target() {
         printf '%s %s 0 - 1 %s\n' "$number" "$name" "$(placement_probe_failure_reason "$load_probe_status")"
         return
       fi
-      IFS=' ' read -r _cached_available cached_score cached_capacity runtime_worker_target cached_identity_floor <<EOF
+      {
+        IFS=' ' read -r _cached_available cached_score cached_capacity runtime_worker_target cached_identity_floor
+        IFS= read -r cached_telemetry
+      } <<EOF
 $cached
 EOF
       runtime_native_preference=0
       case ",$runtime_build_components," in
         *,daemon,*) [ "$runtime_worker_target" = "$runtime_build_target" ] || runtime_native_preference=1 ;;
       esac
-      printf '%s %s %s %s %s cached %s %s\n' "$number" "$name" "$probe_available" "$cached_score" "$cached_capacity" "$runtime_native_preference" "${cached_identity_floor:--}"
+      printf '%s %s %s %s %s cached %s %s\n%s\n' "$number" "$name" "$probe_available" "$cached_score" "$cached_capacity" "$runtime_native_preference" "${cached_identity_floor:--}" "$cached_telemetry"
       return
     elif [ "$cached_available" = 2 ]; then
       report_insufficient_memory_capacity "$name" "$(sed -n '1p' "$cache_dir/$name.telemetry")"
@@ -1863,7 +1866,7 @@ EOF
     # instead of erasing them: an erased queue read as zero backlog and drew all
     # heavy work to that worker (2026-11-17 nl1: 83 waiting, nl3 0).
     telemetry_previous=$(sed -n '1p' "$telemetry_cache" 2>/dev/null || true)
-    telemetry=$(printf '%s\n' "$sample" | awk -v heavy="$heavyweight_placement_required" -v previous="$telemetry_previous" '{for(i=1;i<=15;i++){if($i !~ /^[0-9]+([.][0-9]+)?$/)$i=0} platform=($16=="linux"||$16=="darwin")?$16:"unknown"; if ($19 == "" && split(previous, kept, " ") >= 20 && kept[16] == platform && kept[19] ~ /^[0-9]+$/) {for(i=17;i<=26;i++) $i=(i in kept ? kept[i] : "")} printf "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,platform,($17==""?$7:$17),($18==""?0:$18),($19==""?"unknown":$19),($20==""?(heavy?0:"unknown"):$20); for(i=21;i<=27;i++) printf " %s", ($i ~ /^[0-9]+$/ ? $i : "unknown"); printf "\n"}')
+    telemetry=$(printf '%s\n' "$sample" | awk -v heavy="$heavyweight_placement_required" -v previous="$telemetry_previous" '{for(i=1;i<=15;i++){if($i !~ /^[0-9]+([.][0-9]+)?$/)$i=0} platform=($16=="linux"||$16=="darwin")?$16:"unknown"; if (!heavy && $19 !~ /^[0-9]+$/ && split(previous, kept, " ") >= 20 && kept[16] == platform && kept[19] ~ /^[0-9]+$/) {for(i=17;i<=26;i++) $i=(i in kept ? kept[i] : "")} printf "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,platform,($17==""?$7:$17),($18==""?0:$18),($19==""?"unknown":$19),($20==""?(heavy?0:"unknown"):$20); for(i=21;i<=27;i++) printf " %s", ($i ~ /^[0-9]+$/ ? $i : "unknown"); printf "\n"}')
     telemetry_temporary=$(create_cache_temporary "$telemetry_cache" 2>/dev/null || true)
     if [ -n "$telemetry_temporary" ]; then
       printf '%s\n' "$telemetry" > "$telemetry_temporary" && \
@@ -1880,8 +1883,8 @@ EOF
       rm -f -- "$temporary" 2>/dev/null || true
     fi
     if [ -n "$score" ]; then
-      printf '%s %s %s %s %s fresh %s %s\n' "$number" "$name" "$probe_available" "$score" "$capacity" "$runtime_native_preference" \
-        "$(printf '%s\n' "$sample" | awk '{print ($27 ~ /^[0-9]+$/ ? $27 : "-")}')"
+      printf '%s %s %s %s %s fresh %s %s\n%s\n' "$number" "$name" "$probe_available" "$score" "$capacity" "$runtime_native_preference" \
+        "$(printf '%s\n' "$sample" | awk '{print ($27 ~ /^[0-9]+$/ ? $27 : "-")}')" "$telemetry"
     else
       report_insufficient_memory_capacity "$name" "$sample"
       printf '%s %s 0 - 1 memory-capacity\n' "$number" "$name"
@@ -2177,16 +2180,19 @@ EOF
     fi
     candidate_effective=$(awk -v score="$candidate_score" -v active="$candidate_active" -v queued="$candidate_queued" -v capacity="$candidate_capacity" 'BEGIN {printf "%.6f", score + ((active + queued) / capacity)}')
     if [ "$heavyweight_placement_required" -eq 1 ] || [ "$candidate_name" = "$typecheck_running_target" ]; then
-      candidate_memory=$(awk '{print ($17 != "" ? $17 : $7)}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null || true)
+      # Score and broker facts come from the same probe result. A concurrent
+      # launcher can replace the shared diagnostic telemetry at any time.
+      candidate_memory=$(awk 'NR == 2 {print ($17 != "" ? $17 : $7)}' "$result_path" 2>/dev/null || true)
       # A backlog is queued memory divided by admission's achievable capacity:
       # the memory waves ahead of a new job. Compare it before CPU load rather
       # than inventing a weight between those independent resources.
-      candidate_queue_sample=$(awk '{capacity=($19 ~ /^[0-9]+$/ && $19 > 0 ? $19 : $8); queued=$20+0; printf "%.0f %.9f", queued, (capacity > 0 ? queued/capacity : 0)}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null || printf '0 0')
+      candidate_queue_sample=$(awk 'NR == 2 {capacity=($19 ~ /^[0-9]+$/ && $19 > 0 ? $19 : $8); queued=$20+0; printf "%.0f %.9f", queued, (capacity > 0 ? queued/capacity : 0)}' "$result_path" 2>/dev/null || printf '0 0')
+      candidate_queue_sample=${candidate_queue_sample:-0 0}
       candidate_queued_memory=${candidate_queue_sample%% *}
       if [ "$heavyweight_placement_required" -eq 1 ]; then candidate_queue_pressure=${candidate_queue_sample#* }; fi
       # CPU headroom is optional cached admission metadata. Older brokers keep
       # the existing memory/load order without another observation.
-      candidate_cpu_sample=$(awk 'NF >= 24 && $21 ~ /^[0-9]+$/ && $21 > 0 && $23 ~ /^[0-9]+$/ && $24 ~ /^[0-9]+$/ {print $21, $23, $24}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null || true)
+      candidate_cpu_sample=$(awk 'NR == 2 && NF >= 24 && $21 ~ /^[0-9]+$/ && $21 > 0 && $23 ~ /^[0-9]+$/ && $24 ~ /^[0-9]+$/ {print $21, $23, $24}' "$result_path" 2>/dev/null || true)
       if [ -n "$candidate_cpu_sample" ]; then
         IFS=' ' read -r candidate_total_cpu candidate_unreserved_cpu candidate_queued_cpu <<EOF
 $candidate_cpu_sample
@@ -2213,7 +2219,7 @@ EOF
     fi
     if [ "$heavyweight_placement_required" -eq 1 ] && [ "$candidate_name" != local ]; then
       IFS=' ' read -r candidate_platform candidate_achievable candidate_projected <<EOF
-$(awk '{print $16, $19, ($26 == "" ? "-" : $26)}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null)
+$(awk 'NR == 2 {print $16, $19, ($26 == "" ? "-" : $26)}' "$result_path" 2>/dev/null)
 EOF
       if [ "$candidate_platform" = darwin ]; then
         # A Mac runs no admission broker, so it never "fits now" ahead of the
@@ -2252,7 +2258,16 @@ EOF
           ''|*[!0-9]*) ;;
           *) [ "$candidate_achievable" -ge "$candidate_floor" ] || candidate_native_preference=$((candidate_native_preference + 2)) ;;
         esac
-        case "$candidate_projected" in ''|*[!0-9]*) ;; *) candidate_expected_start=$candidate_projected ;; esac
+        # A zero in the broker's memory simulation is not an immediate
+        # start if this command cannot fit its sampled memory or CPU budget.
+        # Fall back to the existing CPU/memory backlog comparison in that case.
+        case "$candidate_projected" in
+          0) if [ "$candidate_memory" -ge "$candidate_floor" ] && [ "$candidate_cpu_fits" = 1 ]; then
+               candidate_expected_start=0
+             fi ;;
+          ''|*[!0-9]*) ;;
+          *) candidate_expected_start=$candidate_projected ;;
+        esac
       fi
     fi
     # Preserve affinity/native/fit priority. Within it, backlog precedes the

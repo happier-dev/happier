@@ -2600,9 +2600,9 @@ test('AUTO light observation keeps the last measured broker queue for heavy plac
   const heavy = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
   assert.equal(heavy.status, 0, heavy.stderr);
   const telemetryPath = join(fixture.stackDir, 'dev-target-command-load-native/nl1.telemetry');
-  // A lightweight remote observation reports host facts only (16 fields).
+  // The lightweight remote probe emits placeholders for unmeasured broker fields.
   const ssh = join(fixture.binDir, 'ssh');
-  await writeFile(ssh, (await readFile(ssh, 'utf8')).replace(/printf '%s\\n' '8 [^']*'/, `printf '%s\\n' '8 0.1 0.5 22000000 20 0 ${gibKiB(64)} 33554432 0 0 0 0 0 0 0 linux'`));
+  await writeFile(ssh, (await readFile(ssh, 'utf8')).replace(/printf '%s\\n' '8 [^']*'/, `printf '%s\\n' '8 0.1 0.5 22000000 20 0 ${gibKiB(64)} 33554432 0 0 0 0 0 0 0 linux ${gibKiB(64)} 0 unknown unknown unknown unknown unknown unknown unknown unknown unknown'`));
   const light = spawnSync('/bin/sh', [launcher, '--', 'cat', 'source'], fixture.invocation);
   assert.equal(light.status, 0, light.stderr);
   const fields = (await readFile(telemetryPath, 'utf8')).trim().split(/\s+/);
