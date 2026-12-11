@@ -217,6 +217,7 @@ export interface SessionListRenderableSession {
     active: boolean;
     activeAt: number;
     archivedAt?: number | null;
+    currentStorageState?: Session['currentStorageState'];
     pendingVersion?: number;
     pendingCount?: number;
     pendingBlockedCount?: number;
@@ -848,6 +849,7 @@ export function buildSessionListRenderableFromSession(
         active: session.active,
         activeAt: session.activeAt,
         archivedAt: session.archivedAt ?? null,
+        currentStorageState: session.currentStorageState,
         pendingVersion: session.pendingVersion,
         pendingCount: session.pendingCount,
         pendingBlockedCount: session.pendingBlockedCount,
@@ -1217,6 +1219,7 @@ export function areSessionListRenderablesEqual(
         && previous.active === next.active
         && previous.activeAt === next.activeAt
         && (previous.archivedAt ?? null) === (next.archivedAt ?? null)
+        && previous.currentStorageState === next.currentStorageState
         && (previous.pendingVersion ?? null) === (next.pendingVersion ?? null)
         && (previous.pendingCount ?? null) === (next.pendingCount ?? null)
         && (previous.pendingBlockedCount ?? null) === (next.pendingBlockedCount ?? null)
@@ -1332,6 +1335,7 @@ export function didSessionListRenderableStructuralFieldsChange(
     if (previous.active !== next.active) return true;
     if (previous.createdAt !== next.createdAt) return true;
     if ((previous.archivedAt ?? null) !== (next.archivedAt ?? null)) return true;
+    if (previous.currentStorageState !== next.currentStorageState) return true;
     if ((previous.keepVisibleWhenInactive === true) !== (next.keepVisibleWhenInactive === true)) return true;
 
     const prevMeta = previous.metadata;
@@ -1415,6 +1419,7 @@ export function didSessionListRenderableWarmCacheFieldsChange(
     // Heartbeat freshness stays live without invalidating the persisted content projection.
     // The next content/state change still saves the latest activeAt with the row.
     if ((previous.archivedAt ?? null) !== (next.archivedAt ?? null)) return true;
+    if (previous.currentStorageState !== next.currentStorageState) return true;
     if ((previous.pendingCount ?? null) !== (next.pendingCount ?? null)) return true;
     if ((previous.pendingBlockedCount ?? null) !== (next.pendingBlockedCount ?? null)) return true;
     if ((previous.pendingVersion ?? null) !== (next.pendingVersion ?? null)) return true;
@@ -1480,6 +1485,7 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     if (previous.presence !== next.presence) return false;
     if (previous.thinking !== next.thinking) return false;
     if ((previous.archivedAt ?? null) !== (next.archivedAt ?? null)) return false;
+    if (previous.currentStorageState !== next.currentStorageState) return false;
     if ((previous.pendingCount ?? null) !== (next.pendingCount ?? null)) return false;
     if ((previous.pendingBlockedCount ?? null) !== (next.pendingBlockedCount ?? null)) return false;
     if ((previous.pendingVersion ?? null) !== (next.pendingVersion ?? null)) return false;

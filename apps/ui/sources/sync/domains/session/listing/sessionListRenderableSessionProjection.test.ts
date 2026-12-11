@@ -8,7 +8,7 @@ import { getSessionName, getSessionStatus } from '@/utils/sessions/sessionUtils'
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 
 import { applySessionListRenderablePatch, areSessionListRenderablesEqual, buildSessionListRenderableFromSession } from './sessionListRenderable';
-import { buildSessionFromListRenderable, createSessionListPresentationSource, readSessionListPresentationPendingFlags, isSessionListRenderableNewerThanSession } from './sessionListRenderableSessionProjection';
+import { buildSessionFromListRenderable, createSessionListPresentationSource, getSessionListRenderableStorageKind, readSessionListPresentationPendingFlags, isSessionListRenderableNewerThanSession } from './sessionListRenderableSessionProjection';
 import { sessionRuntimeObservations } from '../sessionRuntimeObservation';
 import type { Message } from '@happier-dev/session-core/messages';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
@@ -17,6 +17,16 @@ import { matchSessionListFilterV1, normalizeSessionListFilterV1 } from '@happier
 import { areStoredSessionsEqual } from '@/sync/store/domains/areStoredSessionsEqual';
 import { SESSION_LIST_DOCUMENT_ADMISSION } from '../sessionDocumentAdmission';
 import { hasAuthoritativeSessionRouteData } from '../hasAuthoritativeSessionRouteData';
+
+it('moves a retained row to External when its server transcript storage changes', () => {
+    const hosted = createSessionFixture({ currentStorageState: 'hosted' });
+    const previous = buildSessionListRenderableFromSession(hosted);
+    const moved = buildSessionListRenderableFromSession({ ...hosted, currentStorageState: 'machine_only' }, previous);
+    expect(getSessionListRenderableStorageKind(previous)).toBe('persisted');
+    expect(getSessionListRenderableStorageKind(moved)).toBe('direct');
+    expect(areSessionListRenderablesEqual(previous, moved)).toBe(false);
+    expect(buildSessionFromListRenderable(moved, { baseSession: hosted }).currentStorageState).toBe('machine_only');
+});
 
 it('retains compact server question attention without a held ledger only while running and unarchived', () => {
     const full = createSessionFixture({ active: true, archivedAt: 300, agentState: null,

@@ -278,6 +278,22 @@ describe('socket update handling: plaintext update-session', () => {
         expect(params.invalidateSessions).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('moves a cache-only Session to External on the retention sweep push (state payload: %s)', async (hasStatePayload) => {
+        const id = 'swept-retention-row';
+        const serverId = String(getActiveServerSnapshot().serverId);
+        replaceActiveSessionListRows([{ ...buildSession(id), currentStorageState: 'hosted', hasPendingPermissionRequests: false,
+            hasPendingUserActionRequests: false }]);
+        const params = buildBaseParams({ sourceServerId: serverId });
+        const { getSessionListRenderableStorageKind } = await import('@/sync/domains/session/listing/sessionListRenderableSessionProjection');
+        const readStorageKind = () => getSessionListRenderableStorageKind(storage.getState().sessionListRowsByServerId[serverId][id]);
+        expect(readStorageKind()).toBe('persisted');
+        await handleSocketUpdate({ ...params, update: { id: 'retention-sweep', seq: 2, createdAt: 2,
+            body: { t: 'update-session', id, currentStorageState: 'machine_only', lastViewedSessionSeq: 1,
+                ...(hasStatePayload ? { agentState: { version: 2, value: null } } : {}) } } });
+        expect(readStorageKind()).toBe('direct');
+        expect(storage.getState().sessions[id]).toBeUndefined();
+    });
+
     it('rejects prior-layout public pending counts after a cached privacy contraction', async () => {
         vi.useFakeTimers();
         const serverId = String(getActiveServerSnapshot().serverId ?? '').trim();

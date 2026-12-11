@@ -171,7 +171,7 @@ export function readSessionListRenderableOwnerMetadataView(
 export function getSessionListRenderableStorageKind(row: SessionListRenderableSession | null): SessionStorageKind {
     // The compact owner reader has already resolved the row's layout and access.
     const ownerMetadata = row && !row.metadataUnavailable ? readSessionListRenderableOwnerMetadataView(row) : null;
-    return getSessionStorageKind({ metadata: ownerMetadata });
+    return getSessionStorageKind({ metadata: ownerMetadata, currentStorageState: row?.currentStorageState });
 }
 
 // Display selectors expose metadata under useShallow; an unchanged row must retain this reference.
@@ -459,6 +459,7 @@ export function buildSessionFromListRenderable(
         active: renderable.active,
         activeAt: renderable.activeAt,
         archivedAt: renderable.archivedAt ?? null,
+        currentStorageState: renderable.currentStorageState ?? options.baseSession?.currentStorageState,
         meaningfulActivityAt: renderable.meaningfulActivityAt ?? null,
         pendingVersion: renderable.pendingVersion,
         pendingCount: renderable.pendingCount,

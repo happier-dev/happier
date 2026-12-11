@@ -117,6 +117,7 @@ import {
     handleMessageUpdatedSocketUpdate,
     handleNewMessageSocketUpdate,
 } from '@/sync/engine/sessions/syncSessions';
+import { readExternalSessionStorageState } from '@/sync/engine/sessions/sessionHttpCompat';
 import type { SessionReceivedMessages } from "@happier-dev/session-core/transcript";
 import {
     buildSessionRuntimeActivityProjectionPatch,
@@ -802,6 +803,7 @@ function hasSafeCacheOnlySessionProjectionFields(updateBody: any): boolean {
     }
     return (
         updateBody.viewer !== undefined
+        || updateBody.currentStorageState !== undefined
         || typeof updateBody.lastViewedSessionSeq === 'number'
         || typeof updateBody.pendingPermissionRequestCount === 'number'
         || typeof updateBody.pendingUserActionRequestCount === 'number'
@@ -885,6 +887,7 @@ function buildCacheOnlySessionProjectionPatch(params: Readonly<{
     return {
         ...(documentAdmission ? { [SESSION_LIST_DOCUMENT_ADMISSION]: documentAdmission } : {}),
         viewer,
+        currentStorageState: readExternalSessionStorageState(updateBody.currentStorageState) ?? renderable.currentStorageState,
         ...(updateBody.agentState && (typeof updateBody.pendingPermissionRequestCount === 'number'
             || typeof updateBody.pendingUserActionRequestCount === 'number')
             ? { agentStateVersion: updateBody.agentState.version } : {}),
@@ -1026,6 +1029,7 @@ function shouldApplyCacheOnlySessionUpdateProjectionPatchImmediately(params: Rea
         || patchBooleanFieldChanged(renderable, patch, 'active')
         || patchBooleanFieldChanged(renderable, patch, 'thinking')
         || patchNullableFieldChanged(renderable, patch, 'viewer')
+        || patchNullableFieldChanged(renderable, patch, 'currentStorageState')
         || patchNullableFieldChanged(renderable, patch, 'archivedAt')
         || patchNullableFieldChanged(renderable, patch, 'lastRuntimeIssue')
         || patchNumberFieldChanged(renderable, patch, 'runtimeActivityActiveCount')

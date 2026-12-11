@@ -1089,6 +1089,7 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
         );
 
     const patch: Partial<SessionListRenderableSession> = {
+        currentStorageState: readExternalSessionStorageState(updateBody.currentStorageState) ?? renderable.currentStorageState,
         viewer,
         ...resolveSessionResponsibilitySocketPatch(updateBody, params.onResponsibilityResyncRequired),
         ...(hydrateMetadata && (sessionEncryption || renderable.encryptionMode === 'plain') ? {

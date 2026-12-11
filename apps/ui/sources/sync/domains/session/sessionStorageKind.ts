@@ -10,21 +10,20 @@ type SessionStorageMetadataShape = {
     metadata?: unknown;
     metadataLayoutVersion?: number;
     ownerMetadataView?: unknown;
+    currentStorageState?: Session['currentStorageState'];
 };
 
 const storageKindByOwnerMetadata = new WeakMap<object, SessionStorageKind>();
 
 type SessionStorageInput =
-    | Pick<Session, 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView'>
     | SessionStorageMetadataShape
     | null
     | undefined;
 
 /**
  * Presentation projection: does this Session's transcript live with an external
- * Agent, or with us? A list row, filter, or header must still render for a
- * Session whose owner view has not landed or whose link cannot be resolved, so
- * every unreadable answer renders as `persisted`.
+ * Agent, or with us? Use the server's storage state for Sessions that only
+ * remain on the Machine. Other rows can classify using the admitted owner view.
  *
  * This is the whole client-side contract. Transcript storage as an EFFECT —
  * which storage a handoff target imports into — is derived by the source daemon
@@ -33,6 +32,7 @@ type SessionStorageInput =
  */
 export function getSessionStorageKind(session: SessionStorageInput): SessionStorageKind {
     if (!session) return 'persisted';
+    if (session.currentStorageState === 'machine_only') return 'direct';
     const ownerMetadata = readSessionOwnerMetadataView(session);
     if (!ownerMetadata) return 'persisted';
     // Row publications can replace the wrapper while retaining the admitted metadata.
