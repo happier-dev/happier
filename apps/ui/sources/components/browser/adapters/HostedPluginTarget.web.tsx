@@ -13,7 +13,7 @@ import * as React from 'react';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 
 import {
-    resolvePluginHostedWebIframeSandbox,
+    resolvePluginHostedWebFrameGrants,
     type PluginHostedWebSandboxPolicy,
 } from '@/components/plugins/hostedWeb/sandbox';
 import { validatePluginHostedWebBridgeMessage } from '@/components/plugins/hostedWeb/bridge';
@@ -187,7 +187,7 @@ export function HostedPluginTarget(props: Readonly<{
                 // escape. Bundle self-navigation is blocked by the engine's
                 // enclosing shell policy before egress; load retirement also
                 // withdraws the bridge after any unexpected document change.
-                sandbox: resolvePluginHostedWebIframeSandbox(opaqueArtifactFrame
+                ...resolvePluginHostedWebFrameGrants(opaqueArtifactFrame
                     ? {
                         ...resolvedSandbox,
                         sameOrigin: false,

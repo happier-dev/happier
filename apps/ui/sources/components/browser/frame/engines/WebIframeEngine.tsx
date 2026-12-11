@@ -112,6 +112,7 @@ type WebIframeEngineProps = Readonly<{
     navigationKey?: string;
     navigationCommand?: BrowserFrameNavigationCommand;
     referrerPolicy?: 'no-referrer';
+    allow?: 'fullscreen';
     csp?: string;
     onLoad?: () => void;
     onError?: () => void;
@@ -211,7 +212,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 if (bridgeDocumentRetiredRef.current) return;
                 iframeRef.current?.contentWindow?.postMessage({ jsonrpc: '2.0',
                     method: 'ui/notifications/sandbox-resource-ready',
-                    params: { mode: 'hosted-html', html: props.html, sandbox: hostedSandbox, title: props.title },
+                    params: { mode: 'hosted-html', html: props.html, sandbox: hostedSandbox, allow: props.allow, title: props.title },
                 }, '*');
             } else if (data.method === 'ui/notifications/sandbox-document-loaded') {
                 hostedLoadRef.current();
@@ -222,11 +223,11 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         };
         window.addEventListener('message', receive);
         return () => window.removeEventListener('message', receive);
-    }, [hostedDocument, hostedSandbox, props.html, props.onUnexpectedNavigation, props.title, navigationKey]);
+    }, [hostedDocument, hostedSandbox, props.allow, props.html, props.onUnexpectedNavigation, props.title, navigationKey]);
     const collectorScript = React.useMemo(() => {
         const diagnostics = props.diagnostics;
         const targetOrigin = normalizePostMessageOrigin(diagnostics?.webPostMessageTargetOrigin);
-        if (!diagnostics || !targetOrigin) return null;
+        if (!diagnostics || diagnostics.navigationOnly || !targetOrigin) return null;
         return buildInjectedBrowserDiagnosticsScript({
             browserSessionId: diagnostics.browserSessionId,
             viewId: diagnostics.viewId,
@@ -248,6 +249,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         props.diagnostics?.webPostMessageTargetOrigin,
         props.diagnostics?.consoleValueCapture,
         props.diagnostics?.valueCapture,
+        props.diagnostics?.navigationOnly,
     ]);
 
     const cooperativeNavigation = React.useMemo(() => {
@@ -270,9 +272,12 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 ...(diagnostics.valueCapture === true ? { ownerDiagnosticsValueCapture: true } : {}),
             }));
             if (!config) return null;
-            return { url: buildCooperativeCollectorNavigationUrl(url.href, config), config, sourceOrigin };
+            return { url: diagnostics.navigationOnly ? url.href : buildCooperativeCollectorNavigationUrl(url.href, config), config, sourceOrigin };
         } catch { return null; }
-    }, [navigationUrl, props.sandbox, props.localPreview, collectorScript, props.diagnostics?.sourceOrigin]);
+    }, [navigationUrl, props.sandbox, props.localPreview, collectorScript, props.diagnostics?.sourceOrigin,
+        props.diagnostics?.browserSessionId, props.diagnostics?.viewId, props.diagnostics?.navigationGeneration,
+        props.diagnostics?.collectorId, props.diagnostics?.nonce, props.diagnostics?.collectorVersion,
+        props.diagnostics?.webPostMessageTargetOrigin, props.diagnostics?.navigationOnly]);
 
     const previewProbeUrl = React.useMemo(() => {
         const href = cooperativeNavigation?.url ?? (props.localPreview ? navigationUrl : undefined);
@@ -914,6 +919,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 onLoad: hostedDocument ? undefined : handleLoad,
                 ref: iframeRef,
                 referrerPolicy: props.referrerPolicy ?? 'no-referrer',
+                ...(props.allow ? { allow: props.allow } : {}),
                 ...(!hostedDocument && props.csp ? { csp: props.csp } : {}),
                 sandbox: hostedDocument ? hostedSandbox : props.sandbox,
                 src: hostedDocument ? sandboxUrl : cooperativeNavigation?.url ?? navigationUrl,

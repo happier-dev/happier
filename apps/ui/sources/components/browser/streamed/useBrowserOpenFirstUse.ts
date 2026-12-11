@@ -60,8 +60,9 @@ export function useBrowserOpenFirstUse(scope: BrowserOpenFirstUseScope | null): 
     const latest = React.useSyncExternalStore(bound ? actionOperationStore.subscribe : noopSubscribe, readLatest, readLatest);
     const recovered = useRecoveredBrowserOpen(latest, bound);
     // The page the agent asked for is named by the open's approval receipt, which links to this operation.
-    const artifacts = useArtifacts();
+    // With no open in flight there is nothing to name, so Artifact writes are not this surface's input.
     const operationId = latest?.operationId ?? null;
+    const artifacts = useArtifacts(operationId ? undefined : 'none');
     const targetUrl = React.useMemo(
         () => (operationId ? readBrowserOpenTargetUrl(artifacts, operationId) : null),
         [artifacts, operationId],

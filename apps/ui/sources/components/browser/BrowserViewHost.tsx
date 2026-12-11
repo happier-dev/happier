@@ -361,11 +361,11 @@ function LocalPreviewView(props: Readonly<{
     }, [reasonCode, onLifecycle]);
     const title = view.title ?? target.display?.title ?? preview?.resource.display?.title
         ?? target.display?.addressLabel ?? target.targetId;
-    const nativeOrigin = access.localOrigin && access.url?.startsWith(`${access.localOrigin}/`) ? access.localOrigin : null;
-    const diagnostics = React.useMemo(() => nativeOrigin && props.diagnostics
-        ? { ...props.diagnostics, sourceOrigin: nativeOrigin } : props.diagnostics, [nativeOrigin, props.diagnostics]);
-    const automation = React.useMemo(() => nativeOrigin && props.automation
-        ? { ...props.automation, sourceOrigin: nativeOrigin } : props.automation, [nativeOrigin, props.automation]);
+    const frameOrigin = access.url ? new URL(access.url).origin : null;
+    const diagnostics = React.useMemo(() => frameOrigin && props.diagnostics
+        ? { ...props.diagnostics, sourceOrigin: frameOrigin } : props.diagnostics, [frameOrigin, props.diagnostics]);
+    const automation = React.useMemo(() => frameOrigin && props.automation
+        ? { ...props.automation, sourceOrigin: frameOrigin } : props.automation, [frameOrigin, props.automation]);
     // Ended and Can't reach settle the view as failed; an unopened page has its card instead.
     const pageShown = !ended && !hasAccessRefusal && (privateRouteUnavailable || (Boolean(access.url) && view.loadingState !== 'failed'));
     return <View testID={testID} style={stylesheet.root}>

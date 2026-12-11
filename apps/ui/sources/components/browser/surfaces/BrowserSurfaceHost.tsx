@@ -1068,6 +1068,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 simulatorPreviewRuntime={props.simulatorPreviewRuntime}
                 browserContext={browserContextForShell}
                 browserDiagnostics={browserDiagnosticsForShell}
+                navigationBridge={liveBrowserDiagnostics?.bridge}
                 browserAutomation={policy.automationEnabled === true ? productModels?.browserAutomation : null}
                 browserRecording={policy.recordingEnabled === true ? productModels?.browserRecording : null}
                 browserProfile={productModels?.browserProfile}
@@ -1081,7 +1082,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                         platform={props.platform}
                         pluginUiProjection={props.pluginUiProjection}
                         projectionInteractionEnabled={props.pluginUiInteractionEnabled}
-                        localServicePreviewState={props.localServicePreviewState}
+                        localServicePreviewState={localServicePreviewState}
                         executionMachineId={props.pluginBrowserActionContext?.machineId}
                         executionServerId={props.pluginBrowserActionContext?.serverId}
                         executionSessionId={props.pluginBrowserActionContext?.sessionId}

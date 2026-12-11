@@ -160,10 +160,11 @@ describe('HostedPluginTarget web', () => {
             />,
         );
 
+        // The guest loads through the sandbox wrapper page; authored HTML reaches it by message, never in the frame source.
         const iframe = screen.findByType('iframe');
-        expect(iframe.props.srcDoc).not.toContain('<button>Inline</button>');
-        expect(iframe.props.srcDoc).toContain("frame-src 'none'");
-        expect(iframe.props.src).toBeUndefined();
+        expect(iframe.props.srcDoc).toBeUndefined();
+        expect(String(iframe.props.src)).not.toContain('Inline');
+        expect(String(screen.findByType(WebIframeEngine).props.html)).toContain('<button>Inline</button>');
         expect(screen.findByType(WebIframeEngine).props.sandbox).toBe('allow-scripts');
     });
 

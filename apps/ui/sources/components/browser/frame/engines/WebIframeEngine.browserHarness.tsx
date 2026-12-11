@@ -6,6 +6,7 @@ import { buildArtifactHtmlDocumentV1 } from '@happier-dev/protocol/artifacts/art
 import { HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT } from '../../../plugins/hostedWeb/guestBootstrap.generated';
 import { validatePluginHostedWebBridgeMessage } from '../../../plugins/hostedWeb/bridge';
 import { WebIframeEngine } from './WebIframeEngine';
+import { resolvePluginHostedWebFrameGrants } from '../../../plugins/hostedWeb/sandbox';
 import type { BrowserFrameMessageReceipt } from '../types';
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '../../../ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { createSessionCallerHostedHtmlRequestController } from '../../../ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController';
@@ -72,15 +73,17 @@ function mountCaller(body: string) {
 }
 
 function mountBundle(bundle: ArtifactHtmlBundleV1, options: Parameters<typeof buildArtifactHtmlDocumentV1>[1] = {}) {
-    renderFrame({ html: buildArtifactHtmlDocumentV1(bundle, options) });
+    // The same grant owner the plugin host adapter uses.
+    renderFrame({ html: buildArtifactHtmlDocumentV1(bundle, options) }, resolvePluginHostedWebFrameGrants(
+        { scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false }, options.pluginAuthored));
 }
 
-function renderFrame(source: { html: string }) {
+function renderFrame(source: { html: string }, grants: Readonly<{ sandbox: string; allow?: string }> = { sandbox: 'allow-scripts' }) {
     events.length = 0;
     activations.length = 0;
     rejections.length = 0;
     root.render(<WebIframeEngine title="Authored visual" testID="guest" {...source}
-        sandbox="allow-scripts" revokeOnUnexpectedNavigation webMessageBridge={bridge}
+        {...grants} revokeOnUnexpectedNavigation webMessageBridge={bridge}
         onLoad={() => events.push('load')}
         onUnexpectedNavigation={() => events.push('retired')} />);
 }

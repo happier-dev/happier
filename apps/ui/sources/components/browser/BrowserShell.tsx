@@ -379,6 +379,7 @@ export function BrowserShell(props: Readonly<{
     streamedBrowserRuntime?: BrowserStreamedSurfaceRuntime | null;
     browserContext?: BrowserShellContextState | null;
     browserDiagnostics?: BrowserShellDiagnosticsState | null;
+    navigationBridge?: BrowserDiagnosticsEngineBridgeConfig | null;
     browserAutomation?: BrowserShellAutomationState | null;
     /** Mounted transport availability only; command admission remains Action-owned. */
     daemonControlAvailable?: boolean;
@@ -484,7 +485,7 @@ export function BrowserShell(props: Readonly<{
         : null, [activeView?.browserSessionId, activeView?.viewId, Boolean(browserDiagnostics)]);
     const diagnosticsBridge = resolveActiveDiagnosticsBridge({
         activeView,
-        bridge: browserDiagnostics?.bridge ?? props.browserAutomation?.engineBridge,
+        bridge: browserDiagnostics?.bridge ?? props.browserAutomation?.engineBridge ?? props.navigationBridge,
     });
     const urlFieldRef = React.useRef<BrowserUrlFieldHandle | null>(null);
     const dispatchViewCommand = React.useCallback((kind: 'goBack' | 'goForward' | 'reload' | 'stop' | 'closeView') => {

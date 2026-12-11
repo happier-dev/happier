@@ -171,6 +171,36 @@ describe('caller-authored hosted frame requests in Chromium', () => {
         } finally { await browser.close(); }
     });
 
+    it('lets trusted plugin pages use fullscreen while caller HTML stays refused', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
+        try {
+            const page = await browser.newPage();
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            const bundle = artifactHtmlBundleFromBodyV1(`<button id="go">Fullscreen</button><script>
+                globalThis.generatedProbe = { fullscreen: document.fullscreenEnabled };
+                document.getElementById('go').addEventListener('click', () => document.documentElement.requestFullscreen()
+                    .then(() => { generatedProbe.entered = document.fullscreenElement !== null; },
+                        error => { generatedProbe.entered = error.name + ': ' + error.message; }));
+            </script>`);
+            for (const pluginAuthored of [false, true]) {
+                await page.evaluate(({ bundle, pluginAuthored }) => (
+                    (window as unknown as HarnessWindow).hostedFrameHarness.mountBundle(bundle, { pluginAuthored })
+                ), { bundle, pluginAuthored });
+                await page.waitForFunction(() => (window as unknown as HarnessWindow).hostedFrameHarness.events.includes('load'));
+                const frame = page.frames().find(frame => frame.parentFrame()?.parentFrame() === page.mainFrame())!;
+                await frame.waitForFunction(() => (window as unknown as GeneratedProbeWindow).generatedProbe !== undefined);
+                expect(await frame.evaluate(() => (window as unknown as GeneratedProbeWindow).generatedProbe)).toEqual({ fullscreen: pluginAuthored });
+                if (pluginAuthored) {
+                    // A person's click inside the plugin page actually enters fullscreen.
+                    await frame.click('#go');
+                    await frame.waitForFunction(() => (window as unknown as GeneratedProbeWindow).generatedProbe.entered !== undefined);
+                    expect(await frame.evaluate(() => (window as unknown as GeneratedProbeWindow).generatedProbe.entered)).toBe(true);
+                }
+            }
+        } finally { await browser.close(); }
+    });
+
     it('denies RTC ICE and DNS prefetch from generated and hosted documents', async () => {
         const stun = createSocket('udp4');
         let packets = 0;

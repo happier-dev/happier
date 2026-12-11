@@ -23,6 +23,7 @@ export function BrowserViewFrame(props: Readonly<{
                     navigationKey={props.engine.navigationKey}
                     navigationCommand={props.engine.navigationCommand}
                     referrerPolicy={props.engine.referrerPolicy}
+                    allow={props.engine.allow}
                     csp={props.engine.csp}
                     onLoad={props.engine.onLoad}
                     onError={props.engine.onError}

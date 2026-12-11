@@ -272,10 +272,13 @@ export function useBrowserDiagnosticsRuntime(
     const injected = !!input.view && canAttachInjectedDiagnostics(input.view);
     const desktopInjected = !!input.view && !injected && canAttachDesktopInjectedDiagnostics(input.view);
     const requiresOriginHandshake = input.view?.engineKind === 'webIframe';
-    const sourceOrigin = normalizeHttpOrigin(input.view?.securityOrigin) ?? normalizeHttpOrigin(input.view?.currentUrl);
+    const previewNavigation = requiresOriginHandshake && input.view?.target.kind === 'localServicePreview';
+    // The admitted preview frame supplies its origin before its first location report.
+    const sourceOrigin = previewNavigation ? null
+        : normalizeHttpOrigin(input.view?.securityOrigin) ?? normalizeHttpOrigin(input.view?.currentUrl);
     const parentOrigin = normalizeHttpOrigin(input.parentOrigin) ?? defaultParentOrigin();
     const bridgeBase = React.useMemo<BrowserDiagnosticsBridgeBaseConfig | null>(() => {
-        if ((input.enabled !== true && input.automationEnabled !== true)
+        if ((input.enabled !== true && input.automationEnabled !== true && !previewNavigation)
             || !browserSessionId || !viewId || navigationGeneration === undefined) {
             return null;
         }
@@ -283,7 +286,7 @@ export function useBrowserDiagnosticsRuntime(
             return null;
         }
 
-        if (injected && requiresOriginHandshake && (!sourceOrigin || !parentOrigin)) {
+        if (injected && requiresOriginHandshake && (!parentOrigin || (!sourceOrigin && !previewNavigation))) {
             return null;
         }
 
@@ -304,6 +307,7 @@ export function useBrowserDiagnosticsRuntime(
             // over `window.ipc`, not parent postMessage), so it stays unset for desktop bridges.
             sourceOrigin: injected ? (sourceOrigin ?? undefined) : undefined,
             webPostMessageTargetOrigin: injected ? (parentOrigin ?? undefined) : undefined,
+            navigationOnly: previewNavigation && input.enabled !== true && input.automationEnabled !== true,
             consoleValueCapture: valueCapture,
             valueCapture,
             onEvents,
@@ -318,6 +322,7 @@ export function useBrowserDiagnosticsRuntime(
         injected,
         desktopInjected,
         requiresOriginHandshake,
+        previewNavigation,
         sourceOrigin,
         parentOrigin,
         input.view?.engineKind,
@@ -766,7 +771,7 @@ export function useBrowserDiagnosticsRuntime(
     ]);
 
     return React.useMemo(() => {
-        if ((input.enabled !== true && input.automationEnabled !== true) || !input.view) return null;
+        if ((input.enabled !== true && input.automationEnabled !== true && !previewNavigation) || !input.view) return null;
         return {
             get state() { return eventSource.getState(); },
             eventSource,
@@ -779,6 +784,6 @@ export function useBrowserDiagnosticsRuntime(
             requestGetProperties,
             requestReleaseObjectGroup,
         };
-    }, [input.enabled, input.automationEnabled, input.view, eventSource, diagnosticsAvailability, daemonSnapshot, bridge, interaction,
+    }, [input.enabled, input.automationEnabled, previewNavigation, input.view, eventSource, diagnosticsAvailability, daemonSnapshot, bridge, interaction,
         requestEval, requestGetProperties, requestReleaseObjectGroup, bridgeBase, interactionSupported, diagnostics]);
 }

@@ -4,6 +4,7 @@ import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } from
 
 import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { storage } from '@/sync/domains/state/storageStore';
 
 // The Machine RPC transport is the only boundary: `get` answers like the daemon, with the result a list omits.
 const rpc = vi.hoisted(() => ({ calls: [] as Array<{ method: string; payload: unknown; machineId: string }>, stored: null as unknown }));
@@ -109,5 +110,20 @@ describe('the Session Browser first-use state', () => {
         expect(reloaded.getCurrent()).toEqual({ kind: 'sandboxUnavailable' });
         expect(rpc.calls).toHaveLength(1);
         await reloaded.unmount();
+    });
+
+    it('does not re-render on Artifact writes while no open is in flight', async () => {
+        let renders = 0;
+        const hook = await renderHook(() => { renders += 1; return useBrowserOpenFirstUse(scope); });
+        await flushHookEffects({ cycles: 2 });
+        const settled = renders;
+        for (let index = 1; index <= 5; index += 1) {
+            await act(async () => storage.getState().applyArtifacts([{ id: `unrelated-${index}`, sourceServerId: scope.serverId,
+                header: null, title: null, body: undefined, headerVersion: 1, bodyVersion: 1, seq: index,
+                createdAt: index, updatedAt: index, isDecrypted: true }]));
+        }
+        expect(renders - settled).toBe(0);
+        expect(hook.getCurrent()).toBeNull();
+        await hook.unmount();
     });
 });

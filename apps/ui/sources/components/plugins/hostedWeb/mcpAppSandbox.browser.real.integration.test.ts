@@ -70,6 +70,43 @@ describe.each([{ name: 'Chromium', engine: chromium, available: true },
             await expect.poll(() => page.locator('body').getAttribute('data-guest')).toBe('blocked');
         } finally { await browser.close(); }
     });
+    // Trusted plugin documents get only this outer policy; players such as asciinema compile WebAssembly.
+    it.skipIf(!available)('lets a hosted plugin document compile WebAssembly while JavaScript eval stays refused', async () => {
+        const browser = await engine.launch({ headless: true });
+        try {
+            const page = await browser.newPage();
+            const sandbox = await readFile(new URL('../../../../public/mcp-app-sandbox.html', import.meta.url), 'utf8');
+            await page.route('**/*', route => route.fulfill({ contentType: 'text/html',
+                headers: { 'Content-Security-Policy': new URL(route.request().url()).pathname === '/mcp-app-sandbox.html'
+                    ? "frame-ancestors 'self'" : "default-src 'none'; script-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" },
+                body: new URL(route.request().url()).pathname === '/mcp-app-sandbox.html' ? sandbox : '<!doctype html><title>Host</title>',
+            }));
+            await page.goto(host);
+            await page.evaluate(({ host }) => {
+                const frame = document.createElement('iframe');
+                frame.sandbox = 'allow-scripts';
+                frame.src = '/mcp-app-sandbox.html#hostOrigin=' + encodeURIComponent(host);
+                addEventListener('message', event => {
+                    if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+                    if (event.data?.method === 'ui/notifications/sandbox-proxy-ready') {
+                        frame.contentWindow?.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready',
+                            params: { mode: 'hosted-html', sandbox: 'allow-scripts', html: `<script>
+                                let evaluated = 'blocked'; try { evaluated = String(eval('1 + 1')); } catch {}
+                                WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))
+                                    .then(() => 'compiled', () => 'blocked')
+                                    .then(wasm => parent.postMessage({ wasm, evaluated }, '*'));
+                            <` + '/script>' } }, '*');
+                    } else if (event.data?.wasm) {
+                        document.body.dataset.wasm = event.data.wasm;
+                        document.body.dataset.evaluated = event.data.evaluated;
+                    }
+                });
+                document.body.append(frame);
+            }, { host });
+            await expect.poll(() => page.locator('body').getAttribute('data-wasm')).toBe('compiled');
+            expect(await page.locator('body').getAttribute('data-evaluated')).toBe('blocked');
+        } finally { await browser.close(); }
+    });
     it.skipIf(!available)('serves the live opaque view and refuses nested senders, undeclared egress, popups, forms, and replacement', async () => {
         const browser = await engine.launch({ headless: true });
         try {

@@ -33,6 +33,8 @@ export type BrowserDiagnosticsEngineBridgeConfig = Readonly<{
     collectorVersion: string;
     sourceOrigin?: string;
     webPostMessageTargetOrigin?: string;
+    /** Preview navigation shares this identity without installing diagnostics. */
+    navigationOnly?: boolean;
     /**
      * DEV-2: the LOCAL owner's `browser.diagnostics` value-capture policy. When set, the injected
      * collector emits length-capped local-owner values and the host re-sanitizer preserves them. Default
@@ -152,6 +154,8 @@ export type WebIframeEngineConfig = Readonly<{
     navigationKey?: string;
     navigationCommand?: BrowserFrameNavigationCommand;
     referrerPolicy?: 'no-referrer';
+    /** Permissions-policy grants for the guest frame (hosted documents carry them through the sandbox wrapper). */
+    allow?: 'fullscreen';
     /**
      * Optional frame-level Content-Security-Policy applied via the iframe `csp`
      * attribute. Defense-in-depth in addition to the `sandbox` clamps and any
