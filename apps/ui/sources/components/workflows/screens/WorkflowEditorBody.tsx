@@ -6,9 +6,10 @@ import { useMountedScopeActionCommand } from '@/components/approvals/useMountedS
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useDeviceType } from '@/utils/platform/responsive';
 import * as React from 'react';
-import { View, type TextInput } from 'react-native';
+import { View, type LayoutChangeEvent, type TextInput } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PAGE_METRICS, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { AppPaneScopeHost, type AppPaneDestinationDetails } from '@/components/appShell/panes/AppPaneScopeHost';
 import { DEFAULT_MAIN_MIN_PX, DEFAULT_SESSION_WIDTH_PX } from '@/components/ui/panels/paneBreakpoints';
@@ -26,7 +27,7 @@ import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
 import type { PaneBuiltinAdapter } from '@/components/appShell/panes/types';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { KeyboardAwareScrollView } from '@/components/ui/keyboardAvoidance/KeyboardAwareScrollView';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
@@ -732,7 +733,7 @@ function WorkflowEditorIdentity(props: Readonly<{
      * mark, the name over its facts line (project · Machine · the save line), then the view switch and the
      * actions. The canvas, list and sentence keep the rest of the height. Absent, the page header.
      */
-    band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; actions: React.ReactNode }> | null;
+    band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; views: React.ReactNode; actions: React.ReactNode }> | null;
 }>) {
     const name = useWorkflowEditorSelector(props.draftStore, readDraftName);
     // The trigger owner's sentence leads the line, "When you press Run now" included (lab round 1116).
@@ -761,6 +762,7 @@ function WorkflowEditorIdentity(props: Readonly<{
                         {band.status}
                     </View>
                 )}
+                toolbar={band.views}
                 actions={band.actions}
             />
         ) : (
@@ -997,6 +999,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // slots, so its panes become `@/modal` and the Steps | Flow switch.
     const detailsPaneAvailable = useDetailsPaneAvailable();
     const compactLayout = !detailsPaneAvailable;
+    // Whether the editor's pane is narrower than a page's one toolbar row; set once per crossing, not per resize frame.
+    const [bandNarrow, setBandNarrow] = React.useState(false);
+    const measureBandShell = React.useCallback((event: LayoutChangeEvent) => {
+        const widthPx = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
+        if (widthPx === null) return;
+        const narrow = widthPx < HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx;
+        setBandNarrow((current) => current === narrow ? current : narrow);
+    }, []);
     const hostedDestination = useDestinationInstanceKey() !== null;
     // The editable name lives in the page; navigation chrome names the kind only ("Workflow", P12).
     // Declared here, its route leaf, so the retained phone bar and the Expo stack read the same title.
@@ -1652,16 +1662,20 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             <Text style={styles.actionLabel}>{t('workflows.page.backToRun')}</Text>
         </HappierPressable>
     );
-    // Beside an open pane the header compacts (lab `editor-L1`/`L2`): Edit with an agent keeps its place
-    // as its icon, so the title, its actions and the one primary stay on one line.
-    const headerCompact = !compactLayout && (settingsOpen || flowOpen);
+    // Beside an open pane, or in a pane narrower than a page's one toolbar row (`toolbarFoldBelowWidthPx`: the
+    // Workflows column open at 1024), the header compacts (lab `editor-L1`/`L2`): Edit with an agent keeps its
+    // place as its icon, so the title, the view switch, its actions and the one primary stay on one line.
+    const headerCompact = !compactLayout && (settingsOpen || flowOpen || bandNarrow);
     // Wide editors with page commands draw the tool band (lab workflow-canvas-v2 `wc-eh`); phones keep the page header.
     const toolBand = !compactLayout && hasPageCommands;
+    // Test run stands beside Run now while the band holds a page's one toolbar row; narrower, it waits in `⋯`
+    // as on a phone, so the view switch keeps room for the open view's name.
+    const testRunBeside = toolBand && !bandNarrow;
     const testRunDisabled = props.testRunPending === true || runPending === true;
     const pageMenuActions: readonly PageHeaderMenuAction[] = [
         // On a phone Test run is an occasional check in `⋯`, its launcher anchored to that menu. The wide band
         // draws it as the bordered secondary beside Run now (lab `wc-eh`).
-        ...(props.onTestRun !== undefined && !toolBand ? [{ id: 'test-run', title: t('workflows.testRun.title'),
+        ...(props.onTestRun !== undefined && !testRunBeside ? [{ id: 'test-run', title: t('workflows.testRun.title'),
             testID: `${testIDPrefix}-test-run`, disabled: testRunDisabled,
             onSelect: props.onTestRun }] : []),
         // Workflow settings: the transient drawer (a sheet on a phone), closed with Esc.
@@ -1669,7 +1683,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             onSelect: () => setDetailsCompanion((current) => current === 'settings' ? null : 'settings') },
         ...(props.menuActions ?? []),
     ];
-    const pageMenu = pageMenuActions.length === 0 ? null : props.onTestRun === undefined || toolBand ? (
+    const pageMenu = pageMenuActions.length === 0 ? null : props.onTestRun === undefined || testRunBeside ? (
         <PageHeaderMenu testID={`${testIDPrefix}-menu`} actions={pageMenuActions} />
     ) : (
         <View ref={props.testRunAnchorRef} collapsable={false}>
@@ -1686,7 +1700,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(runReason === null ? {} : { accessibilityHint: runReason })}
             disabled={runUnavailable}
             leading={<Icon name="play" size={14} color={theme.colors.button.primary.tint} />}
-            {...(runKeyHint === undefined ? {} : { trailing: <Text style={styles.keyHint}>{runKeyHint}</Text> })}
+            /* In the band the key reads in Run now's tooltip and held-key hint, as the band's other commands do (lab `wc-eh`). */
+            {...(runKeyHint === undefined || toolBand ? {} : { trailing: <Text style={styles.keyHint}>{runKeyHint}</Text> })}
+            shortcutCommandId="workflow.run"
             preserveFocusOnPress
             onPress={submitRun}
         />
@@ -1731,11 +1747,15 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const band = !toolBand ? null : {
         facts: bandFacts,
         status: headerStatus,
+        // The view switch takes the band's free room and stands against the commands (lab `wc-eh`).
+        views: (
+            <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}
+                presentation="band" testIDPrefix={`${testIDPrefix}-view`} />
+        ),
+        // The band is the editor page's header: its buttons stand at the page control height, as `PageHeader`'s do.
         actions: (
-            <View style={styles.bandActions}>
+            <RoundButtonSizeScope size="normal"><View style={styles.bandActions}>
                 <WorkflowEditorHistoryIcons testIDPrefix={testIDPrefix} history={props.history} />
-                <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}
-                    presentation="band" testIDPrefix={`${testIDPrefix}-view`} />
                 <View style={styles.bandDivider} />
                 {/* Beside an open pane the band compacts: Edit with an agent keeps its place as its icon. */}
                 {props.onEditWithAgent === undefined ? null : headerCompact ? (
@@ -1748,9 +1768,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 )}
                 {menu}
                 {duplicateButton}
-                {testRunButton}
+                {testRunBeside ? testRunButton : null}
                 {runNowButton}
-            </View>
+            </View></RoundButtonSizeScope>
         ),
     };
     const identity = (
@@ -1941,7 +1961,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // List and Sentence scroll under the band (lab workflow-canvas-v2 `wc-eh`). Phone: the page header and the
     // view tabs scroll with the document (the lab's phone page).
     const page = (
-        <View style={styles.bandShell}>
+        <View testID={`${testIDPrefix}-band-shell`} style={styles.bandShell} onLayout={compactLayout ? undefined : measureBandShell}>
             {toolBand ? identity : null}
             <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
                 onFlowFolded={closeSettings} />

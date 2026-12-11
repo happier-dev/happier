@@ -211,6 +211,11 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
      */
     segmentSizing?: 'equal' | 'content' | 'equal-or-label';
     /** Optional active-label style override for specific consumers */
+    /**
+     * Where a content-sized track stands in the row it fits to: its start (default), or its end, for a bar that
+     * takes a toolbar's free room and sits against the actions after it (lab workflow-canvas-v2 `wc-eh`).
+     */
+    trackAlign?: 'start' | 'end';
     activeLabelStyle?: StyleProp<TextStyle>;
     /**
      * `only` (default): when every tab has a glyph, the glyphs replace the labels. `leading`: each
@@ -298,6 +303,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignSelf: 'flex-start',
     },
     // Laid out (so the row takes its place) but not painted until the tabs are measured and fitted.
+    innerContentEnd: { alignSelf: 'flex-end' },
     innerAwaitingFit: { opacity: 0 },
     /**
      * A bar with More: the tabs sit in their own row inside the track, so the tablist owns only tabs and
@@ -909,6 +915,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     contentSized ? styles.innerContent : null,
                     pills ? styles.innerPills : null,
                     plain ? styles.innerPlain : null,
+                    contentSized && props.trackAlign === 'end' ? styles.innerContentEnd : null,
                     !pills && !plain ? { backgroundColor: paintColor(theme.colors.segmentedControl.trackBackground) } : null,
                     disabled ? styles.innerDisabled : null,
                     awaitingFit ? styles.innerAwaitingFit : null,

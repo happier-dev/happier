@@ -1372,6 +1372,31 @@ describe('workflow editor body', () => {
         expect((menu.props.actions as ReadonlyArray<{ id: string }>).map((action) => action.id)).not.toContain('test-run');
     });
 
+    it('wc-eh: in a pane narrower than a page toolbar row the band keeps Edit with an agent as its icon and Test run in ⋯', async () => {
+        const harness = await loadHarness();
+        const screen = await renderBody(harness, {
+            onRunNow: () => {}, onSave: () => {}, onTestRun: () => {}, onEditWithAgent: () => {}, view: 'flow',
+            saveStatus: { kind: 'saved' },
+        });
+        const editWithAgent = () => screen.findAll((node) => node.props?.testID === 'workflow-editor-edit-with-agent')[0]!;
+        const layout = (width: number) => act(async () => screen.findHostByTestId('workflow-editor-band-shell')?.props.onLayout?.({
+            nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } } }));
+        expect(editWithAgent().props.title).toBe('workflows.authoring.edit');
+        // The Workflows column open at 1024 leaves the editor a 608 px pane: the labelled button would push the
+        // view switch over the name.
+        await layout(608);
+        expect(editWithAgent().props.title).toBeUndefined();
+        expect(editWithAgent().props.accessibilityLabel).toBe('workflows.authoring.edit');
+        const menuIds = () => (screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!
+            .props.actions as ReadonlyArray<{ id: string }>).map((action) => action.id);
+        expect(screen.findHostByTestId('workflow-editor-test-run')).toBeNull();
+        expect(menuIds()).toContain('test-run');
+        await layout(1024);
+        expect(editWithAgent().props.title).toBe('workflows.authoring.edit');
+        expect(screen.findHostByTestId('workflow-editor-test-run')).not.toBeNull();
+        expect(menuIds()).not.toContain('test-run');
+    });
+
     it('authors loop count and item sources as canonical value references', async () => {
         const harness = await loadHarness();
         const changed = vi.fn();

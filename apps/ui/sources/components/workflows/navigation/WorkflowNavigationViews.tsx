@@ -64,7 +64,7 @@ export const WorkflowPageNavigation = React.memo(function WorkflowPageNavigation
         icon: <Icon name={item.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
         disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined });
     const pages = props.phone ? props.navigation.pages : placements.pinned;
-    return <SegmentedTabBar {...(props.presentation === 'band' ? { presentation: 'segmented' as const, compact: true } : { presentation: 'plain' as const })}
+    return <SegmentedTabBar {...(props.presentation === 'band' ? { presentation: 'segmented' as const, compact: true, trackAlign: 'end' as const } : { presentation: 'plain' as const })}
         segmentSizing="content" iconPlacement="leading"
         testIDPrefix={props.testIDPrefix} accessibilityLabel={t('navigationPlacement.pageTabsTitle')}
         tabs={pages.map(tab)} activeTabId={model.activeId} onSelectTab={props.onSelect}

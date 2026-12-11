@@ -283,6 +283,12 @@ export type PaneHeaderContent = Readonly<{
     line?: PaneHeaderLine | null;
     /** Trailing actions (icon buttons), before the close button. */
     actions?: React.ReactNode;
+    /**
+     * A band's own control that takes the band's free room and stands against the actions, such as a view switch
+     * (lab workflow-canvas-v2 `wc-eh`). Beside it the identity keeps its own width, up to half the band, so a long
+     * name ellipsizes before the control loses its room. Band only.
+     */
+    toolbar?: React.ReactNode;
     /** View controls aligned with the facts rather than with the title actions. */
     lineTrailing?: React.ReactNode;
 }>;
@@ -431,7 +437,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             {lineView}
         </View>
     ) : (
-        <View style={styles.identity}>
+        <View style={[styles.identity, props.toolbar ? styles.identityBesideToolbar : null]}>
         {chipVisible ? <PaneMainRestoreChip /> : null}
         {props.leading ? <View style={styles.identityMarkCentered}>{props.leading}</View> : null}
         <View style={styles.titleBlock}>
@@ -496,6 +502,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                 />
             ) : null}
             </View> : <>
+            {props.toolbar ? <View style={styles.toolbar}>{props.toolbar}</View> : null}
             {props.actions ? <View style={styles.actions}>{props.actions}</View> : null}
             {props.onClose ? (
                 <IconButton
@@ -598,6 +605,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     largeTrailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2, marginLeft: 'auto' },
     identity: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    identityBesideToolbar: { flexGrow: 0, flexShrink: 1, flexBasis: 'auto', maxWidth: '50%' },
+    toolbar: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
     // A large header's identity: the mark and title on one row, the facts beneath at its full width.
     largeIdentity: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     largeIdentityColumn: { minWidth: 0 },
