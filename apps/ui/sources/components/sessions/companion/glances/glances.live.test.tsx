@@ -190,8 +190,8 @@ function homeServicesFixture(descriptor = readWidgetDescriptor(null, homeService
         presentation="content" recordRevision="home:1" testID="home-services" /></runtime.Wrapper>;
 }
 
-// The widget bodies are demand-loaded (retryableLazy); load their chunks first so each case is judged on its feeds, not on cold module transform time.
-await Promise.all([import('./BuiltinSessionWidgetBody'), import('./LocalServicesGlance')]);
+// The widget bodies and the hosted Session scope are demand-loaded (retryableLazy); load their chunks first so each case is judged on its feeds, not on cold module transform time.
+await Promise.all([import('./BuiltinSessionWidgetBody'), import('./LocalServicesGlance'), import('@/components/sessions/viewer/SessionViewerDestinationScope')]);
 
 describe('Companion glance consumed owners', () => {
     it.each([
@@ -276,15 +276,18 @@ describe('Companion glance consumed owners', () => {
             plainMachine({ id: 'machine-2', activeAt: Date.now() }),
         ]);
         const watches = new Map<string, ReturnType<typeof createDeferred<DaemonLocalServiceInventoryWatchResponseV1>>>();
+        const launcherWatches = new Map<string, ReturnType<typeof createDeferred<DaemonLocalServiceInventoryWatchResponseV1>>>();
         let generation = 1234;
         let title = 'web';
         boundary.rpc.mockImplementation(({ method, machineId, payload }: {
-            method: string; machineId: string; payload?: { observationOnly?: boolean };
+            method: string; machineId: string; payload?: { observationOnly?: boolean; launcherProjection?: unknown };
         }) => {
             if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
                 if (payload?.observationOnly) return new Promise(() => {});
+                // The launcher owns its own projected watch (de8b06b69fc); a material launcher change reaches the
+                // Home through it, while `watches` holds the Machine inventory watch the scan cursors answer.
                 const reply = createDeferred<DaemonLocalServiceInventoryWatchResponseV1>();
-                watches.set(machineId, reply);
+                (payload?.launcherProjection ? launcherWatches : watches).set(machineId, reply);
                 return reply.promise;
             }
             return Promise.resolve(method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
@@ -333,7 +336,14 @@ describe('Companion glance consumed owners', () => {
         expect(homeCounter.read().commits).toBe(0);
         expect(otherCounter.read().commits).toBe(0);
         title = 'Updated web';
-        await deliver(true);
+        await vi.waitFor(() => expect(launcherWatches.has('machine-1')).toBe(true));
+        await act(async () => {
+            launcherWatches.get('machine-1')!.resolve({ protocolVersion: 1, changed: true, snapshot: LocalServiceLauncherSnapshotV1Schema.parse({
+                v: 1, machineId: 'machine-1', updatedAt: ++generation,
+                targets: [{ ...serviceTarget, machineId: 'machine-1', sessionId: undefined, title }],
+            }) } as unknown as DaemonLocalServiceInventoryWatchResponseV1);
+            await flushHookEffects();
+        });
         await vi.waitFor(() => expect(home.getCurrent().rows[0]?.title).toBe('Updated web'));
         expect(homeCounter.read().commits).toBe(1);
         expect(otherCounter.read().commits).toBe(0);
