@@ -75,7 +75,7 @@ function gitlabFixture() {
     get: GITLAB_TRIAGE_ACTION_IDS.get, instance: gitlabTestConfiguredInstance(),
     localRef: { kindId: 'merge-request', collisionScope: GITLAB_TEST_COLLISION_SCOPE, entryId: '7' },
     route, services: { http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts },
-    status: 'Mergeable', checks: 'No checks', body: 'Merge status: Mergeable',
+    status: 'Mergeable', checks: 'No checks', body: 'Author',
     reviewer: 'reviewer-one', checksPanel: 'No pipelines', checksReads: () => checksReads, reviewReads: () => reviewReads,
   };
 }

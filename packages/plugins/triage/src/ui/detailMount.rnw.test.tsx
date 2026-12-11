@@ -1717,13 +1717,14 @@ describe('opening a row into the source detail', () => {
         try {
             await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pinned change 657' })); });
             await vi.waitFor(() => { expect(harness.exactReads).toHaveLength(1); });
-            expect(harness.readDetailInstanceIds).toEqual([]);
+            // Direct open overlaps entries/read-detail-v1 with the in-flight exact read (82d82a59090).
+            expect(harness.readDetailInstanceIds).toEqual([INSTANCE]);
             await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pinned change 658' })); });
             await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
             expect(harness.exactReads.map(read => read.entryRef.entryId)).toEqual(['657', '658']);
             await act(async () => { releaseFirst(); });
             await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
-            expect(harness.readDetailInstanceIds).toEqual([INSTANCE]);
+            expect(harness.readDetailInstanceIds).toEqual([INSTANCE, INSTANCE]);
             expect(harness.exactReads).toHaveLength(2);
         } finally { releaseFirst(); }
     });
@@ -2198,7 +2199,7 @@ describe('opening a row into the source detail', () => {
                 }),
             }]);
             const reobserved = { ...initial, selection: { ...initial.selection, entryRef: { ...entryRef, source: { ...SOURCE } } },
-                observation: { ...initial.observation, observedAtMs: 5_000, snapshot: testkitSnapshot({ title: 'Current observation' }) } };
+                observation: { ...initial.observation, observedAtMs: 5_000, snapshot: testkitSnapshot({ title: 'Current observation', version: 2 }) } };
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
                 updateSource(reobserved);
@@ -2234,13 +2235,15 @@ describe('opening a row into the source detail', () => {
 
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
-                updateSource({ ...reobserved, observation: { ...reobserved.observation, sourceUpdatedAtMs: 7_000 } });
+                updateSource({ ...reobserved, observation: { ...reobserved.observation, sourceUpdatedAtMs: 7_000,
+                    snapshot: { ...reobserved.observation.snapshot, version: 3 } } });
             });
             await vi.waitFor(() => expect(readSignals).toHaveLength(3));
             await vi.waitFor(() => expect(currentObservation?.sourceUpdatedAtMs).toBe(7_000));
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
-                updateSource({ ...reobserved, observation: { ...reobserved.observation, sourceUpdatedAtMs: 8_000 } });
+                updateSource({ ...reobserved, observation: { ...reobserved.observation, sourceUpdatedAtMs: 8_000,
+                    snapshot: { ...reobserved.observation.snapshot, version: 4 } } });
             });
             await vi.waitFor(() => expect(readSignals).toHaveLength(4));
             await act(async () => {
@@ -2269,7 +2272,8 @@ describe('opening a row into the source detail', () => {
         let currentInstance: TriageConfiguredSourceInstanceV1 | undefined;
         const surface = defineUiSurface(() => {
             const [source, setSource] = React.useState<TriageEntryDetailInputSourceV1>(initial);
-            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000, sourceUpdatedAtMs: 4_000 } });
+            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000, sourceUpdatedAtMs: 4_000,
+                snapshot: { ...initial.observation.snapshot, version: 2 } } });
             const detail = useTriageEntryDetail(source);
             currentInstance = detail?.kind === 'ready' ? detail.input.instance : undefined;
             return <Text value={detail?.kind ?? 'none'} />;
@@ -2313,7 +2317,8 @@ describe('opening a row into the source detail', () => {
         };
         const surface = defineUiSurface(() => {
             const [source, setSource] = React.useState<TriageEntryDetailInputSourceV1>(initial);
-            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000, sourceUpdatedAtMs: 4_000 } });
+            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000, sourceUpdatedAtMs: 4_000,
+                snapshot: { ...initial.observation.snapshot, version: 2 } } });
             detail.current = useTriageEntryDetail(source);
             return <Text value={detail.current?.kind ?? 'none'} />;
         });
@@ -3748,7 +3753,8 @@ describe('opening a row into the source detail', () => {
         await expect(shell.queryByText('No connection to open this through')).resolves.toBeUndefined();
         await expect(shell.queryByText('These details are not loaded')).resolves.toBeUndefined();
         expect(currentHarness?.exactReads).toHaveLength(1);
-        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
+        // Direct open overlaps one read-detail-v1 with the exact read; 404/410 triggers no second read (82d82a59090).
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
         expect(currentHarness?.continuedScanPages).toEqual([]);
         expect(lastPageLocation?.subPath ?? subPath).toEqual(subPath);
         // A context publication cannot retire the route or repeat the settled read.
@@ -4081,8 +4087,8 @@ describe('opening a row into the source detail', () => {
             collisionScope: 'example/repository', entryId: '532' }, sourceInstanceId: INSTANCE, sourceInstanceRowId: instanceRow().instanceTag, includeTaskFields: true }]);
         expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
         await expect(shell.queryByText('These details are not loaded')).resolves.toBeUndefined();
-        await expect(shell.getByText('Checks')).resolves.toBeDefined();
-        await expect(shell.getByText('Reviewers')).resolves.toBeDefined();
+        expect(document.querySelector('[data-testid="triage-detail-facts.checks"]')?.getAttribute('aria-label')).toContain('Checks');
+        expect(document.querySelector('[data-testid="triage-detail-facts.reviewers"]')?.getAttribute('aria-label')).toContain('Reviewers');
         expect(document.body.textContent).not.toContain('Reading…');
     });
 
@@ -4180,7 +4186,8 @@ describe('opening a row into the source detail', () => {
         });
         expect(currentHarness?.getEntryIds).toEqual(['532']);
         expect(currentHarness?.exactReads).toHaveLength(1);
-        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
+        // Direct open overlaps one read-detail-v1 with the exact read; absence triggers no second read (82d82a59090).
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
         expect(lastPageLocation).toBeNull();
         await expect(shell.getByRole('heading', { name: 'Pull request #532' })).resolves.toBeDefined();
         expect(document.body.textContent).not.toMatch(/github:1424792902|Reading…/);
@@ -4202,7 +4209,8 @@ describe('opening a row into the source detail', () => {
         await expect(shell.queryByText('No connection to open this through')).resolves.toBeUndefined();
         expect(currentHarness?.getEntryIds).toEqual([entryId]);
         expect(currentHarness?.exactReads).toHaveLength(1);
-        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
+        // Direct open overlaps one read-detail-v1 with the exact read; refusal triggers no second read (82d82a59090).
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
     });
 
     it('settles a cold routed detail when its roster fails and opens it after Retry', async () => {

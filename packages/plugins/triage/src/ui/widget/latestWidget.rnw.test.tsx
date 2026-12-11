@@ -31,6 +31,7 @@ import {
     testkitViewer,
 } from '../../corpus/testkit/observations.test-support.js';
 import { createTriageEphemeralSharedScopeOriginFixture } from '../window/ephemeralSharedScope.test-support.js';
+import { invokeTriageMountedUiAction } from '../mountedActions.js';
 import { renderSurface as renderLatestWidget, TriageLatestWidget } from './latestWidget.js';
 import { renderSurface as renderTasksWidget } from './tasksWidget.js';
 import * as mountedUiActionArtifact from '../../actions/mountedUi.js';
@@ -304,7 +305,14 @@ describe('the New for you widget', () => {
         await first.dispose();
         mounted.splice(mounted.indexOf(first), 1);
         failing.now = true;
-        const second = await mountWidget(scope, input => harness.executeAction(input));
+        let published: unknown;
+        const second = await mountWidget(scope, input => harness.executeAction(input), enrichment => { published = enrichment; });
+        await vi.waitFor(() => second.getByText(TITLE));
+        const mountId = (published as { detail?: { mountedAction?: { mountId?: string } } })?.detail?.mountedAction?.mountId;
+        if (!mountId) throw new Error('Expected widget mountedAction');
+        await act(async () => {
+            await invokeTriageMountedUiAction(scope.forExecutionOrigin('fixture'), mountId, { kind: 'refresh' }, new AbortController().signal);
+        });
         await vi.waitFor(() => second.getByText('Example forge · example/repository could not be read'));
         await expect(second.getByText(TITLE)).resolves.toBeDefined();
     });
@@ -318,9 +326,15 @@ describe('the New for you widget', () => {
         mounted.splice(mounted.indexOf(first), 1);
         failing.now = true;
         let settled = 0;
+        let published: unknown;
         const second = await mountWidget(scope, async input => { try { return await harness.executeAction(input); } finally { settled += 1; } },
-            undefined, { machine: { machineExecutionReady: false } });
+            enrichment => { published = enrichment; }, { machine: { machineExecutionReady: false } });
         await vi.waitFor(() => second.getByText(TITLE));
+        const mountId = (published as { detail?: { mountedAction?: { mountId?: string } } })?.detail?.mountedAction?.mountId;
+        if (!mountId) throw new Error('Expected widget mountedAction');
+        await act(async () => {
+            await invokeTriageMountedUiAction(scope.forExecutionOrigin('fixture'), mountId, { kind: 'refresh' }, new AbortController().signal);
+        });
         // Same read failure as the test above, but the host already says its Machine is out: one voice for one cause.
         await vi.waitFor(() => expect(settled).toBeGreaterThan(0));
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -422,7 +436,14 @@ describe('the New for you widget', () => {
         await first.dispose();
         mounted.splice(mounted.indexOf(first), 1);
         failing.now = true;
-        const second = await mountWidget(scope, (input) => harness.executeAction(input), undefined, { surface });
+        let published: unknown;
+        const second = await mountWidget(scope, (input) => harness.executeAction(input), enrichment => { published = enrichment; }, { surface });
+        await vi.waitFor(() => second.getByText(TITLE));
+        const mountId = (published as { detail?: { mountedAction?: { mountId?: string } } })?.detail?.mountedAction?.mountId;
+        if (!mountId) throw new Error('Expected widget mountedAction');
+        await act(async () => {
+            await invokeTriageMountedUiAction(scope.forExecutionOrigin('fixture'), mountId, { kind: 'refresh' }, new AbortController().signal);
+        });
         await vi.waitFor(() => second.getByText('Example forge · example/repository could not be read'));
         const shownRows = async () => (await Promise.all(titles.map((title) => second.queryByText(title)))).filter(Boolean).length;
         expect(await shownRows()).toBe(3);

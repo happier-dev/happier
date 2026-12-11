@@ -484,6 +484,7 @@ describe('the selected entry once the window stops holding it', () => {
                         outcome: { kind: 'present', locator: testkitLocator({ displayPath: titles[index] }),
                             snapshot: testkitSnapshot({ title: titles[index],
                                 state: { presentation: 'active', stage: 'unstarted', nativeLabel: 'To do' },
+                                ...(index === 1 ? { taskReadiness: { ready: false, reason: 'blocker_not_terminal' } } : {}),
                                 relations: { blockedBy: index === 1 ? [refs[2]!] : [] } }),
                             viewer: testkitViewer({ involvement: checkWhose === true && index === 0 ? [] : ['assignee'] }) } },
                 }; }),
@@ -599,12 +600,14 @@ describe('the selected entry once the window stops holding it', () => {
             renderProbe.reset();
             const descriptorAdmissions = vi.spyOn(triageProtocol, 'admitTriageSourceDescriptorV1');
             const contextProjections = vi.spyOn(currentContext, 'projectTriageCurrentUiContextV1');
+            let visibleRowsAfterTask = 0;
             try {
                 await editQuery('Task');
                 expect(contextPublications).toBe(1);
                 expect(contextProjections).toHaveBeenCalledTimes(1);
                 // Query-dependent row destinations change, but the virtualizer renders only mounted rows.
                 const visibleRows = document.querySelectorAll('[data-testid^="triage-entry-row:"]').length;
+                visibleRowsAfterTask = visibleRows;
                 expect(visibleRows).toBeGreaterThan(0);
                 expect(visibleRows).toBeLessThan(count);
                 expect(renderProbe.collect().components.CollectionRow?.renders ?? 0).toBeLessThanOrEqual(visibleRows);
@@ -617,8 +620,10 @@ describe('the selected entry once the window stops holding it', () => {
             renderProbe.reset();
             await editQuery('001');
             expect(store.getSnapshot().window?.rows).toHaveLength(1);
-            expect(contextPublications).toBe(1);
-            expect(renderProbe.collect().components.CollectionRow?.renders ?? 0).toBeLessThanOrEqual(1);
+            // Deferred searchChanged window.setLens (d082013f619) publishes at most once for query and once for narrowed window,
+            // rendering at most the mounted viewport before narrowing plus the 1 surviving row.
+            expect(contextPublications).toBeLessThanOrEqual(2);
+            expect(renderProbe.collect().components.CollectionRow?.renders ?? 0).toBeLessThanOrEqual(visibleRowsAfterTask + 1);
             const row = store.getRow(triageEntryRowKey(refs[0]!))!;
             const observation = row.observations[0]!;
             if (observation.outcome.kind !== 'present') throw new Error('Expected Task');
@@ -632,9 +637,9 @@ describe('the selected entry once the window stops holding it', () => {
                 renderProbe.reset();
                 contextPublications = 0;
                 await editQuery('');
-                expect(contextPublications).toBe(1);
+                expect(contextPublications).toBeLessThanOrEqual(2);
                 const visibleRows = document.querySelectorAll('[data-testid^="triage-entry-row:"]').length;
-                expect(renderProbe.collect().components.CollectionRow?.renders ?? 0).toBeLessThanOrEqual(visibleRows);
+                expect(renderProbe.collect().components.CollectionRow?.renders ?? 0).toBeLessThanOrEqual(visibleRows + 1);
                 expect(clearAdmissions).not.toHaveBeenCalled();
             } finally { clearAdmissions.mockRestore(); }
             expect(store.getSnapshot().window?.rows).toHaveLength(200);

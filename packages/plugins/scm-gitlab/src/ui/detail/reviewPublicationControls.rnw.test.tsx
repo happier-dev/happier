@@ -267,6 +267,9 @@ async function mountRenderedDetail(input: TriageDetailSurfaceInputV1): Promise<M
         actionControl: controls.handler,
         readResource: async ({ resource }) => {
           if (typeof resource === 'string' || !('hostRead' in resource)) throw new Error('Expected the admitted Review Resource');
+          if (resource.hostRead === 'reviews.comments.list') {
+            recorded.push({ action: resource.hostRead, input: resource.input });
+          }
           const value = resource.hostRead === 'review.get' ? {
             review: { reviewId: 'embedded-review', state: 'completed', counts: { total: 1, needsDecision: 1 } },
             human: { needsYou: { needsYou: true } },
@@ -360,17 +363,20 @@ function actionRef(localId: string) {
 }
 
 describe('mounted GitLab Review publication controls', () => {
-  it('keeps Overview free of proposal reads and reads the admitted Review once for Publish', async () => {
+  it('shares the admitted Review comment Resource across Overview summary, Activity, and Publish', async () => {
     const input = { ...INPUT, admittedReview: { reviewId: 'embedded-review', roundOrdinal: 1 } };
     await mountRenderedDetail({ ...input, panel: 'overview' });
     const reads = () => recorded.filter(({ action }) => action === 'reviews.comments.list');
-    expect(reads()).toHaveLength(0);
+    // Overview summary reads the shared host Resource once (9c4b59b7d30); no legacy Action scan runs.
+    expect(reads()).toHaveLength(1);
+    const afterOverview = reads().length;
     const detail = await mountRenderedDetail({ ...input, panel: 'activity' });
-    expect(reads()).toHaveLength(1);
+    // Activity summary + Publish proposals share one host Resource read on mount and on opening Publish.
+    expect(reads().slice(afterOverview)).toHaveLength(1);
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
-    expect(reads()).toHaveLength(1);
-    expect(reads()[0]?.input).toEqual(expect.objectContaining({ reviewId: 'embedded-review' }));
-    expect(reads()[0]?.input).not.toHaveProperty('sessionId');
+    expect(reads().slice(afterOverview)).toHaveLength(1);
+    expect(reads()[afterOverview]?.input).toEqual(expect.objectContaining({ reviewId: 'embedded-review' }));
+    expect(reads()[afterOverview]?.input).not.toHaveProperty('sessionId');
   });
 
   it.each(['overview', 'activity'] as const)('opens the admitted persisted finding through the production merge request summary and shared body (%s)', async panel => {

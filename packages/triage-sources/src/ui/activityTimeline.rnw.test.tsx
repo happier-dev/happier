@@ -31,6 +31,7 @@ async function mount(Body: () => React.ReactElement, markdown?: (input: Markdown
       },
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({
+        overlays: true,
         physicalFocus: target => { target.focus(); return true; },
       }),
       launchInput: null,

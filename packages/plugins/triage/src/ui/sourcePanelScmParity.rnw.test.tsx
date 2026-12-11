@@ -106,6 +106,20 @@ describe('SCM mounted source controls', () => {
       if (id === GH.listTimeline) return pageResult('timeline', []);
       if (id !== GH.readFeedback) return unavailable;
       const connection = String(request.connection);
+      if (connection === 'all') {
+        pages += 1;
+        const { kind: _ck, ...comments } = pageResult('comments', [{ id: String(pages), body: `github-body-${pages}` }]);
+        const { kind: _tk, ...threads } = pageResult('threads', []);
+        const { kind: _rk, ...reviews } = pageResult('reviews', []);
+        const { kind: _qk, ...requests } = pageResult('requests', []);
+        return {
+          kind: 'all',
+          comments: { ...comments, ...(pages === 1 ? { previousCursor: 'older-comments' } : {}) },
+          threads,
+          reviews,
+          requests,
+        };
+      }
       if (connection !== 'comments') return pageResult(connection, []);
       pages += 1;
       return { ...pageResult('comments', [{ id: String(pages), body: `github-body-${pages}` }]), ...(pages === 1 ? { previousCursor: 'older-comments' } : {}) };
@@ -148,8 +162,16 @@ describe('SCM mounted source controls', () => {
     const fixture = await mountProvider('github', 'activity', (id, request) => {
       if (id === GH.listTimeline) return pageResult('timeline', []);
       if (id !== GH.readFeedback) return unavailable;
-      if (request.connection === 'threads') return pageResult('threads', [{ id: 'thread-1', isResolved: false, replyCount: 4,
-        firstReply: { id: 'root', body: 'Root remark' }, replies: [{ id: 'root', body: 'Root remark' }], previousRepliesCursor: 'reply-page-1' }]);
+      const threadRows = [{ id: 'thread-1', isResolved: false, replyCount: 4,
+        firstReply: { id: 'root', body: 'Root remark' }, replies: [{ id: 'root', body: 'Root remark' }], previousRepliesCursor: 'reply-page-1' }];
+      if (request.connection === 'all') {
+        const { kind: _ck, ...comments } = pageResult('comments', []);
+        const { kind: _tk, ...threads } = pageResult('threads', threadRows);
+        const { kind: _rk, ...reviews } = pageResult('reviews', []);
+        const { kind: _qk, ...requests } = pageResult('requests', []);
+        return { kind: 'all', comments, threads, reviews, requests };
+      }
+      if (request.connection === 'threads') return pageResult('threads', threadRows);
       if (request.connection !== 'threadReplies') return pageResult(String(request.connection), []);
       pages += 1;
       return { ...pageResult('threadReplies', [{ id: `reply-${pages}`, body: `nested-body-${pages}` }]), threadId: 'thread-1', ...(pages < 3 ? { previousCursor: `reply-page-${pages + 1}` } : {}) };

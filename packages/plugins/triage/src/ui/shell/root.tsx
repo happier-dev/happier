@@ -483,7 +483,11 @@ function useTriagePublishedDetailHeader(key: string | null): ReturnType<typeof r
 function TriagePublishedDetail(props: React.ComponentProps<typeof TriageDetailRegion>): React.ReactElement {
   const publication = React.useContext(TriageEntryPublicationContext);
   const canonical = useTriagePublishedEntry(triageEntryRowKey(props.row.entryRef));
-  const row = canonical === null ? props.row : props.row.selected.kind === 'selected' && props.row.selected.reason === 'override'
+  const row = canonical === null ? props.row
+    : props.row.selected.kind === 'selected'
+      && (props.row.selected.reason === 'override'
+        || canonical.selected.kind !== 'selected'
+        || canonical.selected.sourceInstanceId !== props.row.selected.sourceInstanceId)
     ? { ...canonical, selected: props.row.selected } : canonical;
   return <TriageDetailRegion {...props} row={row}
     lastKnown={canonical === null ? props.lastKnown : false}

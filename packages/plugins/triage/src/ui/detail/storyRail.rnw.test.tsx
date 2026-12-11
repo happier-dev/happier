@@ -72,10 +72,22 @@ it('reads the Overview findings once for its admitted Review instead of once per
       identity: { instanceId: 'overview-cost', mountNonce: 'overview-cost' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface: render,
       surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { executeAction: async ({ action, input }) => {
-        if (action === 'reviews.comments.list') reads.push(input);
-        return { items: [], cursor: null };
-      } },
+      handlers: {
+        readResource: async ({ resource }) => {
+          if (typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'reviews.comments.list') {
+            reads.push(resource.input);
+          }
+          return {
+            contentType: 'application/json',
+            digest: `sha256:${'1'.repeat(64)}`,
+            bytes: new TextEncoder().encode(JSON.stringify({ status: 'loaded', comments: [], cursor: null })),
+          };
+        },
+        executeAction: async ({ action, input }) => {
+          if (action === 'reviews.comments.list') reads.push(input);
+          return { items: [], cursor: null };
+        },
+      },
     });
   });
   mounted.push(fixture);

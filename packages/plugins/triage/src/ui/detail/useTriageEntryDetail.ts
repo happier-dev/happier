@@ -156,12 +156,11 @@ type PrefetchedDetailRead = Readonly<{
 const prefetchedByHost = new WeakMap<TriageDetailHostV1, Map<string, PrefetchedDetailRead>>();
 
 function detailPrefetchKey(
-  selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId' | 'sourceInstanceRowId'>,
+  selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId'>,
 ): string {
   return JSON.stringify([
     triageEntryRowKey(selection.entryRef),
     selection.sourceInstanceId,
-    selection.sourceInstanceRowId ?? null,
   ]);
 }
 
@@ -352,6 +351,8 @@ export function useTriageEntryDetail(
   const entryRef = retainedEntryRef.current;
   const sourceInstanceId = source?.selection.sourceInstanceId;
   const sourceInstanceRowId = source?.selection.sourceInstanceRowId;
+  const currentSourceInstanceRowId = useRef(sourceInstanceRowId);
+  currentSourceInstanceRowId.current = sourceInstanceRowId;
   const observation = source?.observation;
   const detailData = source?.detailData;
   const currentObservation = useRef(observation);
@@ -484,7 +485,8 @@ export function useTriageEntryDetail(
     spentLinkedSessionCursors.current.clear();
     setSettledRaw(null);
     const current = generation.current;
-    const selection = { entryRef, sourceInstanceId, ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }) };
+    const rowId = currentSourceInstanceRowId.current;
+    const selection = { entryRef, sourceInstanceId, ...(rowId === undefined ? {} : { sourceInstanceRowId: rowId }) };
     const adopted = retryGeneration === 0 ? adoptPrefetchedDetailRead(hostApi, selection) : null;
     const controller = adopted?.controller ?? new AbortController();
     const retained = stateOwner.current === owner ? stateRef.current : null;
@@ -508,7 +510,7 @@ export function useTriageEntryDetail(
               v: 1,
               entryRef,
               sourceInstanceId,
-              ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }),
+              ...(rowId === undefined ? {} : { sourceInstanceRowId: rowId }),
             }, { signal: controller.signal }));
         if (controller.signal.aborted || current !== generation.current) return;
         const latestObservation = currentObservation.current;
@@ -553,7 +555,7 @@ export function useTriageEntryDetail(
       readPending.current = false;
       linkedSessionsController.current?.abort();
     };
-  }, [entryRef, hostApi, owner, publish, retryGeneration, sourceInstanceId, sourceInstanceRowId, transport]);
+  }, [entryRef, hostApi, owner, publish, retryGeneration, sourceInstanceId, transport]);
 
   useEffect(() => {
     if (!active) return;

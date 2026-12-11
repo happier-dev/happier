@@ -40,43 +40,49 @@ async function mount(header: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'at
 
 const UNKNOWN = { branch: null, checks: { kind: 'unknown' }, review: { kind: 'unknown' }, merge: { kind: 'unknown' } } as const;
 
+const cell = (name: 'status' | 'checks' | 'reviewers') =>
+  document.querySelector(`[data-testid="triage-detail-facts.${name}"]`);
+
 describe('the detail header cells', () => {
   it('holds the three cells, quiet, before the status read lands', async () => {
-    const view = await mount({ pullRequestFacts: UNKNOWN, attention: null });
-    for (const label of ['Status', 'Checks', 'Reviewers']) await expect(view.getByText(label)).resolves.toBeDefined();
+    await mount({ pullRequestFacts: UNKNOWN, attention: null });
+    for (const [name, label] of [['status', 'Status'], ['checks', 'Checks'], ['reviewers', 'Reviewers']] as const) {
+      expect(cell(name)?.getAttribute('aria-label')).toContain(label);
+      expect(cell(name)?.textContent).toContain(label);
+    }
   });
 
   it('names the failing check under its count, and keeps whole reviewer names rather than cutting a verb', async () => {
-    const view = await mount({
+    await mount({
       pullRequestFacts: { branch: { head: 'fix', base: 'main' }, merge: { kind: 'blocked', why: 'checks' },
         checks: { kind: 'failing', count: 1, first: 'typecheck', more: 0 },
         review: { kind: 'approved', people: ['coderabbitai', 'happier-bot', 'greptile-apps'] } },
       attention: null,
     });
-    await expect(view.getByText('1 failing')).resolves.toBeDefined();
-    await expect(view.getByText('typecheck')).resolves.toBeDefined();
-    await expect(view.getByText('coderabbitai +2')).resolves.toBeDefined();
+    expect(cell('checks')?.getAttribute('aria-label')).toContain('1 failing');
+    expect(cell('checks')?.getAttribute('aria-label')).toContain('typecheck');
+    expect(cell('reviewers')?.getAttribute('aria-label')).toContain('coderabbitai +2');
   });
 
   it('uses the contributor’s settled merge fact when the list observation disagrees', async () => {
-    const view = await mount({
+    await mount({
       pullRequestFacts: { ...UNKNOWN, merge: { kind: 'blocked', why: 'checks' } },
       sourceStatus: { kind: 'detail', merge: { value: 'Mergeable', tone: 'success' }, checks: null },
       attention: null,
     });
-    expect(document.querySelector('[data-testid="triage-detail-facts.status"]')?.textContent).toContain('Mergeable');
+    expect(cell('status')?.textContent).toContain('Mergeable');
   });
 
   it('says the reader\'s own requested review as "you"', async () => {
-    const view = await mount({
+    await mount({
       pullRequestFacts: { ...UNKNOWN, review: { kind: 'reviewRequired', people: ['leeroybrun'] } },
       attention: { level: 'required', reasonLabel: 'Review requested', icon: 'review', danger: false, reviewRequested: true, slot: 'none' },
     });
-    await expect(view.getByText('Waiting on you')).resolves.toBeDefined();
+    expect(cell('reviewers')?.getAttribute('aria-label')).toContain('Waiting on you');
   });
 
   it('draws nothing for an entry with no change request (an issue, an error group)', async () => {
-    const view = await mount({ pullRequestFacts: null, attention: null });
-    await expect(view.queryByText('Status')).resolves.toBeUndefined();
+    await mount({ pullRequestFacts: null, attention: null });
+    expect(cell('status')).toBeNull();
   });
 });

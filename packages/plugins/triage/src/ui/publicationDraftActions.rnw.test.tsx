@@ -77,6 +77,7 @@ function proposal(id: string, severity: 'blocker' | 'nit', title: string) {
       },
     },
     linkedRefs: [{ kind: 'pullRequest', url: base.observation.locator.webUrl }],
+    state: 'proposed',
     finding: {
       id: `finding-${id}`,
       severity,
@@ -202,14 +203,33 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
         actionControl: actionControls.handler,
-        // The admitted round's saved Walkthrough, as the Review Resource carries it.
-        readResource: async () => ({
-          contentType: 'application/json',
-          digest: `sha256:${'1'.repeat(64)}`,
-          bytes: new TextEncoder().encode(JSON.stringify({ roundWalkthrough: { roundOrdinal: 1, stops: [
-            { title: 'Retry ownership', explanationMarkdown: 'The new scheduler owns retries.' },
-          ] } })),
-        }),
+        // The admitted round's saved Walkthrough and canonical Review comment window, as host Resources carry them.
+        readResource: async ({ resource }) => {
+          if (typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'reviews.comments.list') {
+            const query = resource.input as { reviewId: string };
+            const pageIndex = proposalRequests.length;
+            proposalRequests.push({ ...query, ...(pageIndex > 0 ? { continuation: true } : {}) });
+            const value = emptyFirstPage && pageIndex === 0
+              ? {
+                status: 'loaded',
+                comments: [{ ...PROPOSALS[0], linkedRefs: [{ kind: 'pullRequest', url: 'https://example.test/another/pr' }] }],
+                cursor: 'next',
+              }
+              : { status: 'loaded', comments: PROPOSALS, cursor: null };
+            return {
+              contentType: 'application/json',
+              digest: `sha256:${String(pageIndex + 1).repeat(64)}`,
+              bytes: new TextEncoder().encode(JSON.stringify(value)),
+            };
+          }
+          return {
+            contentType: 'application/json',
+            digest: `sha256:${'1'.repeat(64)}`,
+            bytes: new TextEncoder().encode(JSON.stringify({ roundWalkthrough: { roundOrdinal: 1, stops: [
+              { title: 'Retry ownership', explanationMarkdown: 'The new scheduler owns retries.' },
+            ] } })),
+          };
+        },
         executeAction: async ({ action, input: request }) => {
           const id = typeof action === 'string' ? action : action.localId;
           if (id === 'reviews.comments.list') {
@@ -332,7 +352,7 @@ describe('the Publish sheet draft as agent Actions', () => {
     await vi.waitFor(() => expect(draft.commands().some(row => row.operation.kind === 'setPublicationFindingIncluded')).toBe(true));
     expect(draft.proposalRequests).toEqual([
       expect.objectContaining({ reviewId: 'admitted-review' }),
-      expect.objectContaining({ reviewId: 'admitted-review', cursor: 'next' }),
+      expect.objectContaining({ reviewId: 'admitted-review', continuation: true }),
     ]);
     const clicked = await mountPublishSheet(forge, true);
     await act(async () => { await clicked.page.press(await clicked.page.getByRole('button', { name: label })); });
