@@ -193,35 +193,34 @@ describe('ChatListMessageRow grouped thinking (real MessageView)', () => {
         function Row() {
             const [expanded, setExpanded] = useState(false);
             return React.createElement(ChatListMessageRow, {
-            sessionId: 's1',
-            messageId: 't1',
-            thinkingGroupMessageIds: ['t1', 't2'],
-            metadata: null,
-            activeThinkingMessageId: null,
-            resolveThinkingExpanded: () => expanded,
-            setThinkingExpanded: (_id: string, value: boolean) => setExpanded(value),
-            interaction: { kind: 'public', canSendMessages: false, canApprovePermissions: false, canFork: false, disableToolNavigation: true },
-            rollbackRanges: [],
-            messagePins: [],
-            onToggleMessagePin: () => {},
-            forkCommon,
-            messageDisplayCommon,
-            toolChromeCommon,
-            toolRouteCommon,
-            } as any);
+                sessionId: 's1',
+                messageId: 't1',
+                thinkingGroupMessageIds: ['t1', 't2'],
+                metadata: null,
+                activeThinkingMessageId: null,
+                resolveThinkingExpanded: () => expanded,
+                setThinkingExpanded: (_id: string, value: boolean) => setExpanded(value),
+                interaction: { canSendMessages: false, canApprovePermissions: false, canFork: false, disableToolNavigation: true },
+                rollbackRanges: [],
+                messagePins: [],
+                onToggleMessagePin: () => {},
+                forkCommon,
+                messageDisplayCommon,
+                toolChromeCommon,
+                toolRouteCommon,
+            });
         }
         const screen = await renderScreen(<Row />);
         await flushHookEffects({ cycles: 2, turns: 2 });
 
-        const headers = screen.findAll((node) => node.type === 'Pressable' && node.props.testID === 'transcript-thinking-header');
+        const headers = screen.findAll((node) => String(node.type) === 'Pressable' && node.props.testID === 'transcript-thinking-header');
         expect(headers).toHaveLength(1);
         expect(headers[0]?.props.accessibilityState).toMatchObject({ expanded: false });
-        expect(screen.findAll((node) => node.type === 'Text' && node.props.children === 'Thinking ×2').length).toBeGreaterThan(0);
+        expect(screen.findAll((node) => String(node.type) === 'Text' && node.props.children === 'Thinking ×2').length).toBeGreaterThan(0);
         await act(async () => headers[0]?.props.onPress());
 
         const markdownRows = screen.findAllByType('MarkdownView' as never);
         const markdownSources = markdownRows.map((row) => row.props.markdown).filter((text): text is string => typeof text === 'string');
         expect(markdownSources.some((text) => text.includes('first thought\n\nsecond thought'))).toBe(true);
-
     });
 });
