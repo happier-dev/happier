@@ -1,5 +1,6 @@
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { createAccountRoleActionExecutorV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/catalogSchemasV1';
@@ -11,6 +12,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { createSettingsDeclarationAction } from '@/sync/ops/actions/settingsDeclarationAction';
 import { demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
 import { applyAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
+import { applyProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { applyMcpServerCatalogSnapshot } from '@/sync/store/settings/mcpServerCatalogSnapshot';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DemoBackend } from './demoBackend';
@@ -55,6 +57,11 @@ export function registerDemoSettings(backend: DemoBackend, scope: ServerAccountS
             bindings: [],
         }),
     }, true);
+    // The Demo Account keeps no saved launch profiles: the catalog is read and empty, and the built-in profiles remain.
+    applyProfileCatalogSnapshot(scope, {
+        status: 'ready', authority: 'inactive', source: 'destination', control: null, controlRevision: 'absent',
+        records: [], diagnostics: [], referenceGuardRevision: 1,
+    }, true);
     backend.registerHttp('/v1/account/profile', (url, init, input) => {
         const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
         if (method.toUpperCase() !== 'GET') throw demoUnavailableError(url.pathname);
@@ -79,6 +86,11 @@ export function registerDemoSettings(backend: DemoBackend, scope: ServerAccountS
         readLocalSettings: () => storage.getState().localSettings,
         writeLocalSettings: delta => storage.getState().applyLocalSettings(delta, { source: 'ui' }),
     });
+    // The built-in roles are the Demo Account's role catalog: the real reader with no stored or plugin roles.
+    const readRoles = createAccountRoleActionExecutorV1({ generateId: () => { throw demoUnavailableError('roles.create'); } });
+    for (const actionId of ['roles.list', 'roles.get'] as const) {
+        backend.registerAction(actionId, async (input, context) => ({ ok: true, result: await readRoles({ actionId, input, context: { surface: 'ui', ...context } }) }));
+    }
     backend.registerAction('settings.get', async (input, context) => {
         const request = SettingsDeclarationActionInputSchemasV1['settings.get'].parse(input);
         const declaration = readBuiltInSettingDeclarationV1(request.anchor);

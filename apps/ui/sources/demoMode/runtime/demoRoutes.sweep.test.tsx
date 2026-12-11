@@ -10,6 +10,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import { installDemoBrowserStorage } from './demoStorage';
 
@@ -201,6 +202,8 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
         teamId: story.team.summary.id,
         pluginId: story.plugins.items[0]?.summary.itemId,
         agentId: 'claude',
+        // The Demo Account's role catalog is the built-in roles.
+        roleId: BUILT_IN_ROLE_IDS_V1[0],
         id: ({
             session: story.featuredSessionId,
             machines: story.machines[0]?.id,
@@ -250,6 +253,7 @@ const routesRequiringDemoHostRefusal = new Set([
 /** Routes whose read goes through a Demo refusal and must present the shared copy, not their own failure. */
 const routesRequiringDemoRefusal = new Set([
     'session/[id]/runs/[runId]',
+    'automations/[id]/runs/[runId]',
     'settings/account/api-tokens',
     'settings/skills/updates',
     'settings/appearance/themes/[profileId]',
@@ -412,6 +416,48 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('settings.remoteHosts.desktopOnly')
                 && content.includes(t('settings.remoteHostsDesktopOnlyTitle'))
                 && content.includes(t('settings.remoteHostsDesktopOnlySubtitle'));
+        // Maya is an ordinary Team member (createTeam), so each Team administration page draws its own
+        // denial or its own capability-absent state rather than an admin surface.
+        case 'settings/teams/[serverId]/[teamId]/authentication/[connectionId]':
+            return has('identity-connection-forbidden');
+        case 'settings/teams/[serverId]/[teamId]/authentication/directory/[sourceId]':
+            return has('team-directory-source-forbidden');
+        case 'settings/teams/[serverId]/[teamId]/credentials/[resourceId]':
+            return has('team-credential-unavailable-card') && content.includes(t('teams.credentials.unavailable'));
+        case 'settings/teams/[serverId]/[teamId]/shared':
+            // The sweep supplies no shared-kind segment, so the page names it unknown.
+            return has('team-shared-kind-unknown-card');
+        case 'settings/teams':
+            return has('teams-directory-header');
+        case 'session/[id]/commit':
+            // The Demo checkout has no commit history: its Machine answers FEATURE_UNSUPPORTED
+            // (demoFilesRuntime), which the commit pane presents as its own failed read.
+            return has('scm-commit-details-error-card');
+        // The Demo Home has not enabled provider connections (demoFeatures), so every Provider page says so
+        // in its own words, and the Agent model picker names the unreadable provider catalog.
+        case 'settings/providers':
+        case 'settings/providers/new':
+        case 'settings/providers/[connectionId]':
+        case 'settings/providers/[connectionId]/models':
+            return content.includes(t('settingsProviders.unavailable')) && content.includes(t('settingsProviders.unavailableDescription'));
+        case 'settings/agents/[agentId]/models':
+            return has('settings.agents.models.header') && content.includes(t('settingsProviders.errors.genericTitle'));
+        case 'settings/roles/[roleId]':
+            // The Demo Account's role catalog is the built-in roles; the page draws the one the sweep addresses.
+            return content.includes(BUILT_IN_ROLES_V1[BUILT_IN_ROLE_IDS_V1[0]].name);
+        case 'settings/prompts/stacks/profiles':
+            // The Demo Account saves no launch profiles, so the list is its own empty state.
+            return has('promptStacks.profiles.empty');
+        case 'new/pick/machine':
+            // JSDOM does not measure the virtualized Machine list, so its rows are never drawn; its frame and list are.
+            return has('new-session-machine-list') && has('new-session-machine-picker-cancel');
+        case 'new/pick/preview-machine':
+            return has('machine-selector-list') && has('new-session-preview-machine-picker-cancel');
+        case 'new/pick/server':
+            return has('new-session-server-picker-cancel') && content.includes('This Home');
+        case 'teams/[teamId]/sign-in':
+            // The Demo target has no Team endpoint to ask, so the entry surface settles offline.
+            return has('team-auth-entry-offline');
         case 'embed/preview':
             return has('embed-error-state-diagnostic-origin_not_allowed')
                 && content.includes(t('embed.errors.originNotAllowed'))
@@ -470,6 +516,12 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
             return params.profileId === missingRecordId
                 && content.includes(t('workflows.triggers.guided.profile.notFoundTitle'))
                 && content.includes(t('workflows.triggers.guided.profile.notFoundDescription'));
+        case 'settings/prompts/stacks/profiles/[id]':
+            return params.id === missingRecordId && body.querySelector('[data-testid="promptStack.readState"]') !== null;
+        case 'settings/profiles/[profileId]':
+            return params.profileId === missingRecordId
+                && body.querySelector('[data-testid="settings.profiles.detail.notFound"]') !== null
+                && content.includes(t('profilesPage.notFoundTitle'));
         case 'settings/server/groups/[groupId]':
             return params.groupId === missingRecordId
                 && body.querySelector('[data-testid="settings.homes.group.missing"]') !== null
@@ -485,6 +537,14 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
         case 'settings/connected-services/group':
         case 'settings/connected-services/oauth':
             return content.includes(t('connectedServices.detail.unknownService'));
+        // A deep link needs an address no story record carries: the owner names the unusable address.
+        case 'bot-template':
+            return content.includes(t('botTemplates.unavailable'));
+        case 'files/captured':
+            return content.includes(t('common.unavailable'));
+        case 'preview-service/[machineId]/[targetId]':
+            return params.targetId === missingRecordId
+                && content.includes(t('localServices.actions.failure.browserViewUnavailable'));
         case 'settings/mcp/[serverId]':
             return params.serverId === missingRecordId
                 && body.querySelector('[data-testid="mcp.server.editor.header"]') !== null

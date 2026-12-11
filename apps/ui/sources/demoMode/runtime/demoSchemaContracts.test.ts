@@ -248,6 +248,13 @@ it('reads the declaration-backed appearance setting without opening Account cred
     });
 });
 
+it('serves the built-in roles as the Demo Account role catalog', async () => {
+    const listed = await action('roles.list', {});
+    expect(listed.ok && listed.result).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ roleId: 'orchestrator' })]) });
+    const read = await action('roles.get', { roleId: 'orchestrator' });
+    expect(read.ok && read.result).toMatchObject({ roleId: 'orchestrator', role: { name: 'Orchestrator' } });
+});
+
 it('toggles both mounted sidebars through the UI Action front door without an explicit Account', async () => {
     const { registerShellColumnActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
