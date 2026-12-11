@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
-import type { AutomationArmingPlacementV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
@@ -16,7 +15,7 @@ const personalPreset = {
 } as const;
 
 async function renderRowText(
-  placement: AutomationArmingPlacementV1,
+  placement: React.ComponentProps<typeof TriggerArmCustodyRow>['placement'],
   homeServerUrl = HAPPIER_CLOUD_ORIGIN,
 ): Promise<string> {
   const screen = await renderScreen(
@@ -50,6 +49,12 @@ describe('unattended custody row', () => {
       },
       'teamComputer',
       'teamComputerDescription',
+    ],
+    [
+      'a preset whose controller the save has yet to classify',
+      { kind: 'device' },
+      'presetComputer',
+      'presetComputerDescription',
     ],
     [
       'a personal preset without a controller',

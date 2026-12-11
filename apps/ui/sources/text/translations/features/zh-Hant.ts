@@ -22447,6 +22447,8 @@ const zhHant: WorkflowTriggersCopy = {
         ownComputersDescription: "在你選擇的電腦上執行。不需要你的復原金鑰，Happier 也無法讀取。",
         teamComputer: "你團隊的電腦",
         teamComputerDescription: "你團隊的電腦會保存此工作流程所需的內容，以便在你離線時執行。Happier 無法讀取這些內容。",
+        presetComputer: "此預設的電腦",
+        presetComputerDescription: "此預設使用的電腦會保存此工作流程所需的內容，讓它在你離線時也能執行。Happier 無法讀取這些內容。",
         heldByHappier: "由 Happier 保管",
         heldByHappierDescription: "你的電腦離線時由 Happier 執行。傳輸過程受 TLS 保護。Happier 可以讀取執行所需的內容。",
         heldByThisHome: "由此 Home 保管",

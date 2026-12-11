@@ -22491,6 +22491,8 @@ const es: WorkflowTriggersCopy = {
         ownComputersDescription: "Se ejecuta en un ordenador que elijas. No necesita tu clave de recuperación, y Happier no puede leerlo.",
         teamComputer: "El ordenador de tu equipo",
         teamComputerDescription: "El ordenador de tu equipo guarda lo que necesita este flujo de trabajo para ejecutarse mientras estás desconectado. Happier no puede leerlo.",
+        presetComputer: "El ordenador de este preajuste",
+        presetComputerDescription: "El ordenador que usa este preajuste guarda lo que necesita este flujo de trabajo, para que pueda ejecutarse mientras estás desconectado. Happier no puede leerlo.",
         heldByHappier: "Guardado por Happier",
         heldByHappierDescription: "Happier lo ejecuta mientras tus ordenadores están desconectados. Protegido con TLS en tránsito. Happier puede leer lo que necesita para ejecutarlo.",
         heldByThisHome: "Guardado por este Home",

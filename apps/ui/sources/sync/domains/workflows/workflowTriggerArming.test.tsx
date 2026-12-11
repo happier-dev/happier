@@ -6,6 +6,11 @@ import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automati
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { attestTeamControllerArmingKeyV1, type TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -17,7 +22,7 @@ import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { renderScreen } from '@/dev/testkit';
+import { renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -25,11 +30,15 @@ import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/m
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 
 const harness = createHomeGovernanceHarness();
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+// The controller's installation answers over the Account socket; that transport is the boundary.
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installHomeGovernanceBoundaries(harness);
 
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -68,7 +77,8 @@ afterEach(async () => {
 });
 
 /** One person's E2EE Home with a verified Account recipient, their own controller-less preset and Automation persistence. */
-async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' = 'e2ee') {
+async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' = 'e2ee',
+    controller?: Readonly<{ machineId: string; installationId: string }>) {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const recoverySecret = new Uint8Array(32).fill(17);
     const credentials = {
@@ -117,7 +127,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     });
     // Home always returns the setup counter (it creates it at 0), and the arm pins it.
     const plainPreset = { ...createPlainManagedMachinePresetFixture({ id: presetId, homeId, revision: 4, name: 'Scoped preset',
-        owner: { kind: 'account', accountId }, setup: content.setup }), setupRevision: 0 };
+        owner: { kind: 'account', accountId }, setup: content.setup, ...(controller ? { controller } : {}) }), setupRevision: 0 };
     const preset = presetMode === 'plain' ? plainPreset
         : ManagedMachinePresetV1Schema.parse({ ...plainPreset, ...sealed, contentEncryptionMode: 'e2ee',
             ...(presetMode === 'archived-e2ee' ? { archivedAt: 2 } : {}) });
@@ -155,7 +165,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         return { status: response.status, body };
     };
     harness.answer(serverId, 'POST /v3/automations', { select: persist('POST') });
-    return { ownerWriteRecipient, content, writes, rows, encryption };
+    return { ownerWriteRecipient, content, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient };
 }
 
 function readHostedArm(input: Record<string, unknown>) {
@@ -194,6 +204,61 @@ describe('saving an unattended trigger held by Happier', () => {
             const updated = home.writes[1]!.input;
             expect(readHostedArm(updated).grant).toMatchObject({ automationId: added.set.automationId, templateVersion: 2 });
         } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('arms a preset with a controller on that verified computer, which the Account classifies as the person\'s own', async () => {
+        const controller = { machineId: 'own-computer', installationId: 'own-installation' };
+        const home = await createArmingHome('e2ee', controller);
+        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const opener = await createXWingDraft11Recipient(new Uint8Array(32).fill(50));
+        opener.secretKey.fill(0);
+        const installation = await signMachineInstallationBindingV1({
+            payload: { v: 1, homeId, accountId, ...controller,
+                installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'),
+                installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
+            recoverySecret: home.recoverySecret, accountMlDsa65Pk: home.binding.mlDsa65Pk, randomBytes: getRandomBytes,
+        });
+        if (!installation) throw new Error('Expected the installation binding fixture');
+        const attested: TeamControllerArmingScopeV1[] = [];
+        const socket = installDisconnectedServerSocketBoundary(peer => {
+            configureConnectedServerSocketBoundary(peer);
+            peer.emitWithAck = vi.fn<typeof peer.emitWithAck>(async (event, packet) => {
+                if (event !== SOCKET_RPC_EVENTS.CALL) return {};
+                expect(packet).toMatchObject({ method: `${controller.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}` });
+                const request = (packet as { params: { method: string; params: TeamControllerArmingScopeV1 } }).params;
+                if (request.method === 'readAutomationArmingInstallation') {
+                    return { ok: true, result: { ok: true, result: { installation,
+                        signedXWingRecipient: home.signedXWingRecipient, recipientEd25519Pk: home.binding.ed25519Pk } } };
+                }
+                attested.push(request.params);
+                return { ok: true, result: { ok: true, result: { installation,
+                    ...await attestTeamControllerArmingKeyV1({ scope: request.params, installationSecretKey: signer.secretKey }) } } };
+            });
+        }, { serverUrl: 'https://hosted-trigger-arm.example', token: home.credentials.token });
+        try {
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
+            const added = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule });
+            expect(home.writes.map(write => write.method)).toEqual(['POST']);
+            const grant = home.writes[0]!.input.restrictedArmingGrant as Record<string, unknown> | undefined;
+            expect(grant).toMatchObject({ homeId, automationId: added.set.automationId, templateVersion: 1,
+                sealedContent: expect.any(String),
+                armingDelegation: { delegate: { kind: 'teamController', accountId, ...controller } } });
+            expect(grant).not.toHaveProperty('issuerMode');
+            expect(grant).not.toHaveProperty('hostedMaterial');
+            expect(attested).toEqual([expect.objectContaining({ homeId, presetId, accountId,
+                automationId: added.set.automationId, templateVersion: 1 })]);
+            expect(JSON.stringify(home.writes[0]!.input)).not.toContain(home.credentials.secret);
+            // Before the save, the row names the preset's computer; own or Team is the Account's call.
+            await waitForTestEvent(row.subscribe, () =>
+                expect(row.getTextContent()).toContain(t('workflows.triggers.custody.presetComputer')));
+            expect(row.getTextContent()).not.toContain(t('workflows.triggers.custody.heldByThisHome'));
+        } finally {
+            socket.dispose();
             home.encryption.retireAccountMaterial();
         }
     });

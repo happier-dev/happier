@@ -22537,6 +22537,8 @@ const pt: WorkflowTriggersCopy = {
         ownComputersDescription: "É executado num computador à tua escolha. Não precisa da tua chave de recuperação, e a Happier não consegue lê-lo.",
         teamComputer: "O computador da sua equipa",
         teamComputerDescription: "O computador da sua equipa guarda o que este fluxo de trabalho precisa, para que seja executado enquanto está offline. A Happier não consegue lê-lo.",
+        presetComputer: "O computador deste predefinido",
+        presetComputerDescription: "O computador que este predefinido usa guarda o que este fluxo de trabalho precisa, para que ele possa ser executado enquanto você está offline. O Happier não consegue ler isso.",
         heldByHappier: "Guardado pela Happier",
         heldByHappierDescription: "A Happier executa-o enquanto os teus computadores estão offline. Protegido por TLS em trânsito. A Happier pode ler o que precisa para o executar.",
         heldByThisHome: "Guardado por este Home",

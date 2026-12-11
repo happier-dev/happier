@@ -473,6 +473,8 @@ export const en = {
         ownComputersDescription: "Runs on a computer you choose. It doesn’t need your recovery key, and Happier can’t read it.",
         teamComputer: "Your Team’s computer",
         teamComputerDescription: "Your Team’s computer keeps what this workflow needs, so it runs while you’re offline. Happier can’t read it.",
+        presetComputer: "This preset’s computer",
+        presetComputerDescription: "The computer this preset uses keeps what this workflow needs, so it can run while you’re offline. Happier can’t read it.",
         heldByHappier: "Held by Happier",
         heldByHappierDescription: "Happier runs it while your computers are offline. Protected by TLS in transit. Happier can read what it needs to run it.",
         heldByThisHome: "Held by this Home",

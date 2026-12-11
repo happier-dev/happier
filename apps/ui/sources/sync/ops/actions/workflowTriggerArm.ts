@@ -1,4 +1,5 @@
 import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import { projectArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import {
     MACHINE_PRESET_TEAM_KEY_PENDING,
     selectAdmittedMachinePresetReadProjectionV1,
@@ -17,9 +18,11 @@ type PrepareArm = NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>;
 /**
  * The UI's arm for one exact trigger definition. It reads the current facts the
  * arm pins (the preset row, the owner's Run recipient census and launch
- * settings) and hands them to the hosted preset custody adapter, which signs
- * through the captured Account. Device arms and hosted Channels have no UI
- * producer here; they return null and the Action refuses `automation_rearm_required`.
+ * settings). A hosted arm goes through the hosted preset custody adapter; a
+ * device arm goes to the captured Account with the preset's controller, which
+ * verifies that installation and decides personal or Team. Both sign through
+ * the captured Account. Hosted Channels has no UI producer here; it returns
+ * null and the Action refuses `automation_rearm_required`.
  */
 export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     account: LazyActionAccountContext;
@@ -27,7 +30,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
 }>): PrepareArm {
     const { account, runStorage } = params;
     return async (input, signal) => {
-        if (input.armingCustody !== 'hosted' || !input.presetTarget) return null;
+        if (!input.presetTarget) return null;
         const { homeId, presetId } = input.presetTarget;
         if (homeId !== account.serverIdentityId) return null;
         const [found, settings, census] = await Promise.all([
@@ -39,19 +42,28 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         ]);
         account.assertCurrent();
         if (found.kind !== 'found') return null;
+        const material = {
+            accountId: account.accountId,
+            armingGrantId: randomUUID(),
+            definition: { automationId: input.automationId, templateVersion: input.templateVersion,
+                presetTarget: { homeId, presetId }, content: input.context },
+            settings,
+            runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+        };
+        if (input.armingCustody === 'device') {
+            const { controller } = found.preset;
+            const projected = controller ? projectArmedWorkflowRunMaterialV1({ ...material, preset: found.preset }) : null;
+            if (!controller || !projected) return null;
+            const prepared = await account.prepareAutomationArmingGrant({
+                kind: 'device', controller, material: projected, resources: input.resources }, signal);
+            return prepared?.grant ?? null;
+        }
         const recipientProjection = selectAdmittedMachinePresetReadProjectionV1(found.preset, account.accountId);
         if (recipientProjection === MACHINE_PRESET_TEAM_KEY_PENDING) return null;
         return await prepareHostedWorkflowAutomationArmV1({
             account,
             preset: { ...found.preset, recipientProjection },
-            material: {
-                accountId: account.accountId,
-                armingGrantId: randomUUID(),
-                definition: { automationId: input.automationId, templateVersion: input.templateVersion,
-                    presetTarget: { homeId, presetId }, content: input.context },
-                settings,
-                runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
-            },
+            material,
             authoring: { resources: input.resources },
             ...(signal ? { signal } : {}),
         });

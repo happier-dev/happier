@@ -22427,6 +22427,8 @@ const zhHans: WorkflowTriggersCopy = {
         ownComputersDescription: "在你选择的电脑上运行。不需要你的恢复密钥，Happier 也无法读取。",
         teamComputer: "你团队的电脑",
         teamComputerDescription: "你团队的电脑会保存此工作流所需的内容，以便在你离线时运行。Happier 无法读取这些内容。",
+        presetComputer: "此预设的计算机",
+        presetComputerDescription: "此预设使用的计算机会保存此工作流所需的内容，让它在你离线时也能运行。Happier 无法读取这些内容。",
         heldByHappier: "由 Happier 保管",
         heldByHappierDescription: "你的电脑离线时由 Happier 运行。传输过程受 TLS 保护。Happier 可以读取运行所需的内容。",
         heldByThisHome: "由此 Home 保管",

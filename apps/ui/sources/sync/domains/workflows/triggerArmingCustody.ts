@@ -13,28 +13,33 @@ import { WorkflowActionError } from './workflowActionError';
 
 export type TriggerArmingPreset = Pick<ManagedMachinePresetV1, 'owner' | 'controller' | 'controllerPoolId' | 'contentEncryptionMode'>;
 
+/** A preset with a controller, before the save: the captured Account decides own or Team when it verifies that controller. */
+export type PendingDeviceArmingPlacement = Readonly<{ kind: 'device' }>;
+
 /**
  * Projects a trigger set's preset into Home's shared arm placement. Only an end-to-end encrypted preset
  * needs an arm: a plain one is already readable by the Home that runs it. A preset with a controller is a
- * device arm, whose controller Account the device producer supplies; until it does, the preset has no
- * placement here and its saves carry no arm. A Pool-bound preset has no arm kind.
+ * device arm, pending until the save's Account verifies that controller. A Pool-bound preset has no arm kind.
  */
-export function projectPresetArmingPlacement(preset: TriggerArmingPreset, accountId: string): AutomationArmingPlacementV1 | null {
+export function projectPresetArmingPlacement(preset: TriggerArmingPreset, accountId: string):
+    AutomationArmingPlacementV1 | PendingDeviceArmingPlacement | null {
     if (preset.contentEncryptionMode !== 'e2ee') return null;
     if (preset.controllerPoolId) return { kind: 'controller-pool' };
-    if (preset.controller || preset.owner.kind !== 'account') return null;
+    if (preset.controller) return { kind: 'device' };
+    if (preset.owner.kind !== 'account') return null;
     return { kind: 'preset', accountId, presetOwnerAccountId: preset.owner.accountId };
 }
 
 /**
  * The custody one trigger save requests: `hosted` when its set runs on the person's own controller-less
- * preset, otherwise none. The arm itself is decided again by its custody adapter from the current row.
+ * preset, `device` when the preset has a controller, otherwise none. The arm itself is decided again by its
+ * custody adapter from the current row.
  */
 export async function readTriggerArmingCustody(
     project: WorkflowProjectTargetV1 | undefined,
     scope: ServerAccountScope | null,
     signal?: AbortSignal,
-): Promise<'hosted' | undefined> {
+): Promise<'hosted' | 'device' | undefined> {
     const placement = project?.sessionPlacement;
     // A preset on another Home has no arm here; the arm adapter signs only for the saving Home.
     if (placement?.kind !== 'preset' || !scope
@@ -47,5 +52,6 @@ export async function readTriggerArmingCustody(
     }
     if (result.value.kind !== 'found') throw new WorkflowActionError({ message: result.value.code, rawCode: result.value.code });
     const armPlacement = projectPresetArmingPlacement(result.value.preset, scope.accountId);
+    if (armPlacement?.kind === 'device') return 'device';
     return armPlacement && readAutomationArmingKindV1(armPlacement) === 'hosted-workflow' ? 'hosted' : undefined;
 }

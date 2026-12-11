@@ -11,7 +11,7 @@ import { useMachinePreset } from '@/components/settings/machines/managed/useMach
 import { Item } from '@/components/ui/lists/Item';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { projectPresetArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
+import { projectPresetArmingPlacement, type PendingDeviceArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
@@ -43,8 +43,16 @@ const HELD_BY_THIS_HOME = {
   description: 'workflows.triggers.custody.heldByThisHomeDescription',
 } as const satisfies CustodyCopy;
 
-function readCustodyCopy(kind: ArmKind, homeServerUrl: string): CustodyCopy {
+/** Before the save, a controller's custody is unknown: the captured Account decides own or Team when it verifies it. */
+const DEVICE_PENDING = {
+  value: 'workflows.triggers.custody.presetComputer',
+  description: 'workflows.triggers.custody.presetComputerDescription',
+} as const satisfies CustodyCopy;
+
+function readCustodyCopy(kind: ArmKind | 'device', homeServerUrl: string): CustodyCopy {
   switch (kind) {
+    case 'device':
+      return DEVICE_PENDING;
     case 'personal-device':
     case 'team-device':
       return DEVICE_COPY[kind];
@@ -62,12 +70,12 @@ function readCustodyCopy(kind: ArmKind, homeServerUrl: string): CustodyCopy {
 export function TriggerArmCustodyRow(
   props: Readonly<{
     testID: string;
-    placement: AutomationArmingPlacementV1;
+    placement: AutomationArmingPlacementV1 | PendingDeviceArmingPlacement;
     /** The saving Home's server URL. */
     homeServerUrl: string;
   }>,
 ): React.ReactElement | null {
-  const kind = readAutomationArmingKindV1(props.placement);
+  const kind = props.placement.kind === 'device' ? 'device' : readAutomationArmingKindV1(props.placement);
   if (kind === null) return null;
   const copy = readCustodyCopy(kind, props.homeServerUrl);
   return (

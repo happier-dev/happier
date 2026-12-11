@@ -22487,6 +22487,8 @@ const ja: WorkflowTriggersCopy = {
         ownComputersDescription: "選んだコンピューターで実行されます。復旧キーは不要で、Happier は内容を読めません。",
         teamComputer: "チームのコンピューター",
         teamComputerDescription: "チームのコンピューターがこのワークフローに必要なものを保持するため、あなたがオフラインでも実行されます。Happier はその内容を読めません。",
+        presetComputer: "このプリセットのコンピューター",
+        presetComputerDescription: "このプリセットが使うコンピューターが、このワークフローに必要なものを保管します。オフラインの間も実行できます。Happier はそれを読めません。",
         heldByHappier: "Happier が保持",
         heldByHappierDescription: "コンピューターがオフラインの間は Happier が実行します。転送中は TLS で保護されます。Happier は実行に必要な内容を読み取れます。",
         heldByThisHome: "この Home が保持",

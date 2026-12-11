@@ -22631,6 +22631,8 @@ const fr: WorkflowTriggersCopy = {
         ownComputersDescription: "S’exécute sur un ordinateur de votre choix. Votre clé de récupération n’est pas nécessaire, et Happier ne peut pas le lire.",
         teamComputer: "L’ordinateur de votre équipe",
         teamComputerDescription: "L’ordinateur de votre équipe conserve ce dont ce workflow a besoin, pour qu’il s’exécute pendant que vous êtes hors ligne. Happier ne peut pas le lire.",
+        presetComputer: "L’ordinateur de ce préréglage",
+        presetComputerDescription: "L’ordinateur qu’utilise ce préréglage conserve ce dont ce workflow a besoin, pour qu’il puisse s’exécuter pendant que vous êtes hors ligne. Happier ne peut pas le lire.",
         heldByHappier: "Conservé par Happier",
         heldByHappierDescription: "Happier l’exécute pendant que vos ordinateurs sont hors ligne. Protégé par TLS pendant le transfert. Happier peut lire ce dont il a besoin pour l’exécuter.",
         heldByThisHome: "Conservé par ce Home",
