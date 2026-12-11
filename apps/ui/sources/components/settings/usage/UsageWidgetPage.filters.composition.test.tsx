@@ -2826,6 +2826,9 @@ describe('mounted Usage page scope commands', () => {
     function createOverviewEvidenceFixture(id: string, nowMs: number) {
         const { seq, metadataVersion, agentStateVersion, metadataLayoutVersion, effectiveAccess } =
             createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1 });
+        if (agentStateVersion === undefined || metadataLayoutVersion === undefined) {
+            throw new Error('Expected the current Session fixture to include both versions');
+        }
         const session = { id, seq, createdAt: nowMs - 1_000, updatedAt: nowMs - 100, active: false, metadataVersion,
             agentStateVersion, metadataLayoutVersion, encryptionMode: 'plain' as const, dataEncryptionKey: null,
             viewerRole: 'owner' as const, access: effectiveAccess };
