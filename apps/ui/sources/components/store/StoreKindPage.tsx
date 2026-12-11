@@ -3,6 +3,8 @@ import type { HappierCapabilityFactsInput } from '@happier-dev/plugin-ui/present
 import * as React from 'react';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { StoreProjectScopeChip } from './StoreProjectScopeChip';
+import { StoreCatalogChips } from './StoreCatalogChips';
+import { storeCommunityFacts } from './catalog/storeCommunityFacts';
 import { StoreAppDefinitionEntries } from './StoreAppDefinitionEntries';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -21,7 +23,6 @@ import { RegistryShelfAddControl } from '@/components/capabilities/add/RegistryS
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
-import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -374,7 +375,9 @@ export function StoreKindFrameBody(props: Readonly<{
           }}
           band={props.stacked || accessory || props.condition ? <>
             {props.stacked ? <>
-              <View style={styles.phoneScope}>{props.scoped ? props.scopeChip : null}{accessory}{props.createEntry}</View>
+              {/* The catalog chips take their own row under the scope and wrap, rather than squeezing beside it. */}
+              <View style={styles.phoneScope}>{props.scoped ? props.scopeChip : null}{props.accessory ?? null}{props.createEntry}</View>
+              {props.accessory === undefined && accessory ? <View style={styles.phoneCatalogs}>{accessory}</View> : null}
               {props.condition ?? null}
             </> : accessory || props.condition ? (
               // One filter row: what narrows the page by catalog leads, the kind's either-or ends it, on one line.
@@ -392,7 +395,7 @@ export function StoreKindFrameBody(props: Readonly<{
   );
 }
 
-/** Only registry-backed kinds choose a catalog (S40 §5); it narrows remote demand before fetching. */
+/** Only registry-backed kinds choose a catalog (S40 §5), one press per catalog; it narrows remote demand before fetching. */
 function CatalogSelect(
   props: Readonly<{
     kind: RegistryKindV1;
@@ -407,20 +410,9 @@ function CatalogSelect(
     ...Array.from(pluginSources, ([id, title]) => ({ id, title }))];
   // Held in place while the catalogs load, so the search beside it never changes width on arrival.
   if (registry.hasValue && sources.length < 2 && props.sourceId === null) return null;
-  return (
-    <SelectionListFilterChip filter={{
-      id: 'store-catalog',
-      testID: `store.kind.${props.kind}.catalog`,
-      label: t('capabilities.store.catalogLabel'),
-      options: [
-        { id: 'all', label: t('capabilities.store.allCatalogs') },
-        ...sources.map((source) => ({ id: source.id, label: source.title })),
-      ],
-      selectedId: props.sourceId ?? 'all',
-      onChange: (id) => props.onSourceChange(id === 'all' ? null : id),
-      disabled: !registry.hasValue && pluginSources.size === 0,
-    }} />
-  );
+  return <StoreCatalogChips testIDPrefix={`store.kind.${props.kind}.catalog`} sources={sources}
+    sourceId={props.sourceId} onSourceChange={props.onSourceChange}
+    disabled={!registry.hasValue && pluginSources.size === 0} />;
 }
 
 type RegistryList = StoreKindList<'mcpServer'>;
@@ -739,6 +731,9 @@ export function useRegistryRows(
       // Curation owns the visible words as well as their positions; hydration supplies native facts and artwork.
       const presentation = curatedByIdentity.get(identity) ?? item;
       const description = presentation.description?.trim() || null;
+      // A Community listing's card names its creator and the index's counts, as its listing header does.
+      const community = storeCommunityFacts(item);
+      const communityFacts = [...community.creator, ...community.counts];
       const previous = held.current.get(key);
       const row: DirectoryRow = previous && previous.item === item && previous.group === group.key
         && previous.added === added && previous.addable === addable
@@ -750,6 +745,7 @@ export function useRegistryRows(
         item,
         open: () => latest.current.open(item),
         ...(addable ? { add: () => latest.current.add?.(item) } : {}),
+        ...(communityFacts.length > 0 ? { facts: { extra: communityFacts } } : {}),
         added,
         // The item's one mark (its listing's artwork, else its kind glyph), as Discover and Search draw it.
         // Curation carries no artwork: a curated row reads it the way Discover does, until its catalog page arrives.
@@ -1302,6 +1298,7 @@ const styles = StyleSheet.create((theme) => ({
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   // In MainScreenHeader's band, which already stands on the sheets' edge: no second inset (OWNER-UI-1115B A1, chip under the title).
   phoneScope: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, alignItems: 'center', marginBottom: theme.space.s8 },
+  phoneCatalogs: { marginBottom: theme.space.s8 },
   // On the page text edge with the section titles above it.
   more: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s12, marginTop: theme.space.s16,
     paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },

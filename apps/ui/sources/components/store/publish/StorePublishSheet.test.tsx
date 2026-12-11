@@ -129,6 +129,21 @@ describe('Publish to Store', () => {
     }
   });
 
+  it('asks for the listing Category in the first publish and sends it with the listing (lab share/publish)', async () => {
+    const { screen, posts } = await open(() =>
+      Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+    );
+    try {
+      screen.changeTextByTestId('store.publish.category', '  Shapes & icons ');
+      await fillAndConsent(screen);
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect((posts[0]!.body as { category: unknown }).category).toBe('Shapes & icons');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('shows the exact frozen Workflow content, free text included, before it leaves the Account', async () => {
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
     const payload = freezeRegistryWorkflowV1({ version: '7', definition: { version: 1, inputs: [], defaults: {},

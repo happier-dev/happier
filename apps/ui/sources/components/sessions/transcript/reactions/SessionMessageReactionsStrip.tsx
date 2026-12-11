@@ -1,10 +1,15 @@
 import * as React from 'react';
-import type { View } from 'react-native';
+import { View } from 'react-native';
 import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 
 import { SESSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
+import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
+import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import {
+    useServerCredentialAccountScopeBinding,
+    type ServerCredentialAccountScopeBinding,
+} from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { storage } from '@/sync/domains/state/storage';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -22,7 +27,11 @@ import {
 import {
     MessageQuickReactionPopover,
     MessageReactionPickerPopover,
+    MessageReactorListPopover,
+    type MessageReactorPresentation,
 } from './MessageReactionPopovers';
+import type { MessageReactionPillModel } from './messageReactionSummary';
+import { resolveMessageReactorPresentation } from './messageReactorPresentation';
 
 /**
  * Mounted on committed Session transcript rows: subscribes narrowly to this exact message's reactions
@@ -93,15 +102,36 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     const pickReaction = React.useCallback((reaction: MessageReactionV1) => {
         void toggle(reaction);
     }, [toggle]);
+    // Who reacted opens on a long press or right click, as in a Discussion; its profile reads mount only while open.
+    const [reactorsTab, setReactorsTab] = React.useState<Readonly<{ key: string | null }> | null>(null);
+    const reactorsAnchorRef = React.useRef<View | null>(null);
+    const openReactors = React.useCallback((key: string) => setReactorsTab({ key }), []);
+    const closeReactors = React.useCallback(() => setReactorsTab(null), []);
     if (pills.length === 0 && !showQuickPopover && !showPickerPopover) return null;
     return (
         <>
             {pills.length > 0 ? (
-                <MessageReactionPills
-                    testID={`session-message-reactions:${messageId}`}
+                <View ref={reactorsAnchorRef} collapsable={false}>
+                    <MessageReactionPills
+                        testID={`session-message-reactions:${messageId}`}
+                        pills={pills}
+                        disabled={busy}
+                        accountLifetime={binding ?? undefined}
+                        onToggle={toggle}
+                        onOpenReactors={openReactors}
+                    />
+                </View>
+            ) : null}
+            {reactorsTab && binding && pills.length > 0 ? (
+                <SessionMessageReactorList
+                    testID={`session-message-reactors:${messageId}`}
+                    anchorRef={reactorsAnchorRef}
                     pills={pills}
-                    disabled={busy}
-                    onToggle={toggle}
+                    initialKey={reactorsTab.key}
+                    viewerAccountId={viewerAccountId}
+                    binding={binding}
+                    onToggle={pickReaction}
+                    onClose={closeReactors}
                 />
             ) : null}
             {showQuickPopover ? (
@@ -125,5 +155,46 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                 />
             ) : null}
         </>
+    );
+}
+
+/** The open reactor list: reads the reacting Accounts' profiles from the Session's Home and names them as bylines do. */
+function SessionMessageReactorList(props: Readonly<{
+    testID: string;
+    anchorRef: React.RefObject<View | null>;
+    pills: readonly MessageReactionPillModel[];
+    initialKey: string | null;
+    viewerAccountId: string;
+    binding: ServerCredentialAccountScopeBinding;
+    onToggle: (reaction: MessageReactionV1) => void;
+    onClose: () => void;
+}>): React.ReactElement {
+    const { binding, pills, viewerAccountId } = props;
+    const scope = binding.scope;
+    const accountIds = React.useMemo(() => [...new Set(pills.flatMap((pill) => pill.actorIds))], [pills]);
+    const profiles = useDiscussionParticipantProfiles({ scope, roster: null, accountIds, enabled: true, accountLifetime: binding });
+    const resolveActor = React.useCallback((accountId: string): MessageReactorPresentation => {
+        const actor = profiles.accounts.get(accountId);
+        // A profile still loading has no relationship fact yet; it reads as a collaborator, never a former member.
+        const known = actor && (actor.accessibility !== undefined || actor.profile !== null);
+        return resolveMessageReactorPresentation({
+            accountId,
+            viewerScope: scope,
+            actorLabel: known ? resolveAccountActorPresentation(actor, scope).name : null,
+            actor,
+        });
+    }, [profiles.accounts, scope]);
+    return (
+        <MessageReactorListPopover
+            testID={props.testID}
+            open
+            anchorRef={props.anchorRef}
+            pills={pills}
+            initialKey={props.initialKey}
+            viewerAccountId={viewerAccountId}
+            resolveActor={resolveActor}
+            onToggle={props.onToggle}
+            onClose={props.onClose}
+        />
     );
 }

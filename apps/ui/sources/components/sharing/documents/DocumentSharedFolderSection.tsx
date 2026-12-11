@@ -8,7 +8,10 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
+import { showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
+  createArtifactSharedFolder,
   listArtifactSharedFolders,
   placeArtifactInSharedFolder,
   previewArtifactSharedFolderPlacement,
@@ -29,6 +32,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
  * - Readers see `Via <folder>` without move controls.
  * - Owners preview placement before moving, confirm named access loss when any person loses
  *   inherited access, commit changed-pair E2EE keys, and get a one-step Undo back to the prior folder.
+ * - Owners make the first shared folder here, and open the folder's own share sheet ("Change on folder").
  */
 export function DocumentSharedFolderSection(
   props: DocumentSharedFolderSectionProps,
@@ -92,9 +96,15 @@ export function DocumentSharedFolderSection(
               .map((person) => person.displayName?.trim() || person.accountId)
               .join(', ');
             const confirmed = await Modal.confirm(
-              t('common.confirm'),
-              `${names}`,
-              { destructive: true },
+              currentFolder
+                ? t('shareSheet.folders.moveOut.title', { name: currentFolder.name })
+                : t('common.confirm'),
+              t('shareSheet.folders.moveOut.message'),
+              {
+                destructive: true,
+                confirmText: t('shareSheet.folders.moveOut.confirm'),
+                facts: [{ label: t('shareSheet.folders.moveOut.loses'), value: names }],
+              },
             );
             if (!confirmed) return;
           }
@@ -113,8 +123,39 @@ export function DocumentSharedFolderSection(
         setBusy(false);
       }
     },
-    [artifactId, busy, currentFolder?.id, scope],
+    [artifactId, busy, currentFolder, scope],
   );
+
+  const createFolder = React.useCallback(async () => {
+    if (busy) return;
+    const name = (await Modal.prompt(t('shareSheet.folders.newFolderTitle'), t('shareSheet.folders.newFolderMessage'), {
+      placeholder: t('shareSheet.folders.namePlaceholder'),
+      confirmText: t('shareSheet.folders.create'),
+    }))?.trim();
+    if (!name) return;
+    setBusy(true);
+    setErrorMessage(null);
+    const created = await createArtifactSharedFolder(scope, { name, ...(projectKey ? { projectKey } : {}) });
+    setBusy(false);
+    if (!created.ok) {
+      setErrorMessage(t('shareSheet.folders.errors.failed'));
+      return;
+    }
+    setFolders((previous) => [...previous, created.value]);
+    await moveTo(created.value.id);
+  }, [busy, moveTo, projectKey, scope]);
+
+  const canManageCurrent = currentFolder?.access === 'owner' || currentFolder?.access === 'admin';
+  const openCurrentFolderSharing = React.useCallback((event?: unknown) => {
+    if (!currentFolder) return;
+    const anchor = resolvePressTriggerAnchor(event);
+    showSharedFolderShareSheet({
+      scope,
+      folder: currentFolder,
+      ...(anchor ? { anchor } : {}),
+      onFolderChanged: (folder) => setCurrentFolder((previous) => (previous?.id === folder.id ? folder : previous)),
+    });
+  }, [currentFolder, scope]);
 
   if (!loaded || !available) return null;
   if (!editable) {
@@ -123,8 +164,7 @@ export function DocumentSharedFolderSection(
       <ItemGroup testID="document-shared-folder.section">
         <Item
           testID="document-shared-folder.via"
-          title={currentFolder.name}
-          detail="Via"
+          title={t('shareSheet.folders.via', { name: currentFolder.name })}
           mode="info"
           showChevron={false}
         />
@@ -133,26 +173,34 @@ export function DocumentSharedFolderSection(
   }
 
   const destinations = folders.filter((folder) => folder.id !== currentFolder?.id);
-  if (!currentFolder && destinations.length === 0 && undoFolderId === undefined && !errorMessage) {
-    return null;
-  }
   return (
-    <ItemGroup testID="document-shared-folder.section">
+    <ItemGroup title={t('shareSheet.folders.section')} testID="document-shared-folder.section">
       {currentFolder ? (
         <Item
           testID="document-shared-folder.current"
-          title={currentFolder.name}
-          detail="Via"
+          title={t('shareSheet.folders.via', { name: currentFolder.name })}
           showChevron={false}
           rightElement={
-            <RoundButton
-              display="secondary"
-              size="normal"
-              title={t('common.remove')}
-              testID="document-shared-folder.remove"
-              disabled={busy}
-              onPress={() => void moveTo(null)}
-            />
+            <View style={styles.actions}>
+              {canManageCurrent ? (
+                <RoundButton
+                  display="inverted"
+                  size="small"
+                  title={t('shareSheet.folders.changeOnFolder')}
+                  testID="document-shared-folder.change-on-folder"
+                  disabled={busy}
+                  onPress={openCurrentFolderSharing}
+                />
+              ) : null}
+              <RoundButton
+                display="inverted"
+                size="small"
+                title={t('common.remove')}
+                testID="document-shared-folder.remove"
+                disabled={busy}
+                onPress={() => void moveTo(null)}
+              />
+            </View>
           }
         />
       ) : null}
@@ -166,6 +214,13 @@ export function DocumentSharedFolderSection(
           onPress={() => void moveTo(folder.id)}
         />
       ))}
+      <Item
+        testID="document-shared-folder.create"
+        title={t('shareSheet.folders.newFolder')}
+        showChevron={false}
+        disabled={busy}
+        onPress={() => void createFolder()}
+      />
       {undoFolderId !== undefined ? (
         <View style={styles.undoRow}>
           <RoundButton
@@ -191,6 +246,11 @@ export function DocumentSharedFolderSection(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  actions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+  },
   undoRow: {
     flexDirection: 'row',
     justifyContent: 'flex-end',

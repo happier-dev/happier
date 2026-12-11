@@ -1,4 +1,6 @@
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1, materializeRegistryWorkflowV1,
   type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { materializeWorkBoardArtifactV1, readWorkBoardArtifactV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
@@ -21,7 +23,7 @@ export async function adoptStoreWorkflow(
   source: RegistryItemPointerV1,
   recipient: ServerAccountScopeLifetime,
 ): Promise<string> {
-  const actionId = 'registries.items.read';
+  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
   const result = await scopedHomeActionExecutor(recipient.scope)(actionId, { kind: 'workflow', ...source },
     { surface: 'ui', authority: 'present_user' });
   requireActionSuccess(result, actionId);
@@ -85,7 +87,7 @@ export async function adoptStoreWave2Artifact(
   source: RegistryItemPointerV1,
   recipient: ServerAccountScopeLifetime,
 ): Promise<string> {
-  const actionId = 'registries.items.read';
+  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
   const result = await scopedHomeActionExecutor(recipient.scope)(actionId, { kind, ...source },
     { surface: 'ui', authority: 'present_user' });
   requireActionSuccess(result, actionId);
@@ -133,13 +135,38 @@ export async function adoptStoreWave2Artifact(
     nextHeader = { ...copy.header, storeCopy };
     nextBody = copy.body;
   }
+  return await createAdoptedArtifact(recipient, artifactId, nextHeader, nextBody);
+}
+
+/**
+ * Installs a Store asset pack as the Account's `asset_pack.v1` Artifact, the one record the installed Store list and
+ * the expression pickers read (`parseInstalledAssetPackArtifact`). Its lineage lets Follow updates find the copy.
+ */
+export async function adoptStoreAssetPack(
+  source: RegistryItemPointerV1,
+  recipient: ServerAccountScopeLifetime,
+): Promise<string> {
+  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
+  const result = await scopedHomeActionExecutor(recipient.scope)(actionId, { kind: 'asset', ...source },
+    { surface: 'ui', authority: 'present_user' });
+  requireActionSuccess(result, actionId);
+  const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
+  const pack = item.payload;
+  if (pack.kind !== 'asset' || pack.version !== source.version) {
+    throw new HappyError('The pinned Store asset pack is unavailable.', false, { code: 'listing_unavailable' });
+  }
+  return await createAdoptedArtifact(recipient, randomUUID(), {
+    kind: ASSET_PACK_ARTIFACT_KIND_V1,
+    title: item.summary.title,
+    storeCopy: { lineage: { source, baseContentHash: hashRegistryCopyContentV1(pack) } },
+  }, JSON.stringify(pack));
+}
+
+async function createAdoptedArtifact(recipient: ServerAccountScopeLifetime, artifactId: string,
+  header: Record<string, unknown>, body: string): Promise<string> {
   const account = await captureLazyActionAccountContext(recipient.scope.serverId, undefined, undefined, recipient.scope);
   try {
-    const created = await account.createArtifactDocument({
-      artifactId,
-      header: nextHeader,
-      body: nextBody,
-    });
+    const created = await account.createArtifactDocument({ artifactId, header, body });
     if (typeof created.artifactId !== 'string' || !created.artifactId) {
       throw new HappyError('The Store copy was not confirmed.', false, { code: 'invalid_action_result' });
     }

@@ -30,6 +30,7 @@ import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/ac
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
@@ -377,8 +378,10 @@ function DeploymentTargetLinkSharingRows(props: Readonly<{
             title={name}
             subtitle={kindLabel}
             detail={t('common.share')}
-            onPress={() => {
+            onPress={(event) => {
+              const anchor = resolvePressTriggerAnchor(event);
               showDocumentShareSheet({
+                ...(anchor ? { anchor } : {}),
                 artifactId: row.targetLink.contentArtifactId,
                 kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
                 name,

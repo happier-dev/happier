@@ -71,6 +71,27 @@ export type ShareSheetTranslations = Readonly<{
         }>;
         errors: Readonly<{ unavailable: string; updateRequired: string; ownerOnly: string; notFound: string; noAccess: string; subjectUnavailable: string; failed: string }>;
     }>;
+    folders: Readonly<{
+        title: string;
+        description: string;
+        footnote: string;
+        levels: Readonly<{ canView: string; canComment: string; canEdit: string; admin: string }>;
+        help: Readonly<{ view: string; edit: string; admin: string }>;
+        notes: Readonly<{ higherWins: string; sealed: string }>;
+        commentLocked: string;
+        via: (params: Readonly<{ name: string }>) => string;
+        changeOnFolder: string;
+        section: string;
+        newFolder: string;
+        newFolderTitle: string;
+        newFolderMessage: string;
+        namePlaceholder: string;
+        create: string;
+        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; confirm: string }>;
+        inside: string;
+        topLevel: string;
+        errors: Readonly<{ cycle: string; forbidden: string; notFound: string; subjectUnavailable: string; failed: string; keysPending: string }>;
+    }>;
     documents: Readonly<{
         title: string;
         shareTitle: (params: Readonly<{ name: string }>) => string;
@@ -184,6 +205,27 @@ export const shareSheetTranslationsEnglish = { en: {
             description: 'Choose a Team. Next you pick which machine its use runs through and who in the Team gets it.',
             footnote: 'Members\' agents use it through your machine. They never see it.',
             searchPlaceholder: 'Add a Team',
+        },
+        folders: {
+            title: "Folder sharing",
+            description: "Everything in this folder, now and later. Anything added later is shared the same way.",
+            footnote: "Changes apply as you make them.",
+            levels: { canView: "Can view", canComment: "Can comment", canEdit: "Can edit", admin: "Admin" },
+            help: { view: "open everything in it", edit: "change everything in it", admin: "change everything in it and manage sharing" },
+            notes: { higherWins: "Each item gives people the role named here. Shared more widely on an item, the higher role wins.", sealed: "Sealed to each person’s key by this device, in the background." },
+            commentLocked: "Can comment. Remove and add them again to change it.",
+            via: ({ name }) => `Via ${name}`,
+            changeOnFolder: "Change on folder",
+            section: "Shared folder",
+            newFolder: "New shared folder…",
+            newFolderTitle: "New shared folder",
+            newFolderMessage: "People you add to the folder get everything you move into it.",
+            namePlaceholder: "Folder name",
+            create: "Create",
+            moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", confirm: "Move and remove access" },
+            inside: "Inside",
+            topLevel: "Top level",
+            errors: { cycle: "A folder can’t move into one of its own folders.", forbidden: "Only the folder’s owner or an admin can change this.", notFound: "This folder is no longer available.", subjectUnavailable: "This person, group, or Team can’t receive access.", failed: "Couldn’t update the folder. Try again.", keysPending: "Some items are still being sealed for new people. Try again to finish." },
         },
         documents: {
             title: 'Sharing',

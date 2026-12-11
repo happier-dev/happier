@@ -15,22 +15,24 @@ import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEnc
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
-const modal = vi.hoisted(() => ({ confirm: true, lastTitle: '', lastBody: '' }));
+const modal = vi.hoisted(() => ({ confirm: true, lastTitle: '', lastBody: '', promptAnswer: null as string | null }));
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock({
     renderCustomModals: true,
     spies: {
-      confirm: async (title: string, body?: string) => {
+      confirm: async (title: string, body?: string, options?: Readonly<{ facts?: readonly Readonly<{ label: string; value: string }>[] }>) => {
         modal.lastTitle = title;
-        modal.lastBody = body ?? '';
+        modal.lastBody = [body ?? '', ...(options?.facts ?? []).map((fact) => `${fact.label}: ${fact.value}`)].join('\n');
         return modal.confirm;
       },
+      prompt: async () => modal.promptAnswer,
     },
   }).module;
 });
 
 const { DocumentSharedFolderSection } = await import('./DocumentSharedFolderSection');
+const { ModalProvider } = await import('@/modal');
 
 const accountId = 'account-owner';
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
@@ -41,6 +43,7 @@ afterEach(async () => {
   modal.confirm = true;
   modal.lastTitle = '';
   modal.lastBody = '';
+  modal.promptAnswer = null;
   await standardCleanup();
 });
 
@@ -151,6 +154,7 @@ describe('DocumentSharedFolderSection', () => {
       // Declining access-loss confirmation makes zero PUT writes.
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       expect(modal.lastBody).toContain('Bob Rivera');
+      expect(modal.lastTitle).toContain('Team Docs');
       expect(writes).toHaveLength(0);
 
       // Confirming executes the move and renders Undo.
@@ -372,15 +376,26 @@ describe('DocumentSharedFolderSection', () => {
     }
   });
 
-  it('omits the empty section when an editable artifact has no current folder and no destinations', async () => {
+  it('creates the first shared folder from an unfiled item and moves the item into it', async () => {
+    const writes: ServedHomeRequest[] = [];
+    let current: Record<string, unknown> | null = null;
+    const created = { id: 'folder-q4', name: 'Q4 launch', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
       route: (request) => {
-        if (request.path === '/v1/artifacts/art-empty/folder' && request.method === 'GET') {
-          return Response.json({ folder: null });
+        if (request.path === '/v1/artifacts/art-empty/folder' && request.method === 'GET') return Response.json({ folder: current });
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [] });
+        if (request.path === '/v1/artifact-folders' && request.method === 'POST') {
+          writes.push(request);
+          return Response.json(created);
         }
-        if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
-          return Response.json({ folders: [] });
+        if (request.path === '/v1/artifacts/art-empty/folder/preview' && request.method === 'POST') {
+          return Response.json({ currentFolderId: null, accessLost: [] });
+        }
+        if (request.path === '/v1/artifacts/art-empty/folder' && request.method === 'PUT') {
+          writes.push(request);
+          current = created;
+          return Response.json({ folder: created, prepare: [] });
         }
         return undefined;
       },
@@ -390,8 +405,56 @@ describe('DocumentSharedFolderSection', () => {
       <DocumentSharedFolderSection scope={scope} artifactId="art-empty" editable />,
     );
     try {
-      await new Promise<void>((resolve) => setTimeout(resolve, 40));
-      expect(screen.findByTestId('document-shared-folder.section')).toBeNull();
+      // First use: no folder exists yet, and the section still offers to make one.
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.create')).not.toBeNull());
+      modal.promptAnswer = '  Q4 launch ';
+      await screen.pressByTestIdAsync('document-shared-folder.create');
+      await vi.waitFor(() => expect(writes).toHaveLength(2));
+      expect(writes[0]!.body).toEqual({ name: 'Q4 launch' });
+      expect(writes[1]!.body).toEqual({ folderId: 'folder-q4' });
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.current')).not.toBeNull());
+      expect(screen.getTextContent()).toContain('Q4 launch');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('opens the folder share sheet from Change on folder, adds a grant there and moves the folder into another', async () => {
+    const writes: ServedHomeRequest[] = [];
+    const folder = { id: 'folder-1', name: 'Team Docs', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
+    const parent = { id: 'folder-2', name: 'Launches', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
+    const grant = {
+      principal: { kind: 'account', accountId: 'acct-lena' }, accessLevel: 'comment', createdByAccountId: accountId, createdAt: 1,
+      display: { name: 'Lena Park', username: null },
+    };
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: (request) => {
+        if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'GET') return Response.json({ folder });
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [folder, parent] });
+        if (request.path === '/v1/artifact-folders/folder-1/access/grants' && request.method === 'GET') {
+          return Response.json({ folder, grants: [grant] });
+        }
+        if (request.path === '/v1/artifact-folders/folder-1/parent' && request.method === 'PUT') {
+          writes.push(request);
+          return Response.json({ folder: { ...folder, parentId: 'folder-2' }, prepare: [] });
+        }
+        return undefined;
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const screen = await renderScreen(
+      <ModalProvider><DocumentSharedFolderSection scope={scope} artifactId="art-1" editable /></ModalProvider>,
+    );
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
+      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+      // The folder's own audience, from the folder grant owner.
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Lena Park'));
+      await vi.waitFor(() => expect(screen.findByTestId('shared-folder-share.parent.folder-2')).not.toBeNull());
+      await screen.pressByTestIdAsync('shared-folder-share.parent.folder-2');
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]!.body).toEqual({ parentId: 'folder-2' });
     } finally {
       await screen.unmount();
     }

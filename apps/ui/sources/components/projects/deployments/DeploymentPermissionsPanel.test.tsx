@@ -405,11 +405,17 @@ describe('Environment → Permissions: target-link Artifact sharing (Q020)', () 
       expect(screen.getTextContent()).toContain(shareDescription);
       const shareTestId = `${prefix}.targetLinks.${dataLink.id}.share`;
       expect(screen.findByTestId(shareTestId)).not.toBeNull();
-      await screen.pressByTestIdAsync(shareTestId);
+      // A native press carries the pressed row as a measurable currentTarget; the renderer boundary has no event.
+      const trigger = { measureInWindow: () => {} };
+      await act(async () => {
+        (screen.findByTestId(shareTestId)!.props as { onPress: (event: unknown) => void }).onPress({ currentTarget: trigger });
+      });
       const modalConfig = showModal.mock.calls
-        .map(([config]) => config as { chrome?: { testID?: string; title?: string; subtitle?: string }; props?: Record<string, unknown> })
+        .map(([config]) => config as { chrome?: { testID?: string; title?: string; subtitle?: string; anchor?: unknown }; props?: Record<string, unknown> })
         .find((config) => config.chrome?.testID === 'document-share-modal');
       expect(modalConfig).toBeDefined();
+      // The share card hangs from the row that opened it on wide layouts, like every other Share entry point.
+      expect(modalConfig?.chrome?.anchor).toMatchObject({ kind: 'view' });
       expect(modalConfig?.chrome?.title).toBe(t('shareSheet.documents.shareTitle', { name: 'orders-db' }));
       expect(modalConfig?.chrome?.subtitle).toContain(t('projects.deployments.services.columnDatabase'));
       expect(modalConfig?.props).toMatchObject({

@@ -92,6 +92,7 @@ import { seedMemoryDecisionFromMessage } from '@/components/memory/memoryDecisio
 import { DiscussionMessageMenu, type DiscussionMessageMenuItemId } from './DiscussionMessageMenu';
 import { MessageReactionPills, useMessageReactionToggle, type MessageReactionChange } from '@/components/sessions/transcript/reactions/MessageReactions';
 import { MessageQuickReactionPopover, MessageReactionPickerPopover, MessageReactorListPopover, type MessageReactorPresentation } from '@/components/sessions/transcript/reactions/MessageReactionPopovers';
+import { resolveMessageReactorPresentation } from '@/components/sessions/transcript/reactions/messageReactorPresentation';
 import { DISCUSSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
 import { DiscussionCheckInBanner } from './DiscussionCheckInBanner';
 import { DiscussionReplySendToSession } from './DiscussionReplySendToSession';
@@ -1036,10 +1037,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const mutateMessageReaction = React.useCallback((messageId: string, change: MessageReactionChange) =>
         repository.mutateReaction(discussionId, messageId, change), [discussionId, repository]);
     // Who reacted reads as the thread names people: the viewer as You, others by their Account name and avatar.
-    const resolveReactor = React.useCallback((accountId: string): MessageReactorPresentation => ({
-        label: accountId === props.scope.accountId ? t('session.collaboration.pane.you')
-            : resolveAccountLabel(accountId) ?? t('session.collaboration.discussion.collaborator'),
-        avatar: resolveAccountActorAvatar({ serverId: props.scope.serverId, accountId }, participantProfiles.accounts.get(accountId), props.scope),
+    const resolveReactor = React.useCallback((accountId: string): MessageReactorPresentation => resolveMessageReactorPresentation({
+        accountId, viewerScope: props.scope, actorLabel: resolveAccountLabel(accountId), actor: participantProfiles.accounts.get(accountId),
     }), [participantProfiles.accounts, props.scope, resolveAccountLabel]);
     const clearReplyTarget = React.useCallback(() => setReplyTarget(null), [setReplyTarget]);
     // The reply target and a re-attached Doc passage are the composer's context badges (as a Session's are):

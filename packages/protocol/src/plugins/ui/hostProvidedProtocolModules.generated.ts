@@ -1392,6 +1392,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/execution/runs/startRequest': () => import('../../execution/runs/startRequest.js'),
     '@happier-dev/protocol/execution/runs/streaming': () => import('../../execution/runs/streaming.js'),
     '@happier-dev/protocol/execution/runs/waitForTerminal': () => import('../../execution/runs/waitForTerminal.js'),
+    '@happier-dev/protocol/expressions/emojiSkinTone': () => import('../../expressions/emojiSkinTone.js'),
     '@happier-dev/protocol/expressions/expressionRefV1': () => import('../../expressions/expressionRefV1.js'),
     '@happier-dev/protocol/expressions/reactionEqualityV1': () => import('../../expressions/reactionEqualityV1.js'),
     '@happier-dev/protocol/expressions/reactionsV1': () => import('../../expressions/reactionsV1.js'),

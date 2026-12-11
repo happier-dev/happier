@@ -12,7 +12,7 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 
-const { ExpressionPickerView, buildEmojiRows } =
+const { ExpressionPickerView, buildEmojiRows, buildStickerRows } =
   await import('./ExpressionPicker');
 const { searchExpressions } = await import('./expressionCatalog');
 
@@ -242,6 +242,69 @@ describe('ExpressionPicker', () => {
     expect(
       screen.findByTestId('expression-picker-stickers-empty'),
     ).not.toBeNull();
+  });
+
+  it('changes the skin tone from the header and shows people emoji in that tone', async () => {
+    const tones: string[] = [];
+    const screen = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="compose"
+        onPick={noop}
+        onClose={noop}
+        gifSource={null}
+        askBeforeLoadingExternalGifs={false}
+        onAlwaysLoadGifs={noop}
+        onManagePacks={noop}
+        skinTone="dark"
+        onChangeSkinTone={(tone) => tones.push(tone)}
+      />,
+    );
+    expect(screen.findByTestId('expression-picker-skin-tone:light')).toBeNull();
+    await screen.pressByTestIdAsync('expression-picker-skin-tone');
+    await screen.pressByTestIdAsync('expression-picker-skin-tone:light');
+    expect(tones).toEqual(['light']);
+    // Choosing a tone closes the strip again.
+    expect(screen.findByTestId('expression-picker-skin-tone:light')).toBeNull();
+    // The rows the list renders carry the tone: browsing and search alike, and only on emoji that take a modifier.
+    const cellsOf = (rows: ReturnType<typeof buildEmojiRows>['rows']) =>
+      rows.flatMap((row) => (row.kind === 'emoji' ? row.cells : []))
+        .flatMap((cell) => (cell.kind === 'unicode' ? [cell.emoji] : []));
+    const browse = cellsOf(buildEmojiRows('', [], [], 'dark').rows);
+    expect(browse).toContain('👋🏿');
+    expect(browse).not.toContain('👋');
+    expect(browse).toContain('🚀');
+    expect(cellsOf(buildEmojiRows('wave', [], [], 'dark').rows)).toContain('👋🏿');
+  });
+
+  it('jumps between installed sticker packs from the pack rail, and the dashed + browses packs in the Store', async () => {
+    const discover = vi.fn();
+    const doodles = {
+      packId: 'doodles',
+      title: 'Studio Doodles',
+      pack: { ...stickers.pack, items: [{ ...stickers.pack.items[0], id: 'heart', label: 'Heart' }] },
+    } as const;
+    const screen = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="compose"
+        onPick={noop}
+        onClose={noop}
+        installedPacks={[stickers, doodles]}
+        gifSource={null}
+        askBeforeLoadingExternalGifs={false}
+        onAlwaysLoadGifs={noop}
+        onManagePacks={noop}
+        onDiscoverPacks={discover}
+        initialTab="stickers"
+      />,
+    );
+    expect(screen.findByTestId('expression-picker-pack:crew-stickers')).not.toBeNull();
+    expect(screen.findByTestId('expression-picker-pack:doodles')).not.toBeNull();
+    await screen.pressByTestIdAsync('expression-picker-pack-discover');
+    expect(discover).toHaveBeenCalledTimes(1);
+    const { packRowIndex, rows } = buildStickerRows('', [stickers, doodles], []);
+    expect(rows[packRowIndex.get('doodles')!]).toMatchObject({ kind: 'title', key: 'pack:doodles' });
   });
 });
 

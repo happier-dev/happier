@@ -3,6 +3,11 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import type { PluginMediaSourceSearchResultV1 } from '@happier-dev/protocol/plugins/contributions/mediaSource';
+import {
+  applyEmojiSkinTone,
+  EMOJI_SKIN_TONES,
+  type EmojiSkinTone,
+} from '@happier-dev/protocol/expressions/emojiSkinTone';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -81,6 +86,11 @@ export type ExpressionPickerViewProps = ExpressionPickerProps &
     askBeforeLoadingExternalGifs: boolean;
     onAlwaysLoadGifs: () => void;
     onManagePacks: () => void;
+    /** Opens the Store's asset packs to browse more; the sticker rail's dashed + leads there. */
+    onDiscoverPacks?: () => void;
+    /** The person's skin tone for people and hand emoji; the header's hand shows it and changes it. */
+    skinTone?: EmojiSkinTone;
+    onChangeSkinTone?: (tone: EmojiSkinTone) => void;
     /** Opens the setting that asks before loading external GIFs; the consent footer links to it. */
     onOpenGifSettings?: () => void;
     /** Whose device history "Frequently used" reads and writes; without an Account there is none. */
@@ -104,6 +114,16 @@ const CATEGORY_TITLE_KEYS = {
   symbols: 'agentInput.expressions.categorySymbols',
   flags: 'agentInput.expressions.categoryFlags',
 } as const satisfies Record<UnicodeEmojiCategoryId, string>;
+
+const SKIN_TONE_LABEL_KEYS = {
+  default: 'agentInput.expressions.skinToneDefault',
+  light: 'agentInput.expressions.skinToneLight',
+  mediumLight: 'agentInput.expressions.skinToneMediumLight',
+  medium: 'agentInput.expressions.skinToneMedium',
+  mediumDark: 'agentInput.expressions.skinToneMediumDark',
+  dark: 'agentInput.expressions.skinToneDark',
+} as const satisfies Record<EmojiSkinTone, string>;
+const SKIN_TONE_SAMPLE = '👋';
 
 const CATEGORY_ICON_NAMES = {
   people: 'smiley',
@@ -172,17 +192,32 @@ function recentCell(
   return item ? { kind: 'pack', item } : null;
 }
 
+type PackJump = Readonly<{ packId: string; title: string; uri: string | null }>;
+const NO_JUMPS: readonly PackJump[] = Object.freeze([]);
+
+/** One jump target per installed pack, marked with its first member (the lab's pack glyph). */
+function packJumps(packs: readonly ExpressionInstalledPack[]): readonly PackJump[] {
+  return packs.map((pack) => ({
+    packId: pack.packId,
+    title: pack.title,
+    uri: packExpressionItems(pack)[0]?.uri ?? null,
+  }));
+}
+
 /** The Emoji tab's rows and, while browsing, where each Unicode category starts (for the footer strip). */
 export function buildEmojiRows(
   query: string,
   packs: readonly ExpressionInstalledPack[],
   recents: readonly ExpressionRecent[],
+  skinTone: EmojiSkinTone = 'default',
 ): Readonly<{
   rows: readonly PickerRow[];
   categoryRowIndex: ReadonlyMap<UnicodeEmojiCategoryId, number>;
+  packRowIndex: ReadonlyMap<string, number>;
 }> {
   const rows: PickerRow[] = [];
   const categoryRowIndex = new Map<UnicodeEmojiCategoryId, number>();
+  const packRowIndex = new Map<string, number>();
   const emojiRow = (key: string, cells: readonly EmojiCell[]): PickerRow => ({
     kind: 'emoji',
     key,
@@ -194,12 +229,12 @@ export function buildEmojiRows(
       ...results.customEmoji.map((item): EmojiCell => ({ kind: 'pack', item })),
       ...results.unicode.map((entry): EmojiCell => ({
         kind: 'unicode',
-        emoji: entry.emoji,
+        emoji: applyEmojiSkinTone(entry.emoji, skinTone),
         name: entry.name,
       })),
     ];
     pushCells(rows, 'search', cells, EMOJI_COLUMNS, emojiRow);
-    return { rows, categoryRowIndex };
+    return { rows, categoryRowIndex, packRowIndex };
   }
   const installed = installedPackItemsByKey(packs.filter(isEmojiPack));
   const recentCells = recents.flatMap(
@@ -214,6 +249,7 @@ export function buildEmojiRows(
     pushCells(rows, 'recent', recentCells, EMOJI_COLUMNS, emojiRow);
   }
   for (const pack of packs.filter(isEmojiPack)) {
+    packRowIndex.set(pack.packId, rows.length);
     rows.push({ kind: 'title', key: `pack:${pack.packId}`, title: pack.title });
     const cells = packExpressionItems(pack).map((item): EmojiCell => ({
       kind: 'pack',
@@ -230,19 +266,22 @@ export function buildEmojiRows(
     });
     const cells = category.emoji.map((entry): EmojiCell => ({
       kind: 'unicode',
-      emoji: entry.emoji,
+      emoji: applyEmojiSkinTone(entry.emoji, skinTone),
       name: entry.name,
     }));
     pushCells(rows, `category:${category.id}`, cells, EMOJI_COLUMNS, emojiRow);
   }
-  return { rows, categoryRowIndex };
+  return { rows, categoryRowIndex, packRowIndex };
 }
 
-function buildStickerRows(
+/** The Stickers tab's rows and, while browsing, where each installed pack starts (for the pack rail). */
+export function buildStickerRows(
   query: string,
   packs: readonly ExpressionInstalledPack[],
-): readonly PickerRow[] {
+  recents: readonly ExpressionRecent[],
+): Readonly<{ rows: readonly PickerRow[]; packRowIndex: ReadonlyMap<string, number> }> {
   const rows: PickerRow[] = [];
+  const packRowIndex = new Map<string, number>();
   const stickerRow = (
     key: string,
     cells: readonly PackExpressionItem[],
@@ -255,14 +294,24 @@ function buildStickerRows(
       STICKER_COLUMNS,
       stickerRow,
     );
-    return rows;
+    return { rows, packRowIndex };
   }
-  for (const pack of packs.filter(isStickerPack)) {
+  const stickerPacks = packs.filter(isStickerPack);
+  const installed = installedPackItemsByKey(stickerPacks);
+  const recentStickers = recents.flatMap((recent) =>
+    recent.kind === 'pack_asset' ? installed.get(packAssetKey(recent)) ?? [] : [],
+  );
+  if (recentStickers.length > 0) {
+    rows.push({ kind: 'title', key: 'recent', title: t('agentInput.expressions.recentlyUsed') });
+    pushCells(rows, 'recent', recentStickers.slice(0, STICKER_COLUMNS), STICKER_COLUMNS, stickerRow);
+  }
+  for (const pack of stickerPacks) {
+    packRowIndex.set(pack.packId, rows.length);
     rows.push({ kind: 'title', key: `pack:${pack.packId}`, title: pack.title });
     const cells = packExpressionItems(pack);
     pushCells(rows, `pack:${pack.packId}`, cells, STICKER_COLUMNS, stickerRow);
   }
-  return rows;
+  return { rows, packRowIndex };
 }
 
 type GifSearchState =
@@ -321,11 +370,16 @@ export function ExpressionPicker(
   const storeInstalledPacks = useInstalledAssetPacks(props.installedPacks === undefined);
   const [askBeforeLoadingExternalGifs, setAskBeforeLoadingExternalGifs] =
     useSettingMutable('askBeforeLoadingExternalGifs');
+  const [skinTone, setSkinTone] = useSettingMutable('expressionSkinTone');
   const router = useRouter();
   const { onClose } = props;
   const onManagePacks = React.useCallback(() => {
     onClose();
-    router.push(buildPluginsHomeRoute('app', { view: 'installed' }) as never);
+    router.push(buildPluginsHomeRoute('app', { view: 'installed', kind: 'asset' }) as never);
+  }, [onClose, router]);
+  const onDiscoverPacks = React.useCallback(() => {
+    onClose();
+    router.push(buildPluginsHomeRoute('app', { view: 'kind', kind: 'asset' }) as never);
   }, [onClose, router]);
   const onAlwaysLoadGifs = React.useCallback(
     () => setAskBeforeLoadingExternalGifs(false),
@@ -344,6 +398,9 @@ export function ExpressionPicker(
       askBeforeLoadingExternalGifs={askBeforeLoadingExternalGifs}
       onAlwaysLoadGifs={onAlwaysLoadGifs}
       onManagePacks={onManagePacks}
+      onDiscoverPacks={onDiscoverPacks}
+      skinTone={skinTone}
+      onChangeSkinTone={setSkinTone}
       onOpenGifSettings={onOpenGifSettings}
       recentsScope={context.accountLifetime?.scope ?? null}
     />
@@ -383,6 +440,8 @@ export function ExpressionPickerView(
     ? requestedTab
     : 'emoji';
   const [query, setQuery] = React.useState('');
+  const [toneStripOpen, setToneStripOpen] = React.useState(false);
+  const skinTone = props.skinTone ?? 'default';
   const { recentsScope } = props;
   const recents = useExpressionRecents(recentsScope);
   const [gifConsent, setGifConsent] = React.useState(false);
@@ -401,12 +460,16 @@ export function ExpressionPickerView(
   const listRef = React.useRef<VirtualizedListRef>(null);
 
   const emoji = React.useMemo(
-    () => buildEmojiRows(query, emojiPacks, recents),
-    [emojiPacks, query, recents],
+    () => buildEmojiRows(query, emojiPacks, recents, skinTone),
+    [emojiPacks, query, recents, skinTone],
+  );
+  const stickerRows = React.useMemo(
+    () => (tab === 'stickers' ? buildStickerRows(query, packs, recents) : null),
+    [packs, query, recents, tab],
   );
   const rows: readonly PickerRow[] = React.useMemo(() => {
     if (tab === 'emoji') return emoji.rows;
-    if (tab === 'stickers') return buildStickerRows(query, packs);
+    if (stickerRows) return stickerRows.rows;
     if (gifState.kind === 'results' || gifState.kind === 'loading') {
       const result: PickerRow[] = [];
       pushCells(result, 'gif', gifState.items, GIF_COLUMNS, (key, cells) => ({
@@ -417,7 +480,7 @@ export function ExpressionPickerView(
       return result;
     }
     return [];
-  }, [emoji.rows, gifState, packs, query, tab]);
+  }, [emoji.rows, gifState, stickerRows, tab]);
 
   const { onPick } = props;
   const pickEmoji = React.useCallback(
@@ -433,9 +496,11 @@ export function ExpressionPickerView(
   );
   const pickSticker = React.useCallback(
     (item: PackExpressionItem) => {
-      if (props.mode === 'compose') props.onPick(item.ref);
+      if (props.mode !== 'compose') return;
+      if (recentsScope) recordExpressionRecent(recentsScope, item.ref);
+      props.onPick(item.ref);
     },
-    [props],
+    [props, recentsScope],
   );
   const gifSource = props.gifSource;
   const pickGif = React.useCallback(
@@ -597,6 +662,86 @@ export function ExpressionPickerView(
         : t('agentInput.expressions.searchEmoji');
 
   const searching = query.trim().length > 0;
+  const scrollToRow = React.useCallback((index: number | undefined) => {
+    if (index !== undefined) listRef.current?.scrollToIndex({ index, animated: false });
+  }, []);
+  const packGlyphSize = React.useMemo(() => ({ width: theme.space.s16, height: theme.space.s16 }), [theme.space.s16]);
+  const railGlyphSize = React.useMemo(() => ({ width: theme.space.s24, height: theme.space.s24 }), [theme.space.s24]);
+  const emojiPackJumps = React.useMemo(
+    () => (tab === 'emoji' ? packJumps(emojiPacks.filter(isEmojiPack)) : NO_JUMPS),
+    [emojiPacks, tab],
+  );
+  const stickerPackJumps = React.useMemo(
+    () => (tab === 'stickers' ? packJumps(packs.filter(isStickerPack)) : NO_JUMPS),
+    [packs, tab],
+  );
+  const [activeStickerPack, setActiveStickerPack] = React.useState<string | null>(null);
+  const hasRecentStickers = stickerRows?.rows[0]?.key === 'recent';
+  const stickerRail =
+    tab === 'stickers' && !searching && stickerPackJumps.length > 0 ? (
+      <View style={styles.packRail} testID="expression-picker-pack-rail">
+        {hasRecentStickers ? (
+          <HappierPressable
+            testID="expression-picker-pack:recent"
+            accessibilityRole="button"
+            accessibilityLabel={t('agentInput.expressions.recentlyUsed')}
+            onPress={() => {
+              setActiveStickerPack('recent');
+              scrollToRow(0);
+            }}
+            style={(state) => [
+              styles.railItem,
+              activeStickerPack === 'recent' ? styles.railItemOn : null,
+              state.hovered || state.pressed ? styles.cellActive : null,
+            ]}
+          >
+            <Icon name="clock" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
+          </HappierPressable>
+        ) : null}
+        {stickerPackJumps.map((jump, index) => {
+          const on = activeStickerPack === jump.packId || (activeStickerPack === null && index === 0);
+          return (
+            <HappierPressable
+              key={jump.packId}
+              testID={`expression-picker-pack:${jump.packId}`}
+              accessibilityRole="button"
+              accessibilityLabel={jump.title}
+              accessibilityState={{ selected: on }}
+              onPress={() => {
+                setActiveStickerPack(jump.packId);
+                scrollToRow(stickerRows?.packRowIndex.get(jump.packId));
+              }}
+              style={(state) => [
+                styles.railItem,
+                on ? styles.railItemOn : null,
+                state.hovered || state.pressed ? styles.cellActive : null,
+              ]}
+            >
+              {jump.uri ? (
+                <MediaPicture kind="image" uri={jump.uri} size={railGlyphSize} fit="contain" />
+              ) : null}
+            </HappierPressable>
+          );
+        })}
+        {props.onDiscoverPacks ? (
+          <>
+            <View style={styles.railDivider} />
+            <HappierPressable
+              testID="expression-picker-pack-discover"
+              accessibilityRole="button"
+              accessibilityLabel={t('agentInput.expressions.morePacks')}
+              onPress={props.onDiscoverPacks}
+              style={(state) => [
+                styles.railStore,
+                state.hovered || state.pressed ? styles.cellActive : null,
+              ]}
+            >
+              <Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
+            </HappierPressable>
+          </>
+        ) : null}
+      </View>
+    ) : null;
   const body = (() => {
     if (tab === 'stickers' && !searching && rows.length === 0) {
       return (
@@ -738,6 +883,24 @@ export function ExpressionPickerView(
               />
             </HappierPressable>
           ))}
+          {emojiPackJumps.length > 0 ? <View style={styles.railDivider} /> : null}
+          {emojiPackJumps.map((jump) => (
+            <HappierPressable
+              key={jump.packId}
+              testID={`expression-picker-emoji-pack:${jump.packId}`}
+              accessibilityRole="button"
+              accessibilityLabel={jump.title}
+              onPress={() => scrollToRow(emoji.packRowIndex.get(jump.packId))}
+              style={(state) => [
+                styles.categoryButton,
+                state.hovered || state.pressed ? styles.cellActive : null,
+              ]}
+            >
+              {jump.uri ? (
+                <MediaPicture kind="image" uri={jump.uri} size={packGlyphSize} fit="contain" />
+              ) : null}
+            </HappierPressable>
+          ))}
         </View>
       );
     }
@@ -796,7 +959,56 @@ export function ExpressionPickerView(
             accessibilityLabel={t('agentInput.expressions.open')}
           />
         ) : null}
+        <View style={styles.headSpacer} />
+        {props.onChangeSkinTone && !needsConsent ? (
+          <HappierPressable
+            testID="expression-picker-skin-tone"
+            accessibilityRole="button"
+            accessibilityLabel={t('agentInput.expressions.skinTone')}
+            accessibilityState={{ expanded: toneStripOpen }}
+            onPress={() => setToneStripOpen((open) => !open)}
+            style={(state) => [
+              styles.toneButton,
+              toneStripOpen || state.hovered || state.pressed ? styles.cellActive : null,
+            ]}
+          >
+            <Text variant="body" style={styles.emojiGlyph}>
+              {applyEmojiSkinTone(SKIN_TONE_SAMPLE, skinTone)}
+            </Text>
+          </HappierPressable>
+        ) : null}
       </View>
+      {toneStripOpen && props.onChangeSkinTone && !needsConsent ? (
+        <View
+          style={styles.toneStrip}
+          testID="expression-picker-skin-tones"
+          accessibilityRole="radiogroup"
+          accessibilityLabel={t('agentInput.expressions.skinTone')}
+        >
+          {EMOJI_SKIN_TONES.map((tone) => (
+            <HappierPressable
+              key={tone}
+              testID={`expression-picker-skin-tone:${tone}`}
+              accessibilityRole="radio"
+              accessibilityLabel={t(SKIN_TONE_LABEL_KEYS[tone])}
+              accessibilityState={{ checked: tone === skinTone }}
+              onPress={() => {
+                setToneStripOpen(false);
+                if (tone !== skinTone) props.onChangeSkinTone?.(tone);
+              }}
+              style={(state) => [
+                styles.toneButton,
+                tone === skinTone ? styles.railItemOn : null,
+                state.hovered || state.pressed ? styles.cellActive : null,
+              ]}
+            >
+              <Text variant="body" style={styles.emojiGlyph}>
+                {applyEmojiSkinTone(SKIN_TONE_SAMPLE, tone)}
+              </Text>
+            </HappierPressable>
+          ))}
+        </View>
+      ) : null}
       {needsConsent ? null : (
         <SelectionListSearchHeader
           value={query}
@@ -806,6 +1018,7 @@ export function ExpressionPickerView(
           testID="expression-picker-search"
         />
       )}
+      {stickerRail}
       <View style={styles.body}>{body}</View>
       {footer}
     </View>
@@ -822,6 +1035,52 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.space.s10,
     paddingBottom: theme.space.s8,
     minHeight: theme.space.s48,
+  },
+  headSpacer: { flex: 1 },
+  toneButton: {
+    width: theme.space.s32,
+    height: theme.space.s32,
+    borderRadius: theme.borderRadius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toneStrip: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: theme.space.s4,
+    paddingHorizontal: theme.space.s12,
+    paddingBottom: theme.space.s8,
+  },
+  packRail: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s4,
+    paddingHorizontal: theme.space.s12,
+    paddingBottom: theme.space.s8,
+  },
+  railItem: {
+    width: theme.space.s40,
+    height: theme.space.s40,
+    borderRadius: theme.borderRadius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  railItemOn: { backgroundColor: theme.colors.surface.selected },
+  railDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: theme.space.s16,
+    marginHorizontal: theme.space.s4,
+    backgroundColor: theme.colors.border.divider,
+  },
+  railStore: {
+    width: theme.space.s32,
+    height: theme.space.s32,
+    borderRadius: theme.borderRadius.md,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: theme.colors.border.strong,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   body: { flex: 1, minHeight: 0 },
   listContent: {

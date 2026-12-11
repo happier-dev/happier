@@ -275,12 +275,13 @@ function FilterChipOptions({
 }
 
 /**
- * A list's filter chips, beside the field (`placement="inline"`) or on a row of their own beneath it
- * that scrolls sideways when the chips outgrow a narrow list (`placement="row"`).
+ * A list's filter chips, beside the field (`placement="inline"`), on a row of their own beneath it
+ * that scrolls sideways when the chips outgrow a narrow list (`placement="row"`), or as one-press choices that
+ * wrap onto a second line on a phone instead of scrolling (`placement="wrap"`, lab sharing-store r3: Store sources).
  */
 export const SelectionListFilterChips = React.memo(function SelectionListFilterChips(props: Readonly<{
     filters: ReadonlyArray<SelectionListFilter>;
-    placement: 'inline' | 'row';
+    placement: 'inline' | 'row' | 'wrap';
     /**
      * Where a row's first chip stands: level with the search field above it (`field`, the default), or on the
      * page's own edge when the row is a page header's band (`page`).
@@ -290,9 +291,13 @@ export const SelectionListFilterChips = React.memo(function SelectionListFilterC
 }>): React.ReactElement | null {
     const styles = stylesheet;
     if (props.filters.length === 0) return null;
-    const chips = props.filters.map((filter) => <SelectionListFilterChip key={filter.id} filter={filter} placement={props.placement} />);
+    const chips = props.filters.map((filter) => <SelectionListFilterChip key={filter.id} filter={filter}
+        placement={props.placement === 'row' ? 'row' : 'inline'} />);
     if (props.placement === 'inline') {
         return <View style={styles.inline}>{chips}</View>;
+    }
+    if (props.placement === 'wrap') {
+        return <View testID={props.testID} style={styles.wrap}>{chips}</View>;
     }
     return <SelectionListFilterChipRow testID={props.testID} edge={props.edge ?? 'field'}>{chips}</SelectionListFilterChipRow>;
 });
@@ -398,6 +403,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
         flexShrink: 1,
+    },
+    wrap: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        flexShrink: 1,
+        alignItems: 'center',
+        gap: theme.space.s8,
     },
     row: {
         flexGrow: 0,

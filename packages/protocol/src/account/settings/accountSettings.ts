@@ -29,6 +29,7 @@ import { PetAccountReferenceV1Schema } from '../../pets/selection.js';
 import { DEFAULT_ATTACHMENT_UPLOAD_MAX_FILE_BYTES_V1, MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 } from '../../transfers/attachments/attachmentLimitsV1.js';
 import { normalizeAttachmentRelativePathV1 } from '../../transfers/attachments/attachmentPathV1.js';
 import { BotFaceStyleSchema } from '../../sessions/identity/sessionBotFaceV1.js';
+import { EMOJI_SKIN_TONES } from '../../expressions/emojiSkinTone.js';
 
 export const BotFacesLayoutSchema = z.enum(['off', 'row', 'grid']);
 
@@ -2188,6 +2189,7 @@ const ACCOUNT_TRANSCRIPT_AND_TOOL_CATALOG_DEFINITIONS = {
     transcriptAnimateThinkingEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptHideSuggestedRepliesAfterReply: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     askBeforeLoadingExternalGifs: accountPreference(z.boolean(), false, 'external media consent'),
+    expressionSkinTone: accountPreference(z.enum(EMOJI_SKIN_TONES), 'default', 'expression picker presentation'),
     transcriptStreamingSmoothingEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptStreamingSettleDelayMs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 250, 'transcript presentation'), {
         trackCurrentState: true,

@@ -1,7 +1,6 @@
 import * as React from 'react';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
 import { isWave2CommunityArtifactKindV1, type RegistryItemV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
-import { formatHappierCapabilityCount } from '@happier-dev/plugin-ui/presentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
@@ -29,6 +28,7 @@ import { showStoreReportSheet } from './community/showStoreReportSheet';
 import { useCommunityReportScope } from './community/useCommunityReportScope';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { storeKindWord } from './catalog/storeKindCopy';
+import { storeCommunityFacts } from './catalog/storeCommunityFacts';
 import { presentBrowserExtensionInstallForm } from './submitBrowserExtensionMutation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -44,23 +44,16 @@ type RegistryListingState = Readonly<{
     refresh: ReturnType<typeof useRegistryItem>['refresh'];
 }>;
 
-/** Every reviewable frozen copy is adoptable, except a Workflow published before the bundled Store format. */
+/** Every reviewable frozen copy is adoptable (an asset pack installs as the Account's pack), except a Workflow published before the bundled Store format. */
 function isAdoptableStoreArtifact(payload: RegistryItemV1['payload']) {
-    if (isWave2CommunityArtifactKindV1(payload.kind)) return true;
+    if (isWave2CommunityArtifactKindV1(payload.kind) || payload.kind === 'asset') return true;
     return isStoreArtifactPayload(payload) && (payload.kind !== 'workflow' || 'format' in payload);
 }
 
-/** A Community listing's byline and the index's factual adoption counts, as header facts. */
+/** A Community listing's byline and the index's factual adoption counts, as header facts (the cards' own words). */
 function storeListingFacts(summary: RegistryItemV1['summary'], kindWord: string): string[] {
-    const shown = (count: number) => ({ count, shown: formatHappierCapabilityCount(count) });
-    return [
-        ...(summary.publisher ? [summary.publisher.name] : []),
-        kindWord,
-        ...(summary.adoption ? [
-            t('capabilities.store.community.listing.uses', shown(summary.adoption.uses)),
-            t('capabilities.store.community.listing.followers', shown(summary.adoption.followers)),
-        ] : []),
-    ];
+    const { creator, counts } = storeCommunityFacts(summary);
+    return [...creator, kindWord, ...counts];
 }
 
 /** Catalog selection and presentation only; the existing browser Action owns acquisition, review and restart. */
@@ -132,7 +125,7 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                 ? <StorePayloadPreview payload={item.payload} title={item.summary.title} /> : null}
             {recipient && isAdoptableStoreArtifact(item.payload) ? <CapabilityAddDetailAction /> : null}
         </>,
-        ...(recipient && kind !== 'asset' ? { detailFooter: (item: RegistryItemV1) => ({
+        ...(recipient ? { detailFooter: (item: RegistryItemV1) => ({
             primary: { label: t('common.use'), onPress: async () => {
                 const { payload } = item;
                 if (!isAdoptableStoreArtifact(payload)) return null;
@@ -146,7 +139,9 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                         ? await adoption.adoptStoreWave2Artifact(payload.kind, source, lifetime)
                         : payload.kind === 'designTemplate' || payload.kind === 'designSystem'
                             ? await adoption.adoptStoreDesign(payload.kind, source, lifetime)
-                            : null;
+                            : payload.kind === 'asset'
+                                ? await adoption.adoptStoreAssetPack(source, lifetime)
+                                : null;
                 if (!itemId) return null;
                 adoption.recordStoreUse(reportScope, source);
                 return { itemId, then: 'stay' as const };

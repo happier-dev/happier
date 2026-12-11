@@ -90,6 +90,7 @@ export function StorePublishSheet(
     summary: '',
     description: '',
     tags: '',
+    category: '',
     licence: 'ccBy',
     customLicence: '',
     byline: profileName ?? '',
@@ -382,6 +383,21 @@ export function StorePublishSheet(
               onChangeText={(value) => update('title', value)}
               theme={pluginTheme}
               testID="store.publish.title"
+            />
+          </HappierField>
+          {/* The same free-text Category My listings edits later; it files the listing in the Store. */}
+          <HappierField
+            label={t('capabilities.store.community.publish.categoryLabel')}
+            hint={t('capabilities.store.community.publish.categoryHint')}
+            theme={pluginTheme}
+          >
+            <HappierTextField
+              label={t('capabilities.store.community.publish.categoryLabel')}
+              value={draft.category ?? ''}
+              disabled={disabled}
+              onChangeText={(value) => update('category', value)}
+              theme={pluginTheme}
+              testID="store.publish.category"
             />
           </HappierField>
           <HappierField
