@@ -36,6 +36,7 @@ import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit
 import { prepareWorkflowAcceptedWorkspaceTarget } from './resolveWorkflowWorkspace';
 import type { WorkflowClaimForCoordination } from './worker';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { resolvePreviewWorkflowForHost } from '@/deployments/previewWorkflowForHost';
@@ -830,7 +831,7 @@ describe('scoped workflow claim admission', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it('PINE-C-03: resolves trigger defaultApprovalProfileId (custom, explicit null, and builtin:external_restricted fallback) once at admission', async () => {
+  it('carries the stored Event Approval Profile into Workflow admission', async () => {
     const triggerId = AutomationTriggerIdSchema.parse('profile-source-trigger');
     const base = { v: 1 as const, kind: 'pluginEvent' as const,
       eventRef: { pluginId: 'happier.scm.github', localId: 'push' },
@@ -844,48 +845,52 @@ describe('scoped workflow claim admission', () => {
       occurredAt: 1, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: base }),
       evidence: { eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId },
     };
+    const storedProfile = (defaultApprovalProfileId: string | null, triggerRevision = 1) => JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'plain',
+      binding: {
+        v: 1, automationId: 'automation-1', triggerId, triggerRevision, triggerKind: 'pluginEvent',
+        eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId,
+      },
+      definition: { v: 1, sourceInstanceId: 'github-hooks', displayLabel: 'GitHub push', filter: null, maximumObservationAgeMs: 60_000,
+        sourceConfig: {}, defaultApprovalProfileId },
+    }));
 
-    const runCase = async (triggerDefinitionEnvelope: string | null | undefined) => {
+    const configureCase = (triggerDefinitionEnvelope: string | null) => {
       const harness = admissionHarness(input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
         env: { NODE_ENV: 'test', HOME: '/home/reviewer' }, platform: 'linux', pathIsDirectory: async () => true,
         inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }),
       }));
-      await expect(harness.coordinate({
+      const request: WorkflowClaimForCoordination = {
         ...claim(definition),
         scopeSessionId: null,
         automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
         automationCause: pluginCause,
-        ...(triggerDefinitionEnvelope !== undefined ? { triggerDefinitionEnvelope } : {}),
-      })).rejects.toBe(captured);
+        triggerDefinitionEnvelope,
+      };
+      return { harness, request };
+    };
+    const runCase = async (triggerDefinitionEnvelope: string | null) => {
+      const { harness, request } = configureCase(triggerDefinitionEnvelope);
+      await expect(harness.coordinate(request)).rejects.toBe(captured);
       return harness.snapshots[0] as { origin?: { actionPolicy?: { approvalProfileId?: string | null } } };
     };
 
     // Custom trigger defaultApprovalProfileId is selected at admission.
-    const customSnapshot = await runCase(JSON.stringify({
-      t: 'plain',
-      v: {
-        v: 1, kind: 'pluginEvent', eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId,
-        sourceInstanceId: 'github-hooks', sourceContractVersion: 1,
-        observationTransport: { kind: 'webhook' },
-        defaultApprovalProfileId: 'custom:github-triage',
-      },
-    }));
+    const customSnapshot = await runCase(storedProfile('custom:github-triage'));
     expect(customSnapshot.origin?.actionPolicy?.approvalProfileId).toBe('custom:github-triage');
 
     // Explicit null opt-out selects Account default (null) instead of builtin:external_restricted.
-    const optOutSnapshot = await runCase(JSON.stringify({
-      t: 'plain',
-      v: {
-        v: 1, kind: 'pluginEvent', eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId,
-        sourceInstanceId: 'github-hooks', sourceContractVersion: 1,
-        observationTransport: { kind: 'webhook' },
-        defaultApprovalProfileId: null,
-      },
-    }));
+    const optOutSnapshot = await runCase(storedProfile(null));
     expect(optOutSnapshot.origin?.actionPolicy?.approvalProfileId).toBeNull();
 
     // Omitted defaultApprovalProfileId on an external pluginEvent source defaults to builtin:external_restricted.
     const defaultExternalSnapshot = await runCase(null);
     expect(defaultExternalSnapshot.origin?.actionPolicy?.approvalProfileId).toBe('builtin:external_restricted');
+
+    const stale = configureCase(storedProfile(null, 2));
+    await expect(stale.harness.coordinate(stale.request)).resolves.toMatchObject({
+      admission: 'refused', reason: 'content_unavailable',
+    });
+    expect(stale.harness.snapshots).toEqual([]);
   });
 });

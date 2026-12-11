@@ -26,6 +26,7 @@ import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/pro
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
+import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
@@ -2496,7 +2497,23 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? projectWorkflowActionTriggerEventOccurrenceV1(actionEvidence)
         : pluginEventOccurrence;
       let triggerDefaultApprovalProfileId: string | null | undefined;
-      const triggerDefContent = openedContent.triggerDefinition;
+      let triggerDefContent = openedContent.triggerDefinition;
+      const approvalCause = claim.automationCause;
+      if (approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent'
+        && (!restricted || (triggerDefContent !== null && typeof triggerDefContent === 'object' && 'binding' in triggerDefContent))) {
+        const openedTrigger = readAutomationTriggerDefinitionStoredPayloadV1({
+          binding: {
+            v: 1, automationId: claim.automationId, triggerId: approvalCause.triggerId,
+            triggerRevision: approvalCause.triggerRevision, triggerKind: 'pluginEvent',
+            eventRef: approvalCause.evidence.eventRef, sourceSelectorId: approvalCause.evidence.sourceSelectorId,
+          },
+          payload: triggerDefContent,
+        });
+        if (openedTrigger.kind !== 'available' && (claim.triggerDefinitionEnvelope != null || triggerDefContent !== null)) {
+          return refuse('trigger_definition', 'content_unavailable');
+        }
+        triggerDefContent = openedTrigger.kind === 'available' ? openedTrigger.definition : null;
+      }
       if (triggerDefContent && typeof triggerDefContent === 'object' && !Array.isArray(triggerDefContent)) {
         const rawProfileId = (triggerDefContent as Record<string, unknown>).defaultApprovalProfileId;
         if (rawProfileId === null) {

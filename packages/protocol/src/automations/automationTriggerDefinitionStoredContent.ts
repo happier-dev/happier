@@ -172,6 +172,17 @@ function sameBinding(
       && left.sourceSelectorId === right.sourceSelectorId));
 }
 
+/** Projects the private definition from a payload already opened by an Account content reader. */
+export function readAutomationTriggerDefinitionStoredPayloadV1(params: Readonly<{
+  binding: AutomationTriggerDefinitionBindingV1;
+  payload: unknown;
+}>): Exclude<AutomationTriggerDefinitionStoredContentOpenResultV1, Readonly<{ kind: 'materialUnavailable' | 'modeMismatch' }>> {
+  const payload = createStoredReadSchema(AutomationTriggerDefinitionStoredPayloadV1Schema).safeParse(params.payload);
+  if (!payload.success) return { kind: 'contentInvalid' };
+  if (!sameBinding(payload.data.binding, params.binding)) return { kind: 'bindingMismatch' };
+  return { kind: 'available', definition: payload.data.definition };
+}
+
 /**
  * Lets ciphertext-blind server readers reject cross-purpose Account blobs
  * before returning any opaque definition to a host.
@@ -211,13 +222,8 @@ export function validateAutomationTriggerDefinitionStoredEnvelopeOuterForModeV1(
       ? { kind: 'available', envelope: envelope.data }
       : { kind: 'contentInvalid' };
   }
-  const payload = createStoredReadSchema(AutomationTriggerDefinitionStoredPayloadV1Schema).safeParse(
-    envelope.data.v,
-  );
-  if (!payload.success) return { kind: 'contentInvalid' };
-  if (!sameBinding(payload.data.binding, binding.data)) {
-    return { kind: 'bindingMismatch' };
-  }
+  const payload = readAutomationTriggerDefinitionStoredPayloadV1({ binding: binding.data, payload: envelope.data.v });
+  if (payload.kind !== 'available') return payload;
   return { kind: 'available', envelope: envelope.data };
 }
 
@@ -279,10 +285,5 @@ export function openAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly
     if (!opened) return { kind: 'contentInvalid' };
     rawPayload = opened.value;
   }
-  const payload = createStoredReadSchema(AutomationTriggerDefinitionStoredPayloadV1Schema).safeParse(rawPayload);
-  if (!payload.success) return { kind: 'contentInvalid' };
-  if (!sameBinding(payload.data.binding, binding.data)) {
-    return { kind: 'bindingMismatch' };
-  }
-  return { kind: 'available', definition: payload.data.definition };
+  return readAutomationTriggerDefinitionStoredPayloadV1({ binding: binding.data, payload: rawPayload });
 }
