@@ -145,7 +145,6 @@ export function derivePopupViewModel(status, ui = {}) {
 
   const activeSessionLabel =
     (typeof status?.activeSessionLabel === 'string' && status.activeSessionLabel.trim()) ||
-    groups[0]?.label ||
     'Active Session';
 
   return {
@@ -169,14 +168,13 @@ export function derivePopupViewModel(status, ui = {}) {
  * Carries canonical `sessionId` (empty string when unscoped) and never reuses `label` as `sessionId`.
  */
 export function resolveDestinationOptions(vm) {
-  if (Array.isArray(vm?.groups) && vm.groups.length > 0) {
-    return vm.groups.map((g) => ({
-      value: g.key,
-      sessionId: typeof g.sessionId === 'string' && g.sessionId.trim() ? g.sessionId.trim() : '',
-      label: g.label,
-    }));
+  const options = [{ value: '', sessionId: '', label: vm?.activeSessionLabel || 'Active Session' }];
+  for (const group of vm?.groups ?? []) {
+    if (group.sessionId) {
+      options.push({ value: group.key, sessionId: group.sessionId, label: group.label });
+    }
   }
-  return [{ value: '', sessionId: '', label: vm?.activeSessionLabel || 'Active Session' }];
+  return options;
 }
 
 function buildGroupRow(group, index, onClick) {
@@ -273,14 +271,6 @@ function buildNoticeStrip(notice, onAction) {
 }
 
 async function initPopup() {
-  if (typeof chrome !== 'undefined' && chrome.runtime?.connect) {
-    try {
-      chrome.runtime.connect({ name: 'happier-popup' });
-    } catch {
-      // Non-fatal if background port is unavailable.
-    }
-  }
-
   const statusDot = document.getElementById('statusDot');
   const statusText = document.getElementById('statusText');
   const moreMenuBtn = document.getElementById('moreMenuBtn');
@@ -611,6 +601,14 @@ async function initPopup() {
     }
   });
 
+  try {
+    const popupPort = chrome.runtime.connect?.({ name: 'happier-popup' });
+    popupPort?.onMessage.addListener((message) => {
+      if (message?.kind === 'popup_status_changed') render(message.status);
+    });
+  } catch {
+    // The status request below renders the offline state if the worker is unavailable.
+  }
   await refreshStatus();
 }
 

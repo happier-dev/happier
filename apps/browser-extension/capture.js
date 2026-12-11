@@ -238,11 +238,7 @@
 
   function captureConsoleErrors() {
     const sensitiveValues = collectSensitiveFieldValues();
-    const pageErrors = Array.isArray(window.__happierCapturedConsoleErrors)
-      ? window.__happierCapturedConsoleErrors
-      : [];
-    const resourceFailures = collectResourceFailures();
-    const entries = [...pageErrors, ...resourceFailures].slice(-50).map((entry) => {
+    const entries = collectResourceFailures().slice(-50).map((entry) => {
       if (!entry || typeof entry !== 'object') return entry;
       return {
         ...entry,
@@ -357,38 +353,6 @@
       document.addEventListener('mousemove', onMove, true);
       document.addEventListener('click', onClick, true);
       document.addEventListener('keydown', onKeyDown, true);
-    });
-  }
-
-  if (!window.__happierErrorListenersInstalled && typeof window.addEventListener === 'function') {
-    window.__happierErrorListenersInstalled = true;
-    if (!Array.isArray(window.__happierCapturedConsoleErrors)) {
-      window.__happierCapturedConsoleErrors = [];
-    }
-    const pushPageError = (entry) => {
-      window.__happierCapturedConsoleErrors.push(entry);
-      if (window.__happierCapturedConsoleErrors.length > 50) {
-        window.__happierCapturedConsoleErrors.splice(0, window.__happierCapturedConsoleErrors.length - 50);
-      }
-    };
-    window.addEventListener('error', (event) => {
-      pushPageError({
-        source: 'page_error',
-        level: 'error',
-        text: event?.message || 'Uncaught error',
-        ...(event?.filename ? { url: event.filename } : {}),
-        ...(typeof event?.lineno === 'number' ? { lineNumber: event.lineno } : {}),
-        timestamp: Date.now(),
-      });
-    });
-    window.addEventListener('unhandledrejection', (event) => {
-      const reason = event?.reason;
-      pushPageError({
-        source: 'unhandledrejection',
-        level: 'error',
-        text: reason instanceof Error ? reason.message : String(reason ?? 'Unhandled promise rejection'),
-        timestamp: Date.now(),
-      });
     });
   }
 

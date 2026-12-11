@@ -180,6 +180,7 @@ function createMockChrome() {
         if (!listener(msg, {}, resolve)) resolve(undefined);
       }),
     emitNativeMessage: (msg: unknown) => nativePortMessageListeners.forEach((fn) => fn(msg)),
+    emitNativeDisconnect: () => nativePortDisconnectListeners.forEach((fn) => fn()),
     emitDebuggerDetach: (tabId: number, reason: string) =>
       debuggerDetachListeners.forEach((fn) => fn({ tabId }, reason)),
     emitDebuggerEvent: (tabId: number, method: string, params?: unknown) =>
@@ -657,13 +658,14 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(result.errors[1]?.text).toContain('500');
   });
 
-  it('capture.js registers __happierRunActiveTabCapture without eagerly reading document.body.innerText on injection', async () => {
+  it('prepares click-only capture without reading or listening to an unattached page', async () => {
     const vm = await import('node:vm');
     const source = readFileSync(join(EXTENSION_DIR, 'capture.js'), 'utf8');
     let innerTextReads = 0;
+    const addEventListener = vi.fn();
     const win: Record<string, unknown> = {
       getSelection: () => '',
-      addEventListener: () => {},
+      addEventListener,
     };
     const body = {};
     Object.defineProperty(body, 'innerText', {
@@ -684,6 +686,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const evalResult = vm.runInNewContext(source, sandbox);
     expect(evalResult).toBeUndefined();
     expect(innerTextReads).toBe(0);
+    expect(addEventListener).not.toHaveBeenCalled();
     expect(typeof win.__happierRunActiveTabCapture).toBe('function');
   });
 
@@ -856,13 +859,18 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(allTabs[3]!.groupId).not.toBe(allTabs[4]!.groupId);
   });
 
-  it('keeps native port open once explicitly connected (popup close and last-tab close) with zero keepalive alarms, and disconnects cleanly on explicit disconnect (BR-C7 / BR-R7)', async () => {
+  it('shows the popup as connected only after pairing with the daemon and recovers after disconnect', async () => {
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const mock = createMockChrome();
-    const onConnectListeners: Array<(port: { name: string; onDisconnect: { addListener: (fn: () => void) => void } }) => void> = [];
+    type PopupPort = {
+      name: string;
+      postMessage: (message: unknown) => void;
+      onDisconnect: { addListener: (fn: () => void) => void };
+    };
+    const onConnectListeners: Array<(port: PopupPort) => void> = [];
     const onMessageListeners: Array<(msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean> = [];
     (mock.chrome.runtime as Record<string, unknown>).onConnect = {
-      addListener: (fn: (port: { name: string; onDisconnect: { addListener: (fn: () => void) => void } }) => void) => {
+      addListener: (fn: (port: PopupPort) => void) => {
         onConnectListeners.push(fn);
       },
     };
@@ -882,16 +890,37 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
     // Opening popup explicitly connects the companion extension.
     const popupDisconnectListeners: Array<() => void> = [];
+    const notifyPopup = vi.fn();
+    const readStatus = () => new Promise<unknown>((resolve) => {
+      onMessageListeners[0]!({ kind: 'popup_status' }, {}, resolve);
+    });
     onConnectListeners.forEach((fn) =>
       fn({
         name: 'happier-popup',
+        postMessage: notifyPopup,
         onDisconnect: {
           addListener: (cb) => popupDisconnectListeners.push(cb),
         },
       }),
     );
     expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(1);
-    expect(controller.isConnected()).toBe(true);
+    await expect(readStatus()).resolves.toMatchObject({ connected: false });
+    mock.emitNativeDisconnect();
+    expect(notifyPopup).toHaveBeenCalledWith({
+      kind: 'popup_status_changed',
+      status: expect.objectContaining({ connected: false, errorCode: 'daemon_unavailable' }),
+    });
+    await expect(readStatus()).resolves.toMatchObject({ connected: false, errorCode: 'daemon_unavailable' });
+    await new Promise<unknown>((resolve) => {
+      onMessageListeners[0]!({ kind: 'popup_connect' }, {}, resolve);
+    });
+    await expect(readStatus()).resolves.toMatchObject({ connected: false });
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    expect(notifyPopup).toHaveBeenCalledWith({
+      kind: 'popup_status_changed',
+      status: expect.objectContaining({ connected: true }),
+    });
+    await expect(readStatus()).resolves.toMatchObject({ connected: true });
 
     // Closing the popup at 0 tabs MUST keep the native port open so the first agent open_tab works immediately, with zero keepalive alarms.
     popupDisconnectListeners.forEach((cb) => cb());
@@ -921,18 +950,16 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(disconnectResp).toMatchObject({ ok: true });
     expect(nativePort.disconnect).toHaveBeenCalledTimes(1);
     expect(controller.isConnected()).toBe(false);
-    const readStatus = () => new Promise<unknown>((resolve) => {
-      onMessageListeners[0]!({ kind: 'popup_status' }, {}, resolve);
-    });
     await expect(readStatus()).resolves.toMatchObject({ connected: false });
     await expect(readStatus()).resolves.toMatchObject({ connected: false });
-    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(1);
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(2);
     const reconnect = await new Promise<unknown>((resolve) => {
       onMessageListeners[0]!({ kind: 'popup_connect' }, {}, resolve);
     });
     expect(reconnect).toMatchObject({ ok: true });
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
     await expect(readStatus()).resolves.toMatchObject({ connected: true });
-    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(2);
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(3);
   });
 
   it('awaits correlated capture_ack from native host and propagates typed failure instead of returning ok:true (BR-C1 / BR-R2)', async () => {
@@ -1799,6 +1826,7 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     controller.disconnect();
     const restartedController = createExtensionController(mock.chrome);
     await restartedController.init();
+    await restartedController.handleNativeMessage({ kind: 'bridge_ready' });
 
     let popupStatus: Record<string, unknown> | null = null;
     runtimeMessageListener!({ kind: 'popup_status' }, {}, (res) => {
@@ -1829,7 +1857,7 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
 
     const options = resolveDestinationOptions(vm);
     expect(options).toEqual([
-      { value: 'browser_surface:details:browser_launchpad', sessionId: '', label: 'Design Review' },
+      { value: '', sessionId: '', label: 'Active Session' },
       { value: 'browser_surface:session:design_review', sessionId: 'sess-canonical-beta', label: 'Design Review' },
     ]);
 
@@ -1857,8 +1885,7 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
       { destination: 'active_session' },
     );
     const unscopedOptions = resolveDestinationOptions(unscopedVm);
-    expect(unscopedOptions[0]).toMatchObject({ sessionId: '', label: 'Custom Label' });
-    expect(unscopedOptions[0]!.sessionId).not.toBe('Custom Label');
+    expect(unscopedOptions).toEqual([{ value: '', sessionId: '', label: 'Active Session' }]);
   });
 
   it('routes pointer overlay show/clear through attached CDP Runtime.evaluate (zero chrome.scripting) and emits typed error on restricted pages', async () => {

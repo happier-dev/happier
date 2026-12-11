@@ -241,9 +241,10 @@ export function createExtensionController(chromeApi) {
 
   let nativePort = null;
   let connected = false;
+  let connectionErrorCode;
   let explicitlyConnected = false;
   let initialized = false;
-  let popupOpenCount = 0;
+  const popupPorts = new Set();
 
   const supportsCdpAutomation = Boolean(chromeApi.debugger && chromeApi.tabGroups);
 
@@ -337,24 +338,38 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  function disconnectNativePort() {
+  function setConnectionStatus(nextConnected, errorCode) {
+    if (connected === nextConnected && connectionErrorCode === errorCode) return;
+    connected = nextConnected;
+    connectionErrorCode = errorCode;
+    if (popupPorts.size === 0) return;
+    const status = readPopupStatus();
+    for (const port of popupPorts) {
+      try {
+        port.postMessage({ kind: 'popup_status_changed', status });
+      } catch {
+        // The popup closed before the browser delivered onDisconnect.
+      }
+    }
+  }
+
+  function disconnectNativePort(errorCode) {
     explicitlyConnected = false;
-    if (!nativePort) return;
     const port = nativePort;
     nativePort = null;
-    connected = false;
+    setConnectionStatus(false, errorCode);
     inboundChunks.clear();
     settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
     settleAllPendingDragInAcks();
     try {
-      port.disconnect?.();
+      port?.disconnect?.();
     } catch {
       // Already disconnected.
     }
   }
 
   function releaseIdleNativeConnection() {
-    if (explicitlyConnected || attachedTabs.size > 0 || pausedTabs.size > 0 || popupOpenCount > 0 || !nativePort) return;
+    if (explicitlyConnected || attachedTabs.size > 0 || pausedTabs.size > 0 || popupPorts.size > 0 || !nativePort) return;
     disconnectNativePort();
   }
 
@@ -363,7 +378,6 @@ export function createExtensionController(chromeApi) {
     if (!chromeApi.runtime?.connectNative) return null;
     const port = chromeApi.runtime.connectNative(NATIVE_HOST_NAME);
     nativePort = port;
-    connected = true;
 
     port.onMessage.addListener((rawMessage) => {
       if (nativePort !== port) return;
@@ -376,11 +390,7 @@ export function createExtensionController(chromeApi) {
     port.onDisconnect.addListener(() => {
       if (nativePort !== port) return;
       nativePort = null;
-      connected = false;
-      explicitlyConnected = false;
-      inboundChunks.clear();
-      settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
-      settleAllPendingDragInAcks();
+      disconnectNativePort('daemon_unavailable');
     });
 
     postToNativeHost({
@@ -407,7 +417,7 @@ export function createExtensionController(chromeApi) {
     try {
       explicitlyConnected = Boolean(ensureNativeConnection());
     } catch {
-      disconnectNativePort();
+      disconnectNativePort('daemon_unavailable');
     }
     return explicitlyConnected
       ? { ok: true }
@@ -687,6 +697,14 @@ export function createExtensionController(chromeApi) {
 
   async function handleNativeMessage(message) {
     if (!message || typeof message !== 'object') return;
+    if (message.kind === 'bridge_ready') {
+      setConnectionStatus(true);
+      return;
+    }
+    if (message.kind === 'bridge_error') {
+      disconnectNativePort(message.code || 'daemon_unavailable');
+      return;
+    }
     if (message.kind === 'drag_in_ack' && typeof message.requestId === 'string') {
       const resolveAck = pendingDragInAcks.get(message.requestId);
       if (resolveAck) {
@@ -1197,10 +1215,10 @@ export function createExtensionController(chromeApi) {
     if (chromeApi.runtime?.onConnect) {
       chromeApi.runtime.onConnect.addListener((port) => {
         if (port?.name !== 'happier-popup') return;
-        popupOpenCount += 1;
+        popupPorts.add(port);
         connectFromPopup();
         port.onDisconnect?.addListener(() => {
-          popupOpenCount = Math.max(0, popupOpenCount - 1);
+          popupPorts.delete(port);
           releaseIdleNativeConnection();
         });
       });
@@ -1210,25 +1228,7 @@ export function createExtensionController(chromeApi) {
       chromeApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (!msg || typeof msg !== 'object') return false;
         if (msg.kind === 'popup_status') {
-          const paused = pausedTabs.values().next().value;
-          sendResponse({
-            connected,
-            supportsCdpAutomation,
-            attachedCount: attachedTabs.size,
-            ...(paused ? {
-              pausedNotice: {
-                targetId: paused.targetId,
-                body: `Control of the tab in ${paused.sessionLabel} is paused.`,
-              },
-            } : {}),
-            attachedTabs: [...attachedTabs.values()].map((tab) => ({
-              targetId: tab.targetId,
-              ...(tab.captureSessionId ? { sessionId: tab.captureSessionId } : {}),
-              groupKey: tab.ownerSessionId,
-              sessionLabel: tab.sessionLabel,
-              mine: tab.mine,
-            })),
-          });
+          sendResponse(readPopupStatus());
           return false;
         }
         if (msg.kind === 'popup_connect') {
@@ -1260,6 +1260,29 @@ export function createExtensionController(chromeApi) {
         return false;
       });
     }
+  }
+
+  function readPopupStatus() {
+    const paused = pausedTabs.values().next().value;
+    return {
+      connected,
+      ...(connectionErrorCode ? { errorCode: connectionErrorCode } : {}),
+      supportsCdpAutomation,
+      attachedCount: attachedTabs.size,
+      ...(paused ? {
+        pausedNotice: {
+          targetId: paused.targetId,
+          body: `Control of the tab in ${paused.sessionLabel} is paused.`,
+        },
+      } : {}),
+      attachedTabs: [...attachedTabs.values()].map((tab) => ({
+        targetId: tab.targetId,
+        ...(tab.captureSessionId ? { sessionId: tab.captureSessionId } : {}),
+        groupKey: tab.ownerSessionId,
+        sessionLabel: tab.sessionLabel,
+        mine: tab.mine,
+      })),
+    };
   }
 
   return {
