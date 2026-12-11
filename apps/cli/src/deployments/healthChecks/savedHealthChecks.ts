@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -5,7 +6,10 @@ import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plug
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { deploymentUnavailableDiagnostic } from '../deploymentFailure';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import type { AccountSettings, ActionExecutorContext } from '@happier-dev/protocol';
+import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { MachineServicesDetailResultV1Schema, type AccountSettings, type ActionExecutorContext } from '@happier-dev/protocol';
+import { dispatchOriginalAccountAction, readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
 import { HealthCheckSetupPreviewResultV1Schema, type HealthCheckSetupPreviewInputV1, type HealthCheckSetupPreviewResultV1, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { HealthChecksService, HealthCheckKindCatalogV1, JsonValue } from '@happier-dev/plugin-sdk';
@@ -460,9 +464,79 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         return results;
                     }
                     const admittedActions = bindAdmittedActions();
-                    const detail = await services.actions.execute('machines.services.detail', {
-                        serverId: input.serverId, machineId: subject.machineId, serviceId: subject.serviceId,
-                    }, { signal });
+                    const externalAuthorization = seed.externalActionContext?.externalActionExecutionAuthorization
+                        ?? seed.approvalContext?.externalActionExecutionAuthorization;
+                    const readSubjectServiceDetail = async () => {
+                        if (!externalAuthorization || observer.machineId === subject.machineId) {
+                            return services.actions.execute('machines.services.detail', {
+                                serverId: input.serverId, machineId: subject.machineId, serviceId: subject.serviceId,
+                            }, { signal });
+                        }
+                        // Cross-Machine subject reads reuse the admitted requester's own Home Action
+                        // transport rather than resealing the observer-root proof onto the subject Machine.
+                        const requester = readRequesterAccountActionContext(externalAuthorization);
+                        if (!requester) return unavailable('admission_unavailable');
+                        const authority = readExternalActionBindingAuthority(
+                            externalAuthorization.binding,
+                            seed.externalActionContext?.authority ?? seed.approvalContext?.authority,
+                        );
+                        const fallbackCaller = seed.initiatingActionCaller?.kind === 'session'
+                            ? { kind: 'host' as const }
+                            : seed.initiatingActionCaller ?? seed.approvalContext?.actionCaller;
+                        const fallbackDefaultSessionId = seed.initiatingActionCaller?.kind === 'session'
+                            ? seed.initiatingActionCaller.sessionId
+                            : seed.approvalContext?.defaultSessionId ?? seed.session?.id;
+                        const invocation = requester.invocation ? (() => {
+                            const {
+                                presentUserConfirmation: _confirmation,
+                                reviewedParent: _review,
+                                actionRequestAttributionV1: _attribution,
+                                sessionCreationDefaults: _creationDefaults,
+                                ...caller
+                            } = requester.invocation;
+                            return caller;
+                        })() : readExternalActionRequesterInvocation({
+                            ...(seed.approvalContext ?? {}),
+                            ...(fallbackCaller ? { actionCaller: fallbackCaller } : {}),
+                            ...(fallbackDefaultSessionId ? { defaultSessionId: fallbackDefaultSessionId } : {}),
+                            ...(seed.surface === 'agent' ? { surface: 'agent' as const } : {}),
+                            authority,
+                        });
+                        const dispatched = await dispatchOriginalAccountAction({
+                            actionId: 'machines.services.detail',
+                            input: {
+                                serverId: externalAuthorization.binding.serverIdentityId,
+                                machineId: subject.machineId,
+                                serviceId: subject.serviceId,
+                            },
+                            target: { kind: 'machine', machineId: subject.machineId },
+                            requestId: randomUUID(),
+                            credentials: requester.credentials,
+                            serverHttpBaseUrl: requester.serverHttpBaseUrl,
+                            serverIdentityId: externalAuthorization.binding.serverIdentityId,
+                            authority,
+                            ...(invocation ? { invocation } : {}),
+                            isCurrent: requester.isCurrent,
+                            signal,
+                        });
+                        signal.throwIfAborted();
+                        if (!dispatched.ok) {
+                            const details = StrictJsonValueSchema.safeParse(dispatched.details);
+                            throw new PluginError({
+                                code: dispatched.errorCode,
+                                message: dispatched.error,
+                                ...readPluginActionFailureAuthorPayload({
+                                    ...(details.success ? { details: details.data } : {}),
+                                    ...(dispatched.failureCause ? { failureCause: dispatched.failureCause } : {}),
+                                    ...(dispatched.effectAttempted === undefined ? {} : { effectAttempted: dispatched.effectAttempted }),
+                                }),
+                            });
+                        }
+                        const parsed = MachineServicesDetailResultV1Schema.safeParse(dispatched.result);
+                        if (!parsed.success) return unavailable('service_unavailable');
+                        return parsed.data;
+                    };
+                    const detail = await readSubjectServiceDetail();
                     signal.throwIfAborted();
                     if (!('kind' in detail)) return unavailable('service_unavailable');
                     if (detail.kind === 'unavailable') return unavailable(detail.reason);
