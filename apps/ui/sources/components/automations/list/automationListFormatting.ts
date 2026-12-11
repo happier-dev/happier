@@ -77,7 +77,9 @@ export function formatAutomationTriggerObservationWarning(
     automationEnabled = true,
 ): string | null {
     if (!automationEnabled || !trigger?.enabled || trigger.kind !== 'pluginEvent') return null;
-    return formatAutomationSourceStatusWarning(trigger.sourceStatus);
+    return trigger.webhookRenewalWarning
+        ? t('automations.detail.event.webhookRenewalMachineNeeded')
+        : formatAutomationSourceStatusWarning(trigger.sourceStatus);
 }
 
 /**

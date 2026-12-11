@@ -3,12 +3,12 @@ import { isDeepStrictEqual } from "node:util";
 import { AutomationEventSourceStatusReportV1Schema, automationEventSourceCatalogScopeKeyV1, type AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal, type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 
-import { emitAutomationSourceStatusUpdated } from "@/app/automations/automationChangePublisher";
+import { publishAutomationSourceStatusChangeTx } from "@/app/automations/automationChangePublisher";
 import { resolveCurrentPluginDeclarationTx, type CurrentPluginDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import { beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { afterTx, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 
 import {
@@ -81,14 +81,7 @@ async function markAutomationSourceStatusChangedTx(params: Readonly<{
             throw new TransactionReplayRequiredError("automation-event-source-status-materialization-changed");
         }
     });
-    const cursor = await markAccountChanged(params.tx, {
-        accountId: params.accountId,
-        kind: "automation",
-        entityId: "automation-source-status",
-    });
-    afterTx(params.tx, () => {
-        emitAutomationSourceStatusUpdated({ accountId: params.accountId, cursor: cursor.resolveCursor() });
-    });
+    await publishAutomationSourceStatusChangeTx(params.tx, params.accountId);
 }
 
 async function assertCurrentCallerMaterialization(params: Readonly<{

@@ -9,6 +9,9 @@ import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
 import type { AutomationTriggerSummarySource, AutomationTriggerItem } from "./automationTypes";
 
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { readStoredSep3415SubscriptionMetadata, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
+
 import { loadAutomationEventPayloadSchemas } from './automationEventPayloadSchemaProjection';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 
@@ -16,6 +19,7 @@ export type AutomationEventStatusProjection = Readonly<{
     payloadSchema?: PluginJsonSchemaV2 | null;
     sourceStatus: AutomationEventSourceStatusV1 | null;
     sourceCatalogStatus: AutomationEventSourceCatalogStatus | null;
+    webhookRenewalWarning?: NonNullable<Sep3415StoredSubscriptionMetadataV1['warningCode']>;
     durablePushEndpointMaterializationRef: PluginMachineMaterializationRefV1 | null;
 }>;
 
@@ -267,6 +271,7 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
                     targetMachineId: true,
                     targetMachineInstallationId: true,
                     targetMaterializationId: true,
+                    routingPolicy: true,
                 },
             }),
         );
@@ -288,6 +293,7 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
     const catalogLookups = new Map<string, Omit<CatalogStatusLookup, "triggerId">>();
     const catalogLookupKeysByTriggerId = new Map<string, string>();
     const currentReporterByTriggerId = new Map<string, CurrentSourceReporter>();
+    const webhookRenewalWarningsByTrigger = new Map<string, NonNullable<AutomationEventStatusProjection["webhookRenewalWarning"]>>();
     const durablePushEndpointMaterializationRefByTriggerId = new Map<
         string,
         PluginMachineMaterializationRefV1
@@ -340,6 +346,10 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
             pluginId: endpoint.pluginId,
         });
         registerCatalogLookup(durablePush);
+        if (endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+            const warningCode = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy)?.warningCode;
+            if (warningCode) webhookRenewalWarningsByTrigger.set(trigger.id, warningCode);
+        }
     }
 
     const readPayloadSchemas = () => params.includePayloadSchemas
@@ -451,7 +461,9 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         const current = projections.get(trigger.id);
         if (current === undefined) continue;
         const catalogLookupKey = catalogLookupKeysByTriggerId.get(trigger.id);
+        const webhookRenewalWarning = webhookRenewalWarningsByTrigger.get(trigger.id);
         projections.set(trigger.id, {
+            ...(webhookRenewalWarning === undefined ? {} : { webhookRenewalWarning }),
             ...(payloadSchemas ? { payloadSchema: payloadSchemas.get(trigger.id) ?? null } : {}),
             sourceStatus: sourceStatusByTriggerId.get(trigger.id) ?? null,
             sourceCatalogStatus: catalogLookupKey === undefined

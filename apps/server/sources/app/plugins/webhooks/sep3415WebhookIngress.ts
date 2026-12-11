@@ -14,6 +14,9 @@ import {
     type McpUntrustedExternalEventEnvelopeV1,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
+import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
+
+import { publishAutomationSourceStatusChangeTx } from "@/app/automations/automationChangePublisher";
 import { admitAutomationEventV1 } from "@/app/automations/automationEventAdmissionService";
 import { ensureAutomationEventCatalogStateTx } from "@/app/automations/automationEnabledTransition";
 import type { AutomationRunAdmissionIneligibleReason } from "@/app/automations/automationRunAdmissionService";
@@ -31,6 +34,8 @@ import {
 } from "./credentialStore";
 import { fingerprintManagedSep3415WebhookWatcher, managedSep3415EndpointKey } from "./endpointStore";
 import type { ActivePluginWebhookEndpointV1 } from "./routeStore";
+import { readStoredSep3415SubscriptionMetadata, type Sep3415StoredSubscriptionMetadataV1 } from "./sep3415SubscriptionMetadata";
+export type { Sep3415StoredSubscriptionMetadataV1 } from "./sep3415SubscriptionMetadata";
 import {
     readPluginWebhookSignedVerifierV1,
     STANDARD_WEBHOOKS_TIMESTAMP_WINDOW_SECONDS_V1,
@@ -356,7 +361,7 @@ export type Sep3415WebhookSubscriptionRenewalDecisionV1 =
         kind: "warnAndRenewOnNextMachineOnline";
         subscriptionId: string;
         expiresAt: string;
-        warningCode: "mcp_webhook_subscription_expiring_machine_required";
+        warningCode: typeof AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1;
     }>;
 
 /**
@@ -386,68 +391,13 @@ export function evaluateSep3415WebhookSubscriptionRenewalV1(params: Readonly<{
             kind: "warnAndRenewOnNextMachineOnline",
             subscriptionId: params.subscriptionId,
             expiresAt: params.expiresAt,
-            warningCode: "mcp_webhook_subscription_expiring_machine_required",
+            warningCode: AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1,
         };
     }
     return {
         kind: "renewOnHomeSweep",
         subscriptionId: params.subscriptionId,
         expiresAt: params.expiresAt,
-    };
-}
-
-export type Sep3415StoredSubscriptionMetadataV1 = Readonly<{
-    v: 1;
-    subscriptionId: string;
-    eventName: string;
-    callbackUrl: string;
-    mcpEndpointUrl?: string;
-    inputArgs?: Readonly<Record<string, unknown>>;
-    ttlMs?: number;
-    expiresAt?: string;
-    requiresMachineOnlySecret: boolean;
-    warningCode?: "mcp_webhook_subscription_expiring_machine_required";
-    renewedAt?: string;
-}>;
-
-function readStoredSubscriptionMetadata(routingPolicy: unknown): Sep3415StoredSubscriptionMetadataV1 | null {
-    if (!routingPolicy || typeof routingPolicy !== "object" || Array.isArray(routingPolicy)) {
-        return null;
-    }
-    const candidate = (routingPolicy as { sep3415Subscription?: unknown }).sep3415Subscription;
-    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
-        return null;
-    }
-    const record = candidate as Record<string, unknown>;
-    if (
-        record.v !== 1
-        || typeof record.subscriptionId !== "string"
-        || typeof record.eventName !== "string"
-        || typeof record.callbackUrl !== "string"
-        || typeof record.requiresMachineOnlySecret !== "boolean"
-    ) {
-        return null;
-    }
-    const inputArgs =
-        record.inputArgs && typeof record.inputArgs === "object" && !Array.isArray(record.inputArgs)
-            ? (record.inputArgs as Readonly<Record<string, unknown>>)
-            : undefined;
-    return {
-        v: 1,
-        subscriptionId: record.subscriptionId,
-        eventName: record.eventName,
-        callbackUrl: record.callbackUrl,
-        ...(typeof record.mcpEndpointUrl === "string" ? { mcpEndpointUrl: record.mcpEndpointUrl } : {}),
-        ...(inputArgs ? { inputArgs } : {}),
-        ...(typeof record.ttlMs === "number" && Number.isFinite(record.ttlMs) && record.ttlMs > 0
-            ? { ttlMs: record.ttlMs }
-            : {}),
-        ...(typeof record.expiresAt === "string" ? { expiresAt: record.expiresAt } : {}),
-        requiresMachineOnlySecret: record.requiresMachineOnlySecret,
-        ...(record.warningCode === "mcp_webhook_subscription_expiring_machine_required"
-            ? { warningCode: record.warningCode }
-            : {}),
-        ...(typeof record.renewedAt === "string" ? { renewedAt: record.renewedAt } : {}),
     };
 }
 
@@ -470,6 +420,7 @@ function refreshedSep3415SubscriptionPolicy(
 type Sep3415SubscriptionPolicyUpdate = Readonly<{
     id: string;
     expected: Readonly<{ subscriptionId: string; expiresAt: string }>;
+    warningChangedForAccount?: string;
     routingPolicy: Readonly<{ sep3415Subscription: Sep3415StoredSubscriptionMetadataV1 }>;
 }>;
 
@@ -495,6 +446,7 @@ async function updateSep3415SubscriptionPolicies(updates: readonly Sep3415Subscr
     };
     const updatedAt = new Date();
     await inTx(async tx => {
+        const warningChanges = new Set<string>();
         for (const chunk of portableQueryChunks({ values: updates, bindingsPerValue: 7, fixedBindings: 1 })) {
             const cases = join(chunk.map(item => sql`WHEN ${item.id} THEN ${jsonValue(item.routingPolicy)}`), " ");
             const expected = join(chunk.map(item => sql`(
@@ -502,7 +454,7 @@ async function updateSep3415SubscriptionPolicies(updates: readonly Sep3415Subscr
                 AND ${readSubscriptionField("subscriptionId")} = ${item.expected.subscriptionId}
                 AND ${readSubscriptionField("expiresAt")} = ${item.expected.expiresAt}
             )`), " OR ");
-            await tx.$executeRaw(sql`
+            const updated = await tx.$executeRaw(sql`
                 UPDATE ${identifier("PluginWebhookEndpoint")}
                 SET ${identifier("routingPolicy")} = CASE ${identifier("id")} ${cases} END,
                     ${identifier("updatedAt")} = ${updatedAt}
@@ -511,7 +463,13 @@ async function updateSep3415SubscriptionPolicies(updates: readonly Sep3415Subscr
                     AND ${identifier("releasedAt")} IS NULL
                     AND (${expected})
             `);
+            if (updated > 0) {
+                for (const entry of chunk) {
+                    if (entry.warningChangedForAccount) warningChanges.add(entry.warningChangedForAccount);
+                }
+            }
         }
+        for (const accountId of [...warningChanges].sort()) await publishAutomationSourceStatusChangeTx(tx, accountId);
     });
 }
 
@@ -531,7 +489,7 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
         select: { id: true, routeId: true, targetMaterializationId: true, routingPolicy: true },
     });
     const due = endpoints.flatMap(endpoint => {
-        const metadata = readStoredSubscriptionMetadata(endpoint.routingPolicy);
+        const metadata = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
         if (!metadata || !endpoint.targetMaterializationId) return [];
         const decision = evaluateSep3415WebhookSubscriptionRenewalV1({ ...metadata, now });
         return decision.kind === "warnAndRenewOnNextMachineOnline"
@@ -588,6 +546,7 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
         const subscriptionId = result.subscription.id ?? result.subscription.subscriptionId;
         refreshes.push({
             id: endpoint.id, expected: decision,
+            ...(metadata.warningCode ? { warningChangedForAccount: accountId } : {}),
             routingPolicy: refreshedSep3415SubscriptionPolicy(metadata, { expiresAt, subscriptionId }, now),
         });
     }
@@ -859,7 +818,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
     }
 
     const evaluated = endpoints.flatMap((endpoint) => {
-        const meta = readStoredSubscriptionMetadata(endpoint.routingPolicy);
+        const meta = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
         if (!meta || !endpoint.accountId) return [];
         const decision = evaluateSep3415WebhookSubscriptionRenewalV1({
             subscriptionId: meta.subscriptionId,
@@ -890,6 +849,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
                 pendingUpdates.push({
                     id: item.endpoint.id,
                     expected: item.decision,
+                    warningChangedForAccount: item.accountId,
                     routingPolicy: {
                         sep3415Subscription: {
                             ...item.meta,

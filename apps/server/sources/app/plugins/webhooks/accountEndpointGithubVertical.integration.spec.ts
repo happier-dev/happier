@@ -724,6 +724,12 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             expect(runs).toHaveLength(1);
             expect(JSON.parse(runs[0]!.triggerEvidenceEnvelope!).v.payload).toMatchObject({ sourceIdentity, eventId: event.eventId });
 
+            const loadOwnTriggers = async () => {
+                const response = await app.inject({ method: "GET", url: "/v3/automations", headers: { "x-test-user-id": accountId } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().automations.find((row: { id: string }) => row.id === automationId)?.triggers;
+            };
+            expect(await loadOwnTriggers()).toEqual([expect.not.objectContaining({ webhookRenewalWarning: expect.anything() })]);
             const renewOnHome = vi.fn(async () => ({}));
             await expect(sweepSep3415WebhookSubscriptionRenewalsV1({ renewSubscription: renewOnHome })).resolves.toMatchObject({ warned: 1, renewed: 0 });
             expect(renewOnHome).not.toHaveBeenCalled();
@@ -731,6 +737,9 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             expect((await persisted()).routingPolicy).toMatchObject({
                 sep3415Subscription: { expiresAt: expiry, warningCode: "mcp_webhook_subscription_expiring_machine_required" },
             });
+            expect(await loadOwnTriggers()).toEqual([expect.objectContaining({
+                id: triggerId, webhookRenewalWarning: "mcp_webhook_subscription_expiring_machine_required",
+            })]);
             const refreshedExpiry = new Date(Date.now() + 3_600_000).toISOString();
             const renewEffect = vi.fn(async (_event: string, _packet: SocketRpcRequestPayload) => ({
                 kind: "subscribedSep3415", subscription: { id: "sep3415-subscription", refreshBefore: refreshedExpiry },
@@ -757,6 +766,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             const renewed = (await persisted()).routingPolicy;
             expect(renewed).toMatchObject({ sep3415Subscription: { expiresAt: refreshedExpiry } });
             expect(renewed).not.toHaveProperty("sep3415Subscription.warningCode");
+            expect(await loadOwnTriggers()).toEqual([expect.not.objectContaining({ webhookRenewalWarning: expect.anything() })]);
             await triggerSocketHandler(reconnected, SOCKET_RPC_EVENTS.REGISTER, { method });
             expect(renewEffect).toHaveBeenCalledTimes(1);
 

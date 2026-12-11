@@ -4,7 +4,7 @@ import {
     markAccountProjectionChanges,
     type AccountChangePublication,
 } from '@/app/changes/markAccountChanged';
-import type { Tx } from '@/storage/inTx';
+import { afterTx, type Tx } from '@/storage/inTx';
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { eventRouter, type UpdatePayload } from "@/app/events/eventRouter";
 import type { AutomationRunStateChangedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
@@ -296,6 +296,11 @@ export function emitAutomationAssignmentUpdated(params: {
  * provider, or definition facts; the authenticated Automation query remains the
  * sole reader for those fields.
  */
+export async function publishAutomationSourceStatusChangeTx(tx: Tx, accountId: string): Promise<void> {
+    const cursor = await markAccountChanged(tx, { accountId, kind: 'automation', entityId: 'automation-source-status' });
+    afterTx(tx, () => { emitAutomationSourceStatusUpdated({ accountId, cursor: cursor.resolveCursor() }); });
+}
+
 export function emitAutomationSourceStatusUpdated(params: {
     accountId: string;
     cursor: number;

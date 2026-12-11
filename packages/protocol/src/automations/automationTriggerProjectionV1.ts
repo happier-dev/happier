@@ -13,6 +13,8 @@ import { PluginJsonSchemaV2Schema } from '../plugins/contributions/publicTypes.j
 const TIMESTAMP_SCHEMA = z.number().check(z.int(), z.nonnegative(), z.int());
 export { AutomationPluginEventRefSchema, type AutomationPluginEventRef } from './automationTriggerIdentity.js';
 
+export const AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 = 'mcp_webhook_subscription_expiring_machine_required';
+
 const IDENTIFIER_SCHEMA = z.string().check(z.minLength(1));
 
 /**
@@ -99,6 +101,7 @@ export const AutomationPluginEventTriggerProjectionSchema = lazyZodSchema(() => 
   ...AutomationPluginEventTriggerSchema.shape,
   sourceStatus: z.nullable(AutomationEventSourceStatusV1Schema),
   sourceCatalogStatus: z.nullable(AutomationEventSourceCatalogStatusSchema),
+  webhookRenewalWarning: z.optional(z.literal(AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1)),
   /** Private editor detail only; null when the current Event declaration is unavailable. */
   payloadSchema: z.optional(z.nullable(PluginJsonSchemaV2Schema)),
   /** Optional list carrier for an observation-only Automation's private display. */
