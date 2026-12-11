@@ -70,6 +70,8 @@ import { projectExternalActionBoundPrincipal, verifyCurrentExternalActionPrincip
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { resolveMachineAccess, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { db, isPrismaErrorCode } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
@@ -2835,13 +2837,15 @@ describe('ordinary Account managed Action origination', () => {
 
     it.each(['plain', 'e2ee'] as const)('resolves a saved preset for an independent setup Review (%s)', async mode => {
         const selected = await fixture(true, mode);
+        const recipient = mode === 'e2ee' ? await createRotatedE2eeAccount({ existingAccountId: selected.account.id }) : null;
         const owner = { kind: 'account' as const, accountId: selected.account.id };
         const presetId = crypto.randomUUID();
         const census = await readMachinePresetRecipientCensus({ accountId: selected.account.id,
             input: { homeId, owner } });
         expect(census.kind).toBe('ready');
         if (census.kind !== 'ready') throw new Error('Expected ready preset recipients');
-        const sealed = sealManagedMachinePresetContentV1({ presetId, mode,
+        const sealed = await sealManagedMachinePresetContentV1({ presetId, mode, homeId,
+            actor: { accountId: selected.account.id, readXWingPublicKey: async () => recipient?.currentRecipient.publicKey },
             content: { v: 1, name: 'Saved setup', setup: { scripts: [{ body: 'echo private setup', affects: 'none' }] } },
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
         expect(await createMachinePreset({ accountId: selected.account.id, input: {
@@ -2880,6 +2884,11 @@ describe('ordinary Account managed Action origination', () => {
             expect(resolved.statusCode, resolved.body).toBe(200);
             expect(resolved.json()).toMatchObject({ sources: [{ ...sources[0], presetContent: { content: sealed.content } }, sources[1]] });
             expect(resolved.json().sources[0].presetContent.recipientEnvelope === null).toBe(mode === 'plain');
+            // The installed target submits this candidate-only read for each new saved preset.
+            const candidate = await post('/v1/machines/setup/resolve', { homeId, machineId: selected.controller.machineId,
+                candidatePreset: { presetId, presetRevision: 0 } });
+            expect(candidate.statusCode).toBe(200);
+            expect(sameStrictJsonValue(candidate.json(), resolved.json())).toBe(true);
             expect((await post('/v1/machines/setup/resolve', { ...resolveInput, homeId: 'srv_other' })).statusCode).not.toBe(200);
             expect((await post('/v1/machines/setup/resolve', { ...resolveInput, machineId: crypto.randomUUID() })).statusCode).not.toBe(200);
             expect((await post('/v1/machines/setup/report', { homeId, machineId: selected.controller.machineId, presetId,
