@@ -10,6 +10,13 @@ import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard } from '@/
 
 import { installNewSessionComponentsCommonModuleMocks } from '../../sessions/new/components/newSessionComponentsTestHelpers';
 
+// The chip's Machine list is a windowed roster. This renderer has no layout, so the recycler
+// boundary renders every row the list supplies.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
+
 installNewSessionComponentsCommonModuleMocks({
     storage: (importOriginal) => importOriginal(),
     text: async () => {
@@ -52,6 +59,11 @@ function createSelection(availability: MachineAdministrationCandidateV1['availab
 
 afterEach(clearActiveUnsavedChangesGuard);
 
+/** The chip's Machine list is a lazily loaded chunk: it mounts once that import settles, after the popover opens. */
+async function waitForChipPickerList(screen: Awaited<ReturnType<typeof renderScreen>>, testIDPrefix: string) {
+    await vi.waitFor(() => expect(screen.findHostByTestId(`${testIDPrefix}.picker-list`)).not.toBeNull());
+}
+
 describe('MachineAdministrationTargetSelector', () => {
     it.each(['section', 'chip'] as const)('retains shared Machines in an ordinary %s picker', (presentation) => withPopoverWebGlobals(async () => {
         const { selection } = createSelection();
@@ -66,6 +78,7 @@ describe('MachineAdministrationTargetSelector', () => {
             await screen.pressByTestIdAsync(`shared.target.${presentation === 'chip' ? 'chip' : 'current'}`);
             if (presentation === 'chip') {
                 await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+                await waitForChipPickerList(screen, 'shared.target');
                 expect(screen.getTextContent()).toContain('machines.destinations.shared');
             }
             expect(screen.findHostByTestId('shared.target.picker-option:machine-b')).not.toBeNull();
@@ -92,7 +105,10 @@ describe('MachineAdministrationTargetSelector', () => {
             if (presentation === 'chip') expect(screen.findHostByTestId(trigger)?.props.accessibilityLabel).not.toContain('domain-owned selected reason');
             else expect(screen.findHostByTestId(trigger)?.props.accessibilityLabel).toContain('domain-owned selected reason');
             await screen.pressByTestIdAsync(trigger);
-            if (presentation === 'chip') await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            if (presentation === 'chip') {
+                await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+                await waitForChipPickerList(screen, 'hidden.target');
+            }
             expect(screen.findHostByTestId('hidden.target.picker-option:machine-b')).toBeNull();
             expect(screen.findHostByTestId('hidden.target.picker-option:machine-own')).not.toBeNull();
         } finally { await screen.unmount(); }
@@ -168,7 +184,7 @@ describe('MachineAdministrationTargetSelector', () => {
 
         await screen.pressByTestIdAsync('header.target.chip');
         await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
-        expect(screen.findHostByTestId('header.target.picker-list')).not.toBeNull();
+        await waitForChipPickerList(screen, 'header.target');
         const row = screen.findHostByTestId(option);
         expect(row?.props.disabled ?? row?.props.accessibilityState?.disabled ?? row?.props['aria-disabled']).not.toBe(true);
         expect(screen.getTextContent()).toContain('offline but selectable');
@@ -187,6 +203,7 @@ describe('MachineAdministrationTargetSelector', () => {
         );
 
         await screen.pressByTestIdAsync('header.target.chip');
+        await waitForChipPickerList(screen, 'header.target');
         const option = 'header.target.picker-option:machine-b';
         const row = screen.findHostByTestId(option);
         expect(row?.props.disabled ?? row?.props.accessibilityState?.disabled ?? row?.props['aria-disabled']).toBe(true);
@@ -248,6 +265,7 @@ describe('MachineAdministrationTargetSelector', () => {
         const chip = screen.findHostByTestId('identity.target.chip');
         expect(chip?.props.accessibilityLabel ?? chip?.props['aria-label']).toContain(`${hostname} · 2cd4`);
         await screen.pressByTestIdAsync('identity.target.chip');
+        await waitForChipPickerList(screen, 'identity.target');
         for (const id of ['2cd4-machine', 'ae13-machine']) {
             const row = screen.findHostByTestId(`identity.target.picker-option:${id}`);
             expect(row?.props.accessibilityLabel ?? row?.props['aria-label']).toContain(`${hostname} · ${id.slice(0, 4)}`);
@@ -379,6 +397,7 @@ describe('MachineAdministrationTargetSelector', () => {
         await screen.pressByTestIdAsync(trigger);
         if (presentation === 'chip') {
             await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            await waitForChipPickerList(screen, 'broker.target');
         }
         await screen.pressByTestIdAsync('broker.target.picker-option:machine-b');
         const current = screen.findHostByTestId(trigger);
@@ -635,7 +654,7 @@ describe('MachineAdministrationTargetSelector', () => {
             await screen.pressByTestIdAsync(`fleet.target.${presentation === 'chip' ? 'chip' : 'current'}`);
             if (presentation === 'chip') await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
             // The section lists its rows; the chip mounts its virtualized list, which lays its rows out later.
-            if (presentation === 'chip') expect(screen.findHostByTestId('fleet.target.picker-list')).not.toBeNull();
+            if (presentation === 'chip') await waitForChipPickerList(screen, 'fleet.target');
             else expect(screen.findHostByTestId('fleet.target.picker-option:0001-machine')).not.toBeNull();
         } finally { await screen.unmount(); }
     }));

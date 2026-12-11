@@ -497,6 +497,10 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
 
             const features = createRootLayoutFeaturesResponse({ capabilities: {
                 serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
+                // Real Homes always advertise their guest artifact family. The
+                // general harness models a release Home; source-payload and
+                // missing-identity cases replace this HTTP response explicitly.
+                guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
             } });
             if (options.hostedVoiceEnabled !== undefined
                 || options.teamsEnabled !== undefined
@@ -798,7 +802,7 @@ async function renderHomeDomainAnswer(answer: HomeDomainAnswer, path: string, me
         : answer.body;
     const serialized = responseBody === undefined ? '' : JSON.stringify(responseBody);
     const bodyAfter = answer.bodyAfter;
-    const body = bodyAfter ? new ReadableStream<Uint8Array>({
+    const body = answer.status === 204 ? null : bodyAfter ? new ReadableStream<Uint8Array>({
         start(controller) {
             void waitForNetworkResponseForTests(bodyAfter, signal).then(() => {
                 controller.enqueue(new TextEncoder().encode(serialized));

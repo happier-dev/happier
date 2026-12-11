@@ -32,6 +32,11 @@ installSettingsViewCommonModuleMocks({
 // This renderer has no native anchor measurement. Keep the real menu and selection inline.
 vi.mock('@/components/ui/popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+// The Machine choice is a windowed roster; with no layout, the recycler boundary renders every row.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 // The generated bundled-artifact inventory is an unrelated build product and
 // is deliberately absent from remote source mirrors. Keep this policy suite on
 // the real Action path while supplying the inventory boundary's valid empty

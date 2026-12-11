@@ -645,7 +645,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await picker.select(found.key);
         const readsBeforeReview = providerConnectionReads().length;
         await picker.modal.pressByTestIdAsync('providers.add:primary');
-        expect(Modal.confirm).toHaveBeenCalled();
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
         const [, reviewBody] = vi.mocked(Modal.confirm).mock.calls.at(-1)!;
         const { t } = await import('@/text');
         expect(reviewBody).toContain('Ollama');

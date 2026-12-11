@@ -402,7 +402,8 @@ describe('Home console Overview (A)', () => {
         } } });
         harness.answer(home, SETTINGS_PATH, { body: homeSettingsProjectionFixture({ revision: 3, entries: [name('Acme')] }) });
         harness.answer(home, SETTINGS_SET_PATH, { body: homeSettingsProjectionFixture({ revision: 4, entries: [name('Studio')] }) });
-        harness.answer(home, '/v1/features', { body: {
+        // A signed-in Home reads its authenticated feature projection after the rename.
+        harness.answer(home, '/v1/features/authenticated', { body: {
             ...createRootLayoutFeaturesResponse(), homePresentation: { v: 1, displayName: 'Studio' },
         } });
 

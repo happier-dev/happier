@@ -220,6 +220,9 @@ describe('reactive Machine presence', () => {
                 return Reflect.get(target, property, receiver);
             },
         }) });
+        // The direct snapshot writer reconciles the Machine records of the map it was just handed;
+        // only reads by a mounted consumer count.
+        inventoryReads = 0;
         const hook = await renderHook(() => {
             const [ids, setIds] = React.useState<readonly string[]>([]);
             return { summaries: useMachinePresenceSummaries(serverId, ids, null), setIds };
