@@ -519,6 +519,13 @@ export function createStorageModuleStub<TOverrides extends object>(
         ?? (finalStorage === store && storageOverrides.getStorage ? createStorageMockHook(getStorage) : finalStorage);
     // The real hook closes over storageStore.getStorage, not this fixture's facade.
     // Read the injected store here, delegating all owner-layout and machine policy to production.
+    // A fixture that injects its Session through `useSession` has one Session source; the selector reader
+    // projects that same record instead of the (empty) store row.
+    const sessionSelectorReader = Object.prototype.hasOwnProperty.call(overrides, 'useSession')
+        && !Object.prototype.hasOwnProperty.call(overrides, 'useSessionSelector')
+        ? { useSessionSelector: (<T,>(id: string, serverId: string | null | undefined, select: (session: ReturnType<StorageModule['useSession']>) => T): T =>
+            select(storageOverrides.useSession!(id, serverId))) as StorageModule['useSessionSelector'] }
+        : {};
     const sessionMachineReader = Object.prototype.hasOwnProperty.call(overrides, 'useSessionMachineId')
         ? {}
         : { useSessionMachineId: (sessionId: string) => finalStorage((state) => {
@@ -533,6 +540,7 @@ export function createStorageModuleStub<TOverrides extends object>(
             getStorage,
             useStorage,
             ...sessionMachineReader,
+            ...sessionSelectorReader,
             ...projectRowReaders,
             ...(!Object.prototype.hasOwnProperty.call(overrides, 'useAuthoringMemoryField') ? {
                 useAuthoringMemoryField: ((name: keyof typeof authoringMemoryDefaults) =>
@@ -545,6 +553,7 @@ export function createStorageModuleStub<TOverrides extends object>(
         getStorage,
         useStorage,
         ...sessionMachineReader,
+        ...sessionSelectorReader,
         ...projectRowReaders,
     };
 }
