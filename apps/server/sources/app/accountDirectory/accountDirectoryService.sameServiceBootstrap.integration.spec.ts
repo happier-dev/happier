@@ -5,9 +5,9 @@ import { encodeBase64 } from "@happier-dev/protocol";
 import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { plainPrivateLabel, prepareE2eePrivateLabelForAccount } from "@/testkit/privateLabelFixture";
+import { plainPrivateLabel, prepareCurrentE2eePrivateLabelForAccount } from "@/testkit/privateLabelFixture";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import {
     getOrCreateServerIdentityId,
     initializeServerIdentityCache,
@@ -261,18 +261,15 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
     });
 
     it("stores an intentional E2EE Home label opaque and returns only this Account's envelope", async () => {
-        const account = await db.account.create({
-            data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },
-            select: { id: true },
-        });
+        const { accountId } = await createRotatedE2eeAccount();
         const homeServerIdentityId = "srv_e2ee_labeled_home";
-        const label = await prepareE2eePrivateLabelForAccount(account.id, {
+        const label = await prepareCurrentE2eePrivateLabelForAccount(accountId, {
             entity: "account_directory_home",
             field: "label",
             id: homeServerIdentityId,
         }, "Private Home");
         await upsertAccountHomeDirectoryEntry({
-            accountId: account.id,
+            accountId,
             homeServerIdentityId,
             label,
             connectionDescriptor: {
@@ -285,11 +282,11 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
         });
 
         const stored = await db.accountHomeDirectoryEntry.findUniqueOrThrow({
-            where: { accountId_homeServerIdentityId: { accountId: account.id, homeServerIdentityId } },
+            where: { accountId_homeServerIdentityId: { accountId, homeServerIdentityId } },
             select: { label: true },
         });
         expect(stored.label).not.toContain("Private Home");
-        const home = (await listAccountHomeDirectory(account.id)).homes.find((entry) =>
+        const home = (await listAccountHomeDirectory(accountId)).homes.find((entry) =>
             entry.homeServerIdentityId === homeServerIdentityId);
         expect(home?.label).toMatchObject({ content: { t: "encrypted" }, recipientEnvelope: expect.any(Object) });
         expect(home?.label).not.toHaveProperty("recipients");

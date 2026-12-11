@@ -5,10 +5,16 @@ import {
     type PrivateLabelBindingV1,
     type PrivateLabelStoredV1,
 } from "@happier-dev/protocol/crypto/privateLabelV1";
-import { sealSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import {
+    prepareSavedSecretResourceRecipientEnvelopesV1,
+    sealSavedSecretResourceRecipientEnvelopesV1,
+} from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import tweetnacl from "tweetnacl";
 
-import { readPrivateLabelRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
+import {
+    readPrivateLabelRecipientEnvelopeCensusInTx,
+    readSavedSecretAudienceRecipientEnvelopeCensusInTx,
+} from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -46,28 +52,53 @@ export async function preparePlainAccountApiTokenLabel(accountId: string, value:
     return plainPrivateLabel(value);
 }
 
-/** Seals a token label exactly as an E2EE Account client does, using the server-owned recipient census. */
+/** Builds historical Account labels with the classical recipient envelope. */
 export async function prepareE2eePrivateLabelForAccount(
     accountId: string,
     binding: PrivateLabelBindingV1,
     value: string,
-    audience: Pick<Parameters<typeof readPrivateLabelRecipientEnvelopeCensusInTx>[1], "accountIds" | "teamIds" | "groupIds"> = {},
+    audience: Pick<Parameters<typeof readSavedSecretAudienceRecipientEnvelopeCensusInTx>[1], "accountIds" | "teamIds" | "groupIds"> = {},
+): Promise<PrivateLabelStoredV1> {
+    const { recipients } = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
+        ownerAccountId: accountId,
+        ...audience,
+    }), { readOnly: true });
+    return sealE2eeFixtureLabel(binding, value, async dataKey => prepareSavedSecretResourceRecipientEnvelopesV1({
+        recipients,
+        resourceDataKey: dataKey,
+        randomBytes: tweetnacl.randomBytes,
+    }));
+}
+
+/** Builds a label accepted by current Home write admission for an enrolled Account. */
+export async function prepareCurrentE2eePrivateLabelForAccount(
+    accountId: string,
+    binding: PrivateLabelBindingV1,
+    value: string,
 ): Promise<PrivateLabelStoredV1> {
     const { recipients, homeId } = await inTx(async tx => ({
-        recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId, ...audience }),
+        recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId }),
         homeId: await readCurrentServerIdentityId(process.env, tx),
     }), { readOnly: true });
+    return sealE2eeFixtureLabel(binding, value, dataKey => sealSavedSecretResourceRecipientEnvelopesV1({
+        recipients,
+        resourceDataKey: dataKey,
+        purpose: "private-label",
+        homeId,
+        actor: null,
+        freshKey: true,
+        randomBytes: tweetnacl.randomBytes,
+    }));
+}
+
+async function sealE2eeFixtureLabel(
+    binding: PrivateLabelBindingV1,
+    value: string,
+    sealRecipients: (dataKey: Uint8Array) => ReturnType<typeof sealSavedSecretResourceRecipientEnvelopesV1>,
+): Promise<PrivateLabelStoredV1> {
     const dataKey = tweetnacl.randomBytes(32);
     try {
-        const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
-            recipients,
-            resourceDataKey: dataKey,
-            purpose: "private-label",
-            homeId,
-            actor: null,
-            freshKey: true,
-            randomBytes: tweetnacl.randomBytes,
-        });
+        const prepared = await sealRecipients(dataKey);
         return sealPrivateLabelV1({
             mode: "e2ee",
             binding,
@@ -93,6 +124,18 @@ export function prepareE2eeAccountApiTokenLabel(
     value: string,
 ): Promise<PrivateLabelStoredV1> {
     return prepareE2eePrivateLabelForAccount(accountId, {
+        entity: "account_api_token",
+        field: "label",
+        id: tokenId,
+    }, value);
+}
+
+export function prepareCurrentE2eeAccountApiTokenLabel(
+    accountId: string,
+    tokenId: string,
+    value: string,
+): Promise<PrivateLabelStoredV1> {
+    return prepareCurrentE2eePrivateLabelForAccount(accountId, {
         entity: "account_api_token",
         field: "label",
         id: tokenId,

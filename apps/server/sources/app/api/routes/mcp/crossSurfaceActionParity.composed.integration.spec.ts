@@ -39,11 +39,11 @@ import { createPolarClient } from "@/app/billing/polarClient";
 import { registerCommunityIndexRoutes } from "@/app/api/routes/communityIndex/registerCommunityIndexRoutes";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import {
-    prepareE2eeAccountApiTokenLabel,
+    prepareCurrentE2eeAccountApiTokenLabel,
     preparePlainAccountApiTokenLabel,
 } from "@/testkit/privateLabelFixture";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 
 import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
 
@@ -273,18 +273,16 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
     });
 
     it("serves the public Usage price catalog to a scoped E2EE PAT without a Machine", async () => {
-        const account = await db.account.create({
-            data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() },
-        });
+        const { accountId } = await createRotatedE2eeAccount({ seed: 55 });
         const tokenId = crypto.randomUUID();
         const { token } = await auth.createApiToken({
-            accountId: account.id,
+            accountId,
             tokenId,
-            label: await prepareE2eeAccountApiTokenLabel(account.id, tokenId, "Usage price parity"),
+            label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, "Usage price parity"),
             grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
                 actions: { families: [], ids: [USAGE_PRICE_ACTION_IDS.get, USAGE_QUERY_ACTION_ID_V1] } }),
         });
-        const signed = await auth.createToken(account.id, undefined,
+        const signed = await auth.createToken(accountId, undefined,
             { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createComposedParityApp();
         registerAccountUsageRoutes(app);
@@ -520,14 +518,12 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             expect(refused.json().result.isError).toBe(true);
             expect(JSON.parse(refused.json().result.content[0].text)).toEqual(expect.objectContaining({ errorCode: "credential_scope_denied" }));
 
-            const encryptedAccount = await db.account.create({
-                data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() },
-            });
+            const { accountId: encryptedAccountId } = await createRotatedE2eeAccount({ seed: 56 });
             const encryptedTokenId = crypto.randomUUID();
             const encryptedPat = await auth.createApiToken({
-                accountId: encryptedAccount.id,
+                accountId: encryptedAccountId,
                 tokenId: encryptedTokenId,
-                label: await prepareE2eeAccountApiTokenLabel(encryptedAccount.id, encryptedTokenId, "Child read parity"),
+                label: await prepareCurrentE2eeAccountApiTokenLabel(encryptedAccountId, encryptedTokenId, "Child read parity"),
             });
             const protectedRead = await mcp("tools/call", { name: "sessions_subagents_get", arguments: {
                 sessionId, entryId: "subagent_sidechain:child", toolId: "child",
@@ -553,17 +549,12 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             signIn: "new",
         });
 
-        const e2eeAccount = await db.account.create({
-            data: {
-                encryptionMode: "e2ee",
-                ...createSignedAccountContentBinding(),
-            },
-        });
+        const { accountId: e2eeAccountId } = await createRotatedE2eeAccount({ seed: 57 });
         const e2eeTokenId = crypto.randomUUID();
         const e2eePat = await auth.createApiToken({
-            accountId: e2eeAccount.id,
+            accountId: e2eeAccountId,
             tokenId: e2eeTokenId,
-            label: await prepareE2eeAccountApiTokenLabel(e2eeAccount.id, e2eeTokenId, "E2EE Parity"),
+            label: await prepareCurrentE2eeAccountApiTokenLabel(e2eeAccountId, e2eeTokenId, "E2EE Parity"),
         });
 
         const dispatchedCalls: Array<{ actionId: string; input: unknown; target?: unknown }> = [];

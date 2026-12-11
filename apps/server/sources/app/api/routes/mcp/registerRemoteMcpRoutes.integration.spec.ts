@@ -40,7 +40,7 @@ import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import {
-    prepareE2eeAccountApiTokenLabel,
+    prepareCurrentE2eeAccountApiTokenLabel,
     preparePlainAccountApiTokenLabel,
 } from "@/testkit/privateLabelFixture";
 
@@ -691,7 +691,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         const pat = await auth.createApiToken({
             accountId,
             tokenId,
-            label: await prepareE2eeAccountApiTokenLabel(accountId, tokenId, "E2EE PAT"),
+            label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, "E2EE PAT"),
         });
         const dispatchSpy = vi.fn<ExternalActionDaemonDispatcher>();
         const app = createTestApp(dispatchSpy);
@@ -746,7 +746,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         const pat = await auth.createApiToken({
             accountId,
             tokenId,
-            label: await prepareE2eeAccountApiTokenLabel(accountId, tokenId, "E2EE PAT"),
+            label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, "E2EE PAT"),
         });
         const app = createTestApp();
         registerSessionOrganizationRoutes(app);
