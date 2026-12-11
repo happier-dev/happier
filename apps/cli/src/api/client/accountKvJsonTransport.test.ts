@@ -21,8 +21,43 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { machineOutcomeSummaryAddress, readMachineOutcomeSummaries, retainMachineOutcomeSummary } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
 import { sealConnectedAccountCredentialForWrite } from '@/daemon/connectedServices/accountScopedCryptoMaterial';
 import { openQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { createDeferred } from '@/testkit/async/deferred';
 
 afterEach(() => vi.restoreAllMocks());
+it.each(['admitted', 'refused'] as const)('starts the authorized KV GET while Account identity is pending (%s)', async identity => {
+    const releaseIdentity = createDeferred();
+    const key = 'usage.sources.dismissals';
+    const path = `/v1/kv/${key}`;
+    const requested: string[] = [];
+    const token = 'requester-token';
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        const { pathname } = new URL(url);
+        requested.push(pathname);
+        expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+        if (pathname.endsWith('/currentness')) {
+            await releaseIdentity.promise;
+            return identity === 'admitted' ? { status: 200, data: { mode: 'plain', version: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } } : { status: 401, data: {} };
+        }
+        return { status: 404, data: { error: 'not_found' } };
+    });
+    const transport = createCliAccountKvJsonTransport({ key, credentials: { token, encryption: null },
+        serverBaseUrl: 'https://requester-kv-home.test', resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) });
+    const reading = transport.read();
+    const outcome = identity === 'admitted' ? expect(reading).resolves.toEqual({ value: null, version: -1 })
+        : expect(reading).rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable' });
+    let startedInParallel = false;
+    try {
+        await vi.waitFor(() => expect(requested).toContain(path));
+        startedInParallel = true;
+    } finally {
+        releaseIdentity.resolve();
+        await outcome;
+    }
+    expect(startedInParallel).toBe(true);
+    expect(requested.sort()).toEqual(['/v1/account/encryption/currentness', path]);
+});
+
 it('writes, reads and lists keyless plain rows through protocol-admitted Account KV HTTP', async () => {
     const key = 'todo.plain-protocol';
     const value = { title: 'Plain Account Task', notes: 'private to this Account' };

@@ -306,11 +306,16 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
     openRow: async row => { check(); return openRow(row, await (rowAdmission ??= context('identity'))); },
     read: async key => {
       check();
-      const admitted = params.readStorage ?? await context('identity');
+      const admission = params.readStorage ?? context('identity');
       const path = `/v1/kv/${encodeURIComponent(key)}`;
-      const authorizationHeaders = await headers({ method: 'GET', path });
-      const response = await axios.get(`${base}${path}`, { headers: authorizationHeaders, validateStatus: () => true,
-        ...(params.signal ? { signal: params.signal } : {}) }).catch((error: unknown) => {
+      const responseRead = headers({ method: 'GET', path }).then(authorizationHeaders =>
+        axios.get(`${base}${path}`, { headers: authorizationHeaders, validateStatus: () => true,
+          ...(params.signal ? { signal: params.signal } : {}) }));
+      // The Home authorizes the opaque read separately. Admit identity before
+      // considering its response, including a missing row or transport failure.
+      void responseRead.catch(() => {});
+      const admitted = await admission;
+      const response = await responseRead.catch((error: unknown) => {
         if (readHttpStatus(error) === null && isNetworkConnectionErrorCode(readNormalizedConnectionErrorCode(error))) {
           throw new AccountKvReadUnavailableError();
         }
