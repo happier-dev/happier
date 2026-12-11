@@ -150,6 +150,15 @@ import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machine
 import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { admitRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
+import { rebindRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
+import { createManagedPresetHydrator } from '@/machines/managed/presetHydration';
 
 const approvalWire = vi.hoisted(() => ({ sockets: [] as Array<{ update(value: unknown): void }>,
     registrations: new Map<string, { deliver(packet: unknown, acknowledge: (value: unknown) => void): void }>(),
@@ -228,7 +237,7 @@ async function storeHome(homeServerIdentityId: string) {
 
 function adapter(withAuthority = true, executeSessionStart?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['executeSessionStart'],
     preflightSessionStart?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['preflightSessionStart'],
-    privateKey: string | Uint8Array = 'not-used-by-passive-discovery', accountCredentials = credentials,
+    privateKey: string | Uint8Array = 'not-used-by-passive-discovery', accountCredentials: import('@/persistence').StoredCredentials = credentials,
     observeRecordedApprovalExecution?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['observeRecordedApprovalExecution'],
     executeEnvironmentSetup?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['executeEnvironmentSetup'],
     observeActionExecution?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['observeActionExecution'],
@@ -254,10 +263,14 @@ function adapter(withAuthority = true, executeSessionStart?: Parameters<typeof c
 }
 
 describe('daemon managed Machine Action factory', () => {
-    it.each(['ready', 'ready-cloud', 'inspected', 'cancelled', 'replaced', 'interrupted-adopt', 'interrupted-replace', 'interrupted-reconnected', 'trust-approved', 'trust-declined', 'native-failed', 'ask-first'] as const)('prepares a private preset beneath its original public Action (%s)', async outcome => {
+    it.each(['ready', 'ready-cloud', 'inspected', 'cancelled', 'replaced', 'interrupted-adopt', 'interrupted-replace', 'interrupted-reconnected', 'trust-approved', 'trust-declined', 'native-failed', 'ask-first', 'custody-granted', 'custody-denied'] as const)('prepares a private preset beneath its original public Action (%s)', async outcome => {
         const actionId = MACHINE_PRESET_PREPARE_ACTION_ID_V1;
         const cloud = outcome === 'ready-cloud';
-        const completesDuringBuild = outcome === 'ready' || cloud || outcome === 'trust-approved';
+        const distinctRequester = outcome === 'custody-granted' || outcome === 'custody-denied';
+        const accountId = distinctRequester ? 'requester' : 'account';
+        const custodianAccountId = distinctRequester ? 'installed' : accountId;
+        const mode = distinctRequester ? 'e2ee' : 'plain';
+        const completesDuringBuild = outcome === 'ready' || cloud || outcome === 'trust-approved' || outcome === 'custody-granted';
         const remoteHome = 'https://guest-home.example:8443';
         const archivePath = '/v1/runtime/guest-cli/payloads/linux/x64';
         const archiveDigest = 'd'.repeat(64);
@@ -273,11 +286,24 @@ describe('daemon managed Machine Action factory', () => {
                 guestCli: { source: 'home-payload', line: '0.3', channel: 'publicdev', ...(cloud ? { payloads: [
                     { target: { os: 'linux', arch: 'x64' }, sha256: archiveDigest, url: archivePath },
                 ] } : {}) } } })));
-        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0,
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-        const accountCredentials = { token, encryption: null };
+        const recoverySecret = nacl.randomBytes(32);
+        const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+        const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        const contentRoot = deriveAccountContentRootV2(recoverySecret);
+        const material = { type: 'contentRoot' as const, contentRoot };
+        const accountCredentials = { token, encryption: distinctRequester
+            ? { type: 'dataKey' as const, machineKey, publicKey, contentRoot } : null };
         const signing = nacl.sign.keyPair();
         const settings = AccountSettingsSchema.parse({});
+        const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: distinctRequester ? 1 : null });
+        const settingsContent = distinctRequester ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writePolicy, kind: 'account_settings', material, payload: settings, randomBytes: nacl.randomBytes,
+        }) } : { t: 'plain', v: settings };
+        const currentness = distinctRequester ? { mode, version: 1, settingsVersion: 1, accountScopedWriteV2At: 1, updatedAt: 1,
+            signingKeyFingerprint: 'requester-signing', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+        } : createAccountEncryptionCurrentnessFixture({ settingsVersion: 1 });
         const input = { homeId: 'srv_home', id: `prepare-preset-${outcome}-${randomUUID()}`, expectedRevision: 1, machineId: 'controller' };
         const reconnected = outcome === 'interrupted-reconnected';
         const fixtureManifest = createMachineProvisionerSpecializedPreparationAuthorFixture().manifest;
@@ -309,10 +335,42 @@ describe('daemon managed Machine Action factory', () => {
         const provider = { pluginId: manifest.id, localId: manifest.contributes.machineProvisioners[0]!.id };
         const launch = { provider, schemaVersion: 1, name: 'Prepared guest', choices: { name: 'base' },
             ...(reconnected ? { credentials: [{ purpose: { consumer: provider, purpose: 'native-connection' }, account }] } : {}) };
+        const definition = { v: 1 as const, name: launch.name, launch, preparation: { enabled: true } };
+        const recipientAccountId = outcome === 'custody-denied' ? custodianAccountId : accountId;
+        const sealPresetForRecipient = async () => {
+            const recipientSecret = outcome === 'custody-denied' ? nacl.randomBytes(32) : recoverySecret;
+            const recipientPublicKey = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recipientSecret)).publicKey;
+            const ed25519Pk = Buffer.from(nacl.sign.keyPair.fromSeed(recipientSecret).publicKey).toString('base64url');
+            const facts = { homeId: input.homeId, accountId: recipientAccountId, ed25519Pk, predecessorInstallations: [] };
+            const proof: { value?: AccountPqEnrollmentV1 } = {};
+            await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret: recipientSecret, randomBytes: nacl.randomBytes,
+                credentialIsCurrent: async () => true,
+                mutate: async request => {
+                    if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+                    const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+                    proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+                    return { status: 'enrolled', enrollment: proof.value };
+                },
+            });
+            return sealManagedMachinePresetContentV1({ presetId: input.id, mode: 'e2ee', homeId: input.homeId,
+                content: definition, recipientCensus: [{
+                account: { kind: 'account', accountId: recipientAccountId, firstName: 'Fixture', lastName: null, username: null, avatarUrl: null },
+                readiness: { status: 'available', contentPublicKey: Buffer.from(recipientPublicKey).toString('base64'),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) },
+                signedXWingRecipient: proof.value, recipientEd25519Pk: ed25519Pk, envelopeStatus: 'missing',
+                }],
+                actor: { accountId: recipientAccountId, readXWingPublicKey: () =>
+                    deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recipientSecret)) },
+                randomBytes: nacl.randomBytes,
+            });
+        };
+        const sealed = distinctRequester ? await sealPresetForRecipient() : { content: { t: 'plain', v: definition }, recipients: [] };
         let preset = ManagedMachinePresetV1Schema.parse({ id: input.id, homeId: input.homeId, revision: 1,
-            owner: { kind: 'account', accountId: 'account' }, controller: { machineId: 'controller', installationId: 'installation' },
-            contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: launch.name, launch,
-                preparation: { enabled: true } } }, recipients: [] });
+            owner: { kind: 'account', accountId: recipientAccountId }, controller: { machineId: 'controller', installationId: 'installation' },
+            contentEncryptionMode: mode, ...sealed });
+        const openPreset = async () => distinctRequester
+            ? await createManagedPresetHydrator({ credentials: accountCredentials, serverUrl }).withPresetDefinition(preset, async content => content)
+            : openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain', content: preset.content });
         const writes: number[] = [];
         const roots: string[] = [];
         const approvalRequests: ReturnType<typeof StoredApprovalRequestSchema.parse>[] = [];
@@ -381,7 +439,7 @@ describe('daemon managed Machine Action factory', () => {
                             address: '192.168.64.7', user: 'vendor-default', port: 22 });
                         guestEffects++;
                     }
-                    expect(openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain', content: preset.content })?.prepared)
+                    expect((await openPreset())?.prepared)
                         .toMatchObject({ status: 'building', operationId: builds === 0 ? 'prepare-operation' : 'replacement-operation' });
                     markBuildStarted();
                     builds++;
@@ -422,12 +480,12 @@ describe('daemon managed Machine Action factory', () => {
                         v: { values: { endpoint: 'https://new-native-api.example' }, secretRefs: {}, secretValues: {} } } }) };
             if (path.endsWith('/connected-accounts/purposes')) return { status: 200, data: { status: 'present', revision: 1,
                 content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
-            if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-            if (path === '/v1/account/profile') return { status: 200, data: AccountProfileSchema.parse({ id: 'account' }) };
-            if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: settings }, version: 1 } };
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+            if (path === '/v1/account/profile') return { status: 200, data: AccountProfileSchema.parse({ id: accountId }) };
+            if (path === '/v2/account/settings') return { status: 200, data: { content: settingsContent, version: 1 } };
             if (path === ACCOUNT_SECURITY_PATH_V1) return { status: 200, data: AccountSecurityGetResponseV1Schema.parse({ v: 1,
                 encryptionMode: 'plain', nativeEmail: null, password: { status: 'not_enrolled', revision: null } }) };
-            if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }) };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
             if (path.startsWith('/v1/artifacts/')) {
                 const stored = approvalArtifacts.get(decodeURIComponent(path.split('/').at(-1)!));
                 return stored ? { status: 200, data: stored } : { status: 404, data: { error: 'not_found' } };
@@ -446,8 +504,8 @@ describe('daemon managed Machine Action factory', () => {
             if (path.endsWith('/execution-authorization')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 roots.push(path);
-                return { status: 200, data: { v: 1, token: 'prepare-original-root', binding: { accountId: 'account', custodianAccountId: 'account',
-                    authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: 'srv_home',
+                return { status: 200, data: { v: 1, token: 'prepare-original-root', binding: { accountId, custodianAccountId,
+                    authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: mode, serverIdentityId: 'srv_home',
                     machineId: 'controller', installationId: 'installation', actionId, presetPreparationAdmission: admittedInput, requestId: request.envelope.requestId,
                     target: { kind: 'machine', machineId: 'controller' }, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } } };
             }
@@ -475,11 +533,11 @@ describe('daemon managed Machine Action factory', () => {
             throw new Error(`Unexpected preparation POST ${path}`);
         });
         let operationSequence = 0;
-        const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account',
+        const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => accountId,
             generateOperationId: () => operationSequence++ === 0 ? 'prepare-operation' : 'replacement-operation' });
-        const managed = adapter(true, undefined, undefined, signing.secretKey, accountCredentials, undefined, undefined, undefined,
+        const managed = adapter(true, undefined, undefined, signing.secretKey, distinctRequester ? credentials : accountCredentials, undefined, undefined, undefined,
             native.runtimeRegistry, 'installation');
-        const deps = createCliActionDeps({ credentials: accountCredentials, token, sessionId: '', mode: 'plain', ctx: null,
+        const deps = createCliActionDeps({ credentials: accountCredentials, token, sessionId: '', mode, ctx: null,
             serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl,
             externalActionMachineRequestPrivateKey: signing.secretKey, externalActionMachineInstallationId: 'installation',
             actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }), machinePresetPrepare: managed.preparePreset });
@@ -490,21 +548,38 @@ describe('daemon managed Machine Action factory', () => {
             const input = requestInput;
             admittedInput = input;
             const authorization = await prepareExternalActionRequesterAccountAuthorization({ actionId, input, requestId,
-                target: { kind: 'machine', machineId: 'controller' }, machineId: 'controller', accountId: 'account', accountEncryptionMode: 'plain',
+                target: { kind: 'machine', machineId: 'controller' }, machineId: 'controller', accountId, accountEncryptionMode: mode,
+                ...(distinctRequester ? { actionCrypto: { material, writePolicy } } : {}),
                 tokenEpochHint: 0, token, serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl,
                 installationId: 'installation', privateKey: signing.secretKey });
             if (!authorization) throw new Error('Home did not admit the Prepare root');
-            const requester = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
+            const requester = distinctRequester ? await admitRequesterAccountActionContext({ authorization, credentials: accountCredentials,
+                purpose: { kind: 'external_action' }, serverId: configuration.activeServerId, serverIdentityId: 'srv_home',
+                serverHttpBaseUrl: serverUrl, isCurrent: async () => true,
+            }) : await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
                 machineId: 'controller', installationId: 'installation', installationPrivateKey: signing.secretKey,
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl,
                 ownCredentials: accountCredentials, isCurrent: async () => true, createExecutor: () => executor });
             if (!requester) throw new Error('Prepare requester custody is unavailable');
             onTestFinished(() => requester.dispose());
+            const projected = distinctRequester ? await projectExternalActionRequesterHttpAuthorization({
+                authorization: requester.authorization,
+                serverId: configuration.activeServerId,
+                serverIdentityId: 'srv_home',
+                serverHttpBaseUrl: serverUrl,
+                target: authorization.binding.target,
+                installationId: 'installation',
+                privateKey: signing.secretKey,
+                isCurrent: async () => true,
+                rootAdmitted: true,
+            }) : requester.authorization;
+            if (!projected) throw new Error('Prepare requester HTTP authorization is unavailable');
+            const executionAuthorization = rebindRequesterAccountActionContext(projected, requester.authorization);
             const callerContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-                runtimeAccountId: 'account', actionRequestId: requestId, serverId: configuration.activeServerId,
+                runtimeAccountId: accountId, actionRequestId: requestId, serverId: configuration.activeServerId,
                 serverIdentityId: 'srv_home', externalActionTarget: authorization.binding.target } satisfies ActionExecutorContext;
             const confirmation = outcome === 'ask-first' ? callerContext : bindPresentUserActionConfirmationV1(actionId, input, callerContext);
-            const context = { ...confirmation, externalActionExecutionAuthorization: requester.authorization,
+            const context = { ...confirmation, externalActionExecutionAuthorization: executionAuthorization,
                 signExternalActionApprovalInput: (args: Parameters<NonNullable<ActionExecutorContext['signExternalActionApprovalInput']>>[0]) =>
                     signExternalActionApprovalInputV1({ authorizationToken: authorization.token, ...args, privateKey: signing.secretKey }),
                 originalActionEnvelope: { v: 1 as const, requestId, target: authorization.binding.target, input } };
@@ -513,6 +588,12 @@ describe('daemon managed Machine Action factory', () => {
             return result;
         };
         const result = await start();
+        if (outcome === 'custody-denied') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'credential_unavailable' });
+            expect(preset.revision).toBe(1);
+            expect(nativeRoles).toEqual([]);
+            return;
+        }
         if (outcome === 'ask-first') {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
                 result: { kind: 'approval_request_created', actionId, artifactId: expect.any(String) } });
@@ -525,7 +606,7 @@ describe('daemon managed Machine Action factory', () => {
             return;
         }
         expect(result.ok ? null : { ...result, nativeRoles, writes,
-            prepared: openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain', content: preset.content })?.prepared }).toBeNull();
+            prepared: (await openPreset())?.prepared }).toBeNull();
         expect(result).toMatchObject({ ok: true, result: { status: 'accepted', operationId: 'prepare-operation' } });
         if (outcome.startsWith('trust-')) {
             const question = await operations.handlers.getV2({ operationId: 'prepare-operation', waitForTerminal: true, includeManagedPrompt: true });
@@ -565,7 +646,7 @@ describe('daemon managed Machine Action factory', () => {
         }
         expect(terminal.kind === 'found' && terminal.operation.state === 'failed' ? terminal.operation.error : undefined).toBeUndefined();
         expect(terminal).toMatchObject({ kind: 'found', operation: { state: outcome === 'cancelled' ? 'cancelled' : 'succeeded' } });
-        const prepared = openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain', content: preset.content })?.prepared;
+        const prepared = (await openPreset())?.prepared;
         expect(roots).toEqual([bindExternalActionExecutionAuthorizationHttpPathV1(actionId)]);
         if (interrupted) {
             if (reconnected) expect(prepared?.binding.credentialConfigurations).toEqual([
@@ -886,7 +967,7 @@ describe('daemon managed Machine Action factory', () => {
             releaseAcquire();
         }
         const result = await pendingResult;
-        const isolationChildOperation = nativeSandbox !== 'unsupported' && !remote
+        const isolationChildOperation = accepted
             ? await operations.handlers.getV2({ operationId: 'isolation-operation-1', waitForTerminal: true })
             : undefined;
         const diagnostic = JSON.stringify({ result, isolationChildResults, isolationQualifications, isolationFailure,
