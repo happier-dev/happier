@@ -4,7 +4,7 @@ export { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionIdsV1.js
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
-import { SessionVoicePreferenceV1Schema } from '../sessions/instructions/sessionVoicePreferenceV1.js';
+import { SessionVoicePreferenceV1Schema } from '../sessions/instructions/sessionVoicePreferenceV1Schema.js';
 import { VoiceAttemptPresentationSchema } from '../voice/attemptPresentation.js';
 export type VoiceConversationActionId = typeof VOICE_CONVERSATION_ACTION_IDS[number];
 export function isVoiceConversationActionId(value: string): value is VoiceConversationActionId {
