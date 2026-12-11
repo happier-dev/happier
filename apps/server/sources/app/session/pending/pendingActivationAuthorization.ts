@@ -367,6 +367,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
             pendingActivationFailureCode: null,
             pendingActivationManagedTarget: managedTarget ?? getActivePrismaRuntime().DbNull,
         },
+        select: { id: true },
     });
     let managedControllerPublication: PendingActivationPublicationTarget['managedControllerPublication'];
     if (managedTarget) {

@@ -2,17 +2,28 @@ import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 
-export async function writeToSimpleCache(key: string, value: string) {
+async function upsertSimpleCache(key: string, value: string) {
     await db.simpleCache.upsert({
         where: { key },
         update: { value },
-        create: { key, value }
+        create: { key, value },
+        select: { key: true },
     });
 }
 
+export async function writeToSimpleCache(key: string, value: string) {
+    const existing = await db.simpleCache.findUnique({
+        where: { key },
+        select: { value: true },
+    });
+    if (existing?.value === value) return;
+    await upsertSimpleCache(key, value);
+}
+
 export async function readFromSimpleCache(key: string, reader: Pick<Tx, "simpleCache"> = db): Promise<string | null> {
-    const cache = await reader.simpleCache.findFirst({
-        where: { key }
+    const cache = await reader.simpleCache.findUnique({
+        where: { key },
+        select: { value: true },
     });
     return cache?.value ?? null;
 }
@@ -41,7 +52,7 @@ export async function compareAndSetSimpleCacheInTx(
     if (expectedValue === null) {
         const existing = await tx.simpleCache.findUnique({ where: { key }, select: { key: true } });
         if (existing) return false;
-        await tx.simpleCache.create({ data: { key, value: nextValue } });
+        await tx.simpleCache.create({ data: { key, value: nextValue }, select: { key: true } });
         return true;
     }
     const updated = await tx.simpleCache.updateMany({
@@ -55,7 +66,7 @@ export async function runCachedBoolean(key: string, execute: () => Promise<boole
     let value = await readFromSimpleCache(key);
     if (value === null) {
         value = (await execute()) ? 'true' : 'false';
-        await writeToSimpleCache(key, value);
+        await upsertSimpleCache(key, value);
     }
     return value === 'true';
 }
@@ -64,7 +75,7 @@ export async function runCachedString(key: string, execute: () => Promise<string
     let value = await readFromSimpleCache(key);
     if (value === null) {
         value = await execute();
-        await writeToSimpleCache(key, value);
+        await upsertSimpleCache(key, value);
     }
     return value;
 }

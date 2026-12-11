@@ -105,11 +105,26 @@ export function openDaemonProjectionSectionStore(scope: ServerAccountScope, targ
         }).catch(() => { reportFailure('read'); return new Map<string, readonly string[]>(); }),
         retain: ({ projectionDigest, used, fetched }) => enqueue(serverId, async () => {
             const previous = await readIndex(serverId);
-            const previousKeys = (previous?.stored ?? []).map(digest => bodyKey(serverId, previous!.accountId, digest));
-            const fetchedKeys = [...fetched.keys()].map(digest => bodyKey(serverId, accountId, digest));
-            await updateBrowserRecords([indexKey(serverId), ...previousKeys, ...fetchedKeys], current => {
-                const included = new Set(current.keys());
-                const index = parseJson(current.get(indexKey(serverId)), IndexSchema);
+            if (previous?.accountId === accountId) {
+                const prior = previous.targets[targetKey];
+                const priorStored = new Set(previous.stored);
+                const targetUnchanged = prior?.projectionDigest === projectionDigest
+                    && used.every(digest => prior.digests.includes(digest));
+                if (targetUnchanged) {
+                    const referenced = new Set(Object.values(previous.targets).flatMap(target => target.digests));
+                    let hasMissingFetched = false;
+                    for (const digest of fetched.keys()) {
+                        if (referenced.has(digest) && !priorStored.has(digest)) {
+                            hasMissingFetched = true;
+                            break;
+                        }
+                    }
+                    if (!hasMissingFetched && previous.stored.every(digest => referenced.has(digest))) return;
+                }
+            }
+            await updateBrowserRecords([indexKey(serverId)], current => {
+                const currentIndexRaw = current.get(indexKey(serverId));
+                const index = parseJson(currentIndexRaw, IndexSchema);
                 const sameAccount = index?.accountId === accountId;
                 const targets = sameAccount ? { ...index.targets } : {};
                 const prior = targets[targetKey];
@@ -118,19 +133,26 @@ export function openDaemonProjectionSectionStore(scope: ServerAccountScope, targ
                 const referenced = new Set(Object.values(targets).flatMap(target => target.digests));
                 const values = new Map<string, string | undefined>();
                 const stored = new Set<string>();
+                const previouslyStored = new Set<string>();
                 for (const digest of index?.stored ?? []) {
-                    const key = bodyKey(serverId, index!.accountId, digest);
-                    if (sameAccount && referenced.has(digest)) stored.add(digest);
-                    else if (included.has(key)) values.set(key, undefined);
-                    // A body another tab stored after this read stays listed until the next store.
-                    else if (sameAccount) stored.add(digest);
+                    if (sameAccount && referenced.has(digest)) {
+                        stored.add(digest);
+                        previouslyStored.add(digest);
+                    } else {
+                        values.set(bodyKey(serverId, index!.accountId, digest), undefined);
+                    }
                 }
                 for (const [digest, body] of fetched) {
                     if (!referenced.has(digest)) continue;
-                    values.set(bodyKey(serverId, accountId, digest), JSON.stringify(body));
+                    if (!previouslyStored.has(digest)) {
+                        values.set(bodyKey(serverId, accountId, digest), JSON.stringify(body));
+                    }
                     stored.add(digest);
                 }
-                values.set(indexKey(serverId), JSON.stringify({ v: 1, accountId, targets, stored: [...stored] } satisfies SectionStoreIndex));
+                const nextIndexRaw = JSON.stringify({ v: 1, accountId, targets, stored: [...stored] } satisfies SectionStoreIndex);
+                if (values.size > 0 || nextIndexRaw !== currentIndexRaw) {
+                    values.set(indexKey(serverId), nextIndexRaw);
+                }
                 return { values, result: undefined };
             });
         }).catch(() => reportFailure('retain')),
@@ -144,10 +166,10 @@ export function forgetDaemonProjectionSectionStore(scope: ServerAccountScope): P
     return enqueue(serverId, async () => {
         const previous = await readIndex(serverId);
         if (previous?.accountId !== accountId) return;
-        const keys = previous.stored.map(digest => bodyKey(serverId, accountId, digest));
-        await updateBrowserRecords([indexKey(serverId), ...keys], current => {
+        await updateBrowserRecords([indexKey(serverId)], current => {
             const index = parseJson(current.get(indexKey(serverId)), IndexSchema);
             if (index?.accountId !== accountId) return { values: new Map(), result: undefined };
+            const keys = index.stored.map(digest => bodyKey(serverId, accountId, digest));
             return { values: new Map([indexKey(serverId), ...keys].map(key => [key, undefined])), result: undefined };
         });
     }).catch(() => reportFailure('forget'));

@@ -19,25 +19,33 @@ export type SessionExitReport = {
   error?: string | null;
 };
 
-async function readExistingReport(path: string): Promise<Record<string, unknown>> {
+async function readExistingReport(path: string): Promise<{ data: Record<string, unknown>; raw: string | null }> {
   try {
-    const parsed = JSON.parse(await readFile(path, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
+    const raw = await readFile(path, 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      data: parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown>
+        : {},
+      raw,
+    };
   } catch {
-    return {};
+    return { data: {}, raw: null };
   }
 }
 
-function readExistingReportSync(path: string): Record<string, unknown> {
+function readExistingReportSync(path: string): { data: Record<string, unknown>; raw: string | null } {
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
+    const raw = readFileSync(path, 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      data: parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown>
+        : {},
+      raw,
+    };
   } catch {
-    return {};
+    return { data: {}, raw: null };
   }
 }
 
@@ -63,13 +71,16 @@ export async function writeSessionExitReport(opts: {
   ]);
 
   const payload = {
-    ...existing,
+    ...existing.data,
     sessionId: opts.sessionId ?? null,
     pid: opts.pid,
     ...opts.report,
   };
 
-  await writeFile(path, JSON.stringify(payload, null, 2), 'utf8');
+  const serialized = JSON.stringify(payload);
+  if (existing.raw !== serialized) {
+    await writeFile(path, serialized, 'utf8');
+  }
   return path;
 }
 
@@ -85,13 +96,17 @@ export function writeSessionExitReportSync(opts: {
   const sessionPart = opts.sessionId ? `session-${opts.sessionId}` : 'session-unknown';
   const path = join(baseDir, `${sessionPart}-pid-${opts.pid}.json`);
 
+  const existing = readExistingReportSync(path);
   const payload = {
-    ...readExistingReportSync(path),
+    ...existing.data,
     sessionId: opts.sessionId ?? null,
     pid: opts.pid,
     ...opts.report,
   };
 
-  writeFileSync(path, JSON.stringify(payload, null, 2), 'utf8');
+  const serialized = JSON.stringify(payload);
+  if (existing.raw !== serialized) {
+    writeFileSync(path, serialized, 'utf8');
+  }
   return path;
 }

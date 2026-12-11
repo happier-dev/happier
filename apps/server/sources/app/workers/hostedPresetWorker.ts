@@ -1377,6 +1377,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     resource: input.restoredResource as Prisma.InputJsonValue,
                     ...(nextLaunch !== undefined ? { launch: nextLaunch } : {}),
                 },
+                select: { id: true },
             });
         }
         await updateManagedHostedLifecycleInTx(tx, currentManaged, {

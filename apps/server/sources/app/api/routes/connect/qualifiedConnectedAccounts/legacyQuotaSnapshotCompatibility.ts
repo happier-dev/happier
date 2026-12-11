@@ -95,6 +95,7 @@ export async function requestReleasedConnectedServiceQuotaRefresh(params: Readon
                 refreshRequestedAt: Date.now(),
             },
         },
+        select: { id: true },
     });
     return "updated";
 }

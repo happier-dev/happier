@@ -1502,6 +1502,7 @@ export async function prepareAccountEncryptionTransitionCoordinatorInTx(
             measuredEncodedByteLimit:
                 ACCOUNT_ENCRYPTION_TRANSITION_MEASURED_CAPACITY.encodedByteLimit,
         },
+        select: { id: true },
     });
     return {
         status: "prepared",
@@ -1875,6 +1876,7 @@ async function stageAuthorizedParticipantSourceCensusInTx(params: Readonly<{
             stagedSourceBytes: 0n,
             stagedTargetBytes: 0n,
         },
+        select: { id: true },
     });
     return { status: "authorized" };
 }
@@ -1947,6 +1949,7 @@ export async function authorizeAccountEncryptionTransitionCoordinatorInTx(
                     }
                     : {}),
             },
+            select: { id: true },
         });
         return await stageAuthorizedParticipantSourceCensusInTx({
             tx: params.tx,
@@ -2051,6 +2054,7 @@ export async function authorizeAccountEncryptionTransitionCoordinatorInTx(
                 }
                 : {}),
         },
+        select: { id: true },
     });
     return await stageAuthorizedParticipantSourceCensusInTx({
         tx: params.tx,
@@ -2587,6 +2591,7 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
                 ...(candidate.item.recipientKeyEnvelopes ? { recipientKeyEnvelopes: toPrismaJson(candidate.item.recipientKeyEnvelopes) } : {}),
                 targetEncodedBytes: candidate.targetEncodedBytes,
             },
+            select: { id: true },
         });
     }
     await params.tx.accountEncryptionTransition.update({
@@ -2599,6 +2604,7 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
             stagedSourceBytes: aggregateStaged.sourceBytes,
             stagedTargetBytes: aggregateStaged.targetBytes,
         },
+        select: { id: true },
     });
     return {
         status: "staged",
@@ -2856,6 +2862,7 @@ export async function stageAccountEncryptionTransitionAutomationsCoordinatorInTx
             stagedSourceBytes: committedAggregate.sourceBytes,
             stagedTargetBytes: committedAggregate.targetBytes,
         },
+        select: { id: true },
     });
     return {
         status: "staged",

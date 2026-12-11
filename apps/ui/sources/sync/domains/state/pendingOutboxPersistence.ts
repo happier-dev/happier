@@ -14,7 +14,7 @@ import {
 
 import { getPersistenceStorage } from './persistenceStorage';
 import { scopedSessionLocalStateKey } from './sessionLocalStateKeys';
-import { updateBrowserRecord } from './browserRecordStorage';
+import { readBrowserRecord, updateBrowserRecord, updateBrowserRecords } from './browserRecordStorage';
 
 const PendingEnqueueRequestEnvelopeSchema = z.strictObject({
     v: z.literal(1),
@@ -176,11 +176,19 @@ function updatePendingOutbox<T>(
         return Promise.resolve(result);
     }
     const legacy = storage.getString(key);
-    return updateBrowserRecord(key, (current) => {
+    return updateBrowserRecords([key], (records) => {
+        const current = records.get(key);
         assertLegacyOutboxCompatible(current, legacy);
         const outbox = parsePendingOutbox(current ?? legacy, true);
+        const previousNormalized = JSON.stringify(outbox);
         const result = update(outbox);
-        return { value: JSON.stringify(outbox), result };
+        const nonEmpty = Object.fromEntries(Object.entries(outbox).filter(([, rows]) => rows.length > 0));
+        const nextNormalized = JSON.stringify(nonEmpty);
+        const values = new Map<string, string | undefined>();
+        if (nextNormalized !== previousNormalized || (current === undefined && legacy !== undefined && nextNormalized !== "{}" )) {
+            values.set(key, nextNormalized === "{}" ? undefined : nextNormalized);
+        }
+        return { values, result };
     }).then((result) => {
         if (legacy !== undefined && storage.getString(key) === legacy) storage.delete(key);
         return result;
@@ -200,10 +208,12 @@ export async function loadPendingOutbox(scope: ServerAccountScope): Promise<Reco
     const key = pendingOutboxKey(scope);
     const storage = getPersistenceStorage();
     const legacy = storage.getString(key);
-    const raw = await updateBrowserRecord(key, (current) => {
-        assertLegacyOutboxCompatible(current, legacy);
-        return { value: current ?? legacy, result: current ?? legacy };
-    });
+    const raw = legacy === undefined
+        ? await readBrowserRecord(key)
+        : await updateBrowserRecord(key, (current) => {
+            assertLegacyOutboxCompatible(current, legacy);
+            return { value: current ?? legacy, result: current ?? legacy };
+        });
     if (legacy !== undefined && storage.getString(key) === legacy) storage.delete(key);
     return parsePendingOutbox(raw, true);
 }

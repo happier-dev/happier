@@ -491,7 +491,7 @@ export function createVoiceDiagnosticStore(input: Readonly<{
         throw new Error('voice_diagnostics_staged_audio_invalid');
       }
       throwIfAborted(capture.signal);
-      await writeFile(metadataTempPath, `${JSON.stringify(metadata, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+      await writeFile(metadataTempPath, JSON.stringify(metadata), { flag: 'wx', mode: 0o600 });
       throwIfAborted(capture.signal);
       await rename(audioTempPath, artifact.audioPath);
       await rename(metadataTempPath, artifact.metadataPath);

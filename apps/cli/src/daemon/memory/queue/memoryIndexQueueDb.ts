@@ -137,7 +137,35 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
       lightShardCount = excluded.lightShardCount,
       deepChunkCount = excluded.deepChunkCount,
       skippedReason = excluded.skippedReason,
-      updatedAtMs = excluded.updatedAtMs;
+      updatedAtMs = excluded.updatedAtMs
+    WHERE
+      memory_session_index_state.selectedByBackfillPolicy IS NOT excluded.selectedByBackfillPolicy OR
+      memory_session_index_state.coveragePolicyJson IS NOT excluded.coveragePolicyJson OR
+      memory_session_index_state.status IS NOT excluded.status OR
+      memory_session_index_state.queuedReason IS NOT excluded.queuedReason OR
+      memory_session_index_state.lastQueuedAtMs IS NOT excluded.lastQueuedAtMs OR
+      memory_session_index_state.lastStartedAtMs IS NOT excluded.lastStartedAtMs OR
+      memory_session_index_state.lastSuccessAtMs IS NOT excluded.lastSuccessAtMs OR
+      memory_session_index_state.lastAttemptAtMs IS NOT excluded.lastAttemptAtMs OR
+      memory_session_index_state.lastCompletedAtMs IS NOT excluded.lastCompletedAtMs OR
+      memory_session_index_state.lastErrorAtMs IS NOT excluded.lastErrorAtMs OR
+      memory_session_index_state.lastErrorCode IS NOT excluded.lastErrorCode OR
+      memory_session_index_state.lastErrorMessage IS NOT excluded.lastErrorMessage OR
+      memory_session_index_state.consecutiveFailures IS NOT excluded.consecutiveFailures OR
+      memory_session_index_state.nextEligibleAtMs IS NOT excluded.nextEligibleAtMs OR
+      memory_session_index_state.lastObservedSeq IS NOT excluded.lastObservedSeq OR
+      memory_session_index_state.lastScannedSeq IS NOT excluded.lastScannedSeq OR
+      memory_session_index_state.lastSemanticSeq IS NOT excluded.lastSemanticSeq OR
+      memory_session_index_state.lastHintedSeq IS NOT excluded.lastHintedSeq OR
+      memory_session_index_state.lastDeepIndexedSeq IS NOT excluded.lastDeepIndexedSeq OR
+      memory_session_index_state.rawRowsFetched IS NOT excluded.rawRowsFetched OR
+      memory_session_index_state.semanticRowsFound IS NOT excluded.semanticRowsFound OR
+      memory_session_index_state.semanticRowsIndexedLight IS NOT excluded.semanticRowsIndexedLight OR
+      memory_session_index_state.semanticRowsIndexedDeep IS NOT excluded.semanticRowsIndexedDeep OR
+      memory_session_index_state.lightShardCount IS NOT excluded.lightShardCount OR
+      memory_session_index_state.deepChunkCount IS NOT excluded.deepChunkCount OR
+      memory_session_index_state.skippedReason IS NOT excluded.skippedReason OR
+      memory_session_index_state.updatedAtMs IS NOT excluded.updatedAtMs;
   `);
   const upsertRunStmt = db.prepare(`
     INSERT INTO memory_worker_runs (
@@ -160,7 +188,23 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
       lightShardsCreated = excluded.lightShardsCreated,
       deepChunksCreated = excluded.deepChunksCreated,
       errorCode = excluded.errorCode,
-      errorMessage = excluded.errorMessage;
+      errorMessage = excluded.errorMessage
+    WHERE
+      memory_worker_runs.startedAtMs IS NOT excluded.startedAtMs OR
+      memory_worker_runs.finishedAtMs IS NOT excluded.finishedAtMs OR
+      memory_worker_runs.trigger IS NOT excluded.trigger OR
+      memory_worker_runs.indexMode IS NOT excluded.indexMode OR
+      memory_worker_runs.sessionsConsidered IS NOT excluded.sessionsConsidered OR
+      memory_worker_runs.sessionsProcessed IS NOT excluded.sessionsProcessed OR
+      memory_worker_runs.sessionsIndexed IS NOT excluded.sessionsIndexed OR
+      memory_worker_runs.sessionsSkipped IS NOT excluded.sessionsSkipped OR
+      memory_worker_runs.sessionsFailed IS NOT excluded.sessionsFailed OR
+      memory_worker_runs.rawRowsFetched IS NOT excluded.rawRowsFetched OR
+      memory_worker_runs.semanticRowsFound IS NOT excluded.semanticRowsFound OR
+      memory_worker_runs.lightShardsCreated IS NOT excluded.lightShardsCreated OR
+      memory_worker_runs.deepChunksCreated IS NOT excluded.deepChunksCreated OR
+      memory_worker_runs.errorCode IS NOT excluded.errorCode OR
+      memory_worker_runs.errorMessage IS NOT excluded.errorMessage;
   `);
   const deleteRunSkipReasonsStmt = db.prepare(`DELETE FROM memory_worker_run_skip_reasons WHERE runId = ?;`);
   const insertRunSkipReasonStmt = db.prepare(`
@@ -267,12 +311,29 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
           nullableText(run.errorCode),
           nullableText(run.errorMessage),
         );
-        deleteRunSkipReasonsStmt.run(runId);
+        const nextSkipReasons = new Map<string, number>();
         if (run.skipReasons) {
           for (const [reason, count] of Object.entries(run.skipReasons)) {
             const normalizedReason = nullableText(reason);
             const normalizedCount = intOrZero(count);
             if (!normalizedReason || normalizedCount <= 0) continue;
+            nextSkipReasons.set(normalizedReason, normalizedCount);
+          }
+        }
+        const existingSkipRows = latestRunSkipReasonsStmt.all(runId) as Array<{ reason?: unknown; count?: unknown }>;
+        let skipReasonsEqual = existingSkipRows.length === nextSkipReasons.size;
+        if (skipReasonsEqual) {
+          for (const row of existingSkipRows) {
+            const reason = String(row.reason ?? "");
+            if (nextSkipReasons.get(reason) !== intOrZero(row.count)) {
+              skipReasonsEqual = false;
+              break;
+            }
+          }
+        }
+        if (!skipReasonsEqual) {
+          deleteRunSkipReasonsStmt.run(runId);
+          for (const [normalizedReason, normalizedCount] of nextSkipReasons) {
             insertRunSkipReasonStmt.run(runId, normalizedReason, normalizedCount);
           }
         }

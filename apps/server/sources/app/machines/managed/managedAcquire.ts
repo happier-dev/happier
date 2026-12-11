@@ -338,7 +338,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     if (idle) {
                         const { resourceBoundSessionEnded, ...admission } = readManagedAdmissionState(idle.admittedInput);
                         if (resourceBoundSessionEnded) {
-                            await tx.managedMachine.update({ where: { id: idle.id }, data: { admittedInput: admission } });
+                            await tx.managedMachine.update({ where: { id: idle.id }, data: { admittedInput: admission }, select: { id: true } });
                             await publishManagedMachinePolicyChangeInTx(tx, idle, [params.requesterAccountId]);
                         }
                         return { machine: projectManagedMachineOpaque(idle),

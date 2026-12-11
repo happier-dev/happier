@@ -116,7 +116,7 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
                 }
             } else {
                 for (const item of pendingTriggerUpdates) {
-                    await tx.automationTrigger.update({ where: { id: item.id }, data: { ...item.watcher, updatedAt: item.updatedAt } });
+                    await tx.automationTrigger.update({ where: { id: item.id }, data: { ...item.watcher, updatedAt: item.updatedAt }, select: { id: true } });
                 }
             }
             nextTriggers = updatedTriggers;
