@@ -180,6 +180,7 @@ export function resetDesktopHostCacheForTests(): void {
     cachedHostPlatformResolved = false;
     cachedHostPlatform = null;
     cachedParsedUserAgent = EMPTY_PARSED_USER_AGENT;
+    clearMultiplexedHostEventChannels();
 }
 
 export function withImmutableDesktopHostCacheForTests<T>(run: () => T): T {
@@ -228,21 +229,121 @@ export async function invokeDesktopHost<T>(command: string, args?: DesktopHostIn
     return mod.invoke<T>(command, args);
 }
 
+type MultiplexedHostEventChannel = {
+    subscribers: Set<(payload: unknown) => void>;
+    unlisten: (() => void) | null;
+    pending: Promise<() => void> | null;
+    disposed: boolean;
+};
+
+const multiplexedHostEventChannels = new Map<string, MultiplexedHostEventChannel>();
+
+function clearMultiplexedHostEventChannels(): void {
+    for (const channel of multiplexedHostEventChannels.values()) {
+        channel.disposed = true;
+        channel.subscribers.clear();
+        const stop = channel.unlisten;
+        channel.unlisten = null;
+        stop?.();
+    }
+    multiplexedHostEventChannels.clear();
+}
+
 /**
  * Subscribes to a host event. The event plugin commands this drives (`plugin:event|listen` and
  * `plugin:event|unlisten`) are implemented by both shells, so one path serves both.
  * Bind to this renderer's label: an Any subscription also receives events addressed to other
  * windows. Native broadcasts still reach label-bound listeners.
+ *
+ * Multiple callers in the same renderer listening to the same `(windowLabel, event)` share one
+ * native `plugin:event|listen` registration and fan out in JS, eliminating redundant IPC setup,
+ * teardown, and per-listener native bridge serialization.
  */
 export async function listenDesktopHostEvent<T>(
     event: string,
     handler: (payload: T) => void,
 ): Promise<() => void> {
     const windowLabel = getDesktopHostWindowLabel();
-    const mod = await loadTauriEventModule();
-    return mod.listen<T>(event, (hostEvent) => {
-        handler(hostEvent.payload);
-    }, windowLabel === null ? undefined : { target: windowLabel });
+    const channelKey = `${windowLabel ?? ''}\0${event}`;
+    let channel = multiplexedHostEventChannels.get(channelKey);
+    if (!channel || channel.disposed) {
+        channel = {
+            subscribers: new Set(),
+            unlisten: null,
+            pending: null,
+            disposed: false,
+        };
+        multiplexedHostEventChannels.set(channelKey, channel);
+    }
+
+    const subscriber = (payload: unknown): void => {
+        handler(payload as T);
+    };
+    channel.subscribers.add(subscriber);
+
+    const activeChannel = channel;
+    if (!activeChannel.unlisten && !activeChannel.pending) {
+        activeChannel.pending = loadTauriEventModule()
+            .then((mod) =>
+                mod.listen<unknown>(
+                    event,
+                    (hostEvent) => {
+                        for (const listener of [...activeChannel.subscribers]) {
+                            listener(hostEvent.payload);
+                        }
+                    },
+                    windowLabel === null ? undefined : { target: windowLabel },
+                ),
+            )
+            .then(
+                (unlisten) => {
+                    activeChannel.pending = null;
+                    if (activeChannel.disposed || activeChannel.subscribers.size === 0) {
+                        if (multiplexedHostEventChannels.get(channelKey) === activeChannel) {
+                            multiplexedHostEventChannels.delete(channelKey);
+                        }
+                        activeChannel.disposed = true;
+                        unlisten();
+                    } else {
+                        activeChannel.unlisten = unlisten;
+                    }
+                    return unlisten;
+                },
+                (error) => {
+                    activeChannel.pending = null;
+                    activeChannel.disposed = true;
+                    activeChannel.subscribers.clear();
+                    if (multiplexedHostEventChannels.get(channelKey) === activeChannel) {
+                        multiplexedHostEventChannels.delete(channelKey);
+                    }
+                    throw error;
+                },
+            );
+    }
+
+    if (activeChannel.pending) {
+        try {
+            await activeChannel.pending;
+        } catch (error) {
+            activeChannel.subscribers.delete(subscriber);
+            throw error;
+        }
+    }
+
+    let unsubscribed = false;
+    return () => {
+        if (unsubscribed) return;
+        unsubscribed = true;
+        activeChannel.subscribers.delete(subscriber);
+        if (activeChannel.subscribers.size > 0) return;
+        activeChannel.disposed = true;
+        if (multiplexedHostEventChannels.get(channelKey) === activeChannel) {
+            multiplexedHostEventChannels.delete(channelKey);
+        }
+        const stop = activeChannel.unlisten;
+        activeChannel.unlisten = null;
+        stop?.();
+    };
 }
 
 let availability: DesktopHostAvailability | null = null;

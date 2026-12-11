@@ -3295,3 +3295,44 @@ fn browser_snapshot_ipc_frame_transfers_raw_png_bytes_without_base64_bloat() {
     assert_eq!(err_head["ok"], false);
     assert_eq!(err_head["errorCode"], "staleNavigation");
 }
+
+
+#[test]
+fn diagnostics_sink_coalesces_burst_notifications_until_drained_and_rearms_after_drain() {
+    use std::sync::Arc;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    let buffer = Arc::new(Mutex::new(super::diagnostics::DiagnosticsQueue::default()));
+    let key = super::DesktopBrowserViewKey {
+        browser_session_id: "sess_1".into(),
+        view_id: "view_1".into(),
+    };
+    let sink = super::DesktopBrowserDiagnosticsSink::Enabled {
+        init_script: String::new(),
+        buffer: buffer.clone(),
+        notifier: Some((
+            key,
+            super::DesktopBrowserEventSender(Arc::new(move |ev| {
+                observed.lock().unwrap().push(ev);
+            })),
+        )),
+    };
+    for i in 0..50 {
+        sink.record_message(format!("{{\"seq\":{i}}}"));
+    }
+    assert_eq!(events.lock().unwrap().len(), 1, "burst before drain must emit exactly 1 notification");
+    let (drained, dropped) = buffer.lock().unwrap().drain();
+    assert_eq!(drained.len(), 50);
+    assert_eq!(dropped, 0);
+
+    sink.record_message("{\"seq\":50}".to_string());
+    assert_eq!(events.lock().unwrap().len(), 2, "drain must re-arm edge-triggered notification");
+}
+
+#[test]
+fn encode_rgba_png_produces_valid_png_with_fast_compression() {
+    let rgba = vec![255u8; 4 * 4 * 4];
+    let png = super::encode_rgba_png(4, 4, &rgba).expect("png encode succeeds");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!((u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap())), (4, 4));
+}

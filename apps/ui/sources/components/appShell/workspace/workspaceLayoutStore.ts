@@ -75,34 +75,32 @@ function emptyMirror(head: string | undefined): Mirror {
 
 type Storage = ReturnType<typeof getPersistenceStorage>;
 
-/** Reads every part of a scope from storage: the assembled layout (undefined without a split head) and its mirror. */
-function load(storage: Storage, scope: string): Readonly<{ value: unknown; mirror: Mirror }> {
-    const head = storage.getString(HEAD + scope);
-    const parsedHead = record(parseJson(head));
-    if (!parsedHead || parsedHead.v !== 2) return { value: undefined, mirror: emptyMirror(head) };
-    const prefix = tabPrefix(scope);
-    const mirror = emptyMirror(head);
-    mirror.body = JSON.stringify({ focusedGroupId: parsedHead.focusedGroupId, active: parsedHead.active });
-    for (const key of storage.getAllKeys()) {
-        if (!key.startsWith(prefix)) continue;
-        const raw = storage.getString(key);
-        const entry = record(parseJson(raw));
-        if (!entry || raw === undefined) continue;
-        mirror.tabs.set(decodeURIComponent(key.slice(prefix.length)), {
-            tab: entry.tab, title: typeof entry.title === 'string' ? entry.title : undefined,
-            rank: typeof entry.r === 'number' ? entry.r : undefined, json: raw,
-        });
-    }
-    const frameRaw = storage.getString(FRAME + scope);
+function parseStoredTabEntry(raw: string | undefined): TabRecord | null {
+    const entry = record(parseJson(raw));
+    if (!entry || raw === undefined) return null;
+    return {
+        tab: entry.tab,
+        title: typeof entry.title === 'string' ? entry.title : undefined,
+        rank: typeof entry.r === 'number' ? entry.r : undefined,
+        json: raw,
+    };
+}
+
+function assembleLayoutValue(
+    parsedHead: Record<string, unknown>,
+    frameRaw: string | undefined,
+    getTabEntry: (id: string) => TabRecord | undefined,
+): Readonly<{ value: unknown; validFrame: boolean }> {
     const frame = record(parseJson(frameRaw));
     const groups = record(frame?.groups);
     const active = record(parsedHead.active);
-    if (!frame || frameRaw === undefined || !groups || !active || !strings(frame.tabs)) return { value: null, mirror };
-    mirror.frame = frameRaw;
+    if (!frame || frameRaw === undefined || !groups || !active || !strings(frame.tabs)) {
+        return { value: null, validFrame: false };
+    }
     const tabs: Record<string, unknown> = {};
     const titles: Record<string, string> = {};
     for (const id of frame.tabs) {
-        const entry = mirror.tabs.get(id);
+        const entry = getTabEntry(id);
         // A missing entry leaves the membership check to the layout reader, which then rejects it.
         if (!entry) continue;
         tabs[id] = entry.tab;
@@ -110,17 +108,56 @@ function load(storage: Storage, scope: string): Readonly<{ value: unknown; mirro
     }
     const assembled: Record<string, unknown> = {};
     for (const [id, tabIds] of Object.entries(groups)) {
-        if (!strings(tabIds)) return { value: null, mirror };
+        if (!strings(tabIds)) return { value: null, validFrame: true };
         const mru = tabIds.flatMap(tabId => {
-            const rank = mirror.tabs.get(tabId)?.rank;
+            const rank = getTabEntry(tabId)?.rank;
             return rank === undefined ? [] : [{ tabId, rank }];
         }).sort((a, b) => b.rank - a.rank).map(entry => entry.tabId);
         assembled[id] = { id, tabIds, activeTabId: active[id], mru };
     }
-    return { value: {
-        v: 1, tabs, groups: assembled, root: frame.root, focusedGroupId: parsedHead.focusedGroupId,
-        maximizedGroupId: frame.maximizedGroupId, fallbackTitlesByTabId: titles, tabPairs: frame.tabPairs,
-    }, mirror };
+    return {
+        value: {
+            v: 1, tabs, groups: assembled, root: frame.root, focusedGroupId: parsedHead.focusedGroupId,
+            maximizedGroupId: frame.maximizedGroupId, fallbackTitlesByTabId: titles, tabPairs: frame.tabPairs,
+        },
+        validFrame: true,
+    };
+}
+
+/** Reads every part of a scope from storage: the assembled layout (undefined without a split head) and its mirror. */
+function load(storage: Storage, scope: string, prefetchedTabKeys?: readonly string[]): Readonly<{ value: unknown; mirror: Mirror }> {
+    const head = storage.getString(HEAD + scope);
+    const parsedHead = record(parseJson(head));
+    if (!parsedHead || parsedHead.v !== 2) return { value: undefined, mirror: emptyMirror(head) };
+    const prefix = tabPrefix(scope);
+    const mirror = emptyMirror(head);
+    mirror.body = JSON.stringify({ focusedGroupId: parsedHead.focusedGroupId, active: parsedHead.active });
+    const candidateKeys = prefetchedTabKeys ?? storage.getAllKeys();
+    for (const key of candidateKeys) {
+        if (prefetchedTabKeys === undefined && !key.startsWith(prefix)) continue;
+        const parsed = parseStoredTabEntry(storage.getString(key));
+        if (!parsed) continue;
+        mirror.tabs.set(decodeURIComponent(key.slice(prefix.length)), parsed);
+    }
+    const frameRaw = storage.getString(FRAME + scope);
+    const { value, validFrame } = assembleLayoutValue(parsedHead, frameRaw, (id) => mirror.tabs.get(id));
+    if (validFrame && frameRaw !== undefined) mirror.frame = frameRaw;
+    return { value, mirror };
+}
+
+/** Reads only the assembled stored layout by direct head/frame/tab keys without scanning `storage.getAllKeys()`. */
+function loadStoredValue(storage: Storage, scope: string, head: string | undefined): unknown {
+    const parsedHead = record(parseJson(head));
+    if (!parsedHead || parsedHead.v !== 2) return undefined;
+    const frameRaw = storage.getString(FRAME + scope);
+    const tabCache = new Map<string, TabRecord | undefined>();
+    const readTab = (id: string): TabRecord | undefined => {
+        if (tabCache.has(id)) return tabCache.get(id);
+        const parsed = parseStoredTabEntry(storage.getString(tabKey(scope, id))) ?? undefined;
+        tabCache.set(id, parsed);
+        return parsed;
+    };
+    return assembleLayoutValue(parsedHead, frameRaw, readTab).value;
 }
 
 /**
@@ -174,7 +211,7 @@ export function createWorkspaceLayoutStore() {
                 if (cached && cached.head === head) {
                     value = cached.value;
                 } else {
-                    value = load(storage, key).value;
+                    value = loadStoredValue(storage, key, head);
                     storedSnapshots.set(key, { head, value });
                 }
                 return value === undefined ? undefined : admission(value);
@@ -186,6 +223,7 @@ export function createWorkspaceLayoutStore() {
                     snapshot = undefined;
                 }
                 mirrors.set(key, mirror);
+                storedSnapshots.set(key, { head: mirror.head, value });
                 loaded.add(key);
             }
         } catch (error) {
@@ -202,12 +240,41 @@ export function createWorkspaceLayoutStore() {
     };
     const readAll = (): Readonly<Record<string, unknown>> => {
         if (!allLoaded) {
+            const storage = getPersistenceStorage();
             let keys: string[];
-            try { keys = getPersistenceStorage().getAllKeys(); } catch {
+            try { keys = storage.getAllKeys(); } catch {
                 console.warn('[ui-state] Device state could not be read.');
                 return snapshot ??= Object.fromEntries(values);
             }
-            for (const key of keys) if (key.startsWith(HEAD)) read(key.slice(HEAD.length));
+            const scopes: string[] = [];
+            const tabKeysByEncodedScope = new Map<string, string[]>();
+            for (const key of keys) {
+                if (key.startsWith(HEAD)) {
+                    scopes.push(key.slice(HEAD.length));
+                } else if (key.startsWith(TAB)) {
+                    const sep = key.indexOf(':', TAB.length);
+                    if (sep === -1) continue;
+                    const encodedScope = key.slice(TAB.length, sep);
+                    let bucket = tabKeysByEncodedScope.get(encodedScope);
+                    if (!bucket) tabKeysByEncodedScope.set(encodedScope, bucket = []);
+                    bucket.push(key);
+                }
+            }
+            for (const scope of scopes) {
+                if (loaded.has(scope)) continue;
+                try {
+                    const { value, mirror } = load(storage, scope, tabKeysByEncodedScope.get(encodeURIComponent(scope)) ?? []);
+                    if (value !== undefined) {
+                        values.set(scope, value);
+                        snapshot = undefined;
+                    }
+                    mirrors.set(scope, mirror);
+                    storedSnapshots.set(scope, { head: mirror.head, value });
+                    loaded.add(scope);
+                } catch {
+                    console.warn('[ui-state] Device state could not be read.');
+                }
+            }
             allLoaded = true;
         }
         return snapshot ??= Object.fromEntries(values);
@@ -273,9 +340,11 @@ export function createWorkspaceLayoutStore() {
             for (const id of removed) storage.delete(tabKey(key, id));
             mirrors.set(key, { head: nextHead, body, frame, frameInputs, tabs,
                 mru: new Map(groupEntries.map(([id, group]) => [id, group.mru])) });
+            storedSnapshots.delete(key);
         } catch (error) {
             // A refused write may have stored some parts: the next save reloads them before diffing.
             mirrors.delete(key);
+            storedSnapshots.delete(key);
             throw new UiStatePersistenceError(error);
         }
         values.set(key, value);

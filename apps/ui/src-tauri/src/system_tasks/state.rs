@@ -47,6 +47,7 @@ struct SystemTasksStateInner {
     max_events_per_task: usize,
     max_stderr_preview_bytes: usize,
     tasks: Mutex<TaskStore>,
+    shared_start_lock: Mutex<()>,
     idle_changed: Notify,
 }
 
@@ -168,6 +169,7 @@ impl SystemTasksState {
                 max_events_per_task: DEFAULT_MAX_EVENTS_PER_TASK,
                 max_stderr_preview_bytes: DEFAULT_MAX_STDERR_PREVIEW_BYTES,
                 tasks: Mutex::new(TaskStore::default()),
+                shared_start_lock: Mutex::new(()),
                 idle_changed: Notify::new(),
             }),
         }
@@ -192,39 +194,125 @@ impl SystemTasksState {
         subscriber_window: Option<String>,
         spawn: impl FnOnce() -> Result<TaskProcess, String>,
     ) -> Result<TaskStart, TaskStartError> {
-        let mut store = self.lock_tasks().map_err(TaskStartError::executor)?;
-        store.admit_start()?;
-        if let Some(spec) = &shared_spec {
-            if let Some((task_id, task)) = store.tasks.iter_mut().find(|(_, task)| {
-                task.child.is_some() && task.snapshot.result.is_none()
-                    && task.shared_spec.as_ref() == Some(spec)
-            }) {
-                if let Some(label) = subscriber_window {
-                    task.subscribers.insert(label);
+        // Serialize concurrent `shared_spec` starts on a dedicated lock (never touched by
+        // snapshots, events, or cancels) while releasing the global `tasks` mutex across
+        // `spawn()` so concurrent snapshots, events, and cancels never stall.
+        let _shared_guard = if shared_spec.is_some() {
+            Some(
+                self.inner
+                    .shared_start_lock
+                    .lock()
+                    .map_err(|_| TaskStartError::executor("System task start lock is poisoned.".to_string()))?,
+            )
+        } else {
+            None
+        };
+        let reservation = {
+            let mut store = self.lock_tasks().map_err(TaskStartError::executor)?;
+            store.admit_start()?;
+            if let Some(spec) = &shared_spec {
+                if let Some((task_id, task)) = store.tasks.iter_mut().find(|(_, task)| {
+                    task.child.is_some()
+                        && task.snapshot.result.is_none()
+                        && task.shared_spec.as_ref() == Some(spec)
+                }) {
+                    if let Some(label) = subscriber_window {
+                        task.subscribers.insert(label);
+                    }
+                    return Ok(TaskStart {
+                        task_id: task_id.clone(),
+                        spawned: None,
+                    });
                 }
-                return Ok(TaskStart { task_id: task_id.clone(), spawned: None });
             }
-        }
+            store.starting_tasks += 1;
+            TaskStartReservation(self.clone())
+        };
 
         let child = Arc::new(spawn().map_err(TaskStartError::executor)?);
-        let stdout = child.lock().expect("new task process is unshared").stdout.take();
+        let stdout = child
+            .lock()
+            .expect("new task process is unshared")
+            .stdout
+            .take();
         let stdout = stdout.ok_or_else(|| {
+            let _ = child.terminate(true);
+            let _ = child.lock().expect("new task process is unshared").wait();
+            TaskStartError::executor("Failed to capture system task stdout.".to_string())
+        })?;
+
+        let commit = {
+            let mut store = self.lock_tasks().map_err(TaskStartError::executor)?;
+            if let Err(err) = store.admit_start() {
+                Err(err)
+            } else if let Some(spec) = &shared_spec {
+                if let Some((task_id, task)) = store.tasks.iter_mut().find(|(_, task)| {
+                    task.child.is_some()
+                        && task.snapshot.result.is_none()
+                        && task.shared_spec.as_ref() == Some(spec)
+                }) {
+                    if let Some(label) = subscriber_window {
+                        task.subscribers.insert(label);
+                    }
+                    Ok(TaskStart {
+                        task_id: task_id.clone(),
+                        spawned: None,
+                    })
+                } else {
+                    let task_id = self.allocate_task_id();
+                    let mut subscribers = HashSet::new();
+                    if let Some(label) = subscriber_window {
+                        subscribers.insert(label);
+                    }
+                    store.tasks.insert(
+                        task_id.clone(),
+                        TaskRecord {
+                            shared_spec,
+                            child: Some(child.clone()),
+                            subscribers,
+                            ..TaskRecord::default()
+                        },
+                    );
+                    Ok(TaskStart {
+                        task_id,
+                        spawned: Some((child.clone(), stdout)),
+                    })
+                }
+            } else {
+                let task_id = self.allocate_task_id();
+                let mut subscribers = HashSet::new();
+                if let Some(label) = subscriber_window {
+                    subscribers.insert(label);
+                }
+                store.tasks.insert(
+                    task_id.clone(),
+                    TaskRecord {
+                        shared_spec,
+                        child: Some(child.clone()),
+                        subscribers,
+                        ..TaskRecord::default()
+                    },
+                );
+                Ok(TaskStart {
+                    task_id,
+                    spawned: Some((child.clone(), stdout)),
+                })
+            }
+        };
+        drop(reservation);
+        match commit {
+            Ok(started) if started.spawned.is_none() => {
                 let _ = child.terminate(true);
-                let _ = child.lock().expect("new task process is unshared").wait();
-                TaskStartError::executor("Failed to capture system task stdout.".to_string())
-            })?;
-        let task_id = self.allocate_task_id();
-        let mut subscribers = HashSet::new();
-        if let Some(label) = subscriber_window {
-            subscribers.insert(label);
+                let _ = child.lock().expect("duplicate child is unshared").wait();
+                Ok(started)
+            }
+            Ok(started) => Ok(started),
+            Err(err) => {
+                let _ = child.terminate(true);
+                let _ = child.lock().expect("unregistered child is unshared").wait();
+                Err(err)
+            }
         }
-        store.tasks.insert(task_id.clone(), TaskRecord {
-            shared_spec,
-            child: Some(child.clone()),
-            subscribers,
-            ..TaskRecord::default()
-        });
-        Ok(TaskStart { task_id, spawned: Some((child, stdout)) })
     }
 
     pub(super) fn subscriber_windows(&self, task_id: &str) -> Vec<String> {
@@ -848,4 +936,33 @@ mod tests {
         }
         let _ = state.mark_finished(&start_a.task_id);
     }
+
+    #[test]
+    fn start_for_window_releases_tasks_mutex_during_spawn() {
+        use std::sync::{Arc, Barrier};
+        use std::time::{Duration, Instant};
+        let state = SystemTasksState::new(32);
+        let entered = Arc::new(Barrier::new(2));
+        let entered_spawn = entered.clone();
+        let state_spawn = state.clone();
+        let handle = std::thread::spawn(move || {
+            let _ = state_spawn.start(None, move || {
+                entered_spawn.wait();
+                std::thread::sleep(Duration::from_millis(40));
+                Err("simulated_spawn_err".to_string())
+            });
+        });
+        entered.wait();
+        let start = Instant::now();
+        let busy = state.is_busy().unwrap();
+        let elapsed = start.elapsed();
+        assert!(busy, "in-flight spawn reservation must keep state busy");
+        assert!(
+            elapsed < Duration::from_millis(15),
+            "is_busy stalled for {elapsed:?} waiting on global tasks mutex during spawn"
+        );
+        handle.join().unwrap();
+        assert!(!state.is_busy().unwrap());
+    }
+
 }

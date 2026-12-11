@@ -68,6 +68,15 @@ export function desktopSessionTargetForDestination(ref: DestinationRef, scope: S
     };
 }
 
+let pendingBootAppWindowRecord: AppWindowRecord | null = null;
+
+/** Consumes the record already read during secondary-window credential boot so mount avoids a second IPC. */
+export function consumeDesktopAppWindowBootRecord(): AppWindowRecord | null {
+    const record = pendingBootAppWindowRecord;
+    pendingBootAppWindowRecord = null;
+    return record;
+}
+
 /** Native resolves the actual caller label. Records contain context, never credentials or roles. */
 export async function readDesktopAppWindowRecord(): Promise<AppWindowRecord | null> {
     const record = await invokeDesktopHost<unknown>('desktop_app_window_read');
@@ -76,15 +85,23 @@ export async function readDesktopAppWindowRecord(): Promise<AppWindowRecord | nu
 
 /** Selects this realm's saved Home before credential resolution and the ordinary Sync boot. */
 export async function resolveDesktopAppWindowBootCredentials(platformOs: string): Promise<AuthCredentials | null> {
+    pendingBootAppWindowRecord = null;
     let record: AppWindowRecord | undefined;
     try {
         record = await readDesktopAppWindowRecord() ?? undefined;
         const credentials = record ? await resolveBootCredentials(platformOs, { serverId: record.homeId, accountId: record.accountId }) : null;
-        if (credentials) return credentials;
-        if (record?.chrome === 'full') return null;
+        if (credentials) {
+            pendingBootAppWindowRecord = record ?? null;
+            return credentials;
+        }
+        if (record?.chrome === 'full') {
+            pendingBootAppWindowRecord = record;
+            return null;
+        }
     } catch {
         // The recipient is still hidden: settle its opener even when ordinary Auth cannot mount it.
     }
+    pendingBootAppWindowRecord = null;
     const { failDesktopAppWindow } = await import('./appWindowRuntime');
     await failDesktopAppWindow(record, 'metadata_unavailable');
     return null;

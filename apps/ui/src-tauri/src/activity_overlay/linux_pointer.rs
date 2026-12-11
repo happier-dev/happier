@@ -141,13 +141,9 @@ pub(super) fn set_outside_press<R: Runtime>(app: &AppHandle<R>, label: &str, wan
         if !wanted { connection.press = None; return Ok(()); }
         if connection.press.is_some() || connection.window.display().type_().name() != "GdkX11Display" { return Ok(()); }
         let surface = connection.window.window().ok_or("Overlay X11 window is not realized")?;
-        // GDK owns the native identity; acquire its X11 symbol only on an X11 display.
-        let xid = unsafe {
-            let library = libloading::Library::new("libgdk-3.so.0").map_err(|error| error.to_string())?;
-            let get: libloading::Symbol<unsafe extern "C" fn(*mut gtk::gdk::ffi::GdkWindow) -> std::os::raw::c_ulong> =
-                library.get(b"gdk_x11_window_get_xid\0").map_err(|error| error.to_string())?;
-            get(surface.to_glib_none().0) as u32
-        };
+        // GDK owns the native identity; acquire and cache its X11 symbol once on an X11 display.
+        let get_xid = cached_gdk_x11_window_get_xid()?;
+        let xid = unsafe { get_xid(surface.to_glib_none().0) as u32 };
         let monitor = happier_desktop_native::pointer::X11OutsidePress::new(xid)?;
         let owner = Rc::new(RefCell::new(None));
         let callback_owner = owner.clone();
@@ -174,4 +170,22 @@ pub(super) fn remove(label: &str) {
     CONNECTIONS.with(|connections| {
         connections.borrow_mut().remove(label);
     });
+}
+
+
+type GdkX11WindowGetXidFn = unsafe extern "C" fn(*mut gtk::gdk::ffi::GdkWindow) -> std::os::raw::c_ulong;
+
+fn cached_gdk_x11_window_get_xid() -> Result<GdkX11WindowGetXidFn, String> {
+    static SYMBOL: std::sync::OnceLock<Result<(libloading::Library, GdkX11WindowGetXidFn), String>> =
+        std::sync::OnceLock::new();
+    match SYMBOL.get_or_init(|| unsafe {
+        let library = libloading::Library::new("libgdk-3.so.0").map_err(|error| error.to_string())?;
+        let symbol: libloading::Symbol<GdkX11WindowGetXidFn> =
+            library.get(b"gdk_x11_window_get_xid\0").map_err(|error| error.to_string())?;
+        let func = *symbol;
+        Ok((library, func))
+    }) {
+        Ok((_, func)) => Ok(*func),
+        Err(error) => Err(error.clone()),
+    }
 }

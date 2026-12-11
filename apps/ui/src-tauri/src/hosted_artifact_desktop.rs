@@ -824,8 +824,14 @@ fn resolve_policy_request(table: &PolicyTable, request_path: &str) -> PolicyOutc
 fn sha256_hex(bytes: &[u8]) -> String {
     #[cfg(test)]
     tests::observe_content_hash(bytes);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut out = [0u8; 64];
+    for (index, &byte) in digest.iter().enumerate() {
+        out[index * 2] = HEX[(byte >> 4) as usize];
+        out[index * 2 + 1] = HEX[(byte & 0x0f) as usize];
+    }
+    String::from_utf8(out.to_vec()).expect("hex bytes are valid UTF-8")
 }
 
 fn file_name_for(relative_path: &str, digest: &str) -> String {
@@ -957,25 +963,50 @@ fn resolve_confined_cache_file(directory: &Path, file_name: &str) -> Result<Path
 
 /// Verifies confinement, direct-file type (with `O_NOFOLLOW` on unix), and exact byte size
 /// using file metadata (`fstat`) without reading or allocating file bytes.
+fn validate_confined_file_name(file_name: &str) -> Result<(), String> {
+    if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
+        || file_name.contains(47 as char)
+        || file_name.contains(92 as char)
+        || file_name.contains(0 as char)
+    {
+        return Err("invalid hosted Artifact cache file name".to_string());
+    }
+    Ok(())
+}
+
 fn verify_confined_cache_file_in_canonical_dir(
     canonical_directory: &Path,
     file_name: &str,
     expected_byte_size: usize,
 ) -> Result<(), String> {
-    let path = resolve_confined_cache_file_in_canonical_dir(canonical_directory, file_name)?;
     #[cfg(unix)]
     let metadata = {
         use std::os::unix::fs::OpenOptionsExt;
 
+        // `canonical_directory` is already canonical and `file_name` is validated single-component,
+        // so `open(O_NOFOLLOW)` + `fstat` atomically enforces confinement and non-symlink type.
+        validate_confined_file_name(file_name)?;
+        let candidate = canonical_directory.join(file_name);
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(|error| error.to_string())?;
+            .open(&candidate)
+            .map_err(|error| {
+                if error.raw_os_error() == Some(libc::ELOOP) {
+                    "hosted Artifact cache file is not a direct file".to_string()
+                } else {
+                    error.to_string()
+                }
+            })?;
         file.metadata().map_err(|error| error.to_string())?
     };
     #[cfg(not(unix))]
-    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+    let metadata = {
+        let path = resolve_confined_cache_file_in_canonical_dir(canonical_directory, file_name)?;
+        fs::metadata(path).map_err(|error| error.to_string())?
+    };
     if !metadata.is_file() {
         return Err("hosted Artifact cache file is not a direct file".to_string());
     }
@@ -985,20 +1016,27 @@ fn verify_confined_cache_file_in_canonical_dir(
     Ok(())
 }
 
-fn read_confined_cache_file(directory: &Path, file_name: &str) -> Result<Vec<u8>, String> {
-    let path = resolve_confined_cache_file(directory, file_name)?;
+fn read_confined_cache_file_in_canonical_dir(
+    canonical_directory: &Path,
+    file_name: &str,
+) -> Result<Vec<u8>, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
 
-        // `canonicalize` above establishes containment, while O_NOFOLLOW
-        // closes the final-component replacement race before this native
-        // reader can disclose an outside file through cache or protocol IO.
+        validate_confined_file_name(file_name)?;
+        let candidate = canonical_directory.join(file_name);
         let mut file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(|error| error.to_string())?;
+            .open(&candidate)
+            .map_err(|error| {
+                if error.raw_os_error() == Some(libc::ELOOP) {
+                    "hosted Artifact cache file is not a direct file".to_string()
+                } else {
+                    error.to_string()
+                }
+            })?;
         let metadata = file.metadata().map_err(|error| error.to_string())?;
         if !metadata.is_file() {
             return Err("hosted Artifact cache file is not a direct file".to_string());
@@ -1010,8 +1048,15 @@ fn read_confined_cache_file(directory: &Path, file_name: &str) -> Result<Vec<u8>
     }
     #[cfg(not(unix))]
     {
+        let path = resolve_confined_cache_file_in_canonical_dir(canonical_directory, file_name)?;
         fs::read(path).map_err(|error| error.to_string())
     }
+}
+
+#[cfg(test)]
+fn read_confined_cache_file(directory: &Path, file_name: &str) -> Result<Vec<u8>, String> {
+    let canonical_directory = fs::canonicalize(directory).map_err(|error| error.to_string())?;
+    read_confined_cache_file_in_canonical_dir(&canonical_directory, file_name)
 }
 
 fn account_directory(
@@ -1055,7 +1100,7 @@ fn validate_manifest(manifest: &CacheManifest, locator: &StorageLocator) -> Resu
 }
 
 fn read_manifest(directory: &Path, locator: &StorageLocator) -> Result<CacheManifest, String> {
-    let bytes = read_confined_cache_file(directory, "manifest.json")?;
+    let bytes = read_confined_cache_file_in_canonical_dir(directory, "manifest.json")?;
     let manifest =
         serde_json::from_slice::<CacheManifest>(&bytes).map_err(|error| error.to_string())?;
     validate_manifest(&manifest, locator)?;
@@ -1063,7 +1108,7 @@ fn read_manifest(directory: &Path, locator: &StorageLocator) -> Result<CacheMani
 }
 
 fn read_file_bytes(directory: &Path, file: &CachedFileMetadata) -> Result<Vec<u8>, String> {
-    let bytes = read_confined_cache_file(directory, &file.stored_file_name)?;
+    let bytes = read_confined_cache_file_in_canonical_dir(directory, &file.stored_file_name)?;
     // The cache writer verifies content before committing the manifest.
     if bytes.len() != file.byte_size {
         return Err("hosted Artifact cache file integrity mismatch".to_string());
@@ -1204,7 +1249,7 @@ fn scan_cache_entries(root: &Path) -> Result<Vec<CacheEntryOnDisk>, String> {
                     continue;
                 }
             };
-            let manifest_bytes = match read_confined_cache_file(&directory, "manifest.json") {
+            let manifest_bytes = match read_confined_cache_file_in_canonical_dir(&directory, "manifest.json") {
                 Ok(bytes) => bytes,
                 Err(_) => {
                     remove_cache_directory_if_present_within(root, &directory)?;
@@ -1322,7 +1367,9 @@ fn replace_manifest(directory: &Path, manifest: &CacheManifest) -> Result<(), St
     pending_file
         .write_all(&manifest_bytes)
         .map_err(|error| error.to_string())?;
-    pending_file.sync_all().map_err(|error| error.to_string())?;
+    // Access-order refresh is non-authoritative eviction metadata; atomic write + rename
+    // avoids a per-read `fsync`/`F_FULLFSYNC` stall while keeping the committed manifest intact.
+    drop(pending_file);
     #[cfg(windows)]
     fs::remove_file(directory.join("manifest.json")).map_err(|error| error.to_string())?;
     fs::rename(pending, directory.join("manifest.json")).map_err(|error| error.to_string())
@@ -1330,12 +1377,15 @@ fn replace_manifest(directory: &Path, manifest: &CacheManifest) -> Result<(), St
 
 fn refresh_cache_entry_access(
     directory: &Path,
-    locator: &StorageLocator,
+    _locator: &StorageLocator,
     mut manifest: CacheManifest,
     last_accessed_order: u64,
 ) -> Result<CacheManifest, String> {
+    if last_accessed_order == 0 {
+        return Err("invalid hosted Artifact cache manifest".to_string());
+    }
     manifest.last_accessed_order = last_accessed_order;
-    validate_manifest(&manifest, locator)?;
+    // `manifest` was just validated by `read_manifest`; only `last_accessed_order` changed.
     replace_manifest(directory, &manifest)?;
     Ok(manifest)
 }
@@ -1823,7 +1873,10 @@ fn write_cache_record_raw_with_budget_protecting(
             .map(|(metadata, _)| metadata.clone())
             .collect(),
     };
-    validate_manifest(&manifest, &input.locator)?;
+    if last_accessed_order == 0 {
+        return Err("invalid hosted Artifact cache manifest".to_string());
+    }
+    // Every locator, file path, digest, size, entry, and stored_file_name was validated above.
     let manifest_bytes = serde_json::to_vec(&manifest).map_err(|error| error.to_string())?;
     let incoming_charge = cache_entry_charge(&manifest, manifest_bytes.len())?;
     if incoming_charge > budget {
@@ -1858,7 +1911,6 @@ fn write_cache_record_raw_with_budget_protecting(
                 .open(path)
                 .map_err(|error| error.to_string())?;
             output.write_all(bytes).map_err(|error| error.to_string())?;
-            output.sync_all().map_err(|error| error.to_string())?;
         }
         let mut manifest_file = fs::OpenOptions::new()
             .write(true)
@@ -1916,13 +1968,7 @@ fn describe_cache_resource_with_access(
         .iter()
         .map(|file| (file.relative_path.as_str(), file))
         .collect::<HashMap<_, _>>();
-    let canonical_directory = match fs::canonicalize(&directory) {
-        Ok(path) => path,
-        Err(_) => {
-            remove_cache_directory_if_present_within(root, &directory)?;
-            return Ok(None);
-        }
-    };
+    let canonical_directory = directory.as_path();
     let mut declared_paths = HashSet::new();
     let mut resources = Vec::with_capacity(input.files.len());
     for expected in &input.files {
@@ -1939,7 +1985,7 @@ fn describe_cache_resource_with_access(
         if file.digest != expected.digest
             || file.byte_size != expected.byte_size
             || verify_confined_cache_file_in_canonical_dir(
-                &canonical_directory,
+                canonical_directory,
                 &file.stored_file_name,
                 file.byte_size,
             )
@@ -1966,6 +2012,47 @@ fn describe_cache_resource_with_access(
     }))
 }
 
+fn read_cache_record_in_state_with(
+    order_state: &mut CacheAccessOrderState,
+    root: &Path,
+    input: &CacheReadRequest,
+    scan_max: impl FnOnce(&Path) -> Result<u64, String>,
+) -> Result<Option<RawCacheReadResult>, String> {
+    validate_locator(&input.locator)?;
+    if input.identity_key_hash != input.locator.artifact_key_hash {
+        return Ok(None);
+    }
+    // Check directory existence before allocating an access order so cold cache misses
+    // never trigger a full `scan_cache_entries` walk across unrelated cached artifacts.
+    if resolve_existing_artifact_directory(root, &input.locator).is_err() {
+        return Ok(None);
+    }
+    let access_order = next_cache_access_order_in_state_with(order_state, root, scan_max)?;
+    read_cache_record_raw_with_access(
+        root,
+        &input.locator,
+        &input.identity_key_hash,
+        access_order,
+    )
+}
+
+fn describe_cache_resource_in_state_with(
+    order_state: &mut CacheAccessOrderState,
+    root: &Path,
+    input: &CacheDescribeRequest,
+    scan_max: impl FnOnce(&Path) -> Result<u64, String>,
+) -> Result<Option<CacheResourceDescription>, String> {
+    validate_locator(&input.locator)?;
+    if input.identity_key_hash != input.locator.artifact_key_hash || input.files.is_empty() {
+        return Ok(None);
+    }
+    if resolve_existing_artifact_directory(root, &input.locator).is_err() {
+        return Ok(None);
+    }
+    let access_order = next_cache_access_order_in_state_with(order_state, root, scan_max)?;
+    describe_cache_resource_with_access(root, input, access_order)
+}
+
 #[tauri::command]
 pub async fn desktop_hosted_artifact_cache_read(
     app: AppHandle,
@@ -1978,12 +2065,11 @@ pub async fn desktop_hosted_artifact_cache_read(
         let mut order_state = cache_write_lock
             .lock()
             .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
-        let access_order = next_cache_access_order_in_state(&mut order_state, &root)?;
-        let record = read_cache_record_raw_with_access(
+        let record = read_cache_record_in_state_with(
+            &mut order_state,
             &root,
-            &input.locator,
-            &input.identity_key_hash,
-            access_order,
+            &input,
+            max_cache_access_order_on_disk,
         )?;
         encode_cache_read_ipc_frame(record.as_ref())
     })
@@ -2041,8 +2127,12 @@ pub async fn desktop_hosted_artifact_cache_describe(
         let mut order_state = cache_write_lock
             .lock()
             .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
-        let access_order = next_cache_access_order_in_state(&mut order_state, &root)?;
-        describe_cache_resource_with_access(&root, &input, access_order)
+        describe_cache_resource_in_state_with(
+            &mut order_state,
+            &root,
+            &input,
+            max_cache_access_order_on_disk,
+        )
     })
     .await
     .map_err(|error| format!("hosted Artifact cache describe task failed: {error}"))?
@@ -2614,7 +2704,7 @@ fn read_registered_artifact_resource(
         RegisteredArtifactStorage::Persistent { locator, resources } => {
             let resource = resources.get(resource_id)?;
             let directory = resolve_existing_artifact_directory(cache_root, locator).ok()?;
-            let bytes = read_confined_cache_file(&directory, &resource.stored_file_name).ok()?;
+            let bytes = read_confined_cache_file_in_canonical_dir(&directory, &resource.stored_file_name).ok()?;
             (bytes.len() == resource.byte_size).then_some(bytes)
         }
         RegisteredArtifactStorage::CurrentLoad { resources } => {
@@ -2875,10 +2965,41 @@ enum InboundHostApiIpc {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+struct TopLevelJsonObjectCheck;
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+impl<'de> serde::de::Deserialize<'de> for TopLevelJsonObjectCheck {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+            type Value = TopLevelJsonObjectCheck;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(TopLevelJsonObjectCheck)
+            }
+        }
+
+        deserializer.deserialize_any(ObjectVisitor)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn classify_inbound_host_api_ipc(message: &str) -> InboundHostApiIpc {
-    match serde_json::from_str::<serde_json::Value>(message) {
-        Ok(value) if value.is_object() => InboundHostApiIpc::Deliver,
-        _ => InboundHostApiIpc::FatalBridgeInvalid,
+    match serde_json::from_str::<TopLevelJsonObjectCheck>(message) {
+        Ok(TopLevelJsonObjectCheck) => InboundHostApiIpc::Deliver,
+        Err(_) => InboundHostApiIpc::FatalBridgeInvalid,
     }
 }
 
@@ -5369,4 +5490,54 @@ mod tests {
         assert!(matches!(outcome, HostedArtifactRegistrationResult::Registered { .. }));
         assert!(state.inner.read().unwrap().registrations.contains_key(token));
     }
+
+    #[test]
+    fn cold_cache_miss_skips_full_access_order_scan_and_zero_alloc_ipc_classifier_matches_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        let locator = StorageLocator {
+            namespace: CACHE_NAMESPACE.to_string(),
+            account_key_hash: format!("{:064x}", 1usize),
+            artifact_key_hash: format!("{:064x}", 999usize),
+        };
+        let mut order_state = CacheAccessOrderState::default();
+        let mut scan_calls = 0usize;
+        let read_req = CacheReadRequest {
+            locator: locator.clone(),
+            identity_key_hash: locator.artifact_key_hash.clone(),
+        };
+        let read = read_cache_record_in_state_with(&mut order_state, dir.path(), &read_req, |_| {
+            scan_calls += 1;
+            Ok(42)
+        })
+        .unwrap();
+        assert!(read.is_none());
+        assert_eq!(scan_calls, 0, "cold cache read miss must not scan cache entries");
+
+        let desc_req = CacheDescribeRequest {
+            locator: locator.clone(),
+            identity_key_hash: locator.artifact_key_hash.clone(),
+            files: vec![CacheFileExpectation {
+                relative_path: "index.html".into(),
+                digest: format!("sha256:{}", sha256_hex(b"hi")),
+                byte_size: 2,
+            }],
+        };
+        let desc = describe_cache_resource_in_state_with(&mut order_state, dir.path(), &desc_req, |_| {
+            scan_calls += 1;
+            Ok(42)
+        })
+        .unwrap();
+        assert!(desc.is_none());
+        assert_eq!(scan_calls, 0, "cold cache describe miss must not scan cache entries");
+
+        assert_eq!(classify_inbound_host_api_ipc(r#"{"a":1,"b":[true,null,"x"]}"#), InboundHostApiIpc::Deliver);
+        assert_eq!(classify_inbound_host_api_ipc("{}"), InboundHostApiIpc::Deliver);
+        assert_eq!(classify_inbound_host_api_ipc("[1,2,3]"), InboundHostApiIpc::FatalBridgeInvalid);
+        assert_eq!(classify_inbound_host_api_ipc(r#""str""#), InboundHostApiIpc::FatalBridgeInvalid);
+        assert_eq!(classify_inbound_host_api_ipc("null"), InboundHostApiIpc::FatalBridgeInvalid);
+        assert_eq!(classify_inbound_host_api_ipc("123"), InboundHostApiIpc::FatalBridgeInvalid);
+        assert_eq!(classify_inbound_host_api_ipc(r#"{"a":1} trailing"#), InboundHostApiIpc::FatalBridgeInvalid);
+        assert_eq!(classify_inbound_host_api_ipc(r#"{"a":}"#), InboundHostApiIpc::FatalBridgeInvalid);
+    }
+
 }

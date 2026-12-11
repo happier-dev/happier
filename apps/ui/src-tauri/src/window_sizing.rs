@@ -272,27 +272,36 @@ pub(crate) fn recover_app_window_frame(window: &tauri::WebviewWindow) -> Result<
 }
 
 #[cfg(desktop)]
-fn recover_normal_app_frame(
+fn recover_normal_app_frame_with_monitor(
     window: &tauri::WebviewWindow,
     requested: Option<WindowFrame>,
+    precomputed_monitor: Option<Option<&tauri::Monitor>>,
 ) -> Result<WindowFrame, String> {
     let frame = match requested {
         Some(frame) => frame,
         None => window_frame(window)?,
     };
-    let saved = saved_window_state(window.app_handle(), window.label()).or_else(|| {
-        requested.map(|frame| PersistedWindowState {
-            x: frame.x,
-            y: frame.y,
-            width: frame.width,
-            height: frame.height,
-            maximized: false,
-            units: PersistedWindowUnits::Logical,
-            monitor_name: None,
-        })
-    });
-    let monitor = restoration_monitor(window, saved.as_ref()).map_err(|error| error.to_string())?;
-    let recovered = if let Some(area) = monitor.as_ref().map(monitor_work_area) {
+    let owned_monitor;
+    let monitor = match precomputed_monitor {
+        Some(monitor) => monitor,
+        None => {
+            let saved = saved_window_state(window.app_handle(), window.label()).or_else(|| {
+                requested.map(|frame| PersistedWindowState {
+                    x: frame.x,
+                    y: frame.y,
+                    width: frame.width,
+                    height: frame.height,
+                    maximized: false,
+                    units: PersistedWindowUnits::Logical,
+                    monitor_name: None,
+                })
+            });
+            owned_monitor =
+                restoration_monitor(window, saved.as_ref()).map_err(|error| error.to_string())?;
+            owned_monitor.as_ref()
+        }
+    };
+    let recovered = if let Some(area) = monitor.map(monitor_work_area) {
         // App windows have no content-size cap; only the selected monitor's work area constrains them.
         let width = frame.width.min(area.width).max(1.0);
         let height = frame.height.min(area.height).max(1.0);
@@ -320,14 +329,35 @@ fn recover_normal_app_frame(
 }
 
 #[cfg(desktop)]
+fn recover_normal_app_frame(
+    window: &tauri::WebviewWindow,
+    requested: Option<WindowFrame>,
+) -> Result<WindowFrame, String> {
+    recover_normal_app_frame_with_monitor(window, requested, None)
+}
+
+#[cfg(desktop)]
 pub(crate) fn configure_app_window(
     window: &tauri::WebviewWindow,
     initial: Option<WindowFrame>,
 ) -> Result<(), String> {
     let app = window.app_handle();
     let saved = saved_window_state(app, window.label());
-    let scale = restoration_monitor(window, saved.as_ref())
-        .map_err(|error| error.to_string())?
+    let monitor_hint = saved.clone().or_else(|| {
+        initial.map(|frame| PersistedWindowState {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+            maximized: false,
+            units: PersistedWindowUnits::Logical,
+            monitor_name: None,
+        })
+    });
+    let monitor = restoration_monitor(window, monitor_hint.as_ref())
+        .map_err(|error| error.to_string())?;
+    let scale = monitor
+        .as_ref()
         .map(|monitor| monitor.scale_factor())
         .unwrap_or(1.0);
     let frame = saved
@@ -342,11 +372,15 @@ pub(crate) fn configure_app_window(
             }
         })
         .or(initial);
-    let normal = recover_normal_app_frame(window, frame)?;
-    track_window_frame(
+    let normal = recover_normal_app_frame_with_monitor(window, frame, Some(monitor.as_ref()))?;
+    track_window_frame_with(
         window,
         normal,
         saved.as_ref().is_some_and(|saved| saved.maximized),
+        saved
+            .as_ref()
+            .and_then(|saved| saved.monitor_name.clone())
+            .or_else(|| monitor.as_ref().and_then(|monitor| monitor.name().cloned())),
     )?;
     if saved.as_ref().is_some_and(|saved| saved.maximized) {
         window.maximize().map_err(|error| error.to_string())?;
@@ -491,14 +525,14 @@ fn record_window_frame(window: &tauri::WebviewWindow) {
 }
 
 #[cfg(desktop)]
-fn initialize_window_frame(
+fn initialize_window_frame_with_monitor_name(
     window: &tauri::WebviewWindow,
     frame: WindowFrame,
     maximized: bool,
+    precomputed_monitor_name: Option<String>,
 ) -> Result<PathBuf, String> {
     let path =
         frame_path(window.app_handle(), window.label()).map_err(|error| error.to_string())?;
-    let saved = saved_window_state(window.app_handle(), window.label());
     let mut value = PersistedWindowState {
         x: frame.x,
         y: frame.y,
@@ -506,7 +540,10 @@ fn initialize_window_frame(
         height: frame.height,
         maximized,
         units: PersistedWindowUnits::Logical,
-        monitor_name: saved.and_then(|saved| saved.monitor_name),
+        monitor_name: precomputed_monitor_name.or_else(|| {
+            saved_window_state(window.app_handle(), window.label())
+                .and_then(|saved| saved.monitor_name)
+        }),
     };
     if value.monitor_name.is_none() {
         // A queued Linux move may not yet have updated current_monitor. Select from the known
@@ -528,12 +565,23 @@ fn initialize_window_frame(
 }
 
 #[cfg(desktop)]
-fn track_window_frame(
+fn initialize_window_frame(
+    window: &tauri::WebviewWindow,
+    frame: WindowFrame,
+    maximized: bool,
+) -> Result<PathBuf, String> {
+    initialize_window_frame_with_monitor_name(window, frame, maximized, None)
+}
+
+#[cfg(desktop)]
+fn track_window_frame_with(
     window: &tauri::WebviewWindow,
     normal: WindowFrame,
     maximized: bool,
+    precomputed_monitor_name: Option<String>,
 ) -> Result<(), String> {
-    let path = initialize_window_frame(window, normal, maximized)?;
+    let path =
+        initialize_window_frame_with_monitor_name(window, normal, maximized, precomputed_monitor_name)?;
     let frames = window
         .app_handle()
         .state::<WindowSizingState>()
@@ -552,6 +600,15 @@ fn track_window_frame(
         _ => {}
     });
     Ok(())
+}
+
+#[cfg(desktop)]
+fn track_window_frame(
+    window: &tauri::WebviewWindow,
+    normal: WindowFrame,
+    maximized: bool,
+) -> Result<(), String> {
+    track_window_frame_with(window, normal, maximized, None)
 }
 
 #[cfg(desktop)]
@@ -1160,8 +1217,10 @@ pub(crate) fn configure_main_window(
         window.maximize()?;
     }
 
-    // Persist the last known mode so the next launch can start at the right size with no visible jumps.
-    write_mode(&mode_path, initial_mode);
+    // Persist the last known mode only when it actually changed, avoiding a cold-start sync write.
+    if persisted_mode != Some(initial_mode) {
+        write_mode(&mode_path, initial_mode);
+    }
 
     present_initial_main_window(initial_visibility, || {
         let _ = window.show();

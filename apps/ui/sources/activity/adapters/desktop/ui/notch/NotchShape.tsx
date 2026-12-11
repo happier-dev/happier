@@ -253,6 +253,8 @@ export function NotchShape(
   formRef.current = props.form;
   const castsShadow = resolveNotchCastsShadow(props.dock, props.form, settledForm);
   const paintInsets = resolveNotchPaintInsets(props.dock, castsShadow ? CAST_SHADOW_PAINT_INSETS : null);
+  const movingPaintInsetsRef = React.useRef(paintInsets);
+  movingPaintInsetsRef.current = paintInsets;
   // While open, the island draws inside the planner's island; remember it for the close (R2 N1).
   const openClampRef = React.useRef<NotchSize | null>(null);
   if (props.form === 'open' && props.islandRect) {
@@ -266,16 +268,26 @@ export function NotchShape(
   const drawnBody = props.form === 'open' ? resolveNotchCloseStart(body, openClampRef.current) : body;
   const present = React.useCallback(
     // Nothing is framed until the content has been measured: native needs a real extent.
+    // On settle, report the settled form's shadow insets directly so `setSettledForm` does not
+    // change `present`'s identity and trigger a second close spring + IPC round-trip.
     (settled: boolean) => {
-      if (settled) setSettledForm(formRef.current);
+      const currentForm = formRef.current;
+      if (settled) setSettledForm(currentForm);
       if (body.width <= 0 || body.height <= 0) return undefined;
-      return onPresent({ extent, cameraOffset, settled, paintInsets,
-        material: resolveNotchMaterialRect(props.dock, drawnBody, extent, shoulder, corner, paintInsets) });
+      const framePaintInsets = settled
+        ? resolveNotchPaintInsets(
+            props.dock,
+            resolveNotchCastsShadow(props.dock, currentForm, currentForm)
+              ? CAST_SHADOW_PAINT_INSETS
+              : null,
+          )
+        : movingPaintInsetsRef.current;
+      return onPresent({ extent, cameraOffset, settled, paintInsets: framePaintInsets,
+        material: resolveNotchMaterialRect(props.dock, drawnBody, extent, shoulder, corner, framePaintInsets) });
     },
     // The frame is read when motion asks for it, never on its own.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [onPresent, extent.width, extent.height, body.width, body.height, drawnBody.width, drawnBody.height, cameraOffset, props.dock, shoulder, corner,
-      paintInsets.top, paintInsets.right, paintInsets.bottom, paintInsets.left],
+    [onPresent, extent.width, extent.height, body.width, body.height, drawnBody.width, drawnBody.height, cameraOffset, props.dock, shoulder, corner],
   );
 
   const motion = useNotchMotion({

@@ -161,6 +161,59 @@ function boundsEqual(left: ViewBounds | null, right: ViewBounds): boolean {
         && left.height === right.height;
 }
 
+const hostedArtifactViewListeners = new Map<string, (event: HostEvent) => void>();
+let hostedArtifactHostUnlisten: (() => void) | null = null;
+let hostedArtifactHostPending: Promise<() => void> | null = null;
+
+async function subscribeHostedArtifactViewEvent(
+    viewId: string,
+    handler: (event: HostEvent) => void,
+): Promise<() => void> {
+    hostedArtifactViewListeners.set(viewId, handler);
+    if (!hostedArtifactHostUnlisten) {
+        const pending = hostedArtifactHostPending ?? (
+            hostedArtifactHostPending = listenDesktopHostEvent<unknown>(HOST_EVENT, (payload) => {
+                const event = readHostEvent(payload);
+                if (!event) return;
+                hostedArtifactViewListeners.get(event.viewId)?.(event);
+            })
+        );
+        try {
+            const unlisten = await pending;
+            if (hostedArtifactHostPending === pending) {
+                hostedArtifactHostPending = null;
+            }
+            if (hostedArtifactViewListeners.size === 0) {
+                unlisten();
+            } else if (!hostedArtifactHostUnlisten) {
+                hostedArtifactHostUnlisten = unlisten;
+            }
+        } catch (error) {
+            if (hostedArtifactHostPending === pending) {
+                hostedArtifactHostPending = null;
+            }
+            if (hostedArtifactViewListeners.get(viewId) === handler) {
+                hostedArtifactViewListeners.delete(viewId);
+            }
+            throw error;
+        }
+    }
+
+    let removed = false;
+    return () => {
+        if (removed) return;
+        removed = true;
+        if (hostedArtifactViewListeners.get(viewId) === handler) {
+            hostedArtifactViewListeners.delete(viewId);
+        }
+        if (hostedArtifactViewListeners.size === 0 && hostedArtifactHostUnlisten) {
+            const stop = hostedArtifactHostUnlisten;
+            hostedArtifactHostUnlisten = null;
+            stop();
+        }
+    };
+}
+
 /**
  * The direct Wry child host for a preselected native Artifact. It owns only
  * the view's trusted command/event transport and geometry; Artifact remains
@@ -233,9 +286,8 @@ function PluginHostedArtifactDesktopViewLifetime(props: DesktopArtifactViewProps
     const nativeMessageBridgeRef = React.useRef(nativeMessageBridge);
     nativeMessageBridgeRef.current = nativeMessageBridge;
 
-    const handleNativeEvent = React.useCallback((payload: unknown) => {
-        const event = readHostEvent(payload);
-        if (!event || event.viewId !== viewId || !mountedRef.current) return;
+    const handleNativeEvent = React.useCallback((event: HostEvent) => {
+        if (event.viewId !== viewId || !mountedRef.current) return;
         if (event.kind === 'loadStarted') {
             callbacksRef.current.onNativeArtifactLoadStart?.({ nativeEvent: event });
             return;
@@ -354,7 +406,7 @@ function PluginHostedArtifactDesktopViewLifetime(props: DesktopArtifactViewProps
         };
         const open = async () => {
             try {
-                const removeListener = await listenDesktopHostEvent<unknown>(HOST_EVENT, handleNativeEvent);
+                const removeListener = await subscribeHostedArtifactViewEvent(viewId, handleNativeEvent);
                 if (disposed) {
                     removeListener();
                     return;

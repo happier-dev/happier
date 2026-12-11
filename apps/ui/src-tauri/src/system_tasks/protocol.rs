@@ -81,15 +81,16 @@ pub fn parse_system_task_spec_json(spec_json: &str) -> Result<SystemTaskSpec, St
 }
 
 pub fn parse_output_line(line: &str) -> Option<OutputPayload> {
-    let value: Value = serde_json::from_str(line).ok()?;
-    let object = value.as_object()?;
+    let Value::Object(object) = serde_json::from_str::<Value>(line).ok()? else {
+        return None;
+    };
 
     if object.contains_key("ok") {
-        let result = parse_result_value(Value::Object(object.clone()))?;
+        let result = parse_result_value(Value::Object(object))?;
         return Some(OutputPayload::Result(result));
     }
 
-    let event: SystemTaskEvent = serde_json::from_value(Value::Object(object.clone())).ok()?;
+    let event: SystemTaskEvent = serde_json::from_value(Value::Object(object)).ok()?;
     validate_event(&event).then_some(OutputPayload::Event(event))
 }
 

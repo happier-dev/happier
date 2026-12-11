@@ -347,6 +347,21 @@ fn request_key<R: Runtime>(webview: &Webview<R>, request_id: u64) -> RequestKey 
     (webview.label().to_owned(), request_id)
 }
 
+/// Resolves the caller webview's ASCII origin from the custom-protocol IPC `Origin` header
+/// without blocking a Tokio worker on a synchronous GUI main-thread `webview.url()` round-trip.
+/// Falls back to `fallback_url` when the header is absent (e.g. postMessage IPC fallback).
+fn resolve_request_origin(
+    headers: &tauri::http::HeaderMap,
+    fallback_url: impl FnOnce() -> Option<url::Url>,
+) -> Option<String> {
+    if let Some(raw) = headers.get(tauri::http::header::ORIGIN).and_then(|value| value.to_str().ok()) {
+        if let Ok(parsed) = url::Url::parse(raw) {
+            return Some(parsed.origin().ascii_serialization());
+        }
+    }
+    fallback_url().map(|url| url.origin().ascii_serialization())
+}
+
 #[tauri::command]
 pub async fn desktop_http_fetch<R: Runtime>(
     webview: Webview<R>,
@@ -355,7 +370,7 @@ pub async fn desktop_http_fetch<R: Runtime>(
 ) -> Result<Response, String> {
     let (request_id, client_config) = decode_request_frame(&request_frame_bytes(request.body())?)?;
     // Same Origin the renderer's own document has, as a browser fetch would send.
-    let origin = webview.url().ok().map(|url| url.origin().ascii_serialization());
+    let origin = resolve_request_origin(request.headers(), || webview.url().ok());
     let frame = http.fetch(request_key(&webview, request_id), origin.as_deref(), client_config).await?;
     Ok(Response::new(frame))
 }
@@ -531,4 +546,45 @@ mod tests {
         assert!(body_is_inline(&Method::GET, 204, None));
         assert!(body_is_inline(&Method::HEAD, 200, Some(u64::MAX)));
     }
+
+    #[test]
+    fn resolve_request_origin_uses_ipc_origin_header_without_main_thread_url_fallback() {
+        let mut headers = tauri::http::HeaderMap::new();
+        headers.insert(
+            tauri::http::header::ORIGIN,
+            tauri::http::HeaderValue::from_static("http://tauri.localhost"),
+        );
+        let mut fallback_calls = 0usize;
+        let origin = resolve_request_origin(&headers, || {
+            fallback_calls += 1;
+            url::Url::parse("https://fallback.example/app").ok()
+        });
+        assert_eq!(origin.as_deref(), Some("http://tauri.localhost"));
+        assert_eq!(fallback_calls, 0);
+
+        let mut custom_headers = tauri::http::HeaderMap::new();
+        custom_headers.insert(
+            tauri::http::header::ORIGIN,
+            tauri::http::HeaderValue::from_static("tauri://localhost"),
+        );
+        let custom_origin = resolve_request_origin(&custom_headers, || {
+            fallback_calls += 1;
+            url::Url::parse("tauri://localhost/").ok()
+        });
+        // Matches `webview.url().origin().ascii_serialization()` identically without a main-thread hop.
+        assert_eq!(
+            custom_origin,
+            url::Url::parse("tauri://localhost/").ok().map(|u| u.origin().ascii_serialization())
+        );
+        assert_eq!(fallback_calls, 0);
+
+        let empty_headers = tauri::http::HeaderMap::new();
+        let fallback_origin = resolve_request_origin(&empty_headers, || {
+            fallback_calls += 1;
+            url::Url::parse("https://fallback.example/app").ok()
+        });
+        assert_eq!(fallback_origin.as_deref(), Some("https://fallback.example"));
+        assert_eq!(fallback_calls, 1);
+    }
+
 }

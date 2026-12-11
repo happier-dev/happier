@@ -166,11 +166,28 @@ fn settle_host_application(
     result
 }
 
+type PrecomputedOverlayPlacement = (
+    super::monitor_resolution::MonitorFacts,
+    super::display_choice::DisplayChoice,
+    Rect,
+);
+
 pub(super) fn apply_overlay_state<R: Runtime>(
     app: &AppHandle<R>,
     state: &ActivityOverlayState,
 ) -> Result<(), String> {
-    match settle_host_application(state, apply_overlay_state_inner(app, state)) {
+    apply_overlay_state_with_placement(app, state, None)
+}
+
+pub(super) fn apply_overlay_state_with_placement<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &ActivityOverlayState,
+    precomputed_placement: Option<PrecomputedOverlayPlacement>,
+) -> Result<(), String> {
+    match settle_host_application(
+        state,
+        apply_overlay_state_inner(app, state, precomputed_placement),
+    ) {
         Ok(()) => Ok(()),
         Err(reason) => {
             log::warn!("Overlay host unavailable: {reason}");
@@ -182,6 +199,7 @@ pub(super) fn apply_overlay_state<R: Runtime>(
 fn apply_overlay_state_inner<R: Runtime>(
     app: &AppHandle<R>,
     state: &ActivityOverlayState,
+    precomputed_placement: Option<PrecomputedOverlayPlacement>,
 ) -> Result<(), String> {
     if crate::menu_bar::is_active(app) {
         return Ok(());
@@ -239,20 +257,43 @@ fn apply_overlay_state_inner<R: Runtime>(
         return publish_overlay_state(app, state);
     }
     let present = present.expect("a visible frame has a renderer presentation");
-    let (selected,choice,visible) = displays::placement(app,state,&payload.policy.display_mode)?;
+    let (selected, choice, visible) = match precomputed_placement {
+        Some(placement) => placement,
+        None => displays::placement(app, state, &payload.policy.display_mode)?,
+    };
     let monitor = selected.rect;
     let display = selected.display_context.clone();
     let rest = rest_extent.unwrap_or(present.extent);
-    let input={
-        let guard=state.0.lock().map_err(|e|e.to_string())?;
-        frame_input(&payload.policy,present,rest,&selected,visible,&guard.notch_positions)
+    let (input, same_display, previous_scale, mut native_frame) = {
+        let guard = state
+            .0
+            .lock()
+            .map_err(|_| "Desktop activity overlay state mutex poisoned".to_string())?;
+        let input = frame_input(
+            &payload.policy,
+            present,
+            rest,
+            &selected,
+            visible,
+            &guard.notch_positions,
+        );
+        let same_display = guard.resolved_display_key.as_ref() == Some(&selected.storage_key);
+        let previous_scale = guard
+            .last_window_state
+            .as_ref()
+            .and_then(|value| value.frame)
+            .and_then(|value| value.screen_origin)
+            .map(|origin| origin.scale_factor);
+        let native_frame = guard
+            .last_window_state
+            .as_ref()
+            .and_then(|value| value.placement_diagnostics.as_ref())
+            .and_then(|value| value.applied_native_frame);
+        (input, same_display, previous_scale, native_frame)
     };
     let target = dock::frame_plan(input);
-    let same_display=state.0.lock().map_err(|e|e.to_string())?.resolved_display_key.as_ref()==Some(&selected.storage_key);
-    let rect = dock::envelope(target.rect, previous_envelope.filter(|_|same_display), present.settled);
+    let rect = dock::envelope(target.rect, previous_envelope.filter(|_| same_display), present.settled);
     let frame = target.presentation_in(rect, selected.scale);
-    let previous_scale = state.0.lock().map_err(|e| e.to_string())?.last_window_state.as_ref()
-        .and_then(|value| value.frame).and_then(|value| value.screen_origin).map(|origin| origin.scale_factor);
     let settings = (
         payload.policy.dock,
         present.surface.is_open(),
@@ -262,14 +303,6 @@ fn apply_overlay_state_inner<R: Runtime>(
         panel_host::apply_overlay_host(&window, settings.0, settings.1, settings.2)
             .map_err(|_| "panel_host_apply_failed".to_string())?;
     }
-    let mut native_frame = state
-        .0
-        .lock()
-        .map_err(|_| "Desktop activity overlay state mutex poisoned".to_string())?
-        .last_window_state
-        .as_ref()
-        .and_then(|value| value.placement_diagnostics.as_ref())
-        .and_then(|value| value.applied_native_frame);
     pointer::install(app, &window, OVERLAY_POINTER_EVENT)
         .map_err(|_| "pointer_unavailable".to_string())?;
     let layer_policy_changed = cfg!(target_os = "linux")
@@ -847,4 +880,37 @@ mod tests {
         assert!(should_update_hit_rect(true, Some(rect), rect));
         assert!(should_update_hit_rect(false, Some(rect), (10.0, 0.0, 464.0, 420.0)));
     }
+
+    #[test]
+    fn unchanged_activity_overlay_sync_short_circuits_before_projection() {
+        let state = super::super::ActivityOverlayState::default();
+        let payload = super::super::DesktopActivityOverlaySyncPayload {
+            visible: true,
+            model: serde_json::json!({ "sessions": [{"id": "s1"}], "attentionCount": 1 }),
+            policy: super::super::DesktopActivityOverlayPolicyPayload {
+                enabled: true,
+                always_on_top: true,
+                dock: super::super::dock::Dock::Top,
+                idle: super::super::DesktopActivityOverlayIdle::Tip,
+                display_mode: "automatic".into(),
+                content: serde_json::Map::new(),
+            },
+        };
+        assert!(matches!(
+            super::super::record_activity_overlay_sync(&state, payload.clone()).unwrap(),
+            super::super::OverlaySyncAction::Reframe
+        ));
+        let _ = update_projection(&state, None, None).unwrap();
+        assert!(matches!(
+            super::super::record_activity_overlay_sync(&state, payload.clone()).unwrap(),
+            super::super::OverlaySyncAction::Unchanged
+        ));
+        let mut changed = payload;
+        changed.model = serde_json::json!({ "sessions": [{"id": "s1"}, {"id": "s2"}], "attentionCount": 2 });
+        assert!(matches!(
+            super::super::record_activity_overlay_sync(&state, changed).unwrap(),
+            super::super::OverlaySyncAction::PublishOnly
+        ));
+    }
+
 }

@@ -12,7 +12,7 @@ import { invokeDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desk
 import { t } from '@/text';
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { scmReviewComparisonOfSource } from '@/sync/domains/scm/diffSummary/selection';
-import { AppWindowRecordSchema, readDesktopAppWindowRecord, type AppWindowRecord } from './appWindowBoot';
+import { AppWindowRecordSchema, consumeDesktopAppWindowBootRecord, readDesktopAppWindowRecord, type AppWindowRecord } from './appWindowBoot';
 import { resolveDesktopWindowContext } from './isDesktopAuxiliaryWindowContext';
 import { failDesktopAppWindow } from './appWindowRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -108,7 +108,7 @@ export function AppWindowWorkspace(props: Readonly<{
                 void accept(parsed.data).catch(() => fail(parsed.data));
             });
             if (!current) { stop(); return; }
-            const initial = await readDesktopAppWindowRecord();
+            const initial = consumeDesktopAppWindowBootRecord() ?? await readDesktopAppWindowRecord();
             if (!published) await accept(initial);
         })().catch(() => fail());
         return () => { current = false; stop?.(); };

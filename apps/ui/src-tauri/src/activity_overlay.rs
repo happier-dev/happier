@@ -261,7 +261,7 @@ struct ActivityOverlayRuntimeState {
 }
 
 #[cfg(desktop)]
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopActivityOverlaySyncPayload {
     pub visible: bool,
@@ -588,28 +588,50 @@ pub fn desktop_displays_list<R:Runtime>(app:AppHandle<R>, state:State<'_,Activit
 
 
 #[cfg(desktop)]
+enum OverlaySyncAction {
+    Unchanged,
+    PublishOnly,
+    Reframe,
+}
+
+#[cfg(desktop)]
+fn record_activity_overlay_sync(
+    state: &ActivityOverlayState,
+    payload: DesktopActivityOverlaySyncPayload,
+) -> Result<OverlaySyncAction, String> {
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|_| "Desktop activity overlay state mutex poisoned".to_string())?;
+    if guard.last_sync_payload.as_ref() == Some(&payload) && guard.last_window_state.is_some() {
+        return Ok(OverlaySyncAction::Unchanged);
+    }
+    let follows_main = payload.policy.display_mode == "main";
+    let changed = sync_requires_frame(guard.last_sync_payload.as_ref(), &payload, guard.present);
+    if changed {
+        guard.envelope = None;
+    }
+    guard.last_sync_payload = Some(payload);
+    state.1.set_follows_main_display(follows_main);
+    Ok(if changed {
+        OverlaySyncAction::Reframe
+    } else {
+        OverlaySyncAction::PublishOnly
+    })
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 pub fn desktop_activity_overlay_sync<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, ActivityOverlayState>,
     payload: DesktopActivityOverlaySyncPayload,
 ) -> Result<(), String> {
-
-    let reframe = {
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "Desktop activity overlay state mutex poisoned".to_string())?;
-        let follows_main = payload.policy.display_mode == "main";
-        let changed = sync_requires_frame(guard.last_sync_payload.as_ref(), &payload, guard.present);
-        if changed { guard.envelope = None; }
-        guard.last_sync_payload = Some(payload);
-        state.1.set_follows_main_display(follows_main);
-        changed
-    };
-
-    if reframe { apply_overlay_state(&app, state.inner())?; } else { publish_overlay_state(&app, state.inner())?; }
-    Ok(())
+    match record_activity_overlay_sync(state.inner(), payload)? {
+        OverlaySyncAction::Unchanged => Ok(()),
+        OverlaySyncAction::Reframe => apply_overlay_state(&app, state.inner()),
+        OverlaySyncAction::PublishOnly => publish_overlay_state(&app, state.inner()),
+    }
 }
 
 #[cfg(desktop)]

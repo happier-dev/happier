@@ -14,11 +14,14 @@ pub(crate) struct DiagnosticsQueue {
 }
 
 impl DiagnosticsQueue {
-    pub(super) fn record(&mut self, message: String) {
+    /// Records a diagnostic envelope and returns `true` only on the idle -> non-empty transition
+    /// so bursts emit one edge-triggered availability signal until the consumer drains.
+    pub(super) fn record(&mut self, message: String) -> bool {
+        let should_notify = self.entries.is_empty() && self.dropped_message_count == 0;
         let bytes = message.len();
         if bytes > DESKTOP_BROWSER_DIAGNOSTICS_MAX_MESSAGE_BYTES {
             self.dropped_message_count += 1;
-            return;
+            return should_notify;
         }
         self.buffered_bytes += bytes;
         self.entries.push_back(message);
@@ -30,6 +33,7 @@ impl DiagnosticsQueue {
                 self.dropped_message_count += 1;
             }
         }
+        should_notify
     }
 
     pub(super) fn drain(&mut self) -> (Vec<String>, usize) {

@@ -80,6 +80,7 @@ struct DesktopPetOverlayRuntimeState {
     written_revision: u64,
     active_pointer_id: Option<String>,
     momentum_generation: u64,
+    momentum_remaining_ticks: usize,
     drag_monitors: Option<Vec<DesktopPetOverlayMonitorRect>>,
 }
 
@@ -141,27 +142,18 @@ struct PetWindowStateEvent<'a> {
     availability: Value,
 }
 
-/// Routine pet state syncs & momentum ticks target only the two windows that consume pet state
-/// (`main` and `pet_overlay`), avoiding redundant broadcasts to every secondary/capture/overlay webview.
+/// Routine pet state syncs & momentum ticks target only `pet_overlay`; `main` only consumes
+/// host `availability`, which is delivered on transitions via `emit_pet_window_state_broadcast`.
 fn emit_pet_window_state<R: Runtime>(app: &AppHandle<R>, window: &DesktopPetOverlayWindowStatePayload) -> Result<(), String> {
+    if app.get_webview_window(PET_OVERLAY_WINDOW_LABEL).is_none() {
+        return Ok(());
+    }
     let payload = PetWindowStateEvent {
         window,
         availability: serde_json::json!({ "pet": host_availability(app) }),
     };
-    let mut first_error = None;
-    for target in [MAIN_WINDOW_LABEL, PET_OVERLAY_WINDOW_LABEL] {
-        if app.get_webview_window(target).is_some() {
-            if let Err(error) = app.emit_to(target, PET_OVERLAY_STATE_EVENT, &payload) {
-                if first_error.is_none() {
-                    first_error = Some(error.to_string());
-                }
-            }
-        }
-    }
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    app.emit_to(PET_OVERLAY_WINDOW_LABEL, PET_OVERLAY_STATE_EVENT, &payload)
+        .map_err(|error| error.to_string())
 }
 
 /// Availability transitions (native pointer failure/recovery) broadcast to all windows so any
@@ -191,6 +183,7 @@ pub(crate) fn release_for_menu_bar(app: &AppHandle) {
         guard.element_metrics = None;
         guard.active_pointer_id = None;
         guard.momentum_generation = guard.momentum_generation.wrapping_add(1);
+        guard.momentum_remaining_ticks = 0;
         guard.drag_monitors = None;
     };
 }
@@ -404,6 +397,25 @@ pub struct DesktopPetOverlayInteractionResultPayload {
     pub error: Option<String>,
 }
 
+/// Returns `false` when only `activity` changed on an already-materialized visible pet overlay,
+/// allowing content-only syncs to update and emit without OS monitor enumeration or native reframing.
+fn pet_sync_requires_reframe(
+    guard: &DesktopPetOverlayRuntimeState,
+    next: &DesktopPetOverlaySyncPayload,
+) -> bool {
+    let (Some(previous), Some(window_state)) = (guard.last_sync_payload.as_ref(), guard.window_state.as_ref()) else {
+        return true;
+    };
+    if !next.visible || !next.policy.enabled || !window_state.visible {
+        return true;
+    }
+    previous.visible != next.visible
+        || previous.expanded != next.expanded
+        || previous.window != next.window
+        || previous.native_mouse_tracking_enabled != next.native_mouse_tracking_enabled
+        || previous.policy != next.policy
+}
+
 #[tauri::command]
 pub fn sync_desktop_pet_overlay_state<R: Runtime>(
     app: AppHandle<R>,
@@ -426,8 +438,21 @@ pub fn sync_desktop_pet_overlay_state<R: Runtime>(
         if should_skip_unchanged_sync(&guard, &payload) {
             return Ok(());
         }
+        if !pet_sync_requires_reframe(&guard, &payload) {
+            guard.last_sync_payload = Some(payload.clone());
+            if let Some(window_state) = guard.window_state.as_mut() {
+                window_state.activity = payload.activity;
+                let updated = window_state.clone();
+                drop(guard);
+                emit_pet_window_state(&app, &updated)?;
+                return Ok(());
+            }
+        }
         guard.last_sync_payload = Some(payload.clone());
         guard.drag_monitors = None;
+        if !payload.visible || !payload.policy.enabled {
+            guard.momentum_remaining_ticks = 0;
+        }
         (guard.drag_offset.clone(), guard.element_metrics.clone())
     };
 
@@ -612,6 +637,7 @@ pub fn desktop_pet_overlay_start_drag_session<R: Runtime>(
     require_enabled_overlay_interaction(&guard)?;
     guard.active_pointer_id = Some(payload.pointer_id);
     guard.momentum_generation = guard.momentum_generation.wrapping_add(1);
+    guard.momentum_remaining_ticks = 0;
     guard.drag_monitors = None;
     Ok(())
 }
@@ -728,7 +754,7 @@ pub fn desktop_pet_overlay_release_drag_velocity<R: Runtime>(
         return Err("Desktop pet overlay velocity sample window must be positive".to_string());
     }
 
-    let (generation, velocity) = {
+    let plan = {
         let mut guard = state
             .0
             .runtime
@@ -738,12 +764,13 @@ pub fn desktop_pet_overlay_release_drag_velocity<R: Runtime>(
         require_enabled_overlay_interaction(&guard)?;
         require_active_pointer(&guard, &payload.pointer_id)?;
         guard.momentum_generation = guard.momentum_generation.wrapping_add(1);
-        (
-            guard.momentum_generation,
-            cap_velocity(payload.vx, payload.vy),
-        )
+        let generation = guard.momentum_generation;
+        let velocity = cap_velocity(payload.vx, payload.vy);
+        let plan = resolve_pet_overlay_momentum_plan(generation, velocity);
+        guard.momentum_remaining_ticks = plan.deltas.len();
+        plan
     };
-    Ok(resolve_pet_overlay_momentum_plan(generation, velocity))
+    Ok(plan)
 }
 
 #[tauri::command]
@@ -816,6 +843,7 @@ pub fn desktop_pet_overlay_reset_position<R: Runtime>(
         guard.drag_offset_loaded = true;
         guard.persisted_drag_offset = Some(PersistedPetOverlayDragOffset::default());
         guard.written_revision = guard.persisted_revision;
+        guard.momentum_remaining_ticks = 0;
         guard.drag_monitors = None;
         (
             guard.last_sync_payload.clone(),
@@ -924,7 +952,7 @@ fn ensure_drag_offset_loaded<R: Runtime>(
 /// Marks the drag offset for background persistence only when it actually changed and no
 /// interactive pointer drag is currently in flight (moves live, writes once on commit).
 fn mark_drag_offset_dirty_if_needed(state: &mut DesktopPetOverlayRuntimeState) -> bool {
-    if state.active_pointer_id.is_some() {
+    if state.active_pointer_id.is_some() || state.momentum_remaining_ticks > 0 {
         return false;
     }
     if state.persisted_drag_offset.as_ref() == Some(&state.drag_offset) {
@@ -1541,6 +1569,7 @@ fn apply_pet_overlay_momentum_delta<R: Runtime>(
                 )
             });
         guard.drag_offset = next_offset;
+        guard.momentum_remaining_ticks = guard.momentum_remaining_ticks.saturating_sub(1);
         (
             guard.last_sync_payload.clone(),
             guard.drag_offset.clone(),
@@ -2398,4 +2427,49 @@ mod tests {
         }
         assert_eq!(enumerations, 1, "120 drag frames must enumerate OS monitors once, not 120 times");
     }
+
+    #[test]
+    fn momentum_glide_persists_once_on_final_tick_and_content_only_sync_skips_reframe() {
+        let mut rt = DesktopPetOverlayRuntimeState::default();
+        rt.drag_offset_loaded = true;
+        rt.persisted_drag_offset = Some(PersistedPetOverlayDragOffset::default());
+        rt.momentum_remaining_ticks = 56;
+        let mut persist_triggers = 0usize;
+        for tick in 1..=56 {
+            rt.drag_offset = PersistedPetOverlayDragOffset {
+                x: tick as f64 * 2.0,
+                y: tick as f64,
+                monitor_id: Some("m1".into()),
+            };
+            rt.momentum_remaining_ticks = rt.momentum_remaining_ticks.saturating_sub(1);
+            if mark_drag_offset_dirty_if_needed(&mut rt) {
+                persist_triggers += 1;
+            }
+        }
+        assert_eq!(persist_triggers, 1, "56 momentum ticks must persist exactly once on final tick");
+
+        let mut base = sync_payload_with_input_lock(false);
+        base.activity = Some(json!({"state": "idle"}));
+        rt.last_sync_payload = Some(base.clone());
+        rt.window_state = Some(DesktopPetOverlayWindowStatePayload {
+            visible: true,
+            input_locked: false,
+            monitor_id: Some("m1".into()),
+            logical_position: LogicalPointPayload { x: 10.0, y: 10.0 },
+            logical_size: base.window.clone(),
+            scale_factor: 1.0,
+            last_placement_recovery_code: None,
+            placement_diagnostics: None,
+            activity: base.activity.clone(),
+            layout: None,
+        });
+        let mut activity_only = base.clone();
+        activity_only.activity = Some(json!({"state": "working", "count": 3}));
+        assert!(!pet_sync_requires_reframe(&rt, &activity_only));
+
+        let mut expanded_change = base.clone();
+        expanded_change.expanded = true;
+        assert!(pet_sync_requires_reframe(&rt, &expanded_change));
+    }
+
 }

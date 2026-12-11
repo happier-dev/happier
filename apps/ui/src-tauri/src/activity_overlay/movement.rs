@@ -18,7 +18,9 @@ pub fn desktop_activity_overlay_move<R: Runtime>(
         .as_ref()
         .map(|p| p.policy.clone())
         .ok_or_else(|| "Desktop notch has no synced policy".to_string())?;
-    let (selected, _, visible) = displays::placement(&app, &state, &policy.display_mode)?;
+    let placement = displays::placement(&app, &state, &policy.display_mode)?;
+    let (selected, _, visible) = &placement;
+    let mut positions_to_persist: Option<storage::NotchPositions> = None;
     {
         let mut guard = state.0.lock().map_err(|e| e.to_string())?;
         let extent = guard.rest_extent.unwrap_or(DesktopActivityOverlayExtent {
@@ -40,8 +42,8 @@ pub fn desktop_activity_overlay_move<R: Runtime>(
             &policy,
             present,
             extent,
-            &selected,
-            visible,
+            selected,
+            *visible,
             &guard.notch_positions,
         );
         let moved = storage::update_notch_position(
@@ -52,7 +54,10 @@ pub fn desktop_activity_overlay_move<R: Runtime>(
             position,
             delta,
             commit,
-            |positions| storage::persist_notch_positions(&app, positions),
+            |positions| {
+                positions_to_persist = Some(positions.clone());
+                Ok(())
+            },
         )?;
         if !moved {
             return Ok(());
@@ -61,5 +66,14 @@ pub fn desktop_activity_overlay_move<R: Runtime>(
         // animation envelope and grow the window across the drag path.
         guard.envelope = None;
     }
-    window_lifecycle::apply_overlay_state(&app, &state)
+    if let Some(positions) = positions_to_persist {
+        // Persist notch position off the state mutex and GUI main thread.
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = storage::persist_notch_positions(&app_handle, &positions) {
+                log::warn!("could not persist notch position: {error}");
+            }
+        });
+    }
+    window_lifecycle::apply_overlay_state_with_placement(&app, &state, Some(placement))
 }

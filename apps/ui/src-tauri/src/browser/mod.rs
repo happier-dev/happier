@@ -1259,7 +1259,6 @@ fn write_recording_frame_file(
             .open(&temp_path)
             .map_err(|error| error.to_string())?;
         file.write_all(bytes).map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
         Ok(())
     })();
     if let Err(error) = write_result {
@@ -1435,14 +1434,17 @@ impl DesktopBrowserDiagnosticsSink {
         else {
             return;
         };
-        let mut entries = buffer.lock().expect("browser diagnostics lock poisoned");
-        entries.record(message);
-        drop(entries);
-        if let Some((key, notifier)) = notifier {
-            (notifier.0)(DesktopBrowserViewEvent::DiagnosticsAvailable {
-                browser_session_id: key.browser_session_id.clone(),
-                view_id: key.view_id.clone(),
-            });
+        let should_notify = {
+            let mut entries = buffer.lock().expect("browser diagnostics lock poisoned");
+            entries.record(message)
+        };
+        if should_notify {
+            if let Some((key, notifier)) = notifier {
+                (notifier.0)(DesktopBrowserViewEvent::DiagnosticsAvailable {
+                    browser_session_id: key.browser_session_id.clone(),
+                    view_id: key.view_id.clone(),
+                });
+            }
         }
     }
 }
@@ -1998,27 +2000,42 @@ fn capture_wry_webview_snapshot(
             if size.width <= 0.0 || size.height <= 0.0 {
                 return Err("native WKWebView snapshot returned an empty image".to_string());
             }
-            let encoded = encode_macos_snapshot_image_as_png(&image)?;
-            let size_bytes = encoded.bytes.len();
+            let raw = extract_macos_snapshot_rgba(&image)?;
             let captured_at_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|error| error.to_string())?
                 .as_millis() as u64;
-            Ok(DesktopBrowserCapturedSnapshot {
-                browser_session_id: String::new(),
-                view_id: String::new(),
-                navigation_generation: 0,
-                capture_request_id: String::new(),
-                captured_at_ms,
-                mime_type: "image/png".to_string(),
-                width: encoded.width,
-                height: encoded.height,
-                scale_factor: encoded.width as f64 / size.width,
-                size_bytes,
-                bytes: encoded.bytes,
-            })
+            Ok((raw, size.width, captured_at_ms))
         })();
-        completion(result);
+        match result {
+            Ok((raw, logical_width, captured_at_ms)) => {
+                // Offload PNG compression off the macOS GUI main thread so snapshots
+                // and recording frames never stall interactive rendering.
+                tauri::async_runtime::spawn_blocking(move || {
+                    let encoded = (|| -> Result<DesktopBrowserCapturedSnapshot, String> {
+                        let bytes = encode_rgba_png(raw.width, raw.height, &raw.rgba)?;
+                        let size_bytes = bytes.len();
+                        let width = png_dimension(raw.width, "width")?;
+                        let height = png_dimension(raw.height, "height")?;
+                        Ok(DesktopBrowserCapturedSnapshot {
+                            browser_session_id: String::new(),
+                            view_id: String::new(),
+                            navigation_generation: 0,
+                            capture_request_id: String::new(),
+                            captured_at_ms,
+                            mime_type: "image/png".to_string(),
+                            width,
+                            height,
+                            scale_factor: width as f64 / logical_width,
+                            size_bytes,
+                            bytes,
+                        })
+                    })();
+                    completion(encoded);
+                });
+            }
+            Err(error) => completion(Err(error)),
+        }
     });
 
     unsafe {
@@ -2038,9 +2055,16 @@ struct MacOsSnapshotPng {
 }
 
 #[cfg(target_os = "macos")]
-fn encode_macos_snapshot_image_as_png(
+struct MacOsSnapshotRgba {
+    rgba: Vec<u8>,
+    width: usize,
+    height: usize,
+}
+
+#[cfg(target_os = "macos")]
+fn extract_macos_snapshot_rgba(
     image: &objc2_app_kit::NSImage,
-) -> Result<MacOsSnapshotPng, String> {
+) -> Result<MacOsSnapshotRgba, String> {
     use objc2_core_graphics::{
         CGBitmapContextCreate, CGBitmapInfo, CGColorSpace, CGContext, CGImageAlphaInfo,
     };
@@ -2092,14 +2116,27 @@ fn encode_macos_snapshot_image_as_png(
         CGContext::draw_image(Some(&context), draw_rect, Some(&cg_image));
     }
 
-    Ok(MacOsSnapshotPng {
-        bytes: encode_rgba_png(width, height, &rgba)?,
-        width: png_dimension(width, "width")?,
-        height: png_dimension(height, "height")?,
+    Ok(MacOsSnapshotRgba {
+        rgba,
+        width,
+        height,
     })
 }
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(not(test), allow(dead_code))]
+fn encode_macos_snapshot_image_as_png(
+    image: &objc2_app_kit::NSImage,
+) -> Result<MacOsSnapshotPng, String> {
+    let raw = extract_macos_snapshot_rgba(image)?;
+    Ok(MacOsSnapshotPng {
+        bytes: encode_rgba_png(raw.width, raw.height, &raw.rgba)?,
+        width: png_dimension(raw.width, "width")?,
+        height: png_dimension(raw.height, "height")?,
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn encode_rgba_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(
@@ -2109,6 +2146,7 @@ fn encode_rgba_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, 
     );
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder
         .write_header()
         .map_err(|error| format!("native WKWebView snapshot PNG header failed: {error}"))?;
@@ -2123,7 +2161,7 @@ fn encode_rgba_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn png_dimension(value: usize, label: &str) -> Result<u32, String> {
     u32::try_from(value).map_err(|_| format!("native WKWebView snapshot PNG {label} exceeded u32"))
 }
