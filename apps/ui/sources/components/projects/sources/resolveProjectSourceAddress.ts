@@ -11,6 +11,7 @@ import type { MachineInventoryStatus } from '@/sync/domains/machines/machineInve
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { t } from '@/text';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export type ProjectSourceAddressMachines = Readonly<{
   inventoryStatus: MachineInventoryStatus;
@@ -34,7 +35,7 @@ export type ProjectSourceAddressResolution =
   | Readonly<{ kind: 'waiting_for_machines'; address: string; preferredMachineId?: string | null }>
   | Readonly<{ kind: 'resolving'; address: string; machineId: string }>
   | Readonly<{ kind: 'no_reachable_machine'; address: string }>
-  /** The Home's Machine list could not be read, or the asked Machine's check failed (then it is named, with its code). */
+  /** The Home's Machine list could not be read, or the asked Machine's check failed (then it is named). */
   | Readonly<{ kind: 'unavailable'; address: string; machineId?: string; errorCode?: string }>
   | (ScmHostingRepositoryResolveAddressResponseV1 &
       Readonly<{ address: string; machineId: string }>);
@@ -153,7 +154,7 @@ export async function resolveProjectSourceAddress(
   }
 }
 
-/** The refusal in words; a failed check names the Machine asked and its code. */
+/** The refusal in words; a failed check names the Machine asked, and its cause reads from `presentProjectSourceAddressRefusalCause`. */
 export function presentProjectSourceAddressRefusal(
   resolution: ProjectSourceAddressResolution,
   refusal: ProjectSourceSaveDisabledReason,
@@ -161,8 +162,17 @@ export function presentProjectSourceAddressRefusal(
 ): string {
   if (refusal === 'projects.sources.addressCheckFailed') {
     return resolution.kind === 'unavailable' && resolution.machineId
-      ? t('projects.sources.addressCheckFailed', { machine: machineName(resolution.machineId), code: resolution.errorCode ?? 'invalid_response' })
+      ? t('projects.sources.addressCheckFailed', { machine: machineName(resolution.machineId) })
       : t('projects.sources.backendUnavailable');
   }
   return t(refusal);
+}
+
+/**
+ * Why a failed check failed, in the shared Action failure copy; null when the code has no words of its own, so a
+ * machine code is never shown in its place.
+ */
+export function presentProjectSourceAddressRefusalCause(resolution: ProjectSourceAddressResolution): string | null {
+  if (resolution.kind !== 'unavailable' || !resolution.errorCode) return null;
+  return resolveActionExecutionErrorMessage({ code: resolution.errorCode }, '', { closedCodesOnly: true }) || null;
 }

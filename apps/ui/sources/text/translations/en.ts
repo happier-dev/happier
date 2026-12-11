@@ -24683,7 +24683,7 @@ const enProjects = {
     outcomeFound: "A source like this is already in your list.",
     dashboardOtherHome: "On another Home",
     addressResolving: ({ machine }: { machine: string }) => `Checking the address on ${machine}…`,
-    addressCheckFailed: ({ machine, code }: { machine: string; code: string }) => `Couldn’t check this address on ${machine} (${code}).`,
+    addressCheckFailed: ({ machine }: { machine: string }) => `Couldn’t check this address on ${machine}.`,
     addressUnknown: "Happier couldn’t tell which Git host this is. Check the address.",
     addressUnsupported: "This Git host isn’t supported yet.",
     addressNoMachine: "Connect a Machine on this Home to check the address.",

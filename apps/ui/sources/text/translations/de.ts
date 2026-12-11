@@ -22002,7 +22002,7 @@ settingsSession: {
             outcomeFound: "Eine solche Quelle ist bereits in deiner Liste.",
             dashboardOtherHome: "In einem anderen Home",
             addressResolving: ({ machine }: { machine: string }) => `Adresse wird auf ${machine} geprüft…`,
-            addressCheckFailed: ({ machine, code }: { machine: string; code: string }) => `Die Adresse konnte auf ${machine} nicht geprüft werden (${code}).`,
+            addressCheckFailed: ({ machine }: { machine: string }) => `Die Adresse konnte auf ${machine} nicht geprüft werden.`,
             addressUnknown: "Happier konnte den Git-Host nicht erkennen. Prüfe die Adresse.",
             addressUnsupported: "Dieser Git-Host wird noch nicht unterstützt.",
             addressNoMachine: "Verbinde einen Rechner in diesem Home, um die Adresse zu prüfen.",

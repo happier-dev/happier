@@ -22012,7 +22012,7 @@ settingsSession: {
         outcomeFound: "Uma fonte como esta já está na sua lista.",
         dashboardOtherHome: "Em outro Home",
         addressResolving: ({ machine }: { machine: string }) => `Verificando o endereço em ${machine}…`,
-        addressCheckFailed: ({ machine, code }: { machine: string; code: string }) => `Não foi possível verificar este endereço em ${machine} (${code}).`,
+        addressCheckFailed: ({ machine }: { machine: string }) => `Não foi possível verificar este endereço em ${machine}.`,
         addressUnknown: "O Happier não conseguiu identificar o host Git. Verifique o endereço.",
         addressUnsupported: "Este host Git ainda não é compatível.",
         addressNoMachine: "Conecte uma máquina neste Home para verificar o endereço.",

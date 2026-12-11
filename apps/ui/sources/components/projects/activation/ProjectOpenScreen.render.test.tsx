@@ -790,7 +790,7 @@ describe('Project Open rendered choices', () => {
         await act(async () => { setMachine(true); });
         const where = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
         await act(async () => { where!.props.onSelect(machine.id); });
-        await vi.waitFor(() => expect(address()!.props.error).toBe(t('projects.sources.addressCheckFailed', { machine: machine.id, code: 'invalid_response' })));
+        await vi.waitFor(() => expect(address()!.props.error).toBe(t('projects.sources.addressCheckFailed', { machine: machine.id })));
         // Correcting the address withdraws the refusal for the old one while the person is still typing (QA D3).
         await act(async () => { address()!.props.onDraftChange('github.com/github/gitignore'); });
         expect(address()!.props.error).toBeNull();

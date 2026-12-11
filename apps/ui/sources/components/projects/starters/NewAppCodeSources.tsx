@@ -15,7 +15,7 @@ import {
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useProjectSourceAddress } from '@/components/projects/sources/useProjectSourceAddress';
-import { presentProjectSourceAddressRefusal } from '@/components/projects/sources/resolveProjectSourceAddress';
+import { presentProjectSourceAddressRefusal, presentProjectSourceAddressRefusalCause } from '@/components/projects/sources/resolveProjectSourceAddress';
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
 import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
@@ -297,11 +297,7 @@ export function NewAppCodeSources(
               placement="list"
               leading={<Icon name="github-logo" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
               title={refusal}
-              subtitle={
-                address.resolution.kind === 'unavailable' && address.resolution.errorCode
-                  ? address.resolution.errorCode
-                  : t('newApp.codeSearchPlaceholderShort')
-              }
+              subtitle={presentProjectSourceAddressRefusalCause(address.resolution) ?? t('newApp.codeSearchPlaceholderShort')}
               action={
                 query.trim()
                   ? {

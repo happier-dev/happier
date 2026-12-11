@@ -13,6 +13,7 @@ import {
   installDisconnectedServerSocketBoundary,
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { t } from '@/text';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -373,6 +374,33 @@ it('keeps a pasted repository on the empty Project that opened Deploy an app', a
       patch: { repository },
     })]);
     expect(homes.requestsFor('/v1/projects/sources').filter(request => request.method === 'POST')).toHaveLength(0);
+  } finally {
+    await screen.unmount();
+  }
+});
+
+// A link the asked Machine could not check is a refused row in words: the cause, never the Action's machine code.
+it('says why a link could not be checked, without a machine code, when the Machine is unreachable', async () => {
+  const { serverId } = await homeWithAddressReader('https://deploy-your-code-refused.test', 'j');
+  installDisconnectedServerSocketBoundary((socket) => {
+    configureConnectedServerSocketBoundary(socket);
+    socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event: string) => event !== SOCKET_RPC_EVENTS.CALL
+      ? { v: 1, ok: true, admittedSessionIds: [] }
+      : { ok: false, errorCode: 'machine_offline', error: 'machine_offline' });
+  });
+  const screen = await renderAccountScreen(
+    <SearchHost scope={{ serverId, accountId: 'account-owner' }} value={null} onChange={vi.fn()}
+      onChooseRepository={vi.fn()} chosenRepository={null} columns={2} />,
+  );
+  try {
+    const field = () => screen.root.findAll((node) =>
+      node.props.testID === 'newApp.code.address' && typeof node.props.onChangeText === 'function')[0]!;
+    await waitForHomeGovernance(() => expect(field()).toBeTruthy());
+    await act(async () => { field().props.onChangeText('https://github.com/acme/ops-tools'); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code.address.refusal')).toBeTruthy());
+    const shown = screen.getTextContent();
+    expect(shown).toContain(t('errors.daemonUnavailableBody'));
+    expect(shown).not.toContain('machine_offline');
   } finally {
     await screen.unmount();
   }
