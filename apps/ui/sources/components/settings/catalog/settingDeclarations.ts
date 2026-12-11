@@ -392,7 +392,11 @@ function portableStorageBinding(declaration: PortableSettingDeclarationV1): Sett
     if (declaration.anchor === 'appearance.collectionColumns') return readPortableAccountSettingBindingV1(declaration) ?? undefined;
     const binding = declaration.storage;
     if (!binding) return undefined;
-    if (binding.scope === 'account' && binding.owner === 'commandStorage') return readPortableAccountSettingBindingV1(declaration) ?? undefined;
+    if (binding.scope === 'account' && binding.owner) {
+        // The Protocol binding owner resolves every Account owner it knows; the others fall through to their host binding below.
+        const owned = readPortableAccountSettingBindingV1(declaration);
+        if (owned) return owned;
+    }
     if (declaration.anchor === COLLECTION_RAIL_WIDTH_SETTING_ANCHOR && binding.owner === COLLECTION_RAIL_WIDTH_SETTING_OWNER) {
         return collectionRailWidthStorageBinding;
     }
