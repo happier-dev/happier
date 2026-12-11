@@ -4,6 +4,7 @@ import { entityDragScopesEqualV1, type EntityDragItemV1, type EntityDragKindV1, 
 import type { EntityDropTarget } from '@/components/ui/treeDragDrop/entityDragDropTypes';
 import type { WindowBounds, WindowPointer } from '@/components/ui/treeDragDrop/treeDragDropTypes';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
@@ -60,7 +61,7 @@ export function createSideChatLauncherDropTarget(input: Readonly<{
     resolveWorkspaceTab?: (tabId: string) => EntityDragItemV1 | null;
 }>): EntityDropTarget {
     const { scope } = input;
-    const unavailable = () => ({ code: 'side_chat_unavailable', message: t('sideChat.unavailable') });
+    const unavailable = (code = 'side_chat_unavailable') => ({ code, message: resolveSideChatFailureMessage(code) });
     const acceptedKinds = input.resolveWorkspaceTab ? LAUNCHER_ACCEPTED_KINDS_WITH_TABS : LAUNCHER_ACCEPTED_KINDS_BASE;
     let lastHover: { item: EntityDragItemV1; admission: ReturnType<EntityDropTarget['resolve']> } | null = null;
     return {
@@ -89,9 +90,10 @@ export function createSideChatLauncherDropTarget(input: Readonly<{
             } catch {
                 return { status: 'unknown', reason: { code: 'action_failed', message: t('entityDragDrop.reasons.generic') } };
             }
-            if (!result.ok) return { status: 'refused', reason: { code: result.errorCode ?? 'action_failed', message: t('sideChat.unavailable') } };
+            if (!result.ok) return { status: 'refused', reason: unavailable(result.errorCode ?? 'action_failed') };
             const opened = AppShellActionOutputSchemas[SIDE_CHAT_ACTION_IDS.open].safeParse(result.result);
-            return opened.success && isSideChatOpenPresented(opened.data) ? { status: 'applied' } : { status: 'refused', reason: unavailable() };
+            if (opened.success && isSideChatOpenPresented(opened.data)) return { status: 'applied' };
+            return { status: 'refused', reason: unavailable(opened.data?.status === 'unavailable' ? opened.data.reason : undefined) };
         },
     };
 }

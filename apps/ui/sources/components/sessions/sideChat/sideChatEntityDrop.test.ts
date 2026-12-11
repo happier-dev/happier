@@ -14,10 +14,11 @@ describe('dropping a Session on Side Chat', () => {
     it('opens it there by pointer or the keyboard chooser, and refuses another Home', async () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const presentation = createSideChatPresentation(scope.serverId, true);
+        let targetAvailable = true;
         const release = registerSideChatActionOwner({
             lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             presentation, isWindowPresented: () => true, open: target => presentation.openExisting(target, undefined, {
-                isCurrent: () => true, resolve: async () => null, claim: async () => 'claimed',
+                isCurrent: () => true, resolve: async () => targetAvailable ? null : 'not_found', claim: async () => 'claimed',
             }), close: presentation.close,
         });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -45,6 +46,10 @@ describe('dropping a Session on Side Chat', () => {
             item = { kind: 'session', scope, address: { serverId: scope.serverId, sessionId: 'chosen' } };
             expect(await runtime.perform('row', 'side-chat')).toEqual({ status: 'applied' });
             expect(presentation.read().map(chat => chat.address.sessionId)).toEqual(['dragged', 'chosen']);
+
+            targetAvailable = false;
+            item = { kind: 'session', scope, address: { serverId: scope.serverId, sessionId: 'deleted' } };
+            expect(await runtime.perform('row', 'side-chat')).toMatchObject({ status: 'refused', reason: { code: 'not_found' } });
 
             const foreign = { serverId: 'other-home', accountId: 'account' };
             runtime.registerSource({ id: 'foreign', scope: foreign, isCurrent: () => true,

@@ -16,6 +16,12 @@ export function isSideChatOpenPresented(result: SideChatOpenResult | Readonly<{ 
     return result.status === 'applied' || result.reason === 'route_claim_refused';
 }
 
+export function readSideChatRouteClaimRefusal(result: SideChatRouteClaimResult): 'route_claim_unavailable' | 'route_claim_refused' | undefined {
+    if (result === 'unavailable') return 'route_claim_unavailable';
+    if (result === 'claimed_elsewhere') return 'route_claim_refused';
+    return undefined;
+}
+
 export function isSideChatBodyVisible(chat: SideChat, pageTookSeat: boolean): boolean {
     return !chat.collapsed && !pageTookSeat;
 }
@@ -295,12 +301,11 @@ export function createSideChatPresentation(
                 claim = await request.claim(target, recordRef);
             }
             if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
-            if (claim === 'unavailable') return { status: 'unavailable', reason: 'route_claim_unavailable' };
+            const reason = readSideChatRouteClaimRefusal(claim);
             // A resolved transcript with an occupied route still offers explicit reclaim in its window.
-            presentation.open(target, recordRef);
-            return claim === 'claimed_elsewhere'
-                ? { status: 'unavailable', reason: 'route_claim_refused' }
-                : { status: 'applied' };
+            const result: SideChatOpenResult = reason ? { status: 'unavailable', reason } : { status: 'applied' };
+            if (isSideChatOpenPresented(result)) presentation.open(target, recordRef);
+            return result;
         },
         focus(sessionId: string) {
             const existing = chats.find(entry => entry.address.sessionId === sessionId);

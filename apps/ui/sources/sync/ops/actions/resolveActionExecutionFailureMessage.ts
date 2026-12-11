@@ -437,6 +437,15 @@ export function resolveActionExecutionErrorMessage(error: unknown, fallbackMessa
     return readFailureMessage(error, options) ?? fallbackMessage;
 }
 
+export function resolveSideChatFailureMessage(reason?: string): string {
+    const unavailable = t('sideChat.unavailable');
+    if (reason === 'route_claim_unavailable') return `${unavailable} ${t('errors.tryAgain')}`;
+    if (reason === 'side_chat_scope_retired') return t('errors.actionTargetUnavailable');
+    if (reason === 'route_claim_refused') return t('sideChat.reclaim');
+    if (reason === 'not_found') return unavailable;
+    return resolveActionExecutionErrorMessage({ code: reason }, unavailable, { closedCodesOnly: true });
+}
+
 /** A failed plugin-setting save: the owner's typed refusal in its Settings copy, any other failure in the generic save sentence. */
 export function presentPluginSettingSaveFailure(refusalCode: string | null | undefined): string {
     const generic = t('settingsPlugins.genericSettingsSaveError');

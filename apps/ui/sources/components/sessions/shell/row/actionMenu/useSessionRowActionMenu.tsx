@@ -5,6 +5,7 @@ import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessi
 import { confirmSessionArchive } from '@/components/sessions/actions/confirmSessionArchive';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
+import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isReadableSessionSelectionCandidate } from '@/components/sessions/selection/sessionSelectionCandidates';
 import * as React from 'react';
 import type { View } from 'react-native';
@@ -425,7 +426,7 @@ export function useSessionRowActionMenu(params: Readonly<{
             const selectedAddress = normalizeSessionAddress(reminderTarget.serverId, reminderTarget.sessionId);
             const opened = selectedAddress ? await sideChat?.open(selectedAddress) : undefined;
             if (opened && isSideChatOpenPresented(opened)) params.onOpenedInSideChat?.();
-            else Modal.alert(t('common.error'), t('sideChat.unavailable'));
+            else Modal.alert(t('common.error'), resolveSideChatFailureMessage(opened?.status === 'unavailable' ? opened.reason : undefined));
             return;
         }
         const membershipChoice = spaceMembershipMenu?.choices.get(itemId);

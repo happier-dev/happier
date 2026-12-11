@@ -28,6 +28,8 @@ import { Text } from '@/components/ui/text/Text';
 import { VOICE_ORB_Z_INDEX } from '@/components/voice/presence/voicePresenceGeometry';
 import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { readDocumentFocusReturnTarget, readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
+import { Modal } from '@/modal';
+import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useActiveServerAccountScopeLifetime, useSessionSelector } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -54,7 +56,7 @@ import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
-import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
+import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, readSideChatRouteClaimRefusal, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
 
 const EMPTY_ADDRESSES: readonly SideChatTarget[] = Object.freeze([]);
@@ -364,11 +366,13 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         setDraft(null);
         draft.seed?.onCreated?.(target);
     }, [draft, lifetime, presentation]);
-    const reclaim = React.useCallback((chat: SideChat) => {
+    const reclaim = React.useCallback(async (chat: SideChat) => {
         if (!lifetime?.isCurrent()) return;
-        return claimSideChatCurrentUiRoute({
+        const result = await claimSideChatCurrentUiRoute({
             ...chat.address, accountId: lifetime.scope.accountId, recordPin: chat.recordRef, reclaim: true,
-        }).then(() => undefined);
+        });
+        const reason = readSideChatRouteClaimRefusal(result);
+        if (reason && lifetime.isCurrent()) Modal.alert(t('sideChat.reclaim'), resolveSideChatFailureMessage(reason));
     }, [lifetime]);
     const restoreOpener = React.useCallback(() => {
         restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);

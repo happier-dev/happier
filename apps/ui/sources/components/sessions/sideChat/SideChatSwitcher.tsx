@@ -19,6 +19,7 @@ import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { getSessionName, getSessionStatus, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
 import type { SideChatTarget } from './SideChatProvider';
@@ -147,7 +148,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
     const choose = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
         const result = await (record ? open(target, record) : open(target));
         if (isSideChatOpenPresented(result)) onClose();
-        else Modal.alert(t('common.error'), t('sideChat.unavailable'));
+        else if (result.status === 'unavailable') Modal.alert(t('common.error'), resolveSideChatFailureMessage(result.reason));
     }, [onClose, open]);
     const chooseForRecord = React.useCallback(({ serverId, sessionId }: SideChatTarget) => {
         choose({ serverId, sessionId }, recordRef ?? undefined);
