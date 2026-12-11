@@ -8,9 +8,10 @@ discover each tool as needed.
 
 ## Availability
 
-This guide describes unreleased 0.3 development. The Home must advertise
-`sessions.codeMode`. Native Code Mode also depends on the Agent, model,
-and session runtime.
+This guide describes unreleased 0.3 development. The Home advertises
+`sessions.codeMode` by default. Home operators can set
+`HAPPIER_FEATURE_SESSIONS_CODE_MODE__ENABLED=0` to disable it.
+Native Code Mode also depends on the Agent, model, and session runtime.
 
 ## Choose when an MCP server loads
 
@@ -36,9 +37,11 @@ tool catalog, read descriptions and input schemas, and call the tools it can acc
 Expand a **Script** card in the transcript to inspect its code and recorded
 calls. Check the collapsed card for any pending approval.
 
-An Agent with shell access can run `happier tools run <file>` in a supported
-session with the script runner enabled. The command uses that session's tool
-connection and runs with the Agent shell's access.
+In a native MCP session, Happier offers the shell script runner when the
+session admits at least one on-demand MCP server and supports the local
+runner transport. An Agent with shell access can use `happier tools run <file>`
+to group calls. The command uses the session's tool connection and runs with
+the Agent shell's access.
 
 ## Related
 

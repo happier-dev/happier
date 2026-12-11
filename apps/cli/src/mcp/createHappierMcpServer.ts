@@ -1099,10 +1099,10 @@ export function createHappierMcpServer(
   toolNames: string[];
   executeTool(request: HappierMcpToolExecuteRequest): Promise<HappierBuiltInToolDispatchResult>;
 } {
-  const sessionToolsBridge = opts?.sessionToolsBridge;
+  const codeMode = opts?.sessionToolsBridge?.codeMode;
   const sessionMetadataSnapshot = client.getMetadataSnapshot?.() ?? null;
   const happierToolsEnabled = opts?.happierToolsEnabled ?? isSessionHappierToolsEnabled(sessionMetadataSnapshot);
-  const sessionToolsBootstrap = happierToolsEnabled && sessionToolsBridge?.codeMode?.bootstrap === true;
+  const sessionToolsBootstrap = happierToolsEnabled && codeMode?.bootstrap === true;
   const toolExecutionSignal = opts?.toolExecutionSignal ?? client.getHostTurnAbortSignal?.() ?? undefined;
 
   const mcp = new McpServer({
@@ -1111,7 +1111,7 @@ export function createHappierMcpServer(
   }, { capabilities: {
     resources: { subscribe: true },
     ...(sessionToolsBootstrap ? { experimental: { [SESSION_MCP_CODE_MODE_CAPABILITY]: {
-      scriptRunner: sessionToolsBridge?.codeMode?.scriptRunner === true || sessionToolsBootstrap,
+      scriptRunner: codeMode?.scriptRunner === true,
     } } } : {}),
   } });
 

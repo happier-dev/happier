@@ -19,7 +19,7 @@ describe('tools run', () => {
       servers: [{ ...codeModeStdioServer('records', ['count', 'write']),
         tools: { default: 'allow_all', overrides: { write: 'ask' }, loading: 'on_demand' },
       }],
-      profile: { scriptRunnerEnabled: true, mcpPermissionHandler: permission },
+      profile: { mcpPermissionHandler: permission },
       session: { getActiveTurnAdmissionWitness },
     });
     const contextFile = join(fileRoot, 'context.json');

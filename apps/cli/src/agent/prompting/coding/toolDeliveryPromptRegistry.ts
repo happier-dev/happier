@@ -6,7 +6,7 @@ import {
 } from '@happier-dev/protocol/workspaces/projectAgentGuidanceV1';
 import type { AgentToolsDelivery, PromptBlockV1 } from '@happier-dev/protocol';
 
-import { buildHappierToolsPromptAppendix } from '@/agent/tools/happierTools/runtime/buildHappierToolsPromptAppendix';
+import { buildHappierToolsPromptAppendix, buildHappierToolsScriptRunnerExample } from '@/agent/tools/happierTools/runtime/buildHappierToolsPromptAppendix';
 import { buildHappierCompactVisualPromptGuidance } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 
 export function resolveCodingToolDeliveryBlocks(args: Readonly<{
@@ -52,7 +52,13 @@ export function resolveCodingToolDeliveryBlocks(args: Readonly<{
     text: buildHappierCompactVisualPromptGuidance({ visualSuggestions: behavior.visualSuggestions }),
   }, ...(args.codeMode?.bootstrap ? [{
     id: 'tool_delivery.session_tool_discovery', scope: 'tool_delivery' as const,
-    text: `Use \`tools_search\` to find Actions and configured tools, \`tools_describe\` to read their inputs, and \`tools_call\` to invoke them. Each tool retains its own approval policy.${deferredSuffix}`,
+    text: [
+      `Use \`tools_search\` to find Actions and configured tools, \`tools_describe\` to read their inputs, and \`tools_call\` to invoke them. Each tool retains its own approval policy.${deferredSuffix}`,
+      ...(args.codeMode.scriptRunner ? [
+        'For several dependent calls, you can also use `tools run` from the Session shell.',
+        buildHappierToolsScriptRunnerExample(),
+      ] : []),
+    ].join('\n'),
   }] : [])];
   if (!args.sessionId || !args.directory) return [scmGuidance, ...projectComputeGuidanceBlocks];
 

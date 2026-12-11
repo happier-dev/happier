@@ -21,7 +21,7 @@ import type { ExecutionRunOccurrenceWitnessV1 } from '@/agent/runtime/bridges/ex
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
-import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { isSessionHappierToolsEnabled, readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { SESSION_RUN_PROMPT_READ_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { SessionCapabilityNoticeV1Schema, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import type { AccountSettings, ActionExecutorDeps, SessionRunPromptReadActionIdV1 } from '@happier-dev/protocol';
@@ -386,9 +386,17 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   const readConfinement = () => params.unlistedTools === 'deny'
     || (scopedSession.getMetadataSnapshot?.() ?? params.sessionMetadata)?.unlistedTools === 'deny'
     || hasNoTools();
-  const scriptRunner = codeModeEnabled && params.scriptRunnerEnabled === true
-    && supportsSessionMcpLocalTransport() && !readConfinement();
-  let codeMode = { bootstrap: scriptRunner, scriptRunner };
+  const hasSessionToolsBridge = params.includeHappierMcpServer !== false || params.localTransport !== undefined;
+  const disabledCodeMode = { bootstrap: false, scriptRunner: false };
+  const resolveCodeMode = (hasDeferredServers: boolean) => {
+    if (!codeModeEnabled || !hasSessionToolsBridge || (!hasDeferredServers && params.scriptRunnerEnabled !== true)
+      || readConfinement() || !isSessionHappierToolsEnabled(params.sessionMetadata ?? scopedSession.getMetadataSnapshot?.())) {
+      return disabledCodeMode;
+    }
+    const scriptRunner = supportsSessionMcpLocalTransport();
+    return { bootstrap: hasDeferredServers || scriptRunner, scriptRunner };
+  };
+  let codeMode = resolveCodeMode(false);
   const nativeMcpEligible = params.agentAcceptsUserMcp ?? params.agentId == null;
   const selectForSessionTools = codeModeEnabled || params.localTransport !== undefined;
   const accountScopeKey = accountCredentials ? operationContext
@@ -585,14 +593,13 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       const policy = mcpSettings.pluginServers?.[server.serverId]?.tools ?? server.config.tools;
       if (server.enabled && resolveMcpToolLoadingV1(policy) === 'on_demand') onDemandNames.add(name);
     }
-    codeMode = { scriptRunner, bootstrap: scriptRunner || (!readConfinement() && onDemandNames.size > 0) };
+    codeMode = resolveCodeMode(onDemandNames.size > 0);
   }
   let customIdentities: Readonly<Record<string, McpServerIdentity>> = {};
   let selectedMaterials: readonly AgentLaunchSelectedMaterial[] = [];
   const managedNativeMcp = nativeMcpEligible && !params.resolvedMcpServers
     && Object.entries(resolvedSelection?.selectedServersByName ?? {})
       .some(([name, server]) => server.enabled && !onDemandNames.has(name));
-  const hasSessionToolsBridge = params.includeHappierMcpServer !== false || params.localTransport !== undefined;
   const hasSessionMcpEndpoint = hasSessionToolsBridge || managedNativeMcp;
   const appsEnabled = !run && hasSessionMcpEndpoint && resolvedSelection !== null && !params.resolvedMcpServers;
   const pool = createSessionCustomMcpClientPool({
@@ -748,7 +755,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     ? { ...builtIn.mcpServers, happier: withNativeContext(builtIn.mcpServers.happier) } : builtIn.mcpServers;
   const advertisedBuiltInMcpServers = params.includeHappierMcpServer === false ? emptyMcpServers : nativeBuiltInServers;
   const contextFile = nativeContextFile ?? builtIn.happierMcpServer.contextFilePath;
-  const cliBinary = scriptRunner ? params.managedHappierBinaryPath
+  const cliBinary = params.scriptRunnerEnabled === true && codeMode.scriptRunner ? params.managedHappierBinaryPath
     ?? (await import('@/utils/spawnHappyCLI')).buildHappyCliSubprocessLaunchSpec([], { environment: env }) : undefined;
   const agentEnvironment = contextFile
     ? Object.freeze({ [SESSION_MCP_CONTEXT_FILE_ENV]: contextFile,
@@ -954,7 +961,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     .filter(name => customServers.has(name))
     .map(name => resolvedSelection.itemsByName[name]?.name ?? name)
     .sort((a, b) => a.localeCompare(b));
-  codeMode = { scriptRunner, bootstrap: scriptRunner || deferredServers.length > 0,
+  codeMode = { ...resolveCodeMode(deferredServers.length > 0),
     ...(deferredServers.length > 0 ? { onDemandServers: deferredServers } : {}) };
   const serversById = params.resolvedMcpServers ? null : new Map(mcpSettings.servers.map(server => [server.id, server] as const));
   const bindingsById = params.resolvedMcpServers ? null : new Map(mcpSettings.bindings.map(binding => [binding.id, binding] as const));

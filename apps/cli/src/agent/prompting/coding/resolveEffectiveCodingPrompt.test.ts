@@ -904,6 +904,19 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
     });
     expect(withDeferred).toContain('Use `tools_search`');
     expect(withDeferred).toContain('Deferred MCP servers: github, linear.');
+    expect(withDeferred).not.toContain('tools run');
+
+    const withRunner = await resolveEffectiveCodingPromptText({
+      credentials: createCredentials(),
+      settings: {},
+      profileId: null,
+      executionRunsFeatureEnabled: false,
+      toolDelivery: 'native_mcp',
+      codeMode: { bootstrap: true, scriptRunner: true, onDemandServers: ['github'] },
+      readArtifact: async () => null,
+    });
+    expect(withRunner).toContain('tools run');
+    expect(withRunner).toContain('--agent-bridge');
 
     const withoutBootstrap = await resolveEffectiveCodingPromptText({
       credentials: createCredentials(),

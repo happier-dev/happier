@@ -26,6 +26,10 @@ function getVisualPromptBinding() {
   return cachedVisualPromptBinding;
 }
 
+export function buildHappierToolsScriptRunnerExample(): string {
+  return `For example, run \`${buildHappierToolsShellBridgeCommand(['run', '--code', 'return await tools.search({query: "session"})'])}\`.`;
+}
+
 export function buildHappierToolsPromptAppendix(params: Readonly<{
   sessionId: string;
   directory: string;
@@ -56,7 +60,7 @@ export function buildHappierToolsPromptAppendix(params: Readonly<{
     `Use \`list --query <text>\` to find tools by intent and \`describe --source <source> --tool <tool>\` to read the input schema.${deferredSuffix}`,
     ...(params.codeMode.scriptRunner ? [
       'For several dependent calls, use `tools run` with the Session CLI binary from `HAPPIER_CLI_BIN`. Tool calls keep their individual approval rules.',
-      `For example, run \`${buildHappierToolsShellBridgeCommand(['run', '--code', 'return await tools.search({query: "session"})'])}\`.`,
+      buildHappierToolsScriptRunnerExample(),
     ] : []),
   ].join('\n') : '';
   const renameCommand = buildHappierToolsShellBridgeCommand([

@@ -7,7 +7,7 @@ import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { codeModeStdioServer, createCodeModePermissionFixture, openCodeModeMcpFixture } from './codeModeMcp.testkit';
 import { connectSessionMcpClient } from './sessionMcpLocalClient';
-import { SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY } from './sessionMcpLocalContext';
+import { SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY } from './sessionMcpLocalContext';
 import { respondToLocalInventoryProbe, startBridgeRequestAuth, startTestMcpHttpServer } from '../bridges/remoteMcpBridge.testkit';
 
 afterEach(() => {
@@ -30,6 +30,7 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
     const connection = await connectSessionMcpClient(fixture.profile.sessionMcpContext!);
     try {
       expect(fixture.profile.mcpServers).toHaveProperty('records');
+      expect(connection.client.getServerCapabilities()?.experimental?.[SESSION_MCP_CODE_MODE_CAPABILITY]).toBeUndefined();
       expect((await connection.client.listTools()).tools.map(tool => tool.name)
         .filter(name => bootstrapNames.includes(name))).toEqual([]);
     } finally { await connection.close(); await fixture.close(); }
@@ -46,6 +47,9 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
     const connection = await connectSessionMcpClient(fixture.profile.sessionMcpContext!);
     try {
       expect(fixture.profile.mcpServers).not.toHaveProperty('records');
+      const codeMode = connection.client.getServerCapabilities()?.experimental?.[SESSION_MCP_CODE_MODE_CAPABILITY];
+      expect(codeMode).toEqual({ scriptRunner: true });
+      expect(fixture.profile.codeMode?.scriptRunner).toBe(codeMode?.scriptRunner);
       expect((await connection.client.listTools()).tools.map(tool => tool.name)
         .filter(name => bootstrapNames.includes(name)).sort()).toEqual(bootstrapNames);
       const invoke = (name: string, args: Record<string, unknown>) =>

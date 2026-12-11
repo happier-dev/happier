@@ -3247,10 +3247,7 @@ async function runHostedSessionRuntime(
     ...(sessionAgentCatalog ? { agentCatalog: sessionAgentCatalog } : {}),
     serverId: sessionOpenContext.home.serverId,
     machineId, directory: runtimeDirectory, memoryRecallGuidanceEnabled,
-    codeMode: 'codeMode' in mcpProfile && mcpProfile.codeMode
-      ? { ...mcpProfile.codeMode,
-        ...(agentToolCapabilities?.nativeCodeMode === true ? { scriptRunner: false } : {}) }
-      : undefined,
+    codeMode: 'codeMode' in mcpProfile ? mcpProfile.codeMode : undefined,
     readNativeSessionId: () => runtimeForInFlightSteer?.readSessionIdentity().sessionId ?? null,
     resolveRoleContext: resolveSessionRolePromptContext,
     daemonBridge: daemonTurnContributionsBridge,
