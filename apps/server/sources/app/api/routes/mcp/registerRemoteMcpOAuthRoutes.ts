@@ -303,11 +303,14 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
 }
 
 function sendMcpOAuthConsentHtml(reply: FastifyReply, params: Parameters<typeof renderMcpOAuthConsentHtml>[0]) {
+    // Browsers can apply form-action to redirects from the same-Home decision POST.
+    // The consent token already binds the exact registered redirect URI.
+    const formTargets = params.consentToken ? "'self' " + new URL(params.redirectUri).origin : "'self'";
     return reply
         .code(200)
         .header("cache-control", "no-store")
         .header("x-frame-options", "DENY")
-        .header("content-security-policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'")
+        .header("content-security-policy", "default-src 'none'; form-action " + formTargets + "; frame-ancestors 'none'")
         .header("content-type", "text/html; charset=utf-8")
         .send(renderMcpOAuthConsentHtml(params));
 }

@@ -1281,6 +1281,12 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 payload: new URLSearchParams({ consent_token: consentToken }).toString(),
             });
             expect(homeConsent.statusCode).toBe(200);
+            expect(homeConsent.headers['content-security-policy']).toBe(
+                "default-src 'none'; form-action 'self' https://claude.ai; frame-ancestors 'none'",
+            );
+            expect(unauthGet.headers['content-security-policy']).toBe(
+                "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
+            );
             expect(homeConsent.body).not.toContain('data-auth-required="true"');
             expect(homeConsent.body).toContain(`name="consent_token" value="${consentToken}"`);
             const explicitDenial = await app.inject({
