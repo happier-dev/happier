@@ -2289,6 +2289,7 @@
 | `./database` | `UI_DATABASE_NAVIGATE_ACTION_ID_V1` | value | any |
 | `./database` | `UI_DATABASE_OPEN_ACTION_ID_V1` | value | any |
 | `./database` | `captureSummaryFailed` | value | any |
+| `./database` | `hasUniqueDeploymentTelemetryFunnelIdsV1` | value | any |
 | `./database` | `isTelemetryCollectorDestructiveActionV1` | value | any |
 | `./database` | `projectTelemetryMetricsActionReadResultV1` | value | any |
 | `./database` | `readProductionCaptureFindingGroupKeyV1` | value | any |
