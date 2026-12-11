@@ -1,8 +1,8 @@
 import { db } from "@/storage/db";
 
-type PrismaRequest = Readonly<{ modelName?: string; protocolQuery: { action: string }; args: unknown;
+type PrismaRequest = Readonly<{ modelName?: string; protocolQuery: { action: string; query?: { arguments?: { query?: unknown } } }; args: unknown;
     transaction?: Readonly<{ kind: string; id?: string }> }>;
-type ObservedPrismaRequest = Readonly<{ model?: string; action: string; args: unknown; client: unknown; transactionId?: string }>;
+type ObservedPrismaRequest = Readonly<{ model?: string; action: string; args: unknown; rawSql?: string; client: unknown; transactionId?: string }>;
 type RequestObserver = Readonly<{
     before?: (request: ObservedPrismaRequest) => Promise<void> | void;
     after?: (request: ObservedPrismaRequest, result: unknown) => Promise<void> | void;
@@ -28,9 +28,10 @@ function observeRequestHandler(handler: unknown, observer: RequestObserver): () 
     const original: unknown = Reflect.get(prototype, "request");
     if (typeof original !== "function") throw new Error("Missing Prisma request adapter");
     Reflect.set(prototype, "request", async function (this: object, request: PrismaRequest) {
+        const query = request.protocolQuery.query?.arguments?.query;
         const observed = {
             model: request.modelName, action: request.protocolQuery.action,
-            args: request.args, client: Reflect.get(this, "client"),
+            args: request.args, rawSql: typeof query === "string" ? query : undefined, client: Reflect.get(this, "client"),
             transactionId: request.transaction?.kind === 'itx' ? request.transaction.id : undefined,
         };
         await observer.before?.(observed);

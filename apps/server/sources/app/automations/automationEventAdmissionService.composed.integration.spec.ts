@@ -2661,6 +2661,21 @@ describe("Automation Event admission", () => {
     it.each(["default", "allow_concurrent"] as const)("uses the sealed %s overlap policy for the same E2EE Event subject", async (policy) => {
         await seed();
         const { e2ee } = await configureE2eeEventAutomation();
+        const fixture = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Handle encrypted Event" });
+        if (fixture.workflow.t !== "plain") throw new Error("Expected a plain Workflow fixture");
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            ...fixture,
+            workflow: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+                kind: "automation_template_payload", material: e2ee.snapshot.material,
+                payload: fixture.workflow.v,
+                randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 31),
+            }) },
+        });
+        if (recipe.kind !== "available") throw new Error("Expected an encrypted Workflow fixture");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null,
+        } });
         const admit = async (occurrenceId: string) => {
             const event = input({ occurrenceId });
             const { seq } = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true } });

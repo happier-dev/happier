@@ -134,9 +134,7 @@ it("filters trigger history before paging and binds continuation to that trigger
     try {
         let historyQueries = 0;
         const stop = observeSqliteRequests({ before: request => {
-            if (request.action === 'queryRaw' && request.args !== null && typeof request.args === 'object'
-                && 'sql' in request.args && typeof request.args.sql === 'string'
-                && request.args.sql.includes('AutomationTriggerDisposition')) historyQueries++;
+            if (request.action === 'queryRaw' && request.rawSql?.includes('AutomationTriggerDisposition')) historyQueries++;
         } });
         const firstResponse = await read({ triggerId, includeTriggerDispositions: true, limit: 1 }).finally(stop);
         expect(firstResponse.statusCode, firstResponse.body).toBe(200);

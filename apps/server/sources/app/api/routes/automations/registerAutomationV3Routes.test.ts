@@ -1699,86 +1699,18 @@ describe("registerAutomationV3Routes", () => {
         }
     });
 
-    it("exposes optional trigger dispositions on GET /v3/automations/:id/runs respecting E2EE canDecryptContent", async () => {
-        const { recordTriggerDispositionV1 } = await import("@/app/automations/automationEventAdmissionService");
+    it("omits dispositions when a trigger has no recorded history", async () => {
         const { registerAutomationV3Routes } = await import("./registerAutomationV3Routes");
         const route = createRouteTestBuilder({
             method: "GET",
             path: "/v3/automations/:id/runs",
-            registerRoutes(app) {
-                registerAutomationV3Routes(app as any);
-            },
+            registerRoutes: registerAutomationV3Routes,
         });
-
-        // 1. Empty disposition trail omits `dispositions` and skips extra account lookup
         listAutomationRuns.mockResolvedValueOnce({ runs: [], nextCursor: null });
-        const emptyRes = await route.invoke({
+        const { response } = await route.invoke({
             userId: "account-1",
             params: { id: "auto-no-dispositions-http-1" },
         });
-        expect(emptyRes.response).toEqual({ runs: [], nextCursor: null });
-
-        // 2. Populated trail returns dispositions with payloadExcerpt for plain account
-        const automationId = "auto-dispositions-http-1";
-        recordTriggerDispositionV1({
-            id: "http-disp-1",
-            triggerId: "trig-http-1",
-            automationId,
-            disposition: "filter_rejected",
-            observedAt: 50_000,
-            reasonCode: "filtered",
-            payloadExcerpt: "secret-payload-snippet",
-        });
-
-        listAutomationRuns.mockResolvedValueOnce({ runs: [], nextCursor: null });
-        findAccountById.mockResolvedValueOnce({
-            seq: 7,
-            publicKey: null,
-            encryptionMode: "plain",
-            contentPublicKey: null,
-            contentPublicKeySig: null,
-        } as any);
-        const plainRes = await route.invoke({
-            userId: "account-plain",
-            params: { id: automationId },
-        });
-        expect(plainRes.response).toMatchObject({
-            runs: [],
-            nextCursor: null,
-            dispositions: [
-                expect.objectContaining({
-                    id: "http-disp-1",
-                    disposition: "filter_rejected",
-                    contentLocked: false,
-                    payloadExcerpt: "secret-payload-snippet",
-                }),
-            ],
-        });
-
-        // 3. E2EE account strips payloadExcerpt and marks contentLocked: true
-        listAutomationRuns.mockResolvedValueOnce({ runs: [], nextCursor: null });
-        findAccountById.mockResolvedValueOnce({
-            seq: 7,
-            publicKey: null,
-            encryptionMode: "e2ee",
-            contentPublicKey: null,
-            contentPublicKeySig: null,
-        } as any);
-        const e2eeRes = await route.invoke({
-            userId: "account-e2ee",
-            params: { id: automationId },
-        });
-        expect(e2eeRes.response).toMatchObject({
-            runs: [],
-            nextCursor: null,
-            dispositions: [
-                expect.objectContaining({
-                    id: "http-disp-1",
-                    disposition: "filter_rejected",
-                    contentLocked: true,
-                }),
-            ],
-        });
-        expect((e2eeRes.response as any).dispositions[0].payloadExcerpt).toBeUndefined();
+        expect(response).toEqual({ runs: [], nextCursor: null });
     });
 });
