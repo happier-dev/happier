@@ -2,7 +2,7 @@ import { Modal } from '@/modal';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import type { SessionRollbackMode, SessionRollbackTarget } from '@happier-dev/protocol/sessions/rollback';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -33,7 +33,8 @@ export type TranscriptRewindOutcome =
     | Readonly<{ kind: 'refused'; message: string }>
     | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure }>
     /** The conversation went back; the files did not, for the owner's reason. */
-    | Readonly<{ kind: 'partial'; message: string | null }>;
+    | Readonly<{ kind: 'partial'; message: string | null }>
+    | Readonly<{ kind: 'partial'; failure: ActionExecuteFailure }>;
 
 type TranscriptRewindRequest = Readonly<{
     checkpointCodeRollback?: CheckpointCodeRollbackEvidence;
@@ -159,7 +160,8 @@ export async function runTranscriptRewind(
                 : { kind: 'done' };
         if (!rewindsConversation) return codeOutcome;
         // The conversation already went back: a code failure leaves it there and says the files did not follow.
-        if (codeOutcome.kind !== 'done') outcome = { kind: 'partial', message: 'message' in codeOutcome ? codeOutcome.message : null };
+        if (codeOutcome.kind === 'failed') outcome = { kind: 'partial', failure: codeOutcome.failure };
+        else if (codeOutcome.kind === 'partial') outcome = codeOutcome;
     }
     if (rewindsConversation) restoreDraft(request);
     return outcome;
@@ -170,7 +172,9 @@ function presentDirectRewindOutcome(outcome: TranscriptRewindOutcome): void {
     if (outcome.kind === 'failed') alertActionExecutionFailure(outcome.failure);
     else if (outcome.kind === 'refused') Modal.alert(t('common.error'), outcome.message);
     else if (outcome.kind === 'partial') {
-        Modal.alert(t('session.rollback.rewind.partialTitle'), outcome.message ?? t('session.rollback.rewind.partialFallback'));
+        Modal.alert(t('session.rollback.rewind.partialTitle'), 'failure' in outcome
+            ? presentActionExecutionFailure(outcome.failure).reason
+            : outcome.message ?? t('session.rollback.rewind.partialFallback'));
     }
 }
 

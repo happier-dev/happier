@@ -385,6 +385,16 @@ describe('executeTranscriptRollbackAction', () => {
     expect(seen.outcome).toEqual({ kind: 'done' });
   });
 
+  it('preserves the code Action refusal when the conversation already rewound', async () => {
+    const failure = { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false } as const;
+    executeSpy
+      .mockResolvedValueOnce({ ok: true, result: { ok: true } })
+      .mockResolvedValueOnce(failure);
+    const seen = pickInSheet('conversation_and_code_without_stash');
+    await run({ checkpointCodeRollback: { conversationRollbackSupported: true, ...CHECKPOINT } });
+    expect(seen.outcome).toEqual({ kind: 'partial', failure });
+  });
+
   it('rewinds the conversation before the Git checkpoint, and reports a code conflict beside it', async () => {
     executeSpy
       .mockResolvedValueOnce({ ok: true, result: { ok: true } })

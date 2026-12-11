@@ -72,8 +72,10 @@ function readUnsettledPresentation(
   if (outcome.kind === 'partial') {
     return {
       title: t('session.rollback.rewind.partialTitle'),
-      reason: outcome.message ?? t('session.rollback.rewind.partialFallback'),
-      code: null,
+      reason: 'failure' in outcome
+        ? presentActionExecutionFailure(outcome.failure).reason
+        : outcome.message ?? t('session.rollback.rewind.partialFallback'),
+      code: 'failure' in outcome ? outcome.failure.errorCode : null,
     };
   }
   if (outcome.kind === 'refused')
