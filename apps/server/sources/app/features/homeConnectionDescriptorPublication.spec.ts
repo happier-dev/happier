@@ -50,6 +50,7 @@ import {
     readHomeConnectionDescriptor,
     readRequiredAuthenticatedHomeConnectionDescriptor,
     readPreparedHomeCredentialDestination,
+    resolveAuthenticatedHomeConnectionDescriptor,
     resolvePublishedHomeConnectionDescriptor,
     resetHomeConnectionDescriptorRevisionOwnerForTests,
     type HomeDescriptorPublicationFacts,
@@ -306,6 +307,51 @@ describe("home connection descriptor publication owner", () => {
             relayUrls: ["https://relay.example.test"],
         }]);
         expect(JSON.stringify(descriptor)).not.toContain("192.168.1.10:4242");
+    });
+
+    it("omits an unaddressable relay-less Iroh endpoint from the public descriptor while keeping it for authenticated clients", () => {
+        const directOnlyIroh: HomeIrohEndpointState = {
+            status: "active",
+            snapshot: {
+                endpoint: {
+                    endpointId: "a".repeat(64),
+                    directAddresses: ["192.168.1.10:4242"],
+                },
+            },
+            failureReason: null,
+        };
+        const authenticated = resolveAuthenticatedHomeConnectionDescriptor(facts({
+            publicServerUrl: "http://127.0.0.1:15728",
+            canonicalServerUrl: "http://127.0.0.1:15728",
+            iroh: directOnlyIroh,
+        }));
+        expect(authenticated?.endpoints).toEqual([
+            { kind: "https", url: "http://127.0.0.1:15728" },
+            { kind: "iroh", endpointId: "a".repeat(64), directAddresses: ["192.168.1.10:4242"] },
+        ]);
+
+        const publicWithHttps = resolvePublishedHomeConnectionDescriptor(facts({
+            publicServerUrl: "http://127.0.0.1:15728",
+            canonicalServerUrl: "http://127.0.0.1:15728",
+            iroh: directOnlyIroh,
+        }));
+        expect(publicWithHttps?.endpoints).toEqual([
+            { kind: "https", url: "http://127.0.0.1:15728" },
+        ]);
+    });
+
+    it("omits the public descriptor when only an unaddressable relay-less Iroh endpoint exists", () => {
+        const directOnlyIroh: HomeIrohEndpointState = {
+            status: "active",
+            snapshot: {
+                endpoint: {
+                    endpointId: "a".repeat(64),
+                    directAddresses: ["192.168.1.10:4242"],
+                },
+            },
+            failureReason: null,
+        };
+        expect(resolvePublishedHomeConnectionDescriptor(facts({ iroh: directOnlyIroh }))).toBeUndefined();
     });
 
     it("withdraws a failed Iroh carrier while keeping the Home reachable and its native identity recoverable", () => {

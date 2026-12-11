@@ -288,8 +288,11 @@ export function composeHomeConnectionDescriptor(
 
 /**
  * Projects one composed descriptor for a visibility. The public projection
- * redacts direct-address hints; both require the descriptor to be bound to the
- * stable Home identity this server process advertises.
+ * redacts direct-address hints and omits any Iroh endpoint that has no relay
+ * URLs left to dial (ambient discovery is forbidden, so an endpoint with zero
+ * direct addresses and zero relay URLs is unreachable). Both visibilities
+ * require the descriptor to be bound to the stable Home identity this server
+ * process advertises.
  */
 function projectComposedHomeConnectionDescriptor(
     composed: HomeConnectionDescriptorV1 | undefined,
@@ -298,15 +301,19 @@ function projectComposedHomeConnectionDescriptor(
 ): HomeConnectionDescriptorV1 | undefined {
     if (!composed || composed.homeServerIdentityId !== facts.homeServerIdentityId) return undefined;
     if (visibility === "authenticated") return composed;
+    const publicEndpoints = composed.endpoints.flatMap((endpoint): HomeConnectionEndpointV1[] => {
+        if (endpoint.kind !== "iroh") return [endpoint];
+        if (!endpoint.relayUrls || endpoint.relayUrls.length === 0) return [];
+        return [{
+            kind: "iroh",
+            endpointId: endpoint.endpointId,
+            relayUrls: endpoint.relayUrls,
+        }];
+    });
+    if (publicEndpoints.length === 0) return undefined;
     return {
         ...composed,
-        endpoints: composed.endpoints.map((endpoint) => endpoint.kind === "iroh"
-            ? ({
-                kind: "iroh",
-                endpointId: endpoint.endpointId,
-                ...(endpoint.relayUrls ? { relayUrls: endpoint.relayUrls } : {}),
-            } satisfies HomeConnectionEndpointV1)
-            : endpoint),
+        endpoints: publicEndpoints,
     };
 }
 
