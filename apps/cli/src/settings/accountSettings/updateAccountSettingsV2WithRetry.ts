@@ -765,14 +765,14 @@ function maySubmitAccountSettingsMutation(params: Readonly<{
 export function requireAccountSettingsMutationSuccess(
   result: AccountSettingsMutationResult,
 ): AccountSettingsMutationSuccess {
-  if (
-    result.status === 'applied'
-    || result.status === 'satisfied'
-    || result.status === 'unchanged'
-  ) {
-    return result;
-  }
+  if (isAccountSettingsMutationSuccess(result)) return result;
   throw new Error(`Account Settings mutation did not settle: ${result.status}`);
+}
+
+export function isAccountSettingsMutationSuccess(
+  result: AccountSettingsMutationResult,
+): result is AccountSettingsMutationSuccess {
+  return result.status === 'applied' || result.status === 'satisfied' || result.status === 'unchanged';
 }
 
 function lockedResultForPreSubmissionError(error: unknown): AccountSettingsMutationResult | null {

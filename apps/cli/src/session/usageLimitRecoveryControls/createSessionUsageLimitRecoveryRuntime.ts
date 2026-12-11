@@ -16,7 +16,7 @@ import { UsageLimitRecoveryScheduler } from '@/daemon/connectedServices/usageLim
 import { resolveInactiveUsageLimitRecoverySchedulerResult } from '@/daemon/connectedServices/usageLimitRecovery/resolveInactiveUsageLimitRecoverySchedulerResult';
 import { continueSessionAfterUsageLimitReset } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from './resolveRoutedUsageLimitRecoveryResumePromptMode';
-import { updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { isAccountSettingsMutationSuccess, updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { logger } from '@/ui/logger';
 import { routeSessionUsageLimitRecoveryCheckNow } from './sessionUsageLimitRecoveryControlRouter';
 import { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
@@ -136,9 +136,14 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
       connectedServices: context.metadata.connectedServices, resumePromptMode,
       ...(request.issueFingerprint ? { issueFingerprint: request.issueFingerprint } : {}) });
     if (!intent) return { ok: false, errorCode: 'usage_limit_issue_unavailable' };
-    if (request.rememberPreference) await updateAccountSettingsV2WithRetry({ credentials: context.credentials,
-      prepareMutation: (raw) => AccountSettingMutationV1Schema.parse({ operations: [{ op: 'set', key: 'usageLimitRecoverySettingsV1',
-        value: { ...accountSettingsParse(raw).usageLimitRecoverySettingsV1, v: 1, mode: 'auto_wait' } }] }) });
+    if (request.rememberPreference) {
+      const saved = await updateAccountSettingsV2WithRetry({ credentials: context.credentials,
+        prepareMutation: (raw) => AccountSettingMutationV1Schema.parse({ operations: [{ op: 'set', key: 'usageLimitRecoverySettingsV1',
+          value: { ...accountSettingsParse(raw).usageLimitRecoverySettingsV1, v: 1, mode: 'auto_wait' } }] }) });
+      if (!isAccountSettingsMutationSuccess(saved)) {
+        return { ok: false, errorCode: ('reason' in saved && saved.reason) || saved.status };
+      }
+    }
     return await arm(intent, probeUnknownTiming && intent.nextCheckAtMs === null);
     });
   }

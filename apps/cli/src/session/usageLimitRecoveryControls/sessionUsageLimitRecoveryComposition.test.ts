@@ -11,7 +11,7 @@ import type { enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQ
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { registerSessionUserMessageSendHandler } from '@/rpc/handlers/sessionUserMessageSend';
 import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 
@@ -248,7 +248,7 @@ describe('native usage-limit recovery composition', () => {
     } finally { recovery.dispose(); }
   });
 
-  it('remembers auto-wait as the Account preference when an explicit enable asks for it', async () => {
+  it.each(['saved', 'denied'] as const)('reports whether explicit auto-wait was remembered (%s)', async outcome => {
     const sessionId = 'remember-quota-preference';
     const credentials = { token: 'remember-quota-test', encryption: null };
     const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
@@ -267,8 +267,12 @@ describe('native usage-limit recovery composition', () => {
     let stored: Record<string, unknown> = { usageLimitRecoverySettingsV1: { v: 1, mode: 'ask', customResumePrompt: 'Keep going.' } };
     let version = 4;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-      if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: stored }, version } };
-      if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (String(url).endsWith('/v2/account/settings')) return outcome === 'denied'
+        ? { status: 403, data: { error: 'account_access_revoked' } }
+        : { status: 200, data: { content: { t: 'plain', v: stored }, version } };
+      if (String(url).endsWith('/v1/account/encryption/currentness')) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      }
       throw new Error(`Unexpected Home read: ${url}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, input: unknown) => {
@@ -279,10 +283,16 @@ describe('native usage-limit recovery composition', () => {
       return { status: 200, data: { success: true, version } };
     });
     try {
-      await expect(recovery.controls.enableUsageLimitWaitResume({ sessionId, rememberPreference: true }))
-        .resolves.toMatchObject({ ok: true });
-      expect(accountSettingsParse(stored).usageLimitRecoverySettingsV1).toMatchObject({
-        v: 1, mode: 'auto_wait', customResumePrompt: 'Keep going.' });
+      const result = await recovery.controls.enableUsageLimitWaitResume({ sessionId, rememberPreference: true });
+      if (outcome === 'saved') {
+        expect(result).toMatchObject({ ok: true, status: 'waiting' });
+        expect(accountSettingsParse(stored).usageLimitRecoverySettingsV1).toMatchObject({
+          v: 1, mode: 'auto_wait', customResumePrompt: 'Keep going.' });
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'account_access_revoked' });
+        expect(metadata.sessionUsageLimitRecoveryV1).toBeUndefined();
+        expect(accountSettingsParse(stored).usageLimitRecoverySettingsV1.mode).toBe('ask');
+      }
     } finally { recovery.dispose(); }
   });
 
