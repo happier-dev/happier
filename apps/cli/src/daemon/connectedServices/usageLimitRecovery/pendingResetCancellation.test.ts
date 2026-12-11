@@ -21,7 +21,8 @@ describe('Pending reset quota tick cancellation', () => {
       const reset = { source, recordId: previous.recordId, meterId: 'window', witness: { id: 'history', observedAtMs: 500 } };
       const requestedAction = PendingRequestedActionV1Schema.parse({ v: 1, kind: 'reset_start', reset });
       let current = previous;
-      let rows = [{ localId: 'pending', reset }];
+      const localIds = Array.from({ length: 5 }, (_, index) => `pending-${index}`);
+      let rows = localIds.map(localId => ({ localId, reset }));
       const record = (value: typeof previous) => ({ content: { t: 'plain', v: value },
         metadata: { fetchedAt: value.fetchedAtMs, staleAfterMs: 1_000, status: 'ok' }, sources: [source] });
       const rawSession = { ...createSessionNotificationContextFixture('session'), encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine' }) };
@@ -32,6 +33,8 @@ describe('Pending reset quota tick cancellation', () => {
       let postAbortReads = 0;
       const reads = { authority: 0, session: 0, pending: 0, source: 0, witness: 0, current: 0 };
       vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        const signal = config?.signal as AbortSignal | undefined;
+        signal?.throwIfAborted();
         const path = new URL(String(url)).pathname;
         if (path.endsWith('/encryption/currentness')) reads.authority++;
         if (path.endsWith('/sessions/session')) reads.session++;
@@ -44,7 +47,9 @@ describe('Pending reset quota tick cancellation', () => {
           : phase === 'pending' ? path.endsWith('/pending')
             : phase === 'witness' ? path.endsWith('/history') : path.endsWith('/record');
         if (cancelRead && matched) {
-          observedSignal = config?.signal as AbortSignal | undefined;
+          observedSignal = signal;
+          // A real transport reports cancellation after its request starts.
+          await Promise.resolve();
           controller.abort(reason);
         }
         if (path.endsWith('/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
@@ -59,16 +64,21 @@ describe('Pending reset quota tick cancellation', () => {
       vi.spyOn(axios, 'post').mockImplementation(async url => {
         if (new URL(String(url)).pathname.endsWith('/pending/reset-starts/read')) sourceAuthorityReads++;
         if (controller.signal.aborted) postAbortReads += 1;
-        return { status: 200, data: { entries: rows.map(row => ({ sessionId: 'session', ...row, authorityCurrent: true })) } };
+        return { status: 200, data: { entries: rows.map(row => ({
+          sessionId: row.localId === localIds[4] ? 'other-session' : 'session', ...row, authorityCurrent: true,
+        })) } };
       });
       const released: string[] = [];
       const isCurrent = vi.fn(() => true);
       const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(),
-        pendingResetStarts: createPendingResetStartRecoveryPorts({ credentials: { token: 'token', encryption: null }, machineId: 'machine',
-          isCurrent, onError: error => { throw error; }, release: async demand => { released.push(demand.localId); rows = []; } }) });
+        pendingResetStarts: createPendingResetStartRecoveryPorts({ credentials: { token: `token-${phase}`, encryption: null }, machineId: 'machine',
+          isCurrent, onError: error => { throw error; }, release: async demand => {
+            released.push(demand.localId);
+            rows = rows.filter(row => row.localId !== demand.localId);
+          } }) });
       try {
         await scheduler.reconcilePendingResetStarts('session');
-        // One Session and one reset demand for one connected account in this pass.
+        // Five distinct Pending targets share one account and one witness.
         expect({ ...reads, sourceAuthority: sourceAuthorityReads }).toEqual({
           authority: 1, session: 1, pending: 1, source: 1, witness: 1, current: 1, sourceAuthority: 1,
         });
@@ -80,12 +90,12 @@ describe('Pending reset quota tick cancellation', () => {
         const result = await scheduler.reconcilePendingResetStartsForTrackedSessions(controller.signal).then(() => null, error => error);
         expect(controller.signal.aborted).toBe(true);
         expect(result).toBe(reason);
-        expect(observedSignal).toBe(controller.signal);
+        expect(observedSignal?.reason).toBe(reason);
         expect(postAbortReads).toBe(0);
         expect(released).toEqual([]);
         cancelRead = false;
         await scheduler.reconcilePendingResetStartsForTrackedSessions();
-        expect(released).toEqual(['pending']);
+        expect(released).toEqual(localIds.slice(0, -1));
       } finally { scheduler.dispose(); }
     });
 });

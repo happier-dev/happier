@@ -17,11 +17,16 @@ export type PendingResetStartRecoveryPorts = Readonly<{
   onError?: (error: unknown) => void;
 }>;
 
+type SessionReconciliation = {
+  operation: Promise<void>;
+  followup?: Promise<void>;
+};
+
 /** Pending owns persistence. This scheduler slice owns only retained demand and pre-release reads. */
 export class PendingResetReconciliation {
   private disposed = false;
   private readonly demandKeys = new Map<string, Readonly<{ sessionId: string; localId: string }>>();
-  private readonly reconciliations = new Map<string, Promise<void>>();
+  private readonly reconciliations = new Map<string, SessionReconciliation>();
 
   constructor(private readonly deps: Readonly<{
     nowMs: () => number;
@@ -39,18 +44,30 @@ export class PendingResetReconciliation {
     if (this.disposed || !this.deps.ports) return;
     if (hasPendingResetStartDemand === false && !this.reconciliations.has(sessionId)
         && ![...this.demandKeys.values()].some(key => key.sessionId === sessionId)) return;
-    const existing = this.reconciliations.get(sessionId);
-    if (existing) {
-      // The incumbent operation belongs to another live wake; cancel only this borrow.
-      await (signal ? waitForSharedOperation(existing, signal) : existing);
-      return await this.reconcile(sessionId, signal);
+    const incumbent = this.reconciliations.get(sessionId);
+    if (!incumbent) return await this.startReconciliation(sessionId, signal);
+    // The incumbent belongs to another wake. A cancelled borrower must not
+    // cancel its work or issue a follow-up.
+    await (signal ? waitForSharedOperation(incumbent.operation, signal) : incumbent.operation);
+    signal?.throwIfAborted();
+    if (this.disposed) return;
+    const followup = incumbent.followup ?? this.reconciliations.get(sessionId)?.operation;
+    if (followup) {
+      incumbent.followup = followup;
+      return await (signal ? waitForSharedOperation(followup, signal) : followup);
     }
-    const operation = this.reconcileOnce(sessionId, signal);
-    this.reconciliations.set(sessionId, operation);
-    try { await operation; }
-    finally {
-      if (this.reconciliations.get(sessionId) === operation) this.reconciliations.delete(sessionId);
-    }
+    // Every wake overlapping the same pass shares one new snapshot, even if it
+    // finishes before a slower borrower resumes.
+    incumbent.followup = this.startReconciliation(sessionId, signal);
+    await incumbent.followup;
+  }
+
+  private startReconciliation(sessionId: string, signal?: AbortSignal): Promise<void> {
+    const operation = this.reconcileOnce(sessionId, signal).finally(() => {
+      if (this.reconciliations.get(sessionId)?.operation === operation) this.reconciliations.delete(sessionId);
+    });
+    this.reconciliations.set(sessionId, { operation });
+    return operation;
   }
 
   async reconcileTracked(signal?: AbortSignal): Promise<void> {
@@ -86,11 +103,17 @@ export class PendingResetReconciliation {
         const authorityCurrent = await session.readAuthority(row);
         signal?.throwIfAborted();
         if (!authorityCurrent || this.disposed) continue;
-        const previous = await session.readWitness(row.reset);
+        const [witnessRead, currentRead] = await Promise.allSettled([
+          session.readWitness(row.reset),
+          (async () => {
+            signal?.throwIfAborted();
+            return await session.readCurrent(row.reset);
+          })(),
+        ]);
         signal?.throwIfAborted();
-        const current = await session.readCurrent(row.reset);
-        signal?.throwIfAborted();
-        const readiness = evaluatePendingResetStartReadinessV1({ reset: row.reset, witness: previous, current,
+        if (witnessRead.status === 'rejected') throw witnessRead.reason;
+        if (currentRead.status === 'rejected') throw currentRead.reason;
+        const readiness = evaluatePendingResetStartReadinessV1({ reset: row.reset, witness: witnessRead.value, current: currentRead.value,
           nowMs: this.deps.nowMs(), authorityCurrent: !this.disposed });
         if (readiness.status === 'waiting' && readiness.nextCheckAtMs !== undefined) {
           this.deps.scheduler.scheduleDemand({ key, notBeforeMs: readiness.nextCheckAtMs, wake: () => {

@@ -11,6 +11,14 @@ import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encrypti
 import { readProviderAccountUsageHistoryWitnessV4, readProviderAccountUsageQuotaV4 } from '../accountUsage/readQuota';
 import type { PendingResetStartDemand, PendingResetStartRecoveryPorts } from './UsageLimitRecoveryScheduler';
 
+function readOnce<T>(reads: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> {
+  const retained = reads.get(key);
+  if (retained) return retained;
+  const operation = read();
+  reads.set(key, operation);
+  return operation;
+}
+
 /** Read adapters preserve the Session owner, Machine, Account mode and qualified B authority. */
 export function createPendingResetStartRecoveryPorts(input: Readonly<{
   credentials: StoredCredentials;
@@ -36,10 +44,18 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
           || context.bootstrap.attribution.machineId !== input.machineId || !await context.isCurrent(signal))) return;
         await runWithServerHttpBaseUrl(serverUrl, async () => {
           signal?.throwIfAborted();
-          const authority = await resolveCliAccountContentStorageContext({ credentials, signal });
+          const [authorityRead, sessionRead] = await Promise.allSettled([
+            resolveCliAccountContentStorageContext({ credentials, signal }),
+            (async () => {
+              signal?.throwIfAborted();
+              return await fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, signal });
+            })(),
+          ]);
           signal?.throwIfAborted();
-          const rawSession = await fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, signal });
-          signal?.throwIfAborted();
+          if (authorityRead.status === 'rejected') throw authorityRead.reason;
+          if (sessionRead.status === 'rejected') throw sessionRead.reason;
+          const authority = authorityRead.value;
+          const rawSession = sessionRead.value;
           if (!rawSession || rawSession.id !== sessionId
             || readSessionAccessProjectionRoleV1(rawSession) !== 'owner' || rawSession.archivedAt != null) return;
           const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: authority.mode });
@@ -49,6 +65,9 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
           const readOptions = { credentials, accountMode: authority.mode, material: authority.material ?? undefined,
             readPredecessorHistory: authority.readPredecessorHistory, signal,
             assertCurrent: async () => { signal?.throwIfAborted(); } };
+          const authorityBySource = new Map<string, Promise<ReadonlySet<string>>>();
+          const witnesses = new Map<string, ReturnType<typeof readProviderAccountUsageHistoryWitnessV4>>();
+          const currents = new Map<string, Promise<Awaited<ReturnType<typeof readProviderAccountUsageQuotaV4>>['current']>>();
           await run({
             read: async () => {
               signal?.throwIfAborted();
@@ -56,15 +75,19 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
             },
             readAuthority: async demand => {
               signal?.throwIfAborted();
-              const projection = await readPendingResetStartsForSource({ token: credentials.token, source: demand.reset.source, signal });
-              return projection.entries.some(entry => entry.sessionId === sessionId
-                && entry.localId === demand.localId && entry.authorityCurrent
-                && deterministicStringify(entry.reset) === deterministicStringify(demand.reset));
+              const { source } = demand.reset;
+              const authorities = await readOnce(authorityBySource, deterministicStringify(source), async () => {
+                const projection = await readPendingResetStartsForSource({ token: credentials.token, source, signal });
+                return new Set(projection.entries
+                  .filter(entry => entry.sessionId === sessionId && entry.authorityCurrent)
+                  .map(entry => deterministicStringify([entry.localId, entry.reset])));
+              });
+              return authorities.has(deterministicStringify([demand.localId, demand.reset]));
             },
-            readWitness: reset => readProviderAccountUsageHistoryWitnessV4({ recordId: reset.recordId, witness: reset.witness },
-              readOptions),
-            readCurrent: async reset => (await readProviderAccountUsageQuotaV4({ source: reset.source },
-              { ...readOptions, includePendingWork: false })).current,
+            readWitness: ({ recordId, witness }) => readOnce(witnesses, deterministicStringify({ recordId, witness }),
+              () => readProviderAccountUsageHistoryWitnessV4({ recordId, witness }, readOptions)),
+            readCurrent: ({ source }) => readOnce(currents, deterministicStringify(source),
+              async () => (await readProviderAccountUsageQuotaV4({ source }, { ...readOptions, includePendingWork: false })).current),
             release: async demand => {
               signal?.throwIfAborted();
               // Installed Machine owner rechecks exact retained target and Pending CAS.

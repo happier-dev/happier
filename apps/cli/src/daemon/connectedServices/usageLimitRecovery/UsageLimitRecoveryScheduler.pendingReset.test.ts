@@ -16,14 +16,16 @@ function snapshot(at: number, resetsAt: number): ProviderAccountUsageSnapshotV1 
 describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('joins concurrent pending reset reconciliation without a cancellation signal', async () => {
+  it('coalesces a burst of concurrent pending reset wakes into one follow-up read', async () => {
     let enterSession: (() => void) | undefined;
     let releaseSession: (() => void) | undefined;
     const entered = new Promise<void>(resolve => { enterSession = resolve; });
     const released = new Promise<void>(resolve => { releaseSession = resolve; });
+    let passes = 0;
     const scheduler = new UsageLimitRecoveryScheduler({
       nowMs: () => 0,
       pendingResetStarts: { withSession: async (_sessionId, run) => {
+        passes++;
         enterSession?.();
         await released;
         await run({
@@ -38,13 +40,11 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     try {
       const first = scheduler.reconcilePendingResetStarts('session');
       await entered;
-      const second = scheduler.reconcilePendingResetStarts('session').then(
-        () => ({ status: 'fulfilled' }),
-        error => ({ status: 'rejected', error }),
-      );
+      const following = Array.from({ length: 5 }, () => scheduler.reconcilePendingResetStarts('session'));
       releaseSession?.();
       await first;
-      expect(await second).toEqual({ status: 'fulfilled' });
+      await Promise.all(following);
+      expect(passes).toBe(2);
     } finally { releaseSession?.(); scheduler.dispose(); }
   });
 
