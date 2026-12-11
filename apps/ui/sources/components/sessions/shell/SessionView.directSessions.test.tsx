@@ -7846,7 +7846,7 @@ describe('SessionView (direct sessions)', () => {
         });
       },
     );
-    const screen = await renderSessionView({ routeServerId: 'server-route-1' });
+    const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId });
     let agentInput = findAgentInput(screen);
     await act(async () => {
       agentInput.props.onChangeText('continue this session');
@@ -7868,12 +7868,13 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('restores composer text when direct-session outbound handoff fails before acceptance', async () => {
+    await seatMachineSendRelay();
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
     syncSubmitMessageSpy.mockImplementationOnce(async (...args: unknown[]) => {
       return { ok: false, error: 'direct send rejected' };
     });
-    const screen = await renderSessionView();
+    const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId });
     let agentInput = findAgentInput(screen);
     await act(async () => {
       agentInput.props.onChangeText('retry this direct send');
@@ -7882,11 +7883,11 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => {
       await agentInput.props.onSend();
     });
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'direct send rejected'));
+    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array)));
 
     agentInput = findAgentInput(screen);
     expect(readComposerText(agentInput)).toBe('retry this direct send');
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'direct send rejected');
+    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array));
   });
 
   it.each(['delivering', 'discarded'] as const)('keeps composer custody clear when canonical Pending commits as %s before an ambiguous direct-send error', async (status) => {
@@ -7945,6 +7946,7 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('restores composer custody when only recovered history shares the outbound local id', async () => {
+    await seatMachineSendRelay();
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
     // This case recovers a persisted server transcript. A machine-only linked
@@ -7977,7 +7979,7 @@ describe('SessionView (direct sessions)', () => {
       return { ok: false, error: 'direct send rejected before server custody' };
     });
 
-    const screen = await renderSessionView();
+    const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId });
     let agentInput = findAgentInput(screen);
     await act(async () => {
       agentInput.props.onChangeText('new prompt with reused local id');
@@ -7986,7 +7988,7 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => {
       await agentInput.props.onSend();
     });
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'direct send rejected before server custody'));
+    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array)));
 
     agentInput = findAgentInput(screen);
     const outbound = syncSubmitMessageSpy.mock.calls[0]?.[0];
@@ -8001,7 +8003,7 @@ describe('SessionView (direct sessions)', () => {
       transcriptObservationProvenance: { kind: 'non_dependent', source: 'history' },
     });
     expect(readComposerText(agentInput)).toBe('new prompt with reused local id');
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'direct send rejected before server custody');
+    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array));
   });
 
   it('restores submitted text without overwriting newer semantic choices after direct-session handoff failure', async () => {
