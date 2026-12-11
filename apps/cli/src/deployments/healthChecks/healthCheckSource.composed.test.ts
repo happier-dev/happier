@@ -750,17 +750,27 @@ describe('saved health source registration and finite cycles', () => {
 
     it('refreshes current health while replaying the original pending Event after reload', async () => {
         const f = fixture();
+        let status: HealthCheckResultV1['status'] = 'down';
+        let vantage: 'outside' | 'sameMachine' = 'outside';
+        f.read.mockImplementation(async () => [{ checkId: 'http', result: {
+            ...result(status, f.now()), cause: { kind: 'http', observerMachineId: materialization.machineId, vantage },
+        } }]);
         await f.cycle(); f.tick('down'); f.safe(false); await f.cycle();
         const first = f.admissions[0];
+        expect(first?.payload).toMatchObject({ transition: 'failed', vantage: 'outside' });
         const reads = f.read.mock.calls.length;
+        status = 'up';
+        vantage = 'sameMachine';
         f.tick('up'); f.safe(true);
-        await f.cycle(createHealthCheckSourceAdapter(f.now));
+        const reloaded = createHealthCheckSourceAdapter(f.now);
+        await f.cycle(reloaded);
         expect(f.read).toHaveBeenCalledTimes(reads + 1);
         expect(f.admissions[1]).toMatchObject({ occurrenceId: first?.occurrenceId,
             occurredAt: first?.occurredAt, payload: first?.payload });
         expect(f.writes.at(-1)).not.toHaveProperty('pending');
-        f.tick('up'); await f.cycle();
-        expect(f.admissions.at(-1)?.payload).toMatchObject({ transition: 'recovered' });
+        f.tick('up'); await f.cycle(reloaded);
+        expect(f.admissions).toHaveLength(3);
+        expect(f.admissions[2]?.payload).toMatchObject({ transition: 'recovered', vantage: 'sameMachine' });
     });
 
     it('discards an incomplete live failure streak when its watcher assignment is withdrawn', async () => {
