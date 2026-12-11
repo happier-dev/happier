@@ -628,6 +628,66 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
     "agentId": "droid",
     "instances": [
       {
+        "authenticationModeId": "token",
+        "constants": {},
+        "field": "accountId",
+        "kind": "qualifiedConnectedAccounts",
+        "materialization": {
+          "headerNames": [
+            "authorization"
+          ],
+          "kind": "httpHeaders",
+          "origin": "https://api.factory.ai"
+        },
+        "purpose": "factory-cloud",
+        "service": {
+          "localId": "factory-cloud",
+          "pluginId": "happier.agent.droid"
+        }
+      }
+    ],
+    "key": {
+      "segments": [
+        {
+          "kind": "literal",
+          "value": "droidFactoryCloud"
+        },
+        {
+          "field": "accountId",
+          "kind": "field"
+        },
+        {
+          "field": "computerId",
+          "kind": "field"
+        }
+      ]
+    },
+    "schema": {
+      "fields": [
+        {
+          "kind": "literal",
+          "name": "kind",
+          "value": "droidFactoryCloud"
+        },
+        {
+          "kind": "string",
+          "min": 1,
+          "name": "accountId"
+        },
+        {
+          "kind": "string",
+          "min": 1,
+          "name": "computerId",
+          "nullish": true
+        }
+      ]
+    },
+    "sourceKind": "droidFactoryCloud"
+  },
+  {
+    "agentId": "droid",
+    "instances": [
+      {
         "constants": {},
         "kind": "default"
       }

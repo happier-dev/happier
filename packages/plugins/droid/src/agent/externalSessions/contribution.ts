@@ -14,6 +14,7 @@ import { authorizeDroidFile, DroidReadError, droidInventory, resolveCanonicalDro
   resolveDroidSource, type DroidSource } from './source.js';
 import { decode, digest, encode, fileIdentityFromStat, index, readDroidSessionHeader,
   readDroidTranscript, readDroidTranscriptDelta, record, type DroidSessionHeader, type DroidTranscript } from './transcript.js';
+import { FACTORY_CLOUD_SOURCE_KIND, listFactoryCloudCandidates, resolveFactoryCloudIdentity } from './factoryCloud.js';
 
 const CONCURRENCY_LIMIT = 16;
 
@@ -235,13 +236,17 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
   }
 
   async function resolveIdentity(request: Parameters<AgentExternalSessionsContribution['resolveLinkIdentity']>[0]) {
-    const source = await sourceFor(request.source);
-    const { file } = await locate(source, request.remoteSessionId, request.signal, request.linkData?.sessionFilePath ?? request.source.sessionFilePath);
-    return ok({ source: { ...source, sessionFilePath: file }, remoteSessionId: request.remoteSessionId, linkData: { sessionFilePath: file } });
+    if (request.source.kind === FACTORY_CLOUD_SOURCE_KIND) return resolveFactoryCloudIdentity(request);
+    return guard(request, async () => {
+      const source = await sourceFor(request.source);
+      const { file } = await locate(source, request.remoteSessionId, request.signal, request.linkData?.sessionFilePath ?? request.source.sessionFilePath);
+      return ok({ source: { ...source, sessionFilePath: file }, remoteSessionId: request.remoteSessionId, linkData: { sessionFilePath: file } });
+    });
   }
 
   return {
     resolveSource(request) { return guard(request, async () => {
+      if (request.source.kind === FACTORY_CLOUD_SOURCE_KIND) return ok({ source: request.source });
       const rootSource = await sourceFor(request.source);
       const sessionFilePath = request.source.sessionFilePath;
       const source = typeof sessionFilePath === 'string'
@@ -254,7 +259,9 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
         watchFileChanges: { files: [...inventory.files], topologyDirectories: [...inventory.topologyDirectories] } } });
     }); },
 
-    listCandidates(request) { return guard(request, async () => {
+    listCandidates(request) {
+      if (request.source.kind === FACTORY_CLOUD_SOURCE_KIND) return listFactoryCloudCandidates(request);
+      return guard(request, async () => {
       const source = await sourceFor(request.source);
       const query = request.searchTerm ?? '';
       const target = request.searchTarget ?? 'metadata';
@@ -402,10 +409,11 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
       return byteLength({ ok: true, value }) <= request.maxSerializedBytes ? ok(value) : createAgentExternalSessionsProducerOverflowFailure('Droid candidate result exceeds its caller byte budget.');
     }); },
 
-    resolveLinkIdentity(request) { return guard(request, () => resolveIdentity(request)); },
-    resolveLinkedIdentity(request) { return guard(request, () => resolveIdentity(request)); },
+    resolveLinkIdentity: resolveIdentity,
+    resolveLinkedIdentity: resolveIdentity,
 
     pageTranscript(request) { return guard(request, async () => {
+      if (request.source.kind === FACTORY_CLOUD_SOURCE_KIND) return { ok: false, code: 'unsupported' };
       const source = await sourceFor(request.source);
       const { file, snapshot } = await locate(source, request.remoteSessionId, request.signal, request.source.sessionFilePath);
       const previous = request.cursor ? readTranscriptCursor(request.cursor, snapshot.sessionId, file) : null;
@@ -458,6 +466,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
     }); },
 
     readAfterTranscript(request) { return guard<AgentExternalSessionsReadAfterTranscriptResult>(request, async () => {
+      if (request.source.kind === FACTORY_CLOUD_SOURCE_KIND) return { ok: false, code: 'unsupported' };
       const source = await sourceFor(request.source);
       const roots = await resolveCanonicalDroidRoots(source);
       const previous = readTranscriptCursor(request.cursor, request.remoteSessionId);

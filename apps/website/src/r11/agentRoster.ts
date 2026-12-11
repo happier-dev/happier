@@ -134,7 +134,7 @@ export const AGENT_ROSTER: ReadonlyArray<RosterAgent> = [
       vendor: 'Factory',
       command: 'happier droid',
       standfirst:
-        'Use Factory Droid over ACP on your own machine and follow the session from any device. In 0.3 development, send work to a saved Factory environment and review results from the same Happier session.',
+        'Use Factory Droid over ACP on your own machine and follow the session from any device. In 0.3 development, send work to a saved Factory environment or browse sessions from your connected Factory account.',
       tags: ['mcp'],
       chips: ['Native MCP', 'ACP'],
     },

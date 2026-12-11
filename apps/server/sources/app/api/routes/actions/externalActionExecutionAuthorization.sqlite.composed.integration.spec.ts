@@ -495,7 +495,10 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('admits only signed cloud External Session Browse for a shared Machine requester and their agent Session', async () => {
+    it.each([
+        { agentId: 'cursor', cloudKind: 'cursorCloud', localKind: 'cursorHome' },
+        { agentId: 'droid', cloudKind: 'droidFactoryCloud', localKind: 'droidFactoryDir' },
+    ])('admits only signed $agentId cloud External Session Browse for a shared Machine requester and their agent Session', async ({ agentId, cloudKind, localKind }) => {
         const requester = await createFixture({ qualifiedPat: false });
         const installed = await createFixture({ qualifiedPat: false });
         const outside = await createFixture({ qualifiedPat: false });
@@ -523,7 +526,7 @@ describe("external Action execution authorization", () => {
             const requestId = crypto.randomUUID();
             const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId,
-                target: { kind: 'machine', machineId }, input: { machineId, agentId: 'cursor', source } });
+                target: { kind: 'machine', machineId }, input: { machineId, agentId, source } });
             const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'cloud-history-turn',
                 callerPermissionMode: 'default', caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } });
             const sourceBinding = { machineId: requester.machine.id, installationId: requester.machine.installationId! };
@@ -535,7 +538,7 @@ describe("external Action execution authorization", () => {
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope,
                     ...(caller === 'session' ? { installationProof, sessionActionOrigin: origin, sessionActionSource: sourceBinding } : {}) } });
         };
-        const cloud = { kind: 'cursorCloud', accountId: 'requester-connected-account' };
+        const cloud = { kind: cloudKind, accountId: 'requester-connected-account' };
         try {
             for (const caller of ['person', 'session'] as const) {
                 const admission = await mint(requester.account.id, cloud, caller);
@@ -544,7 +547,7 @@ describe("external Action execution authorization", () => {
                     accountId: requester.account.id, custodianAccountId: installed.account.id, machineId, actionId,
                     ...(caller === 'session' ? { sessionActionOrigin: { caller: { sessionId: session.id } } } : {}),
                 });
-                const local = await mint(requester.account.id, { kind: 'cursorHome' }, caller);
+                const local = await mint(requester.account.id, { kind: localKind }, caller);
                 expect(local.statusCode, local.body).toBe(409);
                 expect(local.json().failureCause).toMatchObject({ errorCode: 'custodian_only' });
             }

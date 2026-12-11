@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@happier-dev/protocol/workflows/workflowV1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { AgentExternalSessionTranscriptRawRecordSchema, type AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
+import { AgentExternalSessionTranscriptRawRecordSchema, type AgentExternalSessionsContribution,
+  type AgentExternalSessionsListCandidatesRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 
@@ -49,6 +50,60 @@ async function fixture(variant = 'droid-0.170.0-transcript-v2.jsonl', sessionId 
 const message = (id: string, parentId: string, text: string) => ({ type: 'message', id, parentId,
   timestamp: '2026-07-13T20:20:10.000Z', message: { role: 'assistant', content: [{ type: 'text', text }] } });
 describe('Droid public native-session reader', () => {
+  it('browses the requester-selected Factory account across an empty vendor page', async () => {
+    const { contribution } = await fixture();
+    const token = 'session-cursor';
+    const row = {
+      sessionId: 'd2a219f8-c4c1-41c9-b8cf-856b52d22cc2', title: 'My Factory Session',
+      status: 'idle', messageCount: 2, createdAt: 1797012000000, updatedAt: 1797012001000,
+    };
+    const calls: string[] = [];
+    const request: AgentExternalSessionsListCandidatesRequest = {
+      source: { kind: 'droidFactoryCloud', accountId: 'requester-factory' },
+      signal: new AbortController().signal,
+      maxItems: 2,
+      maxSerializedBytes: 16_384,
+      exec: { run: async () => { throw new Error('Factory Browse uses the admitted HTTP boundary'); } } as AgentExternalSessionsListCandidatesRequest['exec'],
+      ripgrep: { run: async () => { throw new Error('Factory Browse does not read local files'); } },
+      async managedEndpointRead({ pathAndQuery }) {
+        calls.push(pathAndQuery);
+        const url = new URL(pathAndQuery, 'https://api.factory.ai');
+        const response = url.pathname.endsWith('/' + row.sessionId)
+          ? Response.json(row)
+          : url.searchParams.get('cursor') === token
+            ? Response.json({ sessions: [row], pagination: { hasMore: false, nextCursor: null } })
+            : Response.json({ sessions: [], pagination: { hasMore: true, nextCursor: token } });
+        return {
+          ok: response.ok, status: response.status, statusText: response.statusText,
+          headers: Object.fromEntries(response.headers), body: response.body,
+        };
+      },
+    };
+    const resolved = await contribution.resolveSource({ ...request, includeAccountingSource: false });
+    expect(resolved).toEqual({ ok: true, value: { source: request.source } });
+    const first = await contribution.listCandidates(request);
+    expect(first).toMatchObject({ ok: true, value: { candidates: [], nextCursor: token } });
+    if (!first.ok || !first.value.nextCursor) throw new Error('Missing Factory continuation');
+    const second = await contribution.listCandidates({ ...request, cursor: first.value.nextCursor });
+    expect(second).toMatchObject({ ok: true, value: {
+      candidates: [{
+        remoteSessionId: row.sessionId, title: 'My Factory Session',
+        messageCount: 2, createdAtMs: 1797012000000, updatedAtMs: 1797012001000,
+      }],
+      nextCursor: null,
+    } });
+    const computerSource = { ...request.source, computerId: 'computer-1' };
+    const identity = await contribution.resolveLinkIdentity({ ...request, source: computerSource, remoteSessionId: row.sessionId });
+    expect(identity).toMatchObject({ ok: true, value: { source: computerSource, remoteSessionId: row.sessionId } });
+    expect(await contribution.pageTranscript({ ...request, direction: 'older', remoteSessionId: row.sessionId }))
+      .toMatchObject({ ok: false, code: 'unsupported' });
+    expect(calls).toEqual([
+      '/api/v0/sessions?limit=2',
+      '/api/v0/sessions?limit=2&cursor=session-cursor',
+      '/api/v0/sessions/' + row.sessionId + '?computerId=computer-1',
+    ]);
+  });
+
   it('imports and follows Droid 1.30.0 turns without reporting known native bookkeeping as incomplete', async () => {
     const remoteSessionId = 'd0710955-8a29-499d-a48f-aaf311cc6bad';
     const { contribution, request, path } = await fixture('droid-1.30.0-initial.jsonl', remoteSessionId);

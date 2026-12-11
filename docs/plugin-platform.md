@@ -11388,6 +11388,13 @@ Agent-scoped source identities still make the whole configured-source service
 unavailable. This is current 0.3 development-source behavior, not loaded-runtime
 or released availability evidence.
 
+Factory Cloud source instances select the requester's qualified Factory account
+and may select one Factory computer. The admitted endpoint reads one vendor
+inventory page per Browse request and resolves the selected ID before the shared
+Link writes it. The list preserves Factory's continuation even when a page has
+no matching rows. Transcript reads return the shared typed unavailable result.
+[Factory Sessions API](https://docs.factory.com/api-reference/sessions)
+
 This required-to-optional invocation-bound change is an unreleased 0.3 SDK
 source-contract cut. External Session authors must update and rebuild callbacks
 that assumed every request carried a deadline or serialized-result budget;

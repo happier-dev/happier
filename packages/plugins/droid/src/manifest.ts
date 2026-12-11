@@ -87,6 +87,24 @@ export const DROID_PLUGIN = definePlugin({
           ] },
           key: { segments: [{ kind: 'literal', value: 'droidFactoryDir' }, { kind: 'field', field: 'factoryDir' }] },
           instances: [{ kind: 'default', constants: {} }],
+        }, {
+          sourceKind: FACTORY_CLOUD_SOURCE_KIND,
+          schema: { fields: [
+            { kind: 'literal', name: 'kind', value: FACTORY_CLOUD_SOURCE_KIND },
+            { kind: 'string', name: 'accountId', min: 1 },
+            { kind: 'string', name: 'computerId', min: 1, nullish: true },
+          ] },
+          key: { segments: [
+            { kind: 'literal', value: FACTORY_CLOUD_SOURCE_KIND },
+            { kind: 'field', field: 'accountId' },
+            { kind: 'field', field: 'computerId' },
+          ] },
+          instances: [{
+            kind: 'qualifiedConnectedAccounts', service: FACTORY_CLOUD_ACCOUNT, field: 'accountId',
+            authenticationModeId: 'token', purpose: FACTORY_CLOUD_PURPOSE,
+            materialization: { kind: 'httpHeaders', origin: FACTORY_CLOUD_ORIGIN, headerNames: ['authorization'] },
+            constants: {},
+          }],
         }],
       } },
     },

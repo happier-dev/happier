@@ -91,6 +91,7 @@ describe('sourceCatalog', () => {
       piAgentDir: ['pi'],
       geminiConfigDir: ['gemini'],
       copilotHome: ['copilot'],
+      droidFactoryCloud: ['droid'],
       droidFactoryDir: ['droid'],
       codebuddyHome: ['codebuddy'],
       grokHome: ['grok'],
