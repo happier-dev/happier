@@ -18,7 +18,7 @@ import { prismaRuntime } from '@/storage/prisma';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
@@ -210,6 +210,37 @@ function buildWorkflowRecipe(presetId: string, templateVersion: number, controll
     });
     if (encoded.kind !== 'available') throw new Error('Recipe serialization failed');
     return encoded.serialized;
+}
+
+function readPlainFixtureWorkflowRecipe(presetId: string, templateVersion: number, controllerMachineId?: string) {
+    const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(buildWorkflowRecipe(presetId, templateVersion, controllerMachineId));
+    if (parsed.kind !== 'available' || parsed.recipe.workflow.t !== 'plain') throw new Error('Expected open fixture Workflow');
+    return { ...parsed.recipe, workflow: parsed.recipe.workflow };
+}
+
+async function readFixtureAccountWritePolicy(accountId: string) {
+    const currentness = projectAccountEncryptionCurrentnessFromRow(await db.account.findUniqueOrThrow({
+        where: { id: accountId },
+        select: accountEncryptionCurrentnessSelect,
+    }));
+    if (currentness?.mode !== 'e2ee' || currentness.accountScopedWriteV2At === undefined) {
+        throw new Error('Expected the current E2EE Account write policy');
+    }
+    return admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At });
+}
+
+function sealFixtureWorkflowRecipe(
+    recipe: ReturnType<typeof readPlainFixtureWorkflowRecipe>,
+    writePolicy: AdmittedAccountWritePolicy,
+    contentRoot: Uint8Array,
+) {
+    return { ...recipe, workflow: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+        writePolicy,
+        kind: 'automation_template_payload',
+        material: { type: 'contentRoot', contentRoot },
+        payload: recipe.workflow.v,
+        randomBytes,
+    }) } };
 }
 
 describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Machine reuse, and shared reconciliation', () => {
@@ -899,37 +930,18 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const accountRecipient = projectVerifiedOtherResourceRecipientV1(accountBinding.binding);
         const accountCurrentness = await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, account.accountId));
         if (accountCurrentness?.mode !== 'e2ee') throw new Error('Expected the current E2EE Account');
-        const writeCurrentness = projectAccountEncryptionCurrentnessFromRow(await db.account.findUniqueOrThrow({
-            where: { id: account.accountId },
-            select: accountEncryptionCurrentnessSelect,
-        }));
-        if (writeCurrentness?.mode !== 'e2ee' || writeCurrentness.accountScopedWriteV2At === undefined) {
-            throw new Error('Expected the current E2EE Account write policy');
-        }
-        const writePolicy = admitAccountWritePolicy({
-            mode: writeCurrentness.mode,
-            accountScopedWriteV2At: writeCurrentness.accountScopedWriteV2At,
-        });
+        const writePolicy = await readFixtureAccountWritePolicy(account.accountId);
         const readColdWorkflowRecipe = (templateVersion: number) => {
-            const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(buildWorkflowRecipe(presetId, templateVersion));
-            if (recipe.kind !== 'available' || recipe.recipe.workflow.t !== 'plain') throw new Error('Expected open fixture Workflow');
-            return { ...recipe.recipe, workflow: {
+            const recipe = readPlainFixtureWorkflowRecipe(presetId, templateVersion);
+            return { ...recipe, workflow: {
                 t: 'plain' as const,
-                v: { ...recipe.recipe.workflow.v, inlineDefinition: {
+                v: { ...recipe.workflow.v, inlineDefinition: {
                     version: 1 as const, blocks: [{ kind: 'finish' as const, id: 'done' }],
                 } },
             } };
         };
-        const buildEncryptedColdWorkflowRecipe = (templateVersion: number) => {
-            const recipe = readColdWorkflowRecipe(templateVersion);
-            return { ...recipe, workflow: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-                writePolicy,
-                kind: 'automation_template_payload',
-                material: { type: 'contentRoot', contentRoot: account.rotatedRoot },
-                payload: recipe.workflow.v,
-                randomBytes,
-            }) } };
-        };
+        const buildEncryptedColdWorkflowRecipe = (templateVersion: number) =>
+            sealFixtureWorkflowRecipe(readColdWorkflowRecipe(templateVersion), writePolicy, account.rotatedRoot);
         const makeArm = async (target: typeof scope, selected: AutomationArmingGrantV1['resources']) => {
             const delegateSigningSeed = randomBytes(32);
             const copyDataKey = encodeBase64(randomBytes(32));
@@ -1582,8 +1594,11 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const headers = { 'x-test-user-id': account.accountId };
             const input = {
                 automationId, name: 'Armed Cold Workflow', enabled: true, triggers: [],
-                executionRecipe: { ...JSON.parse(buildWorkflowRecipe(presetId, 1, controller.id)),
-                    workflow: { t: 'encrypted', c: 'retained-workflow-context' } },
+                executionRecipe: sealFixtureWorkflowRecipe(
+                    readPlainFixtureWorkflowRecipe(presetId, 1, controller.id),
+                    await readFixtureAccountWritePolicy(account.accountId),
+                    account.rotatedRoot,
+                ),
                 restrictedArmingGrant: await sealArm(1),
             };
             const unsealed = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
