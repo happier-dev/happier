@@ -16,6 +16,7 @@ type KindCopy = Readonly<{
 }>;
 
 export type StoreTranslation = Readonly<{
+  publishedInStore: string;
   /** Plural kind names used within sentences, preserving locale-specific capitalization. */
   setupFamilyTitle: string;
   checksFamilyTitle: string;
@@ -149,6 +150,7 @@ export type StoreTranslation = Readonly<{
 }>;
 
 const en: StoreTranslation = {
+  publishedInStore: 'Published in Store',
   allProjects: "All projects",
   browseStore: "Browse Store",
   suggestionsTitle: "Suggested for this project",
@@ -295,6 +297,7 @@ const en: StoreTranslation = {
 };
 
 const ca: StoreTranslation = {
+  publishedInStore: 'Publicat a la botiga',
   setupFamilyTitle: 'Configuració',
   checksFamilyTitle: 'Comprovacions',
   kindSentenceNames: { setup: 'configuració', configuredCheck: 'comprovacions', asset: 'paquets de recursos gràfics', app: 'aplicacions', browserExtension: 'extensions del navegador', mcpServer: 'servidors MCP', skill: 'habilitats', agent: 'agents', provider: 'proveïdors', plugin: 'connectors', starter: 'plantilles', software: 'programari', watchedService: 'serveis supervisats' },
@@ -442,6 +445,7 @@ const ca: StoreTranslation = {
 };
 
 const de: StoreTranslation = {
+  publishedInStore: 'Im Store veröffentlicht',
   setupFamilyTitle: 'Einrichtung',
   checksFamilyTitle: 'Prüfungen',
   kindSentenceNames: { setup: 'Einrichtung', configuredCheck: 'Prüfungen', asset: 'Grafikpakete', app: 'Apps', browserExtension: 'Browser-Erweiterungen', mcpServer: 'MCP-Server', skill: 'Skills', agent: 'Agenten', provider: 'Anbieter', plugin: 'Plugins', starter: 'Vorlagen', software: 'Software', watchedService: 'überwachte Dienste' },
@@ -588,6 +592,7 @@ const de: StoreTranslation = {
 };
 
 const es: StoreTranslation = {
+  publishedInStore: 'Publicado en la tienda',
   setupFamilyTitle: 'Configuración',
   checksFamilyTitle: 'Comprobaciones',
   kindSentenceNames: { setup: 'configuración', configuredCheck: 'comprobaciones', asset: 'paquetes de recursos gráficos', app: 'aplicaciones', browserExtension: 'extensiones del navegador', mcpServer: 'servidores MCP', skill: 'habilidades', agent: 'agentes', provider: 'proveedores', plugin: 'complementos', starter: 'plantillas', software: 'software', watchedService: 'servicios supervisados' },
@@ -734,6 +739,7 @@ const es: StoreTranslation = {
 };
 
 const fr: StoreTranslation = {
+  publishedInStore: 'Publié dans le Store',
   setupFamilyTitle: 'Configuration',
   checksFamilyTitle: 'Vérifications',
   kindSentenceNames: { setup: 'configuration', configuredCheck: 'vérifications', asset: 'packs de ressources graphiques', app: 'applications', browserExtension: 'extensions du navigateur', mcpServer: 'serveurs MCP', skill: 'compétences', agent: 'agents', provider: 'fournisseurs', plugin: 'extensions', starter: 'modèles de départ', software: 'logiciels', watchedService: 'services surveillés' },
@@ -881,6 +887,7 @@ const fr: StoreTranslation = {
 };
 
 const it: StoreTranslation = {
+  publishedInStore: 'Pubblicato nello Store',
   setupFamilyTitle: 'Configurazione',
   checksFamilyTitle: 'Controlli',
   kindSentenceNames: { setup: 'configurazione', configuredCheck: 'controlli', asset: 'pacchetti di risorse grafiche', app: 'app', browserExtension: 'estensioni del browser', mcpServer: 'server MCP', skill: 'skill', agent: 'agenti', provider: 'fornitori', plugin: 'plugin', starter: 'modelli', software: 'software', watchedService: 'servizi monitorati' },
@@ -1027,6 +1034,7 @@ const it: StoreTranslation = {
 };
 
 const ja: StoreTranslation = {
+  publishedInStore: 'ストアで公開済み',
   setupFamilyTitle: 'セットアップ',
   checksFamilyTitle: 'チェック',
   kindSentenceNames: { setup: 'セットアップ', configuredCheck: 'チェック', asset: '素材パック', app: 'アプリ', browserExtension: 'ブラウザー拡張機能', mcpServer: 'MCP サーバー', skill: 'スキル', agent: 'エージェント', provider: 'プロバイダー', plugin: 'プラグイン', starter: 'スターター', software: 'ソフトウェア', watchedService: '監視対象サービス' },
@@ -1172,6 +1180,7 @@ const ja: StoreTranslation = {
 };
 
 const pl: StoreTranslation = {
+  publishedInStore: 'Opublikowano w sklepie',
   setupFamilyTitle: 'Konfiguracja',
   checksFamilyTitle: 'Sprawdzenia',
   kindSentenceNames: { setup: 'konfiguracja', configuredCheck: 'sprawdzenia', asset: 'pakiety zasobów graficznych', app: 'aplikacje', browserExtension: 'rozszerzenia przeglądarki', mcpServer: 'serwery MCP', skill: 'umiejętności', agent: 'agenci', provider: 'dostawcy', plugin: 'wtyczki', starter: 'szablony', software: 'oprogramowanie', watchedService: 'monitorowane usługi' },
@@ -1318,6 +1327,7 @@ const pl: StoreTranslation = {
 };
 
 const pt: StoreTranslation = {
+  publishedInStore: 'Publicado na loja',
   setupFamilyTitle: 'Configuração',
   checksFamilyTitle: 'Verificações',
   kindSentenceNames: { setup: 'configuração', configuredCheck: 'verificações', asset: 'pacotes de recursos gráficos', app: 'aplicativos', browserExtension: 'extensões do navegador', mcpServer: 'servidores MCP', skill: 'skills', agent: 'agentes', provider: 'provedores', plugin: 'plugins', starter: 'modelos', software: 'software', watchedService: 'serviços monitorados' },
@@ -1465,6 +1475,7 @@ const pt: StoreTranslation = {
 };
 
 const ru: StoreTranslation = {
+  publishedInStore: 'Опубликовано в магазине',
   setupFamilyTitle: 'Настройка',
   checksFamilyTitle: 'Проверки',
   kindSentenceNames: { setup: 'настройка', configuredCheck: 'проверки', asset: 'наборы графики', app: 'приложения', browserExtension: 'расширения браузера', mcpServer: 'MCP-серверы', skill: 'навыки', agent: 'агенты', provider: 'поставщики', plugin: 'плагины', starter: 'шаблоны', software: 'программное обеспечение', watchedService: 'отслеживаемые службы' },
@@ -1611,6 +1622,7 @@ const ru: StoreTranslation = {
 };
 
 const zhHans: StoreTranslation = {
+  publishedInStore: '已在商店发布',
   setupFamilyTitle: '设置',
   checksFamilyTitle: '检查',
   kindSentenceNames: { setup: '设置', configuredCheck: '检查', asset: '素材包', app: '应用', browserExtension: '浏览器扩展', mcpServer: 'MCP 服务器', skill: '技能', agent: '代理', provider: '提供方', plugin: '插件', starter: '入门模板', software: '软件', watchedService: '受监控服务' },
@@ -1755,6 +1767,7 @@ const zhHans: StoreTranslation = {
 };
 
 const zhHant: StoreTranslation = {
+  publishedInStore: '已在商店發布',
   setupFamilyTitle: '設定',
   checksFamilyTitle: '檢查',
   kindSentenceNames: { setup: '設定', configuredCheck: '檢查', asset: '素材套件', app: '應用程式', browserExtension: '瀏覽器擴充功能', mcpServer: 'MCP 伺服器', skill: '技能', agent: '代理', provider: '提供者', plugin: '外掛', starter: '入門範本', software: '軟體', watchedService: '受監控服務' },
