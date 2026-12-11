@@ -608,7 +608,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && !args.reviewAdmitted
     && (
       sessionAttentionBounds !== undefined
-      || attentionKind !== undefined
+      || attentionTriggerEvidence !== undefined
     ),
   );
   let effectiveRequiredByPolicy = requiredByPolicy;

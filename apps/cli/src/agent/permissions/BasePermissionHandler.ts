@@ -2066,6 +2066,10 @@ export abstract class BasePermissionHandler {
             const verifiedAutomationActor = nonPerson && verifiedAutomation
                 ? this.resolvePresentUserPermissionActor(rpcContext)
                 : null;
+            if (verifiedAutomationActor && !rpcContext?.signal.aborted
+                && response.requestCreatedAt !== undefined && !tokenQuestionContext) {
+                return { ok: false, errorCode: 'permission_request_not_found', requestId: response.id };
+            }
             const isVerifiedWorkflowQuestionAnswerEligible = (): boolean => {
                 const context = this.requestCoordinator.getResponseContext(response.id);
                 return Boolean(!rpcContext?.signal.aborted && verifiedAutomation && verifiedAutomationActor

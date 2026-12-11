@@ -306,17 +306,27 @@ describe('needs-you at the registered question owner', () => {
         expect(session.state.requests).toEqual({});
     });
 
-    it('D3-FD3-2: derives automation attribution from verified Workflow context and ignores untrusted body attribution', async () => {
+    it.each(['workflow first', 'human first'] as const)('FD3-1/FD3-2: settles a verified Workflow answer when %s', async (first) => {
         const session = new QuestionSession();
         new QuestionHandler(session as never);
         const raised = await session.call({ ...form, mode: 'wait' }, origin);
         expect(raised).toMatchObject({ ok: true });
         const requestId = Object.keys(session.state.requests ?? {})[0]!;
+        const request = session.state.requests![requestId]!;
         const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer');
-        expect(await answer?.({
+        if (first === 'human first') {
+            await expect(answer?.({
+                id: requestId,
+                approved: true,
+                answers: { revision: ['person'] },
+            })).resolves.toBeUndefined();
+        }
+        const result = await answer?.({
             id: requestId,
             approved: true,
             answers: { revision: ['main'] },
+            turnId: request.turnId,
+            requestCreatedAt: request.createdAt,
             automationAttribution: {
                 workflowRunId: 'spoofed-body-run',
                 workflowDefinitionId: 'spoofed-def',
@@ -338,11 +348,11 @@ describe('needs-you at the registered question owner', () => {
                             triggerRevision: 1,
                             triggerKind: 'sessionLifecycle',
                             occurrenceKey: 'A'.repeat(43),
-                            occurredAt: 1_000,
+                            occurredAt: request.createdAt,
                             evidence: {
                                 event: 'userActionRequired',
                                 sourceSessionId: session.sessionId,
-                                sourceTurnId: 'turn-1',
+                                sourceTurnId: request.turnId ?? 'turn-1',
                                 requestId,
                                 requestKind: 'user_action',
                                 attentionKind: 'decision',
@@ -358,7 +368,15 @@ describe('needs-you at the registered question owner', () => {
                 sessionId: session.sessionId,
                 actor: { kind: 'accountUser', accountId: 'acct-owner', relationship: 'owner' },
             },
-        })).toBeUndefined();
+        });
+        if (first === 'human first') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'permission_request_not_found', requestId });
+            expect(session.state.completedRequests?.[requestId]).toMatchObject({
+                status: 'approved', structuredAnswersV1: { revision: ['person'] },
+            });
+            return;
+        }
+        expect(result).toBeUndefined();
         expect(session.state.completedRequests?.[requestId]).toMatchObject({
             status: 'approved',
             permissionDecisionActorV1: {

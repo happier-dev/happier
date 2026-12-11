@@ -298,6 +298,23 @@ describe('profile and admitted target inputs at the approval router', () => {
       },
     })).toMatchObject({ required: true });
 
+    // Older queued occurrences can have exact request identity without an attention kind.
+    const predecessorCause = makeAttentionCause('approval');
+    expect(resolveActionApprovalRouting({
+      actionId: respondActionId,
+      spec: respondSpec,
+      input: dangerAllowInput,
+      settings: waivedAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        workflowAutomationCause: {
+          ...predecessorCause,
+          evidence: { ...predecessorCause.evidence, attentionKind: undefined },
+        },
+      },
+    })).toMatchObject({ required: true });
+
     // D3-C2-R002: mismatched sessionId, requestId, or turnId must fail closed even with matching bounds.
     for (const badInput of [
       { ...safeAnswerInput, sessionId: 'sess-other' },
