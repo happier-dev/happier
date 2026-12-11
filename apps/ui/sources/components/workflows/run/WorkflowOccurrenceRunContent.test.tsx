@@ -449,19 +449,25 @@ describe('canonical Run page occurrence target', () => {
             const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
             const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 3, triggerId });
             const paused = series.kind === 'digest';
+            const dueAt = Date.now() - 1_000;
+            const once = { kind: 'once', scheduledAt: dueAt } as const;
             const incumbent = { ...definition, enabled: !paused,
                 observationOnly: { kind: 'observationOnly', templateVersion: 3 }, hostedDataViewArtifactId: artifactId,
                 hostedDataViewDeliveryReview: { kind: 'delivery', target: { dataViewId: hostedDataViewId, revision: 1 }, series },
-                triggers: definition.triggers.map(trigger => ({ ...trigger, enabled: !paused, nextRunAt: paused ? null : 86_400_000 })),
+                triggers: definition.triggers.map(trigger => ({ ...trigger, ...(paused ? { schedule: once } : {}),
+                    enabled: !paused, nextRunAt: paused ? null : 86_400_000 })),
             };
             harness.answer(serverId, 'GET /v3/automations/a1', { body: incumbent });
             const reconciliations: unknown[] = [];
+            const signedRequests: unknown[] = [];
+            const armsAtDueAdmission: unknown[] = [];
             harness.answer(serverId, 'PUT /v3/automations/a1', { select: input => {
                 reconciliations.push(input);
+                // Home can immediately admit the due occurrence when this write enables it.
+                if (paused) armsAtDueAdmission.push(signedRequests.at(-1));
                 return { body: { ...incumbent, enabled: true, templateVersion: 4, observationOnly: { kind: 'observationOnly', templateVersion: 4 },
-                    triggers: incumbent.triggers.map(trigger => ({ ...trigger, enabled: true, revision: 2, nextRunAt: 86_400_000 })) } };
+                    triggers: incumbent.triggers.map(trigger => ({ ...trigger, enabled: true, revision: 2, nextRunAt: paused ? dueAt : 86_400_000 })) } };
             } });
-            const signedRequests: unknown[] = [];
             harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: input => {
                 signedRequests.push(input);
                 return { body: { ok: true } };
@@ -500,6 +506,11 @@ describe('canonical Run page occurrence target', () => {
                     trigger: expect.objectContaining({ advanceRevision: true }) })],
             })]);
             const signed = SignedPrivateBrokerDataViewArmV1Schema.parse(signedRequests[0]);
+            if (paused) {
+                expect(armsAtDueAdmission).toEqual([expect.objectContaining({ request: expect.objectContaining({
+                    triggerId, triggerRevision: 2, schedule: once, startsAt: dueAt,
+                }) })]);
+            }
             expect(signed.request).toMatchObject({ operation: 'dataView.arm', automationId: 'a1', triggerId, triggerRevision: 2,
                 dataViewId: hostedDataViewId, dataViewRevision: 1, series, source: { kind: 'analytics_view',
                     ownerAccountId: 'team-source-creator',

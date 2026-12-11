@@ -224,13 +224,26 @@ async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationD
 }
 
 async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operation: ViewOperation, identity: TriggerIdentity,
-    schedule: ScheduleTrigger['schedule'], expectedTriggerRevision: number, resolveTriggerSet: () => Promise<WorkflowTriggerWriteResult['set']>) {
+    schedule: ScheduleTrigger['schedule'], expectedTriggerRevision: number, resolveTriggerSet: () => Promise<WorkflowTriggerWriteResult['set']>,
+    resuming = false) {
     const { enrollment, publication } = draft;
     if (!enrollment || !publication) brokerRefusal('data_view_rearm_required');
     if (draft.arm && createCanonicalJsonSigningInput(draft.arm.schedule) !== createCanonicalJsonSigningInput(schedule)) {
         brokerRefusal('data_view_rearm_required');
     }
     if (!draft.arm) {
+        const makeArm = (startsAt: number): ArmIntent => ({
+            operation: 'dataView.arm', ...identity, triggerRevision: expectedTriggerRevision, schedule, startsAt,
+            dataViewId: publication.target.dataViewId, dataViewRevision: publication.target.revision, source: publication.source,
+            ...(publication.series === undefined ? {} : { series: publication.series }),
+        });
+        // A paused one-shot already has an exact occurrence time. Arm the revision
+        // the conditional Home write will enable before its cursor becomes eligible.
+        const earlyArm = resuming && schedule.kind === 'once' ? makeArm(schedule.scheduledAt) : null;
+        if (earlyArm) {
+            await writeHostedDataViewBroker(enrollment, earlyArm, operation);
+            retainHostedDataViewBrokerEnrollment(operation.accountLifetime, draft.artifactId, earlyArm, enrollment);
+        }
         const set = await resolveTriggerSet();
         const trigger = set.triggers.find(item => item.id === identity.triggerId);
         if (set.automationId !== identity.automationId || !set.observationOnly || trigger?.kind !== 'schedule'
@@ -238,13 +251,10 @@ async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operati
             || createCanonicalJsonSigningInput(trigger.schedule) !== createCanonicalJsonSigningInput(schedule)) {
             brokerRefusal('data_view_rearm_required');
         }
+        if (earlyArm) return true;
         const startsAt = schedule.kind === 'once' ? schedule.scheduledAt : trigger.nextRunAt;
         if (startsAt == null) brokerRefusal('data_view_rearm_required');
-        draft.arm = {
-            operation: 'dataView.arm', ...identity, triggerRevision: trigger.revision, schedule, startsAt,
-            dataViewId: publication.target.dataViewId, dataViewRevision: publication.target.revision, source: publication.source,
-            ...(publication.series === undefined ? {} : { series: publication.series }),
-        };
+        draft.arm = makeArm(startsAt);
     }
     retainHostedDataViewBrokerEnrollment(operation.accountLifetime, draft.artifactId, draft.arm, enrollment);
     await writeHostedDataViewBroker(enrollment, draft.arm, operation, draft.pending);
@@ -321,5 +331,5 @@ export async function renewHostedDataViewAutomation(
         schedule, scheduleTrigger.revision + 1, async () => (await updateWorkflowTrigger({
             automationId: target.automationId, triggerId: scheduleTrigger.id, expectedRevision: definition.revision,
             patch: { cloudDataView: draft.publication?.target, trigger, ...(enable ? { enabled: true } : {}) },
-        }, operation)).set);
+        }, operation)).set, enable && (!definition.enabled || !scheduleTrigger.enabled));
 }
