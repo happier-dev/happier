@@ -39,9 +39,9 @@ import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1'
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { connect, HappierActionError, HappierTransportError } from '@happier-dev/sdk';
+import { connect, HappierActionError } from '@happier-dev/sdk';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { createExternalActionDaemonDispatchResponse, ExternalActionRequestEnvelopeSchema, normalizeActionsSettingsV1,
   parseExternalActionDaemonDispatchResult,
@@ -287,7 +287,7 @@ describe('managed catalog original Account transport', () => {
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped-manager' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped-manager-input' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'unrestricted' },
-    { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'unrestricted', protectedPat: true },
+    { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'unrestricted', protectedPat: true, v2Pat: true },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped-manager-input', protectedPat: true },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped-manager-input', protectedPat: true, adminAccessDisabled: true },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'unrestricted', keylessPat: true },
@@ -1799,6 +1799,7 @@ describe('managed catalog original Account transport', () => {
         } as const;
         if (surface === 'pat') {
           const protectedPat = 'protectedPat' in scenario;
+          const v2Pat = 'v2Pat' in scenario;
           const keylessPat = 'keylessPat' in scenario;
           const denied = 'denied' in scenario ? scenario.denied : undefined;
           const grant = ApiTokenGrantV1Schema.parse(r18Pat === 'unrestricted' ? API_TOKEN_FULL_GRANT_V1 : { ...API_TOKEN_FULL_GRANT_V1,
@@ -1813,9 +1814,17 @@ describe('managed catalog original Account transport', () => {
               ? [session.id] : [], machines: [machineId] }, approve: false });
           const patTokenId = crypto.randomUUID();
           const patWrappingSecret = crypto.getRandomValues(new Uint8Array(32));
+          const accountXWingPublicKey = v2Pat ? recipientPq?.xWingDraft11Pk : undefined;
+          if (v2Pat && !accountXWingPublicKey) throw new Error('Expected the enrolled Account recipient for the v2 PAT');
+          const encryption = accountXWingPublicKey ? { access: await wrapApiTokenEncryptionAccessV2({
+            context: { serverIdentityId: homeId, accountId: recipient.id, tokenId: patTokenId,
+              contentPublicKey: encodeBase64(publicKey), accountXWingPublicKey },
+            wrappingSecret: patWrappingSecret, contentPrivateKey: machineKey, contentRoot: recipientContentRoot,
+            randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+          }) } : mode === 'e2ee' ? createPatEncryption(patTokenId, patWrappingSecret) : undefined;
           const pat = await auth.createApiToken({ accountId: recipient.id, tokenId: patTokenId,
             label: await createPatLabel(patTokenId, 'Composed Machine setup requester'), grant,
-            ...(mode === 'e2ee' ? { encryption: createPatEncryption(patTokenId, patWrappingSecret) } : {}) });
+            ...(encryption ? { encryption } : {}) });
           if (r18Pat) diagnosticPatBearer = pat.token;
           const homeRequestsBefore = httpOutcomes.length;
           const sessionsBeforeRequest = await db.session.count({ where: { accountId: recipient.id } });
@@ -1832,7 +1841,7 @@ describe('managed catalog original Account transport', () => {
               admittedRunIds: [], claimedRunIds: [], agentStarts: 0, nativeApplyCount: 0,
             });
           };
-          if (mode === 'e2ee' && protectedPat) {
+          if (mode === 'e2ee' && protectedPat && !v2Pat) {
             const credential = formatAccountApiTokenCredentialV1({ bearer: pat.token,
               wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,
               accountId: recipient.id, contentPublicKey: encodeBase64(publicKey) });
@@ -1843,21 +1852,11 @@ describe('managed catalog original Account transport', () => {
             } catch (error) {
               refusal = error;
             } finally { await client.close(); }
-            if (r18Pat === 'unrestricted') {
-              expect(refusal).toBeInstanceOf(HappierTransportError);
-              expect(refusal).toMatchObject({
-                code: 're_link_required',
-                message: 'The API credential needs current Account encryption material.',
-              });
-              expect(httpOutcomes.slice(homeRequestsBefore).filter(value =>
-                value.url.startsWith('/v1/actions/') || value.url.startsWith('/v1/artifacts'))).toEqual([]);
-            } else {
-              expect(refusal).toBeInstanceOf(HappierActionError);
-              expect(refusal).toMatchObject({
-                code: 'action_failed',
-                message: 'Re-link this device from a trusted device with the current Account content key.',
-              });
-            }
+            expect(refusal).toBeInstanceOf(HappierActionError);
+            expect(refusal).toMatchObject({
+              code: 'action_failed',
+              message: 'Re-link this device from a trusted device with the current Account content key.',
+            });
             await assertNoCopyEffects([]);
             expect(await software.readInstalled()).toMatchObject({ installed: false, effects: [] });
             expect(httpOutcomes.slice(homeRequestsBefore).filter(value =>
@@ -1867,7 +1866,8 @@ describe('managed catalog original Account transport', () => {
           const protectedResult = protectedPat ? await (async () => {
             const credential = formatAccountApiTokenCredentialV1({ bearer: pat.token,
               wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,
-              accountId: recipient.id, contentPublicKey: encodeBase64(publicKey) });
+              accountId: recipient.id, contentPublicKey: encodeBase64(publicKey),
+              ...(accountXWingPublicKey ? { accountXWingPublicKey } : {}) });
             const client = connect({ endpoint: software.controlHttpOrigin()!, token: credential });
             try { return await client.machine(machineId).actions.template.instantiate(BotTemplateInstantiateInputV1Schema.parse(copyInput)); }
             finally { await client.close(); }
