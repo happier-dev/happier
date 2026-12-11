@@ -25,7 +25,15 @@ it.each([true, false])('keeps Account catalog checks across carriers (first unav
     const pluginId = 'pl50.fixture';
     const installedVersion = '1.0.0';
     const sourceVersion = '1.1.0';
-    const scope = await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_update_carriers', machines: [
+    const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+    const promptLibrary = createPromptLibraryCatalogBoundary();
+    const registrySourcesRow = '/v1/account/entity-rows/prompt-library/registry-sources';
+    const scope = await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_update_carriers',
+        httpAnswers: { [registrySourcesRow]: { select: async (_input, request) => {
+            const response = await promptLibrary.handle(registrySourcesRow, request.init);
+            if (!response) throw new Error('Missing Prompt Library registry-sources fixture');
+            return { status: response.status, body: await response.json() };
+        } } }, machines: [
         createMachineFixture({ id: otherMachine, createdAt: 2, activeAt: Date.now() }),
         createMachineFixture({ id: installedMachine, createdAt: 1, activeAt: Date.now() }),
     ] });
