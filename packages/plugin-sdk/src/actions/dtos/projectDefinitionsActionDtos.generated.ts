@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_3069979700970161, ActionDtoShape_334a77f75c851be7, ActionDtoShape_4a0f6a03c6741524, ActionDtoShape_4f4788bc15023014, ActionDtoShape_6bdfadf21b71b529, ActionDtoShape_6caf43cf185b0df2, ActionDtoShape_75b9b39f80d10b56, ActionDtoShape_7c24fa65fe26df24, ActionDtoShape_7e04190be4c7ac98, ActionDtoShape_7f544489d0937a4d, ActionDtoShape_81ea8407be0c3fc5, ActionDtoShape_964826cc0e95be32, ActionDtoShape_9c66c4da17f16a28, ActionDtoShape_9f077b6f91b1d855, ActionDtoShape_a5ff57f9fa5b927b, ActionDtoShape_adf46ebf56487cd4, ActionDtoShape_ae1ae2236409683b, ActionDtoShape_c2cabc44ec5401a3, ActionDtoShape_c49ef9f8aa42bbec, ActionDtoShape_cd4d422748fd8438, ActionDtoShape_d8709d44a6186b07, ActionDtoShape_e1576f4e1949e584, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_eddbfcc02f778c6a, ActionDtoShape_ee3747c7b4744189, ActionDtoShape_f457a8f14d6ae5ee, ActionDtoShape_fbe16b118364cfc4, ActionDtoShape_fc564cfa93bd46c6 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_3069979700970161, ActionDtoShape_334a77f75c851be7, ActionDtoShape_4a0f6a03c6741524, ActionDtoShape_4f4788bc15023014, ActionDtoShape_6bdfadf21b71b529, ActionDtoShape_6caf43cf185b0df2, ActionDtoShape_75b9b39f80d10b56, ActionDtoShape_7c24fa65fe26df24, ActionDtoShape_7e04190be4c7ac98, ActionDtoShape_7f544489d0937a4d, ActionDtoShape_81ea8407be0c3fc5, ActionDtoShape_964826cc0e95be32, ActionDtoShape_9c66c4da17f16a28, ActionDtoShape_9f077b6f91b1d855, ActionDtoShape_a5ff57f9fa5b927b, ActionDtoShape_adf46ebf56487cd4, ActionDtoShape_ae1ae2236409683b, ActionDtoShape_c2cabc44ec5401a3, ActionDtoShape_c49ef9f8aa42bbec, ActionDtoShape_cd4d422748fd8438, ActionDtoShape_d8709d44a6186b07, ActionDtoShape_e1576f4e1949e584, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_eddbfcc02f778c6a, ActionDtoShape_ee3747c7b4744189, ActionDtoShape_f457a8f14d6ae5ee, ActionDtoShape_fbc5174c32ec6a21, ActionDtoShape_fbe16b118364cfc4, ActionDtoShape_fc564cfa93bd46c6 } from './pluginActionDtoShapes.generated.js';
 
 export type ProjectDefinitionsActionInputById = {
     readonly "projects.inspect": {
@@ -178,10 +178,7 @@ export type ProjectDefinitionsActionResultById = {
         } | {
             kind: 'required';
             code: 'project_setup_consent_required' | 'project_setup_effect_changed';
-        } | {
-            kind: 'unavailable';
-            code: string;
-        };
+        } | ActionDtoShape_fbc5174c32ec6a21;
     } | {
         unchanged: true;
         revision: string;
