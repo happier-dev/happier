@@ -143,6 +143,7 @@
   "plugins.social.compose.oneImage": "1 image",
   "plugins.social.compose.images": "{count} images",
   "plugins.social.compose.over": "{network} · {count}, over the limit",
+  "plugins.social.compose.hint.designAlt": "Add alt text to each Design image before posting.",
   "plugins.social.compose.hint.none": "Choose at least one account",
   "plugins.social.compose.hint.project": "Choose a Machine project to prepare this scheduled post.",
   "plugins.social.compose.hint.requirements": "Deselect accounts whose requirements this draft does not meet.",

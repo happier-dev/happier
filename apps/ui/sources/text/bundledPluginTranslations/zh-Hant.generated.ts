@@ -3762,6 +3762,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.designVisual.description": "在 Happier Design 中製作圖片。在那裡選擇「傳送到 Social」，就會開啟附有該圖片的新貼文。",
   "plugins.social.compose.handoff": "已開啟工作階段以完成排程。在該工作階段排程之前，這則貼文尚未排程。",
   "plugins.social.compose.handoffRefused": "無法附加來自 Design 的 {count} 張圖片。請從 Design 重新傳送。",
+  "plugins.social.compose.hint.designAlt": "發佈前，請為每張 Design 圖片新增替代文字。",
   "plugins.social.compose.hint.none": "請至少選擇一個帳戶",
   "plugins.social.compose.hint.over": "{ready} 個已就緒 · {network} 已超過上限",
   "plugins.social.compose.hint.project": "請選擇一個 Machine 專案來準備這則排程貼文。",

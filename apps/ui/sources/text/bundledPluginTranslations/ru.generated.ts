@@ -3762,6 +3762,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.designVisual.description": "Создайте изображение в Happier Design. Кнопка «Отправить в Social» там откроет новую публикацию с этим изображением.",
   "plugins.social.compose.handoff": "Открыта Сессия для завершения планирования. Публикация не запланирована, пока эта Сессия её не запланирует.",
   "plugins.social.compose.handoffRefused": "Не удалось прикрепить изображения из Design: {count}. Отправьте их снова из Design.",
+  "plugins.social.compose.hint.designAlt": "Перед публикацией добавьте альтернативный текст к каждому изображению Design.",
   "plugins.social.compose.hint.none": "Выберите хотя бы один аккаунт",
   "plugins.social.compose.hint.over": "Готово: {ready} · в {network} превышен лимит",
   "plugins.social.compose.hint.project": "Выберите проект на Машине, чтобы подготовить эту запланированную публикацию.",

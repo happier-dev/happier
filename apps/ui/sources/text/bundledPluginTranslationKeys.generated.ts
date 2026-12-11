@@ -3760,6 +3760,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.designVisual.description'
     | 'plugins.social.compose.handoff'
     | 'plugins.social.compose.handoffRefused'
+    | 'plugins.social.compose.hint.designAlt'
     | 'plugins.social.compose.hint.none'
     | 'plugins.social.compose.hint.over'
     | 'plugins.social.compose.hint.project'
@@ -9110,6 +9111,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.designVisual.description",
   "plugins.social.compose.handoff",
   "plugins.social.compose.handoffRefused",
+  "plugins.social.compose.hint.designAlt",
   "plugins.social.compose.hint.none",
   "plugins.social.compose.hint.over",
   "plugins.social.compose.hint.project",

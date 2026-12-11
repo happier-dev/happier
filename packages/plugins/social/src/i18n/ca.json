@@ -143,6 +143,7 @@
   "plugins.social.compose.oneImage": "1 imatge",
   "plugins.social.compose.images": "{count} imatges",
   "plugins.social.compose.over": "{network} · {count}, supera el límit",
+  "plugins.social.compose.hint.designAlt": "Afegeix text alternatiu a cada imatge de Design abans de publicar.",
   "plugins.social.compose.hint.none": "Tria almenys un compte",
   "plugins.social.compose.hint.project": "Tria un projecte de màquina per preparar aquesta publicació programada.",
   "plugins.social.compose.hint.requirements": "Desmarca els comptes els requisits dels quals no compleix aquest esborrany.",

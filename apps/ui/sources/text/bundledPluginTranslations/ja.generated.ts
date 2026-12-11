@@ -3762,6 +3762,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.designVisual.description": "Happier Design で画像を作成します。そこで「ソーシャルに送信」を選ぶと、画像を添付した新しい投稿が開きます。",
   "plugins.social.compose.handoff": "予約を完了するためのセッションを開きました。そのセッションが予約するまで、この投稿は予約されません。",
   "plugins.social.compose.handoffRefused": "デザインの画像 {count} 件を添付できませんでした。デザインからもう一度送信してください。",
+  "plugins.social.compose.hint.designAlt": "投稿する前に、Design の各画像に代替テキストを追加してください。",
   "plugins.social.compose.hint.none": "アカウントを 1 つ以上選択してください",
   "plugins.social.compose.hint.over": "{ready} 件が準備完了 · {network} は上限を超えています",
   "plugins.social.compose.hint.project": "この予約投稿を準備するマシンのプロジェクトを選択してください。",

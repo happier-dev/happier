@@ -3762,6 +3762,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.designVisual.description": "Erstelle das Bild in Happier Design. Mit „An Social senden“ öffnet sich dort ein neuer Post mit angehängtem Bild.",
   "plugins.social.compose.handoff": "Eine Sitzung zum Abschluss der Planung wurde geöffnet. Dieser Post ist erst geplant, wenn diese Sitzung ihn plant.",
   "plugins.social.compose.handoffRefused": "{count} Bilder aus Design konnten nicht angehängt werden. Sende sie erneut aus Design.",
+  "plugins.social.compose.hint.designAlt": "Füge vor dem Veröffentlichen für jedes Design-Bild einen Alternativtext hinzu.",
   "plugins.social.compose.hint.none": "Wähle mindestens ein Konto",
   "plugins.social.compose.hint.over": "{ready} bereit · {network} liegt über dem Limit",
   "plugins.social.compose.hint.project": "Wähle ein Maschinenprojekt, um diesen geplanten Post vorzubereiten.",

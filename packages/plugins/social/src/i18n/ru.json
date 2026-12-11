@@ -143,6 +143,7 @@
   "plugins.social.compose.oneImage": "1 изображение",
   "plugins.social.compose.images": "Изображений: {count}",
   "plugins.social.compose.over": "{network} · {count}, превышен лимит",
+  "plugins.social.compose.hint.designAlt": "Перед публикацией добавьте альтернативный текст к каждому изображению Design.",
   "plugins.social.compose.hint.none": "Выберите хотя бы один аккаунт",
   "plugins.social.compose.hint.project": "Выберите проект на Машине, чтобы подготовить эту запланированную публикацию.",
   "plugins.social.compose.hint.requirements": "Снимите выбор с аккаунтов, чьим требованиям этот черновик не соответствует.",

@@ -3762,6 +3762,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.designVisual.description": "在 Happier Design 中制作图片。在那里点击“发送到 Social”会打开一条已附带该图片的新帖子。",
   "plugins.social.compose.handoff": "已打开一个会话来完成定时设置。在该会话安排好之前，此帖子不会被定时。",
   "plugins.social.compose.handoffRefused": "来自 Design 的 {count} 张图片无法附加。请从 Design 重新发送。",
+  "plugins.social.compose.hint.designAlt": "发布前，请为每张 Design 图片添加替代文本。",
   "plugins.social.compose.hint.none": "请至少选择一个账户",
   "plugins.social.compose.hint.over": "{ready} 个就绪 · {network} 已超出限制",
   "plugins.social.compose.hint.project": "请选择一个 Machine 项目来准备此定时帖子。",

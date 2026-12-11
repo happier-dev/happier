@@ -143,6 +143,7 @@
   "plugins.social.compose.oneImage": "1 image",
   "plugins.social.compose.images": "{count} images",
   "plugins.social.compose.over": "{network} · {count}, limite dépassée",
+  "plugins.social.compose.hint.designAlt": "Ajoutez un texte alternatif à chaque image Design avant de publier.",
   "plugins.social.compose.hint.none": "Choisis au moins un compte",
   "plugins.social.compose.hint.project": "Choisis un projet de Machine pour préparer cette publication programmée.",
   "plugins.social.compose.hint.requirements": "Désélectionne les comptes dont ce brouillon ne remplit pas les conditions.",

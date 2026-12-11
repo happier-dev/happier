@@ -143,6 +143,7 @@
   "plugins.social.compose.oneImage": "1 張圖片",
   "plugins.social.compose.images": "{count} 張圖片",
   "plugins.social.compose.over": "{network} · {count}，已超過上限",
+  "plugins.social.compose.hint.designAlt": "發佈前，請為每張 Design 圖片新增替代文字。",
   "plugins.social.compose.hint.none": "請至少選擇一個帳戶",
   "plugins.social.compose.hint.project": "請選擇一個 Machine 專案來準備這則排程貼文。",
   "plugins.social.compose.hint.requirements": "請取消選取不符合此草稿需求的帳戶。",

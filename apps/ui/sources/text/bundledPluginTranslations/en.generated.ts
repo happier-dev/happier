@@ -3762,6 +3762,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.designVisual.description": "Make the image in Happier Design. Send to Social there opens a new post with it attached.",
   "plugins.social.compose.handoff": "Opened a Session to finish scheduling. This post is not scheduled until that Session schedules it.",
   "plugins.social.compose.handoffRefused": "{count} images from Design could not be attached. Send them again from Design.",
+  "plugins.social.compose.hint.designAlt": "Add alt text to each Design image before posting.",
   "plugins.social.compose.hint.none": "Choose at least one account",
   "plugins.social.compose.hint.over": "{ready} ready · {network} is over its limit",
   "plugins.social.compose.hint.project": "Choose a Machine project to prepare this scheduled post.",

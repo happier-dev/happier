@@ -143,6 +143,7 @@
   "plugins.social.compose.oneImage": "1 immagine",
   "plugins.social.compose.images": "{count} immagini",
   "plugins.social.compose.over": "{network} · {count}, oltre il limite",
+  "plugins.social.compose.hint.designAlt": "Aggiungi un testo alternativo a ogni immagine Design prima di pubblicare.",
   "plugins.social.compose.hint.none": "Scegli almeno un account",
   "plugins.social.compose.hint.project": "Scegli un progetto della macchina per preparare questo post pianificato.",
   "plugins.social.compose.hint.requirements": "Deseleziona gli account i cui requisiti questa bozza non soddisfa.",

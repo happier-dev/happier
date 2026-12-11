@@ -3762,6 +3762,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.designVisual.description": "Crie a imagem no Happier Design. Enviar para o Social lá abre uma nova publicação com ela anexada.",
   "plugins.social.compose.handoff": "Uma sessão foi aberta para concluir o agendamento. Esta publicação não está agendada até que essa sessão a agende.",
   "plugins.social.compose.handoffRefused": "Não foi possível anexar {count} imagens do Design. Envie-as novamente pelo Design.",
+  "plugins.social.compose.hint.designAlt": "Adicione texto alternativo a cada imagem do Design antes de publicar.",
   "plugins.social.compose.hint.none": "Escolha pelo menos uma conta",
   "plugins.social.compose.hint.over": "{ready} prontas · {network} está acima do limite",
   "plugins.social.compose.hint.project": "Escolha um projeto de máquina para preparar esta publicação agendada.",

@@ -143,6 +143,7 @@
   "plugins.social.compose.oneImage": "画像 1 件",
   "plugins.social.compose.images": "画像 {count} 件",
   "plugins.social.compose.over": "{network} · {count}、上限超過",
+  "plugins.social.compose.hint.designAlt": "投稿する前に、Design の各画像に代替テキストを追加してください。",
   "plugins.social.compose.hint.none": "アカウントを 1 つ以上選択してください",
   "plugins.social.compose.hint.project": "この予約投稿を準備するマシンのプロジェクトを選択してください。",
   "plugins.social.compose.hint.requirements": "この下書きが要件を満たさないアカウントの選択を外してください。",
