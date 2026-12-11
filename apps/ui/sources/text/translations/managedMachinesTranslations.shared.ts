@@ -1,14 +1,17 @@
 import { requesterMachineNoticeEnglish } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { marketplacePresentationEnglish } from './pluginMarketplaceDiscoverTranslations.shared';
 
 /**
  * Copy for machines Happier creates (plans 50–52): Keep it / wake, Machine defaults, the configurator
  * and receipt, presets, the created machine's detail and its lifecycle states. English is the shape
  * every locale block (`features/managedMachines.<locale>.ts`) must match.
  */
-const PROPER_NOUN_KIND_WORDS: Readonly<Record<string, string>> = { linux: 'Linux', windows: 'Windows', macos: 'macOS', ios: 'iOS', android: 'Android' };
+// An operating system's name keeps its capitals in a kind ("Linux machine"); the marketplace platform table owns those names.
+const PROPER_NOUN_KIND_WORDS: ReadonlyMap<string, string> = new Map(Object.entries(marketplacePresentationEnglish.en.discover.platform)
+    .filter(([platform]) => platform !== 'web').map(([, name]) => [name.toLocaleLowerCase('en'), name]));
 /** "Server" reads "server" mid-sentence; an acronym ("VM") and an operating system's name ("Linux machine") keep their capitals. */
 const lowerKind = (kind: string): string => (kind === kind.toLocaleUpperCase('en') ? kind
-    : kind.toLocaleLowerCase('en').replace(/[a-z]+/g, word => PROPER_NOUN_KIND_WORDS[word] ?? word));
+    : kind.toLocaleLowerCase('en').replace(/[a-z]+/g, word => PROPER_NOUN_KIND_WORDS.get(word) ?? word));
 /** "an E2B", "an SSH remote host": a vowel, or an acronym spelled from a letter whose name starts with one. */
 const indefiniteArticle = (word: string): string => (/^[aeiou]/i.test(word) || /^[FHLMNRSX][A-Z0-9]/.test(word) ? 'an' : 'a');
 

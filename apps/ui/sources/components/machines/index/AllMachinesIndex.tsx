@@ -463,6 +463,8 @@ function AllMachinesIndexBody() {
         </>
     );
 
+    // With no machine to list there are no columns to head: the table's "Machine / Status" over nothing is dropped.
+    const showsGrid = view === 'grid' || items.length === 0 && !answerPending;
     // The header, the table or grid, then the dashboard and configuration share the page column's edges (lab `F`, `FC`).
     // The page's scroller stands above the Collection, so the list windows its rows in it (`page-virtualized`).
     // The content column sits inside the Collection scope: the column draws no edge and says so after the scope
@@ -476,12 +478,11 @@ function AllMachinesIndexBody() {
                 anatomy={anatomy}
                 useRowItem={useRowItem}
                 accessibilityLabel={t('allMachines.rowTitle')}
-                // With no machine to list there are no columns to head: the table's "Machine / Status" over nothing is dropped.
-                presentation={view === 'grid' || items.length === 0 && !answerPending ? 'grid' : 'list'}
+                presentation={showsGrid ? 'grid' : 'list'}
                 detail="none"
                 // The page list windows its rows in the page (a fleet is user-sized data); the grid's cards still scroll
                 // with the page, every card mounted, since Collection windows only lists, tables and directories there.
-                scroll={view === 'grid' || items.length === 0 && !answerPending ? 'page' : 'page-virtualized'}
+                scroll={showsGrid ? 'page' : 'page-virtualized'}
                 minListWidth={LIST_MIN_WIDTH_PX}
                 minDetailWidth={LIST_MIN_WIDTH_PX}
                 preferredListRatio={1}
