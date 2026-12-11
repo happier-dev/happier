@@ -23,7 +23,7 @@
     %23works button, %23more:not([hidden]) { height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none; text-align: left; cursor: pointer; }
     %23works button:hover, %23more:hover { background: rgb(127 127 127 / .12); }
     %23work[data-design-open] { overflow: hidden; }
-    main:has(> div, > %23work:not(:empty)) > %23status:not(:empty) { inset: auto 12px 88px; z-index: 31; display: block; padding: 8px 84px 8px 12px; border-radius: 8px; text-align: left; color: var(--shell-text); background: var(--shell-float); box-shadow: 0 0 0 1px var(--shell-edge), 0 8px 24px rgb(0 0 0 / .12); pointer-events: auto; }
+    main:has(> div, > %23work:not(:empty)) > %23status:not(:empty) { inset: auto 12px 88px; z-index: 31; display: block; padding: 8px 84px 8px 12px; border-radius: 8px; text-align: left; color: var(--shell-text); background: var(--shell-float); box-shadow: 0 0 0 1px var(--shell-edge), 0 8px 24px rgb(0 0 0 / .12); }
     main:has(> div, > %23work:not(:empty)) > %23status[aria-busy=true]::before { display: none; }
     main:has(> div, > %23work:not(:empty)) > %23retry:not([hidden]) { left: auto; right: 24px; top: auto; bottom: 92px; z-index: 32; margin: 0; height: 26px; }
     .design-import-diagnostics { position: fixed; z-index: 31; inset: auto 12px 88px; max-height: 40vh; overflow: auto; padding: 0 12px; border-radius: 8px; background: var(--shell-float); }
