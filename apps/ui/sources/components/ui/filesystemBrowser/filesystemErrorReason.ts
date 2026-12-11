@@ -1,5 +1,5 @@
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
-import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 
 import { t } from '@/text';
 
@@ -17,7 +17,7 @@ export function resolveFilesystemErrorReason(error: string | null | undefined): 
     if (error === RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE || error === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return t('errors.daemonUnavailableBody');
     if (error === 'EACCES' || error === 'EPERM' || error === RPC_ERROR_CODES.FORBIDDEN) return t('errors.permissionDenied');
     if (error === MACHINE_RPC_TIMEOUT_ERROR_CODE) return t('errors.connectionTimeout');
-    if (error === 'MACHINE_RPC_UNREACHABLE') return t('errors.networkError');
+    if (error === MACHINE_RPC_UNREACHABLE_ERROR_CODE) return t('errors.networkError');
     if (error === 'not_authenticated' || error === RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED) return t('errors.authenticationFailed');
     if (error === 'agent_isolation_unavailable') return t('errors.agentIsolationUnavailable');
     if (error === 'MACHINE_RPC_INVALID_RESPONSE') return t('errors.invalidFormat');

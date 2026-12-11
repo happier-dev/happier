@@ -6,6 +6,7 @@ import type { SocketRpcAnsweringClientCandidateV1 } from './answeringClient.js';
 import type { MachineReachDenialDetailsV1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 
 export const MACHINE_RPC_TIMEOUT_ERROR_CODE = 'MACHINE_RPC_TIMEOUT';
+export const MACHINE_RPC_UNREACHABLE_ERROR_CODE = 'MACHINE_RPC_UNREACHABLE';
 
 export const RPC_ERROR_CODES = {
   CLIENT_AMBIGUOUS: 'RPC_CLIENT_AMBIGUOUS',

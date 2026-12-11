@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/sync-client';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { apiSocket } from '@/sync/api/session/apiSocket';
@@ -488,7 +488,7 @@ async function machineRpcWithServerTransport<R, A>(
                         socketLifetime.client = client;
                         const onDisconnect = (reason?: unknown) => rejectSocketDisconnect(Object.assign(createRpcCallError({
                             error: 'Scoped RPC socket disconnected during Machine preparation',
-                            errorCode: 'MACHINE_RPC_UNREACHABLE',
+                            errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE,
                         }), { cause: reason }));
                         client.on('disconnect', onDisconnect);
                         socketLifetime.detachDisconnect = () => client.off('disconnect', onDisconnect);

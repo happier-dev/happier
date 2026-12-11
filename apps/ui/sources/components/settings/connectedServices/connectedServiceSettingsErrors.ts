@@ -4,7 +4,7 @@ import { ActionFailureCauseV1Schema, isActionTurnedOffErrorCode } from '@happier
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { PluginDiagnosticDataV1Schema, PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { resolvePluginDiagnosticRemediationMessage } from '@/components/settings/plugins/diagnostics/pluginDiagnosticRemediation';
-import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { normalizeLegacyConnectedServiceUxDiagnosticCode } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { OauthAuthorizationDenial } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 import { ConnectedAccountOAuthDenialDiagnosticSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
@@ -194,7 +194,7 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'connected_account_runtime_generation_changed':
         case 'connected_account_producer_result_stale':
             return t('connectedServices.errors.accountRuntimeChanged');
-        case 'MACHINE_RPC_UNREACHABLE':
+        case MACHINE_RPC_UNREACHABLE_ERROR_CODE:
         case RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE:
             return context?.phase === 'oauthCompletion'
                 ? t('connectedServices.errors.oauthCompletionNotSent')

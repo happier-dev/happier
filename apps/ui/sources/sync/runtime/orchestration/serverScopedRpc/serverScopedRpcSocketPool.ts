@@ -1,5 +1,5 @@
 import { createHappierSocket, createSocketTransportAdapter, createSocketRpcAbortError } from '@happier-dev/sync-client';
-import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode, type ScopedRpcSocketConnectionPhase } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode, type ScopedRpcSocketConnectionPhase } from '@happier-dev/protocol/rpcErrors';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/createSocketConnectionSupervisor';
@@ -128,7 +128,7 @@ async function connectSocket(transport: ReturnType<typeof createSocketTransportA
         if (signal.aborted) throw signal.reason;
         throw readRpcErrorCode(error) || isTerminalAuthError(error) ? error : Object.assign(createRpcCallError({
             error: error instanceof Error ? error.message : 'Scoped RPC socket connection failed',
-            errorCode: 'MACHINE_RPC_UNREACHABLE',
+            errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE,
         }), { cause: error });
     }
 }
@@ -240,7 +240,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             entry.sessionConsumption?.controller.abort();
             entry.connectInFlight?.controller.abort(failure ?? createRpcCallError({
                 error: 'Scoped RPC socket stopped before connecting',
-                errorCode: 'MACHINE_RPC_UNREACHABLE',
+                errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE,
             }));
             await disconnectEntrySocket(entry);
             if (entry.teardownRequested) {
@@ -433,7 +433,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 if (entry.sessionId !== null) {
                     if (!entry.sessionConsumption) throw createRpcCallError({
                         error: 'Session socket disconnected before consumption admission',
-                        errorCode: 'MACHINE_RPC_UNREACHABLE',
+                        errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE,
                     });
                     await entry.sessionConsumption.result;
                 }

@@ -1,5 +1,5 @@
 import type { ActionOperationListV2Request, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpc/errors';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpc/errors';
 import { getActionOperation, listActionOperations } from '@/sync/ops/actionOperations';
 import { isMachineRequestReachabilityFailure } from '@/sync/domains/machines/reachability/machineReachability';
 import { isMachineStoppedAnsweringError } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
@@ -109,7 +109,7 @@ export function observeActionOperation(input: OperationObservation & (
                 const code = readRpcErrorCode(error);
                 // The existing connection owner supplies the wake; never replay the effect or start a timer.
                 if (!isMachineRequestReachabilityFailure(error) && !isMachineStoppedAnsweringError(error)
-                    && code !== 'MACHINE_RPC_UNREACHABLE' && code !== RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE
+                    && code !== MACHINE_RPC_UNREACHABLE_ERROR_CODE && code !== RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE
                     && code !== RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) {
                     if (code) input.onUnavailable?.(code);
                     finish(null);

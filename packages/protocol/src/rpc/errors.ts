@@ -10,6 +10,7 @@ export {
   isRpcMethodNotAvailableError,
   isRpcMethodNotFoundError,
   MACHINE_RPC_TIMEOUT_ERROR_CODE,
+  MACHINE_RPC_UNREACHABLE_ERROR_CODE,
   readRpcErrorCode,
   RpcError,
   RPC_ERROR_CODES,

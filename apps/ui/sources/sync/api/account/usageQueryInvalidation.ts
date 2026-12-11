@@ -18,6 +18,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { readConnectedServiceDeclaredCapabilities, subscribeConnectedServiceRegistry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { projectUsageQuotaAccountSources } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageQueryPeriod, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
@@ -217,7 +218,7 @@ function selectUsagePoolMachine(facts: ReturnType<typeof readUsageMachineFacts>,
     const unavailable = facts.filter(machine => !machine.replaced
         && (machine.readiness === 'unknown' || machine.readiness === 'target_unavailable')
         && (machineIds.length === 0 || machineIds.includes(machine.id)));
-    return unavailable.length > 0 ? { status: 'error' as const, errorCode: 'MACHINE_RPC_UNREACHABLE',
+    return unavailable.length > 0 ? { status: 'error' as const, errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE,
         ...(unavailable.length === 1 ? { machineId: unavailable[0]!.id } : {}) }
         : { status: 'unsupported' as const, errorCode: 'no_machine' };
 }
