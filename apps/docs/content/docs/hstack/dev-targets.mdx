@@ -190,8 +190,12 @@ hstack dev-targets host prepare linux-worker-a \
   --create-user=happier --toolchain --tailscale --lockdown=tailscale-only \
   --passwordless-sudo --no-sleep --disk-tmp --inotify --fleet-ssh --auto-updates
 hstack dev-targets qa setup linux-worker-a
-./apps/stack/bin/hstack-exec --target=linux-worker-a -- true
+./apps/stack/bin/hstack-exec --allow-target --target=linux-worker-a -- true
 ```
+
+Use `hstack-exec -- <command>` for automatic placement. In the 0.3
+development checkout, use `--allow-target --target=NAME` when you need
+to verify a specific worker, as in the example above.
 
 In the 0.3 development checkout, `--toolchain` reuses the Ubuntu worker provisioning profile:
 NodeSource Node.js 24, npm, Go (used by CLI test setup), ripgrep,
@@ -222,7 +226,7 @@ hstack dev-targets host prepare linux-worker-b \
   --toolchain --tailscale --lockdown=tailscale-only \
   --passwordless-sudo --no-sleep --disk-tmp --inotify --fleet-ssh --auto-updates
 hstack dev-targets qa setup linux-worker-b
-./apps/stack/bin/hstack-exec --target=linux-worker-b -- true
+./apps/stack/bin/hstack-exec --allow-target --target=linux-worker-b -- true
 ```
 
 The default home is `/home/NAME`. An existing account must already use that home; preparation

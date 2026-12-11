@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as command from './stack_stop_command.mjs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, utimes, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveMutagenSessionName } from '../utils/dev_targets/mutagen_project.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../testkit/core/fake_bin_harness.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
+import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 
 test('public stop admits daemon preservation independently of aggressive cleanup', () => {
   assert.equal(typeof command.resolveStackStopOptions, 'function');
@@ -54,4 +55,35 @@ if(args[0]==='sync' && args[1]==='list') {
     assert.match(diagnostic, /stale-worker.*Cannot find module localSourceRuntimeBootstrap\.mjs/);
     assert.doesNotMatch(result.stdout + result.stderr, /fixture-secret-token/);
   }
+});
+
+test('a finalized source stop reclaims obsolete shared publications', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-stop-reclaim-' });
+  const root = fixture.path('stacks');
+  const stackName = 'stop-fixture';
+  const baseDir = join(root, stackName);
+  const repoDir = fixture.path('repo');
+  const stackDir = fileURLToPath(new URL('../../', import.meta.url));
+  await mkdir(baseDir, { recursive: true });
+  await writeFile(join(baseDir, 'env'), `HAPPIER_STACK_REPO_DIR=${repoDir}\n`);
+  for (const [index, name] of ['obsolete', 'previous', 'newest'].entries()) {
+    const directory = join(root, 'source-bundles', `runtime-${name}`);
+    await mkdir(directory, { recursive: true });
+    const path = join(directory, 'source-bundle.json');
+    await writeFile(path, JSON.stringify({ component: 'daemon' }));
+    await utimes(path, index + 1, index + 1);
+  }
+  const result = await runNodeCapture(['--input-type=module', '-e', `
+    import { execFileSync } from 'node:child_process';
+    import { runStackStopCommand } from ${JSON.stringify(new URL('./stack_stop_command.mjs', import.meta.url).href)};
+    execFileSync('git', ['init', '-q', ${JSON.stringify(repoDir)}]);
+    await runStackStopCommand({ rootDir: ${JSON.stringify(stackDir)}, stackName: ${JSON.stringify(stackName)},
+      passthrough: ['--no-docker'], json: true });
+  `], { env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir }),
+    HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'),
+    HAPPIER_STACK_NO_DEV_TARGETS: '1' } });
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  await assert.rejects(access(join(root, 'source-bundles/runtime-obsolete')), { code: 'ENOENT' }, result.stdout + result.stderr);
+  await access(join(root, 'source-bundles/runtime-previous'));
+  await access(join(root, 'source-bundles/runtime-newest'));
 });

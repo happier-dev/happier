@@ -3636,6 +3636,19 @@ test('remote Stack stop needs only its canonical identity, not startup service o
   }
 });
 
+test('remote Stack stop forwards controller-retained source cuts on both shells', () => {
+  const revision = 'a'.repeat(40);
+  for (const target of [posix, windows]) {
+    const invocation = buildRemoteStackStopCommand(target, {
+      stackName: 'agent-qa', runtimeMode: 'source-snapshot', retainedQaCuts: [revision],
+    });
+    const command = target.platform === 'windows'
+      ? Buffer.from(invocation.split(' ').at(-1), 'base64').toString('utf16le')
+      : invocation;
+    assert.match(command, /HAPPIER_STACK_RETAINED_QA_CUTS.*a{40}/u);
+  }
+});
+
 test('remote Stack retirement probe includes a live legacy Expo without runtime state', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hstack-remote-retirement-probe-'));
   const posixTarget = { ...posix, cliHomeDir: root,

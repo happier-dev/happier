@@ -46,7 +46,7 @@ prove that the agent process itself is running inside Linux.
   Keychain and native release prerequisites.
 - From the managed Linux VM, keep source work in the authoritative VM checkout
   and first enter the configured 0.3 checkout that owns
-  `./apps/stack/bin/hstack-exec --target=mac-host -- <command> ...`; invoking it
+  `./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- <command> ...`; invoking it
   while still in 0.2 fails its repository boundary. The launcher's working
   directory is separate from `hmaint --repo`, which names an independently
   verified target Git root and may be 0.2. The existing synchronized source

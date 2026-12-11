@@ -774,7 +774,7 @@ Socket.prototype.write = function (chunk, ...args) {
         'set -eu',
         'export TEST_PARENT_SLOT="$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT"',
         '/bin/sh "$1" --heavyweight-admission --class=focused-validation --require-inherited -- /usr/bin/printf inherited',
-        'status=0; /bin/sh "$1" --target=other-worker -- /usr/bin/printf bad-dispatch || status=$?',
+        'status=0; /bin/sh "$1" --allow-target --target=other-worker -- /usr/bin/printf bad-dispatch || status=$?',
         'printf " target=%s\\n" "$status"',
         'local_status=0; /bin/sh "$1" --local -- "$2" --test "$3" || local_status=$?',
         'public_status=0; pnpm --dir "$4" run --silent test:db-contract public-operand || public_status=$?',

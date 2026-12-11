@@ -2,10 +2,12 @@ import { buildRemoteStackOperationCommand, buildRemoteStackRetirementProbeComman
 import { runDevTargetControlProcess } from './sync_project.mjs';
 import { resolveDevTargetSshDiagnostic } from './ssh_transport.mjs';
 import { describeStackRuntimeCleanupFailure } from '../stack/stop_failure.mjs';
+import { readRetainedNamedQaCuts } from '../../stack/qa_green.mjs';
+import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 
 // Startup replacement, supervisor shutdown and an interrupted parent stop all
 // delegate retirement to the native Stack owner. Transport loss is not cleanup.
-export async function retireStackDevTarget({ target, options, sshArgs = [], env, probeBeforeStop = true },
+export async function retireStackDevTarget({ target, options, sourceDir, sshArgs = [], env, probeBeforeStop = true },
   { runProcess = runDevTargetControlProcess, logger = console } = {}) {
   // Lifecycle control remains reachable when a shared master is saturated.
   // Do not retire the master: other jobs and synchronization still own it.
@@ -13,7 +15,16 @@ export async function retireStackDevTarget({ target, options, sshArgs = [], env,
     args: [...sshArgs, '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'BatchMode=yes', target.ssh, command], env });
   const probe = () => invoke(buildRemoteStackRetirementProbeCommand(target, options));
   if (probeBeforeStop && (await probe())?.code === 0) return;
-  const result = await invoke(buildRemoteStackStopCommand(target, options));
+  let stopOptions = options;
+  if (sourceDir && options.runtimeMode === 'source-snapshot') {
+    try {
+      const cuts = await readRetainedNamedQaCuts({ repoDir: sourceDir, stacksRoot: resolveStacksStorageRoot(env), env });
+      stopOptions = { ...options, retainedQaCuts: [...cuts] };
+    } catch (error) {
+      logger.warn?.(`[dev-targets] ${target.name}: source retention cuts unavailable (${error.code ?? error.message})`);
+    }
+  }
+  const result = await invoke(buildRemoteStackStopCommand(target, stopOptions));
   if (result?.code === 0) {
     let stopped;
     try { stopped = JSON.parse(result.out ?? ''); } catch { /* Older successful Stop has no JSON result. */ }

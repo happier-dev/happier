@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import fs, { existsSync } from 'node:fs';
 import { chmod, link, mkdir, open, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
@@ -32,8 +32,9 @@ test('shared runtime reclaim pins cwd, fd and maps without pinning a hardlink in
     const stacksRoot = fixture.path('stacks');
     const [cwd, fd, maps, obsolete] = await Promise.all(['cwd', 'fd', 'maps', 'obsolete']
       .map((name, index) => completedBundle(stacksRoot, name, 1000 + index)));
+    await completedBundle(stacksRoot, 'previous', 1500);
     await completedBundle(stacksRoot, 'newest', 2000);
-  const sharedPayload = join(obsolete.directory, 'nested', 'shared-payload');
+    const sharedPayload = join(obsolete.directory, 'nested', 'shared-payload');
     await mkdir(dirname(sharedPayload));
     await link(fd.entrypoint, sharedPayload);
     await chmod(fd.entrypoint, 0o444);
@@ -101,6 +102,7 @@ test('final source publication reclaims a superseded preparation when it release
     const stacksRoot = fixture.path('stacks');
     const stackBaseDir = join(stacksRoot, 'consumer');
     const superseded = await completedBundle(stacksRoot, 'superseded', 1000);
+    await completedBundle(stacksRoot, 'previous', 1500);
     const serving = await completedBundle(stacksRoot, 'serving', 2000);
     const pending = await beginPendingSourceStart({ stackBaseDir, repoDir: fixture.root });
     t.after(() => pending.dispose());
@@ -145,14 +147,14 @@ test('maintenance retains unselected compiled, source and web products of the la
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     for (const { directory, index, kind } of products) {
-      assert.equal(existsSync(directory), index === 1 || index === 2 || index === 4,
+      assert.equal(existsSync(directory), index === 1 || index === 2 || index === 4 || (kind !== 'private-bundle' && index === 3),
         `${kind}: latest two named cuts and ordinary committed fallbacks survive`);
     }
     // Once another cut is named, the older protected cut is eligible again.
     await writeFile(join(stateDir, 'checks.log'), `2026-12-05 NAMED rev=${revisions[4]}\n`, { flag: 'a' });
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     for (const { directory, index, kind } of products) {
-      assert.equal(existsSync(directory), index === 2 || index === 4,
+      assert.equal(existsSync(directory), index === 2 || index === 4 || (kind !== 'private-bundle' && index === 3),
         `${kind}: older named cut falls back to normal retention`);
     }
   });
@@ -170,7 +172,7 @@ test('remote retention consumes the controller named-cut result without a host-l
     withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: JSON.stringify([revision]) });
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     assert.equal(existsSync(protectedProduct.directory), true);
-    assert.equal(existsSync(previous.directory), false);
+    assert.equal(existsSync(previous.directory), true);
     assert.equal(existsSync(obsolete.directory), false);
   });
 
@@ -290,6 +292,7 @@ test('reload settlement reclaims retired bundles but retains selections, rollbac
       await reclaimSourceBundles({ stacksRoot, dryRun: false });
       assert.equal(existsSync(bundles.opened.entrypoint), true, 'an open descriptor pins its bundle');
       assert.equal(existsSync(bundles.rollback.entrypoint), true, 'unsettled rollback pins its incumbent');
+      await completedBundle(stacksRoot, 'previous', 2000);
       await settleSourceSelectionRollback({ stackBaseDir });
       assert.equal(existsSync(bundles.rollback.directory), false, 'settlement reclaims the released incumbent');
       for (const name of ['selected', 'building', 'opened', 'newest']) assert.equal(existsSync(bundles[name].entrypoint), true, name);
@@ -333,7 +336,7 @@ test('shared bundle maintenance reclaims obsolete products without changing sele
     try { preview = await reclaimSourceBundles({ stacksRoot }); }
     finally { mkdirMock.mock.restore(); syncBuiltinESMExports(); }
     assert.equal(existsSync(obsolete.entrypoint), true, 'maintenance defaults to dry-run');
-    const reclaimable = [obsolete.directory, oldRevision.directory, previousRevision.directory, overlay.directory].sort();
+    const reclaimable = [obsolete.directory, oldRevision.directory, overlay.directory].sort();
     assert.deepEqual(preview.sharedRoots.sort(), reclaimable, 'dry-run retains the newest committed fallback alongside live checkout products');
     const reclaimed = await reclaimSourceBundles({ stacksRoot, dryRun: false });
     assert.deepEqual(reclaimed.sharedRoots.sort(), reclaimable);
@@ -341,7 +344,7 @@ test('shared bundle maintenance reclaims obsolete products without changing sele
     assert.equal(existsSync(selected.entrypoint), true, 'selected older products remain pinned');
     assert.equal(existsSync(newest.entrypoint), true, 'newest completed fallback remains available');
     assert.equal(existsSync(latestRevision.entrypoint), true, 'a newer checkout build keeps the latest committed publication available');
-    assert.equal(existsSync(previousRevision.entrypoint), false, 'the unreferenced second committed product is reclaimed');
+    assert.equal(existsSync(previousRevision.entrypoint), true, 'the previous committed product remains available');
     assert.equal(existsSync(privateOutput), true, 'shared maintenance does not nominate private products');
     assert.equal(await readFile(selectionPath, 'utf8'), selection);
   });
@@ -353,6 +356,7 @@ test('a stopped Stack releases its selection pins; a running Stack keeps them',
     const live = await completedBundle(stacksRoot, 'live', Date.now() - 30000);
     const stopped = await completedBundle(stacksRoot, 'stopped', Date.now() - 20000);
     const rollback = await completedBundle(stacksRoot, 'stopped-rollback', Date.now() - 25000);
+    await completedBundle(stacksRoot, 'previous', Date.now() - 10000);
     const newest = await completedBundle(stacksRoot, 'newest');
     const { spawnSync } = await import('node:child_process');
     const deadPid = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
@@ -384,7 +388,8 @@ test('a stopped Stack releases its selection pins; a running Stack keeps them',
     assert.deepEqual(preview.sharedRoots, []);
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     const remaining = (await fs.promises.readdir(join(stacksRoot, 'source-bundles'))).filter(name => name.startsWith('runtime-')).sort();
-    assert.deepEqual(remaining, ['runtime-live', 'runtime-newest'], 'only the running Stack selection and the newest fallback stay');
+    assert.deepEqual(remaining, ['runtime-live', 'runtime-newest', 'runtime-previous'],
+      'the running Stack selection and two completed fallback products stay');
     assert.equal(existsSync(newest.entrypoint), true);
     // A later start of the stopped Stack treats its released selection as absent.
     const { readSelectedSourceRuntimeRecord } = await import('../runtime/shared/source_bundle_record.mjs');
@@ -415,7 +420,7 @@ test('maintenance retires stopped source-runtime clones with their base and reta
       await writeFile(join(base, 'payload'), Buffer.alloc(65536, 1));
       await mkdir(tree, { recursive: true });
       await link(join(base, 'payload'), join(tree, 'payload'));
-      await writeFile(join(tree, '.happier-revision-tree-ref.json'), JSON.stringify({ baseDir: base }));
+      await writeFile(join(tree, '.happier-revision-tree-ref.json'), JSON.stringify({ baseDir: base, revision: basename(base) }));
       await writeFile(join(`${base}.refs`, 'clone.json'), JSON.stringify({ treeDir: tree }));
       if (stack === 'running') {
         const { ownerPid, processInstances, ...state } = await startRunningStackOwner(t, stackDir);
@@ -459,6 +464,7 @@ test('a stale state with remote services and a recycled PID releases its selecti
     const staleSelected = await completedBundle(stacksRoot, 'stale-selected', Date.now() - 20000);
     const staleRollback = await completedBundle(stacksRoot, 'stale-rollback', Date.now() - 25000);
     const activatingRollback = await completedBundle(stacksRoot, 'activating-rollback', Date.now() - 25000);
+    await completedBundle(stacksRoot, 'previous', Date.now() - 10000);
     await completedBundle(stacksRoot, 'newest');
     const live = join(stacksRoot, 'agent-qa-live');
     const stale = join(stacksRoot, 'agent-qa-stale');
@@ -491,7 +497,8 @@ test('a stale state with remote services and a recycled PID releases its selecti
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     const remaining = (await fs.promises.readdir(join(stacksRoot, 'source-bundles'))).filter(name => name.startsWith('runtime-')).sort();
-    assert.deepEqual(remaining, ['runtime-activating-rollback', 'runtime-live-rollback', 'runtime-live-selected', 'runtime-newest']);
+    assert.deepEqual(remaining, ['runtime-activating-rollback', 'runtime-live-rollback', 'runtime-live-selected',
+      'runtime-newest', 'runtime-previous']);
     assert.equal(existsSync(staleSelected.directory), false);
   });
 
@@ -501,6 +508,7 @@ test('publication releases custody before process scans and recursive retirement
     const stacksRoot = fixture.path('stacks');
     const stackBaseDir = join(stacksRoot, 'consumer');
     const obsolete = await completedBundle(stacksRoot, 'obsolete', Date.now() - 10000);
+    await completedBundle(stacksRoot, 'previous', Date.now() - 5000);
     const newest = await completedBundle(stacksRoot, 'newest');
     const interrupted = await completedBundle(stacksRoot, 'interrupted', Date.now() + 10000);
     const retiredDirectory = join(stacksRoot, 'source-bundles/.retired-runtime-interrupted');
@@ -580,6 +588,7 @@ test('a publication during reclamation pins a bundle before its retirement decis
     const firstStack = join(stacksRoot, 'first');
     const adoptingStack = join(stacksRoot, 'adopter');
     const candidate = await completedBundle(stacksRoot, 'candidate', Date.now() - 10000);
+    await completedBundle(stacksRoot, 'previous', Date.now() - 5000);
     const newest = await completedBundle(stacksRoot, 'newest');
     for (const stack of [firstStack, adoptingStack]) {
       await mkdir(join(stack, 'source-runtime'), { recursive: true });
@@ -702,6 +711,8 @@ test('a concurrent publication and reclaim preserve separate revision graphs wit
     assert.notEqual(modes[0].ino, modes[1].ino);
     assert.ok(afterFiles.every(entry => (entry.mode & 0o777) === 0o555));
 
+    const previous = await completedBundle(stacksRoot, 'previous');
+    await writeFile(join(previous.directory, 'source-bundle.json'), JSON.stringify({ component: 'daemon', entrypoint: previous.entrypoint }));
     await unlink(pending);
     const retired = await reclaimSourceBundles({ stacksRoot, dryRun: false });
     assert.deepEqual(retired.sharedRoots, [first.directory]);
@@ -824,6 +835,7 @@ test('reclamation rechecks fingerprint custody acquired after nomination',
     await writeFile(recordPath, JSON.stringify({ component: 'server', entrypoint: candidate.entrypoint, reuseFingerprint: fingerprint }));
     const older = new Date(Date.now() - 10000);
     await utimes(recordPath, older, older);
+    await completedBundle(stacksRoot, 'previous', Date.now() - 5000);
     const newest = await completedBundle(stacksRoot, 'newest');
     await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
     const readdir = fs.promises.readdir;

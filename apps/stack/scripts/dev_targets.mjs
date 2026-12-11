@@ -768,7 +768,7 @@ async function main() {
       }
       const launcher = resolve(repoRoot, 'apps', 'stack', 'bin', 'hstack-exec');
       const launcherArgs = target ? [
-        `--target=${target.name}`,
+        '--allow-target', `--target=${target.name}`,
         ...(flags.has('--tty') ? ['--tty'] : []),
         `--cwd=${kv.get('--cwd') ?? '.'}`,
         ...Object.entries(parseRemoteEnvironment(wrapperArgs)).map(([key, value]) => `--env=${key}=${value}`),

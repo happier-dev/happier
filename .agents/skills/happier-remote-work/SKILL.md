@@ -62,7 +62,7 @@ For a suitable read-only or ignored-output command without a public entry point:
 For ad hoc development dist refreshes, use `HAPPIER_WORKSPACE_BUILD_MODE=source-dev ./apps/stack/bin/hstack-exec -- node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs <workspace-package>`; CI and publication retain strict checking.
 
 Default to these automatic forms whenever the command is eligible for remote execution. Pin
-`--target=...` only when the evidence requires a particular platform, host or machine-local state.
+`--allow-target --target=...` only when the evidence requires a particular platform, host or machine-local state.
 Explicit targets retain the same Linux memory, PSI and class-reservation admission as automatic
 targets: a busy pinned worker waits and reports its admission reason. A configured service target
 such as `mac-host` is eligible for auto placement only when it is also explicitly included in

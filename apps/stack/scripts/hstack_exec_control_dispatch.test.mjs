@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '..', '..', '..');
+
+test('hstack-exec refuses a host pin without explicit override', { skip: process.platform === 'win32' }, () => {
+  for (const target of [['--target=long'], ['--target', 'long']]) {
+    const result = spawnSync('/bin/sh', [join(repoRoot, 'apps/stack/bin/hstack-exec'), ...target, '--', 'true'],
+      { cwd: repoRoot, encoding: 'utf8' });
+    assert.equal(result.status, 64, result.stderr);
+    assert.match(result.stderr, /automatic dispatcher/u);
+  }
+});
 
 async function writeExecutable(path, contents) {
   await writeFile(path, contents, 'utf8');
@@ -81,7 +90,7 @@ target_1_remote_path='/usr/bin:/bin'
 `, 'utf8');
 
   const child = spawn(join(repoRoot, 'apps/stack/bin/hstack-exec'), [
-    '--control-stdin', '--target=fake', '--', 'node', '-e',
+    '--control-stdin', '--allow-target', '--target=fake', '--', 'node', '-e',
     'console.log("READY"); process.stdin.once("data", chunk => { console.log("BODY:" + chunk.toString().trim()); process.exit(0); }); setInterval(() => {}, 1000);',
   ], {
     cwd: repoRoot,

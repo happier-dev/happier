@@ -21,7 +21,7 @@ import { SOURCE_RELOAD_ADMISSION_CLASS, resolveColdAdmissionCpuCost } from '../u
 import { runSourceBuildCommand, sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../runtime/shared/source_selection_rollback.mjs';
 import { pendingSourceSelectionAwaitsActivation } from '../runtime/shared/pending_source_start.mjs';
-import { readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
+import { isManagedQaSourceStack, readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
@@ -39,9 +39,8 @@ import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKept
  *   the same captured-input and payload owners as a bundle reload.
  *   Daemon Plugin UI graphs use the canonical source compiler once per base or
  *   changed input.
- * - HEAD moves every few minutes, so a reload at commit X runs the newest base B
- *   that is an ancestor of X, plus X's changes since B as a commit overlay (bytes
- *   from Git, not the checkout). Changes to installed dependencies or the base's
+ * - A reload at commit X runs the newest base B on the same history, plus the
+ *   committed file changes from B to X. Changes to installed dependencies or the base's
  *   generation/preparation contract need a new base.
  * Other lanes' uncommitted and untracked edits never enter either tree.
  */
@@ -109,10 +108,11 @@ export async function resolveSourceTreeRevision({ repoDir, treesRoot, rev = 'HEA
 }
 
 async function selectCompatibleBase(repoDir, target, candidates) {
+  const isAncestor = (from, to) => runGit('git', ['-C', repoDir, 'merge-base', '--is-ancestor', from, to])
+    .then(() => true, () => false);
   for (const { revision } of candidates) {
     if (revision === target) return { base: target, paths: [] };
-    const ancestor = await runGit('git', ['-C', repoDir, 'merge-base', '--is-ancestor', revision, target]).then(() => true, () => false);
-    if (!ancestor) continue;
+    if (!await isAncestor(revision, target) && !await isAncestor(target, revision)) continue;
     const paths = (await git(repoDir, ['diff', '--name-only', '-z', '--no-renames', revision, target, '--'])).split('\0').filter(Boolean);
     if (!paths.some(shapesBase)) return { base: revision, paths };
   }
@@ -645,7 +645,7 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
     try {
       base = await prepareBase();
     } catch (error) {
-      // A described ancestor is only a cache candidate: it may be an intermediate
+      // A described base is only a cache candidate: it may be an intermediate
       // commit whose generation or import graph the requested revision repairs.
       if (!descriptor.commit || signal?.aborted) throw error;
       console.error(`[source-tree] base=${descriptor.revision} preparation failed; preparing requested revision=${descriptor.commit.revision} directly`);
@@ -660,7 +660,7 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
     }
     await rm(join(staging, BASE_MARKER), { force: true });
     await writeFile(join(staging, TREE_MARKER), JSON.stringify({ baseDir: base.baseDir, revision: descriptor.commit?.revision ?? descriptor.revision }));
-    // The served commit's changes since the base, from Git objects.
+    // The file changes from the base to the served commit, from Git objects.
     for (const [path, entry] of Object.entries(descriptor.commit?.paths ?? {})) {
       if (!entry) await rm(join(staging, path), { force: true, recursive: true });
       else await writeTreeEntry(join(staging, path), entry[0], descriptor.blobs[`commit:${path}`]);
@@ -717,7 +717,8 @@ export async function setSourceRevisionTreeWritable(directory) {
 }
 
 export function selectsSourceTreeReload({ env = process.env } = {}) {
-  return String(env.HAPPIER_STACK_SOURCE_TREES ?? '').trim() === '1';
+  const selection = String(env.HAPPIER_STACK_SOURCE_TREES ?? '').trim();
+  return selection ? selection === '1' : isManagedQaSourceStack(env);
 }
 
 export { sourceRevisionTreesRoot } from './source_revision_install.mjs';

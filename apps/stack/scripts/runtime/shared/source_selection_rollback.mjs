@@ -107,8 +107,9 @@ export async function restoreSourceSelectionRollback({ stackBaseDir }) {
 }
 
 /** The replacement is ready (or the restart settled otherwise): release the pin. */
-export async function settleSourceSelectionRollback({ stackBaseDir, repoDir }) {
+export async function settleSourceSelectionRollback({ stackBaseDir, repoDir, reclaim = true }) {
   await rm(rollbackPath(stackBaseDir), { force: true });
+  if (!reclaim) return;
   // Releasing the incumbent is the natural boundary for publication's same
   // retention owner, including reloads that reuse an already built product.
   try {

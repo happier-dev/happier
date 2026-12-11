@@ -304,7 +304,7 @@ case "$*" in
   *) case "$*" in *'${managedBin}'*) printf '12.14.0\\n'; exit 0 ;; *) exit 42 ;; esac ;;
 esac
 `);
-  const result = spawnSync('/bin/sh', [launcher, '--target=worker', '--', 'pnpm', '--version'], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=worker', '--', 'pnpm', '--version'], {
     cwd: repoRoot, encoding: 'utf8', env: { ...executionNeutralEnv, HOME: fixture.root,
       HAPPIER_EXEC_CONFIG_PATH: config, HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
       PATH: `${bin}:/usr/bin:/bin`, TMPDIR: fixture.root },
@@ -394,11 +394,11 @@ esac
   }
 
   await rm(ready);
-  const unavailable = await invoke(['--target=first']);
+  const unavailable = await invoke(['--allow-target', '--target=first']);
   assert.notEqual(unavailable.status, 0, unavailable.stderr);
   assert.doesNotMatch(unavailable.stdout, /payload-started/);
   await writeFile(ready, 'ready');
-  const repaired = await invoke(['--target=first']);
+  const repaired = await invoke(['--allow-target', '--target=first']);
   assert.equal(repaired.status, 0, repaired.stderr);
   assert.match(repaired.stdout, /payload-started/, 'explicit recovery bypasses the burst observation');
 });
@@ -433,7 +433,7 @@ esac
   const invocation = { cwd: repoRoot, encoding: 'utf8', env: { ...executionNeutralEnv,
     HOME: root, HAPPIER_EXEC_CONFIG_PATH: config, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
     PATH: `${bin}:/usr/bin:/bin`, TMPDIR: root } };
-  const args = [launcher, '--target=worker', '--', 'corepack', 'yarn', '--cwd', 'apps/cli', 'vitest', 'run', 'src/example.test.ts'];
+  const args = [launcher, '--allow-target', '--target=worker', '--', 'corepack', 'yarn', '--cwd', 'apps/cli', 'vitest', 'run', 'src/example.test.ts'];
   const missing = spawnSync('/bin/sh', args, invocation);
   assert.notEqual(missing.status, 0, missing.stderr);
   assert.doesNotMatch(missing.stdout, /runner-started/, 'missing Go must prevent bootstrap and payload dispatch');
@@ -830,7 +830,7 @@ import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(worker.adm
 appendFileSync(${JSON.stringify(observations)}, JSON.stringify(await requestAdmissionSample(${JSON.stringify(worker.admissionRoot)})) + '\\n');
 process.exitCode = 37;`);
   const before = await worker.brokerStatus();
-  const result = spawnSync('/bin/sh', [launcher, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
   assert.notEqual(result.status, 0, result.stderr + result.stdout);
   const rows = (await readFile(observations, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.equal(rows.length, 1, 'an authoritative payload failure is never replayed');
@@ -914,7 +914,7 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
   } }));
   for (const command of [['pnpm', 'exec', 'node', 'reader.mjs'], ['node', '--test', 'runtime.test.mjs'],
     ['node', '--test', 'reader.test.mjs'], ['tsrs', '--noEmit']]) for (const exit of [0, 7]) {
-    const result = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--target=starved', `--env=READER_EXIT=${exit}`, '--', ...command], {
+    const result = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved', `--env=READER_EXIT=${exit}`, '--', ...command], {
       ...fixture.invocation, cwd: privateRepo,
     });
     if (exit === 0) assert.equal(result.status, 0, result.stderr + result.stdout);
@@ -943,7 +943,7 @@ appendFileSync(${JSON.stringify(observations)}, JSON.stringify(await requestAdmi
   for (const checkout of [fixture.invocation.cwd, resolve(worker.launcher, '../../../..')]) {
     await writeFile(join(checkout, 'duration.test.mjs'), payload);
   }
-  const invoke = () => spawnSync('/bin/sh', [controller, '--target=starved', '--', 'node', '--test', 'duration.test.mjs'], fixture.invocation);
+  const invoke = () => spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved', '--', 'node', '--test', 'duration.test.mjs'], fixture.invocation);
   const withoutHistory = invoke();
   assert.equal(withoutHistory.status, 0, withoutHistory.stderr);
   const initial = JSON.parse((await readFile(observations, 'utf8')).trim());
@@ -1088,7 +1088,7 @@ test('Linux local and remote worker allowances use admitted CPU demand and prese
     cwd: resolve(worker.launcher, '../../../..'),
     env: { ...fixture.invocation.env, RUNTIME_WORKER_SAMPLE: worker.sample, HAPPIER_DEV_TARGET_EXECUTION: '1', ...extra },
   });
-  const remote = (args, extra = {}) => spawnSync('/bin/sh', [launcher, '--target=starved', '--', ...args], {
+  const remote = (args, extra = {}) => spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--', ...args], {
     ...fixture.invocation, env: { ...fixture.invocation.env, ...extra },
   });
   // One held slot leaves seven declared cores. An explicit worker request
@@ -1274,7 +1274,7 @@ test(`another dispatch never reaps a live controller waiting in worker admission
     controllerOptions = { ...fixture.invocation, env: { ...fixture.invocation.env,
       PATH: controllerBin, HAPPIER_CONTROLLER_COALESCED: '1' } };
   }
-  const child = spawn('/bin/sh', [launcher, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], controllerOptions);
+  const child = spawn('/bin/sh', [launcher, '--allow-target', '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], controllerOptions);
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });
@@ -1289,7 +1289,7 @@ test(`another dispatch never reaps a live controller waiting in worker admission
   const lock = spawnSync('flock', ['-n', recordPath, '-c', ':'], fixture.invocation);
   assert.equal(lock.status, legacyWithoutFlock ? 0 : 1,
     'the producer must publish the intended locked or legacy unlocked reservation before the second dispatch');
-  const second = spawnSync('/bin/sh', [launcher, '--target=starved', '--', '/bin/true'], fixture.invocation);
+  const second = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--', '/bin/true'], fixture.invocation);
   assert.equal(second.status, 0, second.stderr);
   assert.doesNotMatch(second.stderr, new RegExp(`reaping remote execution ${record[2]}`));
   assert.doesNotThrow(() => process.kill(child.pid, 0), 'a second dispatch reaped a live queued controller');
@@ -1423,7 +1423,7 @@ test('AUTO excludes stale or unavailable pinned Bun before compile payloads and 
       if (version !== pin) assert.match(result.stderr, /HSTACK_PLACEMENT_EXCLUDED target=starved reason=bun-pin /);
     }
     if (version !== pin) {
-      const pinned = spawnSync('/bin/sh', [launcher, '--target=starved', '--', ...commands[0]], invocation);
+      const pinned = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--', ...commands[0]], invocation);
       assert.equal(pinned.status, 1, pinned.stderr);
       assert.match(pinned.stderr, /bun-pin/);
       assert.doesNotMatch(pinned.stdout, /remote:/);
@@ -1649,7 +1649,7 @@ exec ${JSON.stringify(transport)} "$@"
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /remote:/);
   await writeFile(exactTargetObservation, '');
-  const exact = spawnSync('/bin/sh', [launcher, '--target=starved', '--', 'probe-command'], fixture.invocation);
+  const exact = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--', 'probe-command'], fixture.invocation);
   assert.equal(exact.status, 0, exact.stderr);
   assert.match(exact.stdout, /remote:starved/);
 });
@@ -2060,7 +2060,7 @@ test('AUTO chooses a worker without an active dependency writer before bootstrap
   assert.equal(automatic.stdout, 'remote:roomy\n');
   assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy'],
     'AUTO must avoid dispatching dependency preparation to the busy installation');
-  const pinned = invoke(['--target=starved']);
+  const pinned = invoke(['--allow-target', '--target=starved']);
   assert.equal(pinned.status, 0, pinned.stderr);
   assert.equal(pinned.stdout, 'remote:starved\n');
 });
@@ -2094,7 +2094,7 @@ test('flagged AUTO reselects stale dependency workers before payload start', asy
         exit $? ;;
     esac
     case "$*" in *starved-host*) name=starved`));
-      const result = spawnSync('/bin/sh', [launcher, ...(scenario.startsWith('pinned') ? ['--target=starved'] : []),
+      const result = spawnSync('/bin/sh', [launcher, ...(scenario.startsWith('pinned') ? ['--allow-target', '--target=starved'] : []),
         ...(scenario === 'pinned-tty' ? ['--tty'] : []),
         '--', 'node', '--test', 'focused.test.mjs'], { ...fixture.invocation,
         env: { ...fixture.invocation.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' } });
@@ -2208,7 +2208,7 @@ test('AUTO applies each worker resource-class allowlist before probing', async t
   assert.doesNotMatch(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /starved-host/u);
 
   assert.equal(run(payload('validation')).stdout, 'remote:starved\n');
-  assert.equal(run(['--target=starved', ...payload('compilation')]).stdout, 'remote:starved\n');
+  assert.equal(run(['--allow-target', '--target=starved', ...payload('compilation')]).stdout, 'remote:starved\n');
 
   const names = resourceClass => run(['--execution-workers=' + resourceClass]).stdout.split('\0')
     .filter((field, index) => field && index % 5 === 0);
@@ -2500,7 +2500,7 @@ test('AUTO typecheck affinity requires the active worker to pass the host memory
     fi;`);
   await executable(ssh, pausingTransport);
   const args = ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/cli/tsconfig.source.json'];
-  const leader = spawn('/bin/sh', [launcher, '--target=nl1', '--', ...args], {
+  const leader = spawn('/bin/sh', [launcher, '--allow-target', '--target=nl1', '--', ...args], {
     ...fixture.invocation, env: { ...fixture.invocation.env, HOLD_TYPECHECK: '1', RELEASE_TYPECHECK: release },
   });
   const completed = new Promise(resolve => leader.once('close', resolve));
@@ -2762,7 +2762,7 @@ test('AUTO queued demand remains authoritative over warm typecheck affinity', as
     roomyAvailableKiB: 40000000, roomyTotalKiB: 45000000, roomyLoad: 12 });
   await writeFile(fixture.samplePath, `8 0.1 0.99 22000000 20 0 40000000 45000000 0 0 0 0 0 0 0 linux 40000000 0 45000000 ${85 * resolveHeavyweightMemoryFloorKiB('runtime-build')}\n`);
   const args = ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/cli/tsconfig.source.json'];
-  const warm = spawnSync('/bin/sh', [launcher, '--target=starved', '--', ...args], fixture.invocation);
+  const warm = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--', ...args], fixture.invocation);
   assert.equal(warm.status, 0, warm.stderr);
   assert.equal(warm.stdout, 'remote:starved\n', 'an explicit pin keeps its selected worker');
   const automatic = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
@@ -3051,7 +3051,7 @@ test('automatic capacity rejection reroutes without poisoning another invocation
     assert.equal(result.stdout, 'payload:roomy\n');
   }
   assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved', 'roomy', 'starved', 'roomy']);
-  const pinned = spawnSync('/bin/sh', [launcher, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const pinned = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
   assert.equal(pinned.status, 75, pinned.stderr);
   assert.equal(pinned.stdout, '');
   assert.doesNotMatch(pinned.stderr, /re-evaluating automatic placement/);
@@ -3105,7 +3105,7 @@ test('QA host observations bypass sync and heavyweight owners while browser plac
       const observed = spawnSync(command, args, { ...fixture.invocation, ...options, encoding: 'utf8' });
       assert.equal(observed.status, 0, observed.stderr);
       const host = JSON.parse(observed.stdout.trim().slice('HSTACK_QA_HOST='.length));
-      observations.push({ target: args.find(arg => arg.startsWith('--target=')).slice(9), ...host });
+      observations.push({ target: args.find(arg => arg.startsWith('--allow-target', '--target=')).slice(9), ...host });
       return { ok: observed.status === 0, out: observed.stdout, err: observed.stderr, exitCode: observed.status };
     }, logger: { warn() {} },
   });
@@ -3113,7 +3113,7 @@ test('QA host observations bypass sync and heavyweight owners while browser plac
   assert.ok(observations.every(host => host.remote && Number.isSafeInteger(host.unreservedMemoryKiB)));
   const best = observations.reduce((left, right) => right.unreservedMemoryKiB > left.unreservedMemoryKiB ? right : left);
   assert.equal(result.target.name, best.target);
-  for (const args of [[], ['--target=starved']]) {
+  for (const args of [[], ['--allow-target', '--target=starved']]) {
     const sampled = spawnSync('/bin/sh', [launcher, ...args, '--', fixture.workers.starved.launcher, '--heavyweight-memory-sample'], fixture.invocation);
     assert.equal(sampled.status, 0, sampled.stderr);
     assert.ok(Number.isSafeInteger(JSON.parse(sampled.stdout).unreservedMemoryKiB));
@@ -3208,7 +3208,7 @@ test('automatic admission waits on the selected worker and preserves payload sta
     assert.doesNotMatch(result.stderr, /HSTACK_ADMISSION_BUSY:/);
   }
   assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved', 'starved']);
-  const pinned = spawnSync('/bin/sh', [controller, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const pinned = spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
   assert.equal(pinned.status, 0, pinned.stderr);
   assert.equal(pinned.stdout, 'payload:starved\n');
   assert.match(pinned.stderr, /waiting for heavyweight admission on pinned/);
@@ -3222,7 +3222,7 @@ test('keeps live custody and admission stderr FIFOs out of execution provenance'
   const controller = await isolatedRoutingController(fixture);
   await installBusyAdmissionTransport(fixture);
   const census = join(fixture.root, 'fifo-census.txt');
-  const result = spawnSync('/bin/sh', [controller, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], {
+  const result = spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], {
     ...fixture.invocation, env: { ...fixture.invocation.env, FIFO_CENSUS: census }, timeout: 15_000,
   });
   assert.equal(result.status, 0, result.stderr);
@@ -3236,7 +3236,7 @@ test('private custody delivers EOF and reaps FIFOs after controller SIGKILL', as
   await installBusyAdmissionTransport(fixture);
   const ready = join(fixture.root, 'custody-script-read');
   const eof = join(fixture.root, 'custody-eof');
-  const argv = [controller, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'];
+  const argv = [controller, '--allow-target', '--target=starved', '--', 'node', '--test', 'focused.test.mjs'];
   const child = spawn('/bin/sh', argv, {
     ...fixture.invocation,
     env: { ...fixture.invocation.env, CUSTODY_READ_MARKER: ready, CUSTODY_EOF_MARKER: eof },
@@ -3576,7 +3576,7 @@ for (const dispatcher of ['native', 'javascript']) {
     // broker's busy/physical-capacity distinction. Consume its achievable fact.
     await writeFile(fixture.samplePath, `8 0.1 0.5 22000000 20 0 ${pressured} ${total} 0 0 0 0 0 0 0 linux ${pressured} 0 ${pressured} 0\n`);
     const invoke = (target = 'auto') => dispatcher === 'native'
-      ? spawnSync('/bin/sh', [controller.launcher, ...(target === 'auto' ? [] : [`--target=${target}`]), '--', ...args], fixture.invocation)
+      ? spawnSync('/bin/sh', [controller.launcher, ...(target === 'auto' ? [] : ['--allow-target', `--target=${target}`]), '--', ...args], fixture.invocation)
       : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', target, '--', ...args], fixture.invocation);
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = invoke();
@@ -3860,7 +3860,7 @@ test('AUTO gates browser and heavy work while keeping focused validation eligibl
     env: { ...fixture.invocation.env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
       HAPPIER_STACK_QA_BROWSER_TARGETS: 'starved,roomy' },
   }, { runCaptureResult: async (_command, args) => {
-    const starved = args.includes('--target=starved');
+    const starved = args.includes('--allow-target', '--target=starved');
     const host = { platform: 'linux', arch: 'x64', remote: true,
       hostAvailableMemoryKiB: (starved ? 14 : 30) * gibKiB,
       unreservedMemoryKiB: (starved ? 14 : 8) * gibKiB };
@@ -3886,7 +3886,7 @@ test('completed typechecks do not override current worker resources', async t =>
     roomyAvailableKiB: 40000000, roomyTotalKiB: 45000000, roomyLoad: 12,
   });
   const args = ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/cli/tsconfig.source.json'];
-  const warm = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', ...args], fixture.invocation);
+  const warm = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=roomy', '--', ...args], fixture.invocation);
   assert.equal(warm.status, 0, warm.stderr);
   const repeat = spawnSync('/bin/sh', [launcher, '--', ...args, '--pretty', 'false'], fixture.invocation);
   assert.equal(repeat.status, 0, repeat.stderr);
@@ -3902,7 +3902,7 @@ test('completed compilation checks retain normal resource selection without coal
     roomyAvailableKiB: 40000000, roomyTotalKiB: 45000000, roomyLoad: 12,
   });
   const args = ['yarn', '--cwd', 'apps/cli', '-s', 'build'];
-  const warm = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', ...args], fixture.invocation);
+  const warm = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=roomy', '--', ...args], fixture.invocation);
   assert.equal(warm.status, 0, warm.stderr);
   const repeat = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
   assert.equal(repeat.status, 0, repeat.stderr);
@@ -3933,7 +3933,7 @@ exec /usr/bin/sed "$@"
     fi`));
   const args = ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/cli/tsconfig.source.json'];
   const release = join(fixture.root, 'release');
-  const leader = spawn('/bin/sh', [launcher, '--target=roomy', '--', ...args], {
+  const leader = spawn('/bin/sh', [launcher, '--allow-target', '--target=roomy', '--', ...args], {
     ...fixture.invocation, env: { ...fixture.invocation.env, HOLD_TYPECHECK: '1', RELEASE_TYPECHECK: release },
   });
   t.after(() => { if (leader.exitCode === null) leader.kill('SIGTERM'); });
@@ -3954,7 +3954,7 @@ exec /usr/bin/sed "$@"
   record[3] = '0';
   await writeFile(reservationPath, record.join('\n'));
   try {
-    const probe = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', 'probe-command'], fixture.invocation);
+    const probe = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=roomy', '--', 'probe-command'], fixture.invocation);
     assert.equal(probe.status, 0, probe.stderr);
     assert.doesNotMatch(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), new RegExp(`reaping remote execution ${record[2]}`), 'an unrelated command must not cancel the live leader');
     assert.match(probe.stderr, /selected roomy .*active=1/, 'a held kernel lock must count even when its controller PID is not current here');
@@ -4456,7 +4456,7 @@ installWorkspaceAdmissionProcessAdapter({ launcher: ${JSON.stringify(fixtureLaun
     ].join('\n'));
     await executable(join(binDir, 'vitest'), '#!/bin/sh\nprintf "queued-remote-result\\n"\n');
     const args = dispatcher !== 'javascript'
-      ? [fixtureLauncher, ...(dispatcher === 'pinned' ? ['--target=starved'] : []), '--', 'vitest', 'run', 'fixture.test.ts']
+      ? [fixtureLauncher, ...(dispatcher === 'pinned' ? ['--allow-target', '--target=starved'] : []), '--', 'vitest', 'run', 'fixture.test.ts']
       : [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', `--cwd=${checkout}`, '--', 'vitest', 'run', 'fixture.test.ts'];
     const child = spawn(dispatcher !== 'javascript' ? '/bin/sh' : process.execPath, args, { ...invocation, stdio: ['ignore', 'pipe', 'pipe'] });
     t.after(() => { if (child.exitCode == null && child.signalCode == null) child.kill('SIGTERM'); });
@@ -5018,7 +5018,7 @@ test('native launcher keeps bundled-plugin publication on the authoritative chec
     await assert.rejects(readFile(remoteMarker), { code: 'ENOENT' });
   }
 
-  const explicitRemote = spawnSync('/bin/sh', [authorityLauncher, '--target=linux', '--', ...generatorArguments], invocation);
+  const explicitRemote = spawnSync('/bin/sh', [authorityLauncher, '--allow-target', '--target=linux', '--', ...generatorArguments], invocation);
   assert.equal(explicitRemote.status, 1);
   assert.match(explicitRemote.stderr, /bundled-plugin projection writer must execute on the authoritative primary checkout/u);
   await assert.rejects(readFile(remoteMarker), { code: 'ENOENT' });
@@ -5106,7 +5106,7 @@ test('native launcher discovers the matching repository projection when its dire
     encoding: 'utf8',
   };
   const localResult = spawnSync('/bin/sh', [launcher, '--', '/usr/bin/printf', 'preserved-command\n'], invocation);
-  const result = spawnSync('/bin/sh', [launcher, '--target=linux', '--', 'probe-command'], invocation);
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=linux', '--', 'probe-command'], invocation);
 
   assert.equal(localResult.status, 0, localResult.stderr);
   assert.equal(localResult.stdout, 'preserved-command\n');
@@ -5636,7 +5636,7 @@ test('native payload requires no SSH control directory when XDG_RUNTIME_DIR is r
   ].join('\n'));
   await chmod(runtimeDir, 0o555);
 
-  const result = spawnSync('/bin/sh', [launcher, '--target=linux', '--', 'probe-command', 'ok'], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=linux', '--', 'probe-command', 'ok'], {
     cwd: repoRoot,
     env: {
       ...executionNeutralEnv,
@@ -5713,7 +5713,7 @@ for (const tty of [false, true]) test(`native ${tty ? '--tty ' : ''}payload deli
   // Each quoting level rewrites every single quote as five bytes, so a script
   // well below the limit exceeds it once nested inside one SSH argument.
   const words = Array.from({ length: 400 }, (_, index) => `file-'${index}'-${"'".repeat(40)}.test.ts`);
-  const result = spawnSync('/bin/sh', [launcher, '--target=linux', ...(tty ? ['--tty'] : []), '--', 'probe-command', ...words], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=linux', ...(tty ? ['--tty'] : []), '--', 'probe-command', ...words], {
     cwd: repoRoot,
     env: {
       ...executionNeutralEnv,
@@ -6377,7 +6377,7 @@ test('native launcher exact target preserves remote-only cwd, environment, and T
     '',
   ].join('\n'));
 
-  const result = spawnSync('/bin/sh', [launcher, '--target=mac-host', '--tty', '--cwd=apps/cli/dist', `--env=PROBE_VALUE=${environmentValue}`, '--env=PROBE_EMPTY=', '--', 'probe-command', "ok'\n"], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', '--tty', '--cwd=apps/cli/dist', `--env=PROBE_VALUE=${environmentValue}`, '--env=PROBE_EMPTY=', '--', 'probe-command', "ok'\n"], {
     cwd: join(repoRoot, 'apps', 'stack'),
     env: {
       ...executionNeutralEnv,
@@ -6402,7 +6402,7 @@ test('native launcher exact target preserves remote-only cwd, environment, and T
   assert.doesNotMatch(result.stdout, /wrong-target:linux/);
   const transportBeforeInvalidOptions = await readFile(sshLog, 'utf8');
   for (const option of ['--env=BAD-KEY=value', '--cwd=apps/../../outside']) {
-    const rejected = spawnSync('/bin/sh', [launcher, '--target=mac-host', option, '--', 'probe-command'], {
+    const rejected = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', option, '--', 'probe-command'], {
       cwd: repoRoot,
       env: {
         ...executionNeutralEnv,
@@ -6480,19 +6480,19 @@ test('native launcher exact target fails closed when its command connection is r
 
   const cacheDir = join(stackDir, 'dev-target-command-load-native');
   await writeFile(cacheDir, 'occupied\n');
-  const cacheFailure = spawnSync('/bin/sh', [launcher, '--target=mac-host', '--', 'probe-command'], invocation);
+  const cacheFailure = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', '--', 'probe-command'], invocation);
   assert.equal(cacheFailure.status, 1, cacheFailure.stderr);
   assert.doesNotMatch(cacheFailure.stdout, /wrong-target:linux|wrong-local/);
   await rm(cacheDir);
 
-  const temporaryFailure = spawnSync('/bin/sh', [launcher, '--target=mac-host', '--', 'probe-command'], {
+  const temporaryFailure = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', '--', 'probe-command'], {
     ...invocation,
     env: { ...invocation.env, TMPDIR: join(root, 'missing') },
   });
   assert.equal(temporaryFailure.status, 1, temporaryFailure.stderr);
   assert.doesNotMatch(temporaryFailure.stdout, /wrong-target:linux|wrong-local/);
 
-  const result = spawnSync('/bin/sh', [launcher, '--target=mac-host', '--', 'probe-command'], invocation);
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', '--', 'probe-command'], invocation);
 
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /mac-host.*command connection/i);
@@ -6536,7 +6536,7 @@ esac
   const loginEnv = join(fixture.root, 'remote-login-env');
   await writeFile(loginEnv, `export PATH='${fixture.binDir}':$PATH\n`);
   fixture.invocation.env.BASH_ENV = loginEnv;
-  const result = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', 'vitest', 'run', 'fixture.test.ts'], fixture.invocation);
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=roomy', '--', 'vitest', 'run', 'fixture.test.ts'], fixture.invocation);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote-payload\n');
   const load = (await readFile(join(fixture.stackDir, 'dev-target-command-load-native/roomy.telemetry'), 'utf8')).trim().split(/\s+/);
@@ -6598,7 +6598,7 @@ test('native launcher preserves a successful remote command when the login shell
     '',
   ].join('\n'));
 
-  const result = spawnSync('/bin/sh', [launcher, '--target=linux', '--', '/usr/bin/true'], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=linux', '--', '/usr/bin/true'], {
     cwd: repoRoot,
     env: {
       ...executionNeutralEnv,
@@ -6661,7 +6661,7 @@ test('native launcher exact target bypasses local automatic placement from a fre
     '',
   ].join('\n'));
 
-  const result = spawnSync('/bin/sh', [launcher, '--target=mac-host', '--', 'probe-command', 'ok'], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', '--', 'probe-command', 'ok'], {
     cwd: repoRoot,
     env: {
       ...executionNeutralEnv,
@@ -6732,7 +6732,7 @@ test('native launcher refreshes a projection produced by older generator bytes',
     '',
   ].join('\n'));
 
-  const result = spawnSync('/bin/sh', [launcher, '--target=mac-host', '--', 'probe-command', 'ok'], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', '--', 'probe-command', 'ok'], {
     cwd: repoRoot,
     env: {
       ...executionNeutralEnv,
@@ -6804,11 +6804,11 @@ test('native launcher exact target re-probes a previously unavailable command im
     encoding: 'utf8',
   };
 
-  const unavailable = spawnSync('/bin/sh', [launcher, '--target=mac-host', '--', 'probe-command'], invocation);
+  const unavailable = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', '--', 'probe-command'], invocation);
   assert.notEqual(unavailable.status, 0);
   await writeFile(healthyMarker, 'ready\n', 'utf8');
 
-  const recovered = spawnSync('/bin/sh', [launcher, '--target=mac-host', '--', 'probe-command'], invocation);
+  const recovered = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', '--', 'probe-command'], invocation);
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.match(recovered.stdout, /remote:mac:/);
   assert.doesNotMatch(recovered.stdout, /wrong-local/);
@@ -6822,7 +6822,7 @@ test('native launcher exact target fails closed when no target configuration exi
   await mkdir(storageDir, { recursive: true });
   await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "wrong-local\\n"\n');
 
-  const result = spawnSync('/bin/sh', [launcher, '--target=mac-host', '--', 'probe-command'], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', '--', 'probe-command'], {
     cwd: repoRoot,
     env: {
       ...executionNeutralEnv,
@@ -7279,7 +7279,7 @@ test('native launcher uses independent connections for pinned and automatic payl
     encoding: 'utf8',
   };
 
-  const exact = spawnSync('/bin/sh', [launcher, '--target=mac', '--', 'probe-command', 'exact'], invocation);
+  const exact = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac', '--', 'probe-command', 'exact'], invocation);
   assert.equal(exact.status, 0, exact.stderr);
   assert.doesNotMatch(exact.stderr, /retrying.*SSH connection/i);
   assert.match(exact.stdout, /remote:mac:dedicated:.*ControlPath=none.*probe-command.*exact/);
@@ -7387,7 +7387,7 @@ exit 255
         FLUSHES: fixture.path('flushes'), REAL_SSH: realSsh, RESET_PORT: resetPort };
       const invoke = () => new Promise((resolve, reject) => {
         const child = spawn('/bin/sh', [launcher,
-          ...(scenario === 'pin' || scenario === 'proxy-pin' ? ['--target=mac'] : []), '--', 'probe-command'],
+          ...(scenario === 'pin' || scenario === 'proxy-pin' ? ['--allow-target', '--target=mac'] : []), '--', 'probe-command'],
         { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = ''; let stderr = '';
         child.stdout.on('data', chunk => { stdout += chunk; });
@@ -7958,7 +7958,7 @@ test(`native launcher keeps ${platform} control commands preferred and adapts wo
     env: { ...env, HAPPIER_VITEST_MAX_WORKERS: '2', VITEST_UI_MAX_FORKS: '3' },
     encoding: 'utf8',
   });
-  const explicitRemoteVitestEnvironment = spawnSync('/bin/sh', [launcher, '--target=linux', '--env=VITEST_MAX_FORKS=3', '--', 'vitest', 'run'], {
+  const explicitRemoteVitestEnvironment = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=linux', '--env=VITEST_MAX_FORKS=3', '--', 'vitest', 'run'], {
     cwd: repoRoot,
     env: { ...env, VITEST_MAX_FORKS: '7' },
     encoding: 'utf8',
@@ -8357,7 +8357,7 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
 
   for (const flag of ['HAPPIER_STACK_SKIP_REFRESH_DEPS', 'HAPPIER_STACK_DISABLE_REFRESH_DEPS']) {
     for (const explicit of [false, true]) {
-      const result = spawnSync('/bin/sh', [launcher, '--target=mac2',
+      const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac2',
         ...(explicit ? [`--env=${flag}=1`] : []), '--', 'vitest', 'run', 'owner.test.ts'], {
         cwd: repoRoot, env: { ...env, [flag]: explicit ? '0' : '1' }, encoding: 'utf8',
       });
@@ -8915,7 +8915,7 @@ test('native launcher exact target blocks dispatch when a clean cached probe is 
     '',
   ].join('\n'));
 
-  const result = spawnSync('/bin/sh', [launcher, '--target=linux', '--', 'probe-command', 'ok'], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=linux', '--', 'probe-command', 'ok'], {
     cwd: repoRoot,
     env: {
       ...executionNeutralEnv,
@@ -9021,7 +9021,7 @@ test('startup and explicit sync share the command dispatch barrier and preserve 
   const launch = (label) => {
     const child = spawn(
       '/bin/sh',
-      [launcher, '--target=linux', '--', 'probe-command', label],
+      [launcher, '--allow-target', '--target=linux', '--', 'probe-command', label],
       { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     children.push(child);
@@ -9331,7 +9331,7 @@ test('native launcher flushes an automatically selected mirror and retries anoth
       'if (result.error) throw result.error; process.exit(result.status ?? 1);',
     ].join('\n'));
     try {
-      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--', './bin/source-relative', 'after-seed'], {
+      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--allow-target', '--target=mac2', '--', './bin/source-relative', 'after-seed'], {
         cwd: sibling, env, encoding: 'utf8',
       });
       assert.equal(result.status, 0, result.stderr);
@@ -9358,7 +9358,7 @@ test('native launcher flushes an automatically selected mirror and retries anoth
     `);
     try {
       await assert.rejects(access(join(sibling, 'node_modules')), { code: 'ENOENT' });
-      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--',
+      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--allow-target', '--target=mac2', '--',
         'node', '--test', 'apps/stack/scripts/example.test.mjs'], {
         cwd: repoRoot, env: { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' }, encoding: 'utf8',
       });
@@ -9429,7 +9429,7 @@ test('native launcher flushes an automatically selected mirror and retries anoth
     await writeFile(bootstrapLog, '');
     await writeFile(join(siblingCache, 'mac2.cache'), `${Math.floor(Date.now() / 1000)} 1 0.500000 4\n`);
     const project = await readFile(runtime.projectFile, 'utf8');
-    const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--', 'probe-command', 'retained-peer'], {
+    const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--allow-target', '--target=mac2', '--', 'probe-command', 'retained-peer'], {
       cwd: sibling, env, encoding: 'utf8',
     });
     assert.equal(result.status, 0, result.stderr);
@@ -9456,7 +9456,7 @@ test('native launcher flushes an automatically selected mirror and retries anoth
     ].join('\n'));
     await executable(join(binDir, 'mutagen'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixturePath)} "$@"\n`);
     try {
-      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--', 'probe-command', 'new-pin'], { cwd: sibling, env, encoding: 'utf8' });
+      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--allow-target', '--target=mac2', '--', 'probe-command', 'new-pin'], { cwd: sibling, env, encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual((await readFile(bootstrapLog, 'utf8')).trim().split('\n'), ['mac2-host']);
       assert.ok(await readFile(runtime.projectFile, 'utf8') === renderMutagenProject({ sourceDir: sibling, targets: prepared.config.targets, config: prepared.config, ownerId: 'dev-target-sync-service' }), 'new pin must retain the existing peer');
@@ -9485,7 +9485,7 @@ test('native launcher flushes an automatically selected mirror and retries anoth
   await t.test('explicit target bootstraps only its own replica', async () => {
     await writeFile(bootstrapLog, '');
     await writeFile(join(siblingCache, 'mac2.cache'), `${Math.floor(Date.now() / 1000)} 1 0.500000 4\n`);
-    const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--', 'probe-command', 'bootstrap-pin'], {
+    const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--allow-target', '--target=mac2', '--', 'probe-command', 'bootstrap-pin'], {
       cwd: sibling, env, encoding: 'utf8',
     });
     assert.deepEqual((await readFile(bootstrapLog, 'utf8')).trim().split('\n'), ['mac2-host']);
@@ -9584,7 +9584,7 @@ test('native launcher exact target flushes the selected Mutagen session before r
     PATH: `${binDir}:/usr/bin:/bin`,
     TMPDIR: root,
   };
-  const successful = spawnSync('/bin/sh', [launcher, '--target=linux', '--', 'probe-command', 'ok'], {
+  const successful = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=linux', '--', 'probe-command', 'ok'], {
     cwd: repoRoot,
     env,
     encoding: 'utf8',
@@ -9598,7 +9598,7 @@ test('native launcher exact target flushes the selected Mutagen session before r
   await readFile(remoteMarker);
 
   await rm(remoteMarker, { force: true });
-  const exactFailure = spawnSync('/bin/sh', [launcher, '--target=linux', '--', 'probe-command', 'exact'], {
+  const exactFailure = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=linux', '--', 'probe-command', 'exact'], {
     cwd: repoRoot,
     env: { ...env, FLUSH_FAIL: '1' },
     encoding: 'utf8',
@@ -9641,7 +9641,7 @@ test('native launcher exact target flushes the selected Mutagen session before r
     }
     throw new Error('timed out waiting for the fake sync flush to exit');
   };
-  const flushing = spawn('/bin/sh', [launcher, '--target=linux', '--', 'probe-command', 'cancelled-flush'], {
+  const flushing = spawn('/bin/sh', [launcher, '--allow-target', '--target=linux', '--', 'probe-command', 'cancelled-flush'], {
     cwd: repoRoot,
     env: {
       ...env,
@@ -10188,15 +10188,15 @@ exit $?
   await writeFile(loginEnv, `export PATH='${fixture.binDir}':/usr/bin:/bin\nexport CARGO_HOME='${cargoHome}'\n`);
   const invocation = { ...fixture.invocation, env: { ...fixture.invocation.env,
     CARGO_HOME: cargoHome, BASH_ENV: loginEnv, WORKER_ERRORS: join(fixture.root, 'worker-errors') } };
-  const result = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', 'cargo', '--version'], invocation);
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=roomy', '--', 'cargo', '--version'], invocation);
   assert.equal(result.status, 0, result.stderr + await readFile(join(fixture.root, 'worker-errors'), 'utf8').catch(() => ''));
   assert.match(result.stdout, /cargo worker-fixture/);
-  const warm = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', 'cargo', '--version'], invocation);
+  const warm = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=roomy', '--', 'cargo', '--version'], invocation);
   assert.equal(warm.status, 0, warm.stderr);
   assert.match(warm.stdout, /cargo worker-fixture/);
   await unlink(join(cargoHome, 'bin/cargo'));
   await rm(join(fixture.stackDir, 'dev-target-command-load-native'), { recursive: true, force: true });
-  const missing = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', 'cargo', '--version'], invocation);
+  const missing = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=roomy', '--', 'cargo', '--version'], invocation);
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /HSTACK_EXEC_DISPATCH_REFUSED/);
   assert.doesNotMatch(missing.stdout, /cargo worker-fixture/);

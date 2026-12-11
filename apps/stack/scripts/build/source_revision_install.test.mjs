@@ -368,6 +368,10 @@ test('shared maintenance reclaims revision installs and bases with dry-run parit
     const recordPath = join(bundle.directory, 'source-bundle.json');
     const record = JSON.parse(await readFile(recordPath, 'utf8'));
     await writeFile(recordPath, JSON.stringify({ ...record, dependencyRootDir: bundled }));
+    const previousBundle = join(stacksRoot, 'source-bundles', 'runtime-previous');
+    await mkdir(previousBundle);
+    await writeFile(join(previousBundle, 'source-bundle.json'), JSON.stringify({ component: 'server' }));
+    await utimes(join(previousBundle, 'source-bundle.json'), 2, 2);
     const retiredBundle = join(stacksRoot, 'source-bundles', 'runtime-obsolete');
     await mkdir(retiredBundle, { recursive: true });
     await writeFile(join(retiredBundle, 'source-bundle.json'), JSON.stringify({ component: 'server', dependencyRootDir: retiredBundleInstall }));

@@ -218,7 +218,7 @@ async function main() {
             '--target=mac-host', '--', 'node', 'apps/stack/scripts/ghops_credential_broker.mjs', '--status',
           ], { env: { ...process.env, HAPPIER_EXEC_CONFIG_PATH: path } });
           const parsed = result.exitCode === 0 ? JSON.parse(result.out) : { health: { ok: false }, status: 'unavailable' };
-          parsed.fixCommand = `./apps/stack/bin/hstack-exec --target=mac-host -- ${GHOPS_BROKER_FIX_COMMAND}`;
+          parsed.fixCommand = `./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- ${GHOPS_BROKER_FIX_COMMAND}`;
           return parsed;
         }
       }

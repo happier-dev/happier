@@ -2328,7 +2328,7 @@ native development builds on the Mac. Rebuild native dependencies through
 Start the canonical source UI preparation and Metro in one retained terminal:
 
 ```sh
-./apps/stack/bin/hstack-exec --target=mac-host --cwd=apps/ui -- \
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host --cwd=apps/ui -- \
   env APP_ENV=development EXPO_PUBLIC_HAPPY_SERVER_URL="$QA_SERVER_URL" \
   node scripts/ensureWorkspacePackagesBuilt.mjs --expo start --dev-client \
   --host lan --port "$METRO_PORT" --scheme happier-dev
@@ -2404,18 +2404,18 @@ the claimed devices. Terminate an already running iOS app by its bundle ID befor
 each cold-load observation.
 
 ```sh
-./apps/stack/bin/hstack-exec --target=mac-host -- \
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
   xcrun simctl install "$IOS_UDID" "$IOS_APP"
-./apps/stack/bin/hstack-exec --target=mac-host -- \
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
   adb -s "$ANDROID_SERIAL" install -r "$ANDROID_APK"
-./apps/stack/bin/hstack-exec --target=mac-host -- \
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
   adb -s "$ANDROID_SERIAL" reverse "tcp:$METRO_PORT" "tcp:$METRO_PORT"
 DEV_CLIENT_URL="happier-dev://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A${METRO_PORT}"
-./apps/stack/bin/hstack-exec --target=mac-host -- \
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
   xcrun simctl openurl "$IOS_UDID" "$DEV_CLIENT_URL"
-./apps/stack/bin/hstack-exec --target=mac-host -- \
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
   adb -s "$ANDROID_SERIAL" shell am force-stop "$ANDROID_PACKAGE"
-./apps/stack/bin/hstack-exec --target=mac-host -- \
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
   adb -s "$ANDROID_SERIAL" shell am start -W -a android.intent.action.VIEW \
   -d "$DEV_CLIENT_URL" -p "$ANDROID_PACKAGE"
 ```

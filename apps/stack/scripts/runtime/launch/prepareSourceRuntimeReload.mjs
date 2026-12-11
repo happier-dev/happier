@@ -32,7 +32,7 @@ import { recordSourceSelectionRollback } from '../shared/source_selection_rollba
 import { emitSourceRuntimeSourceTimes, formatSourceRuntimeSourceTimes } from '../shared/source_bundle_record.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
 import { parseEnvToObject } from '../../utils/env/dotenv.mjs';
-import { admitQaUiExport, readVerifiedQaRevision } from '../../stack/qa_green.mjs';
+import { admitQaUiExport, isManagedQaSourceStack, readVerifiedQaRevision } from '../../stack/qa_green.mjs';
 
 /** A placed reload worker receives the non-secret server projection; the placed
  * start retained the database connection in this host's Stack env file. Only that
@@ -93,7 +93,7 @@ export function selectReloadSourceRevision({ rev, overlay, verified, green, late
 
 /** The controller selects the proven cut for managed QA stacks and the QA train. */
 async function readReloadGreen({ request, repoDir, env }) {
-  if (env.HAPPIER_STACK_QA_TRAIN !== '1' && !env.HAPPIER_STACK_QA_DAEMON_TARGETS?.trim()) return null;
+  if (!isManagedQaSourceStack(env)) return null;
   if (request.rev || request.revisionDescriptorPath || !canResolveSourceRevisions({ repoDir, env })) return null;
   const { readQaGreen, resolveQaGreenStateDir } = await import('../../stack/qa_green.mjs');
   try { return await readQaGreen({ stateDir: await resolveQaGreenStateDir({ repoDir, env }) }); }
@@ -176,9 +176,8 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         loadError: launcherLoad.loadError,
       });
     }
-    // The controller records authored-tree opt-in in the descriptor so a
-    // placed host prepares the same representation. Checkout captures and
-    // revision reloads default to the shared compiled publication.
+    // The controller records the selected representation in the descriptor
+    // so placed hosts prepare the same authored tree for managed QA.
     const hostTreeDescriptor = request.revisionDescriptorPath
       ? (await readSourceRevisionDescriptor(request.revisionDescriptorPath)).fullTree === true : false;
     const sourceTree = hostTreeDescriptor || (!request.revisionDescriptorPath && sourceCapturedAfter == null

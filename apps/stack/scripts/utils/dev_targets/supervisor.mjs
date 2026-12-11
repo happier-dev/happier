@@ -669,7 +669,7 @@ export async function startStackDevTargets(
     // Foreground forwards and retirement retain their own transport custody.
     const openSsh = syncProject.openSsh;
     const retireRemoteTarget = (target, options, { probeBeforeStop = true } = {}) => retireStackDevTarget({
-      target, options, sshArgs: openSsh.sshArgs, env: infraEnv, probeBeforeStop,
+      target, options, sourceDir, sshArgs: openSsh.sshArgs, env: infraEnv, probeBeforeStop,
     }, { runProcess, logger });
     const mutagenEnv = syncProject.env;
     const mutagenMonitorEnv = {
@@ -1812,7 +1812,7 @@ export async function startStackDevTargets(
       const { target } = plan;
       if (!startedRemoteTargets.has(target.name)) continue;
       try {
-        await retireStackDevTarget({ target, options: remoteStackOptionsByTarget.get(target.name),
+        await retireStackDevTarget({ target, options: remoteStackOptionsByTarget.get(target.name), sourceDir,
           sshArgs: syncProject.openSsh.sshArgs, env: infraEnv, probeBeforeStop: false }, { runProcess, logger });
         await publishTargetState(plan, 'stopped', { phase: null, error: null });
       } catch (cleanupError) {

@@ -3420,6 +3420,28 @@ test('rolling HEAD publishes only complete green batches and catches up to the n
   assert.ok(posts.some(text => text.includes(first) && text.includes('INCOMPLETE')));
 });
 
+test('rolling HEAD boots and advances the QA cut with inherited diagnostics', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const verified = () => git('for-each-ref', '--format=%(objectname)', 'refs/happier/verified/v0.3');
+  const diagnostic = { file: 'packages/leaf/src/index.ts', line: 1, column: 7, code: 2322, text: 'inherited diagnostic' };
+  const next = await commit('packages/leaf/src/index.ts', '\nexport const value = 1;');
+  const parentTree = git('rev-parse', `${next}^^{tree}`);
+  const run = () => runRollingHeadBatches({
+    repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') },
+    post: () => {}, log: () => {},
+    remoteForScope: () => async (tree, dirs) => new Map(dirs.map(dir => [
+      dir, dir === 'packages/leaf' ? [{ ...diagnostic, line: tree === parentTree ? 1 : 2 }] : [],
+    ])),
+  });
+  assert.equal(await run(), 0);
+  assert.equal(verified(), next);
+  const later = await commit('packages/leaf/src/index.ts', '\nexport const value = 1;\nexport const other = 3;');
+  assert.equal(await run(), 0);
+  assert.equal(verified(), later);
+});
+
 test('rolling HEAD refuses to publish a verdict citing a file absent from the batch tree', async t => {
   const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);
@@ -3461,6 +3483,7 @@ test('rolling HEAD counts installed diagnostics only for the selected lockfile',
   const { repo, commit } = await workspace(t);
   const lockCommit = await commit('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n');
   const head = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const headTree = execFileSync('git', ['rev-parse', `${head}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
   const lockfile = execFileSync('git', ['rev-parse', `${lockCommit}:pnpm-lock.yaml`], { cwd: repo, encoding: 'utf8' }).trim();
   const file = 'apps/cli/node_modules/@noble/curves/esm/abstract/curve.d.ts';
   const diagnostic = { file, line: 1, column: 7, code: 2322, text: 'Dependency type error' };
@@ -3472,8 +3495,8 @@ test('rolling HEAD counts installed diagnostics only for the selected lockfile',
     const status = await runRollingHeadBatches({
       repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state },
       post: entry => posts.push(entry), log: () => {},
-      remoteForScope: () => async (_tree, dirs) => new Map(dirs.map(dir =>
-        [dir, dir === 'apps/cli' ? [{ ...diagnostic, installedLockfile }] : []])),
+      remoteForScope: () => async (tree, dirs) => new Map(dirs.map(dir =>
+        [dir, dir === 'apps/cli' && tree === headTree ? [{ ...diagnostic, installedLockfile }] : []])),
     });
     return { status, posts: posts.join('\n'), ledger: await readFile(join(state, 'verdicts.log'), 'utf8') };
   }

@@ -523,6 +523,32 @@ test('reloads at later commits run the existing base plus the commit diff; a dep
   assert.notEqual(fourth.baseDir, first.baseDir);
 });
 
+test('an explicit earlier revision reuses a compatible already-built newer base', async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t);
+  const gitIn = async (...args) => (await promisify(execFile)('git', ['-C', repoDir, ...args])).stdout.trim();
+  const earlier = await gitIn('rev-parse', 'HEAD');
+  const path = 'packages/shared/src/index.ts';
+  await writeFile(join(repoDir, path), 'export const marker = "newer";');
+  await gitIn('commit', '--quiet', '-m', 'Change an overlay-compatible path', '--', path);
+  const newer = await gitIn('rev-parse', 'HEAD');
+  const treesRoot = fixture.path('trees');
+  const current = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: newer,
+    outputDir: fixture.path('descriptors') });
+  const base = await prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir: fixture.path('stacks/newer/tree'),
+    descriptorPath: current.descriptorPath });
+  await recordSourceTreeBases({ treesRoot, bases: [newer] });
+  const result = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: earlier,
+    outputDir: fixture.path('descriptors') });
+  assert.equal(result.revision, earlier);
+  assert.equal(result.base, newer);
+  assert.equal(result.commitPaths, 1);
+  const tree = await prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir: fixture.path('stacks/earlier/tree'),
+    descriptorPath: result.descriptorPath });
+  assert.equal(tree.baseDir, base.baseDir);
+  assert.equal(tree.baseBuilt, false);
+  assert.equal(await readFile(join(tree.treeDir, path), 'utf8'), COMMITTED_SHARED);
+});
+
 // Disk: a base is ~2 GB. Keep one only while a Stack tree, or the host's newest
 // base, references it; release happens on Stack stop and on new-base creation.
 test('a base is deleted when its last Stack reference goes, and the newest base is kept', { skip: process.platform === 'win32' }, async t => {
@@ -911,14 +937,14 @@ test('a Stack tree carries the native runtime support inside its own path; one b
     await readFile(join(a.treeDir, 'packages/iroh-native/native/happier-session-holder'), 'utf8'));
 });
 
-test('QA and producer reloads use compiled services unless the Stack opts into authored trees', async t => {
+test('managed QA reloads share authored bases and the producer keeps its compiled service default', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-tree-default-' });
   const storage = fixture.path('stacks');
   const env = extra => ({ HAPPIER_STACK_STORAGE_DIR: storage, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-producer', ...extra });
   const select = (stack, extra = {}) => selectsSourceTreeReload({ stackBaseDir: join(storage, stack), repoDir: fixture.root, env: env(extra) });
-  assert.equal(select('agent-qa-sample'), false);
+  assert.equal(select('agent-qa-sample', { HAPPIER_STACK_QA_TRAIN: '1' }), true);
   assert.equal(select('repo-producer'), false);
-  assert.equal(select('agent-qa-sample', { HAPPIER_STACK_SOURCE_TREES: '0' }), false);
+  assert.equal(select('agent-qa-sample', { HAPPIER_STACK_QA_DAEMON_TARGETS: 'worker', HAPPIER_STACK_SOURCE_TREES: '0' }), false);
   assert.equal(select('agent-qa-sample', { HAPPIER_STACK_SOURCE_TREES: '1' }), true);
   assert.equal(select('repo-producer', { HAPPIER_STACK_SOURCE_TREES: '1' }), true);
 });

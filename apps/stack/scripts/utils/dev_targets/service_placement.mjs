@@ -162,7 +162,7 @@ async function probeControlledPlacement({ config, sourceDir, env, targetName, ob
       : { ...qa, includeLocal: false };
     await writeJsonAtomic(path, parseDevTargetsConfig({ ...config, commandExecution }));
     return await runCaptureResultImpl(join(sourceDir, 'apps/stack/bin/hstack-exec'), [
-      ...(targetName ? [`--target=${targetName}`] : []), '--', 'node', '-e',
+      ...(targetName ? ['--allow-target', `--target=${targetName}`] : []), '--', 'node', '-e',
       HOST_OBSERVATION_PROGRAMS[observeMemory ? 'memory' : 'identity'],
     ], { cwd: sourceDir, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: path, HAPPIER_DEV_TARGET_EXECUTION: '' } });
   } finally {

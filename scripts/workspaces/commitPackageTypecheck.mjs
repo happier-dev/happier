@@ -2983,7 +2983,7 @@ async function workerChangedTests(argv, entry) {
 
 async function workerRows(argv, entry) {
   if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
-    console.error('[rolling-head-typecheck] --worker-rows runs only on an execution host (hstack-exec --target=<worker>)');
+    console.error('[rolling-head-typecheck] --worker-rows runs only on an execution host (hstack-exec --allow-target --target=<worker>)');
     return 2;
   }
   const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? '';
@@ -3720,9 +3720,10 @@ function legacyRollingBoundary(git, lines, head) {
   return history.get(packages) > history.get(apps) ? packages : apps;
 }
 
-async function judgeRollingBatch({ repo, state, env, revision, verified, log, remoteForScope }) {
+async function judgeRollingBatch({ repo, state, env, revision, verified, baseline, log, remoteForScope }) {
   const git = gitAt(repo);
   const tree = git(['rev-parse', `${revision}^{tree}`]).trim();
+  const baselineTree = baseline === EMPTY_TREE ? EMPTY_TREE : git(['rev-parse', `${baseline}^{tree}`]).trim();
   const sharedInputsChanged = verified && nulList(git(['diff', '--name-only', '-z', verified, revision])).some(path =>
     /^(?:pnpm-(?:lock|workspace)\.yaml$|package\.json$|\.npmrc$|tsconfig[^/]*\.json$|patches\/|\.github\/feature-policy\/|scripts\/workspaces\/)/u.test(path));
   const range = { repo, base: !verified || sharedInputsChanged ? EMPTY_TREE : verified, tree };
@@ -3781,6 +3782,30 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, log, re
         const first = diagnostics.find(row => files?.has(row.file));
         if (first) log(`[rolling-head-typecheck] ${revision} ${dir} ${diagnostics.length} diagnostic(s): ${formatRollingDiagnostic(first)}`);
       }
+    }
+    if (red.length && baselineTree !== EMPTY_TREE && !failures.length && !mismatches.size) {
+      let baselineRows;
+      try {
+        baselineRows = await rowsAt(baselineTree, red, 'base');
+      } catch (error) {
+        log(`[rolling-head-typecheck] ${scope} baseline worker failed at ${baseline}: ${error.message}`);
+        return { scope, red: [], failures: ['baseline-worker-execution-failed'], mismatches, dependencies };
+      }
+      const baselineFiles = new Set(nulList(git(['ls-tree', '-r', '-z', '--name-only', baselineTree])));
+      let baselineLockfile;
+      for (const dir of red) {
+        const invalid = baselineRows.get(dir)?.some(row => {
+          if (baselineFiles.has(row.file)) return false;
+          if (!installedDependencyPath(row.file)) return true;
+          baselineLockfile ??= git(['rev-parse', `${baselineTree}:pnpm-lock.yaml`]).trim();
+          return row.installedLockfile !== baselineLockfile;
+        });
+        if (invalid) baselineRows.delete(dir);
+      }
+      const { fresh, unavailable } = freshBetween(git, baselineTree, tree, red, baselineRows, rows);
+      const regressed = [...new Set(fresh.map(({ dir }) => dir))];
+      failures.push(...unavailable.map(dir => `${dir}: baseline-compiler-incomplete`));
+      return { scope, red: regressed, failures, mismatches, dependencies };
     }
     return { scope, red, failures, mismatches, dependencies };
   }));
@@ -3858,7 +3883,13 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
         }, remaining);
         try {
           log(`[rolling-head-typecheck] batch starting ${batch}`);
-          const verdicts = await judgeRollingBatch({ repo, state, env, revision: attempted, verified, log, remoteForScope });
+          // Bootstrap from the existing checkpoint and pin that comparison across
+          // red batches until the first verified cut can be published.
+          const bootstrapBase = lines.findLast(line => line.includes(' ROLLING-HEAD ') && line.includes(' diagnosticBase='))
+            ?.match(/ diagnosticBase=([a-f0-9]+)/u)?.[1] ?? base;
+          const diagnosticBase = verified || bootstrapBase;
+          const verdicts = await judgeRollingBatch({ repo, state, env, revision: attempted, verified,
+            baseline: diagnosticBase, log, remoteForScope });
           const mismatches = [...new Set(verdicts.flatMap(result => [...result.mismatches ?? []]))];
           if (mismatches.length) {
             log(`[rolling-head-typecheck] withheld verdict for ${attempted}: files absent from its tree: ${mismatches.join(', ')}`);
@@ -3875,7 +3906,7 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           if (verdict === 'GREEN' && verified !== attempted) {
             git(['update-ref', '-m', 'rolling HEAD compiler verdict', VERIFIED_ROLLING_REF, attempted, verified || '0'.repeat(attempted.length)]);
           }
-          append(`${result}${failures.length ? ` failures=${JSON.stringify(failures)}` : ''}${dependencies.length ? ` dependencies=${JSON.stringify(dependencies)}` : ''}`);
+          append(`${result} diagnosticBase=${diagnosticBase}${failures.length ? ` failures=${JSON.stringify(failures)}` : ''}${dependencies.length ? ` dependencies=${JSON.stringify(dependencies)}` : ''}`);
           if (verdict === 'GREEN' && readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))) {
             try { await runNextCommitGateReport({ repo, env, pruneOnly: true, log }); }
             catch (error) { log(`[rolling-head-typecheck] gate report prune unavailable: ${error.message}`); }
@@ -3884,9 +3915,9 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           announce('CLAIM', `Rolling HEAD ${verdict} at ${attempted.slice(0, 11)}`,
             [`Batch: ${base} through ${attempted}.`, ...failures.slice(0, 4), ...dependencies.slice(0, 4),
               ...red.map(({ scope, red: dirs }) => `${scope}: ${dirs.join(', ')}`)].join('\n'));
-          if (verdict === 'RED' && base !== EMPTY_TREE) {
+          if (verdict === 'RED' && diagnosticBase !== EMPTY_TREE) {
             for (const { scope, red: packages } of red) {
-              const pending = { base, head: attempted, packages, batch: true, baseGreen: base === verified };
+              const pending = { base: diagnosticBase, head: attempted, packages, batch: true };
               await changeRollingPending(state, scope, ranges => [
                 ...ranges.filter(range => pendingKey(range) !== pendingKey(pending)), pending,
               ]);

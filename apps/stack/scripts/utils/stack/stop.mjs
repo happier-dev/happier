@@ -688,7 +688,7 @@ async function stopStackWithEnvInternal({
       const prepared = await prepareDevTargetOpenSsh({ targets: loaded.config.targets, mutagenDir: syncRuntime.mutagenDir, env });
       // Retirement controls the already-loaded native runtime. Source sync is
       // startup admission and must not prevent cleanup of existing processes.
-      const retirement = await retireStackDevTarget({ target, sshArgs: prepared.sshArgs, env: syncRuntime.env,
+      const retirement = await retireStackDevTarget({ target, sourceDir, sshArgs: prepared.sshArgs, env: syncRuntime.env,
         options: { stackName, services: state.services, serverUrl: internalServerUrl,
           runtimeMode, preserveDaemon } },
       { runProcess: input => runDevTargetControlProcess(input, { capture: runCaptureResultImpl }) });

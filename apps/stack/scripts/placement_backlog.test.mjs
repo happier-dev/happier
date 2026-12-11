@@ -74,7 +74,7 @@ for (const { longUnreserved, shortUnreserved, expected } of [
       { cwd: repoRoot, env, encoding: 'utf8' });
     assert.equal(light.status, 0, light.stderr);
     assert.equal(light.stdout, 'long\n', 'heavyweight queues do not change lightweight placement');
-    const pinned = spawnSync('/bin/sh', [join(repoRoot, 'apps/stack/bin/hstack-exec'), '--target=long', '--',
+    const pinned = spawnSync('/bin/sh', [join(repoRoot, 'apps/stack/bin/hstack-exec'), '--allow-target', '--target=long', '--',
       './apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=focused-validation',
       '--machine=worker', '--', 'probe-command'], { cwd: repoRoot, env, encoding: 'utf8' });
     assert.equal(pinned.status, 0, pinned.stderr);

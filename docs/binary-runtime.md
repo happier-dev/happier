@@ -2097,15 +2097,21 @@ the completed records without taking a build lease. The retention owner keeps
 the latest committed publication per service configuration available across
 repo-dev checkout builds.
 
-For an edit loop with authored execution, set `HAPPIER_STACK_SOURCE_TREES=1`
-in the QA Stack's environment and reload with the desired `--rev` and
-`--overlay`. Reload again to apply changes to the declared overlay. Use
-`hstack dev --watch` for a moving checkout and Metro hot reload.
+Managed QA Stacks use the shared authored revision base by default. Reload
+with the desired `--rev` and `--overlay`, and reload again to apply changes
+to the declared overlay. Set `HAPPIER_STACK_SOURCE_TREES=0` to select
+compiled publications explicitly, or set it to `1` to opt another source
+Stack into authored execution. Use `hstack dev --watch` for a moving checkout
+and Metro hot reload.
 
 `apps/stack/scripts/build/source_revision.mjs` owns the revision contract. On
 the controller it resolves `--rev` and the overlay (`--overlay`, else the
 Stack env `HAPPIER_STACK_SOURCE_OVERLAY`). A plain QA reload or fresh source
-start resolves `refs/happier/verified/v0.3`. Explicit `--rev`, `--overlay`, or a
+start resolves `refs/happier/verified/v0.3`. The rolling verifier advances
+this ref after a complete verdict finds no added compiler diagnostics against
+the previous verified cut. On first publication it compares against the
+rolling checkpoint and retains that comparison across failed candidates.
+Explicit `--rev`, `--overlay`, or a
 controller revision descriptor wins. If the ref is absent, one log line reports
 the fallback to the previous selection: the QA train's green record when eligible,
 then the latest local producer revision, then HEAD. `stack dev` keeps its live
@@ -2133,7 +2139,7 @@ recovery continues to consume the existing selection; start never silently
 replaces it with a checkout capture. A fresh source Stack still selects its
 initial revision normally.
 
-For revision-tree reloads in 0.3 development, a described ancestor is a cache
+For revision-tree reloads in 0.3 development, a described base is a cache
 candidate, not a required build target. If that ancestor fails preparation,
 `source_revision_tree.mjs` prepares the requested commit directly through the
 same preparation owner, then applies the declared checkout overlay. The reload
@@ -2274,12 +2280,13 @@ envelope.
 Source bundles use the measured 10 GiB worker envelope;
 web preparation/export keeps its separate validation envelope. A newer pending source start
 supersedes only that stack's previous pending start. The bundle owner retains live/selected
-bundles, the newest completed product for each role, and the newest committed server or
-daemon product for each service configuration. The immutable completion records establish
-product order. Each active QA Stack also retains its selected runtime's closest completed
-predecessor of the same service shape. The owner reclaims unreferenced bundles when process visibility is available
+bundles, the newest completed product and one previous product for each role, and
+the two newest committed server or daemon products for each service configuration.
+The immutable completion records establish product order. The owner reclaims
+unreferenced bundles when process visibility is available
 (shared bundles are retained outside Linux, where the descriptor/inode census is unavailable).
-Reload settlement invokes this same owner after releasing its rollback incumbent, including
+A finalized Stack stop invokes the same owner after releasing source selections.
+Reload settlement does so after releasing its rollback incumbent, including
 reloads that adopt an already published product. Local dev daemon launch settlement
 also checks retention on failure, and a failed source-runtime producer checks it after
 the worker releases build custody. Linux reclamation reuses the filesystem

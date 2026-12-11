@@ -136,7 +136,7 @@ async function readMacHostBotToken(repoRoot) {
   });
   if (result.error || result.status !== 0) {
     throw new Error(
-      `mac-host credential broker is unavailable or failed for stack '${stackName}'; from the 0.3 checkout run \`./apps/stack/bin/hstack-exec --target=mac-host -- ${GHOPS_BROKER_FIX_COMMAND}\` to (re)install its login-session LaunchAgent while the Mac user is logged in.`,
+      `mac-host credential broker is unavailable or failed for stack '${stackName}'; from the 0.3 checkout run \`./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- ${GHOPS_BROKER_FIX_COMMAND}\` to (re)install its login-session LaunchAgent while the Mac user is logged in.`,
     );
   }
 

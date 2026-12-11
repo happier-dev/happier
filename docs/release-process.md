@@ -164,7 +164,7 @@ and route the same wrapper through an existing configured 0.3 checkout:
 
 ```bash
 cd <absolute-0.3-checkout>
-./apps/stack/bin/hstack-exec --target=mac-host -- \
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
   /Users/leeroy/Documents/Development/happier/maintainers-tools/bin/hmaint \
   release bootstrap --repo <absolute-macOS-checkout> --json
 ```
@@ -481,7 +481,7 @@ synchronized 0.3 checkout, not a different release repository:
 
 ```bash
 cd <absolute-0.3-checkout>
-./apps/stack/bin/hstack-exec --target=mac-host -- \
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
   /Users/leeroy/Documents/Development/happier/maintainers-tools/bin/hmaint release bootstrap \
   --repo <macOS-mounted-absolute-checkout> --json
 ```

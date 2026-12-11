@@ -66,8 +66,8 @@ the Node adapter's runtime subclass, on Tauri windows.
 pnpm --filter @happier-dev/desktop-native run build:native     # cargo build + place native/*.node
 pnpm --filter @happier-dev/desktop-native run verify:native    # headless load check
 pnpm --filter @happier-dev/desktop-native run test             # TypeScript surface
-./apps/stack/bin/hstack-exec --target=mac-host -- cargo test --locked --manifest-path packages/desktop-native/rust/happier-desktop-native/Cargo.toml
-./apps/stack/bin/hstack-exec --target=mac-host -- cargo build --locked --manifest-path packages/desktop-native/rust/happier-desktop-native/Cargo.toml --example core_link
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- cargo test --locked --manifest-path packages/desktop-native/rust/happier-desktop-native/Cargo.toml
+./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- cargo build --locked --manifest-path packages/desktop-native/rust/happier-desktop-native/Cargo.toml --example core_link
 ```
 
 `native/` holds the built addon and is not committed. `rust/happier-desktop-native/.cargo/config.toml`

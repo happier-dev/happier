@@ -104,7 +104,7 @@ case "$*" in
   *) for argument in "$@"; do remote=$argument; done; exec /bin/sh -c "$remote" ;;
 esac
 ` });
-      args = [launcher, '--target=worker', '--', 'node', '../../scripts/workspaces/runTypeScriptCli.mjs', '--noEmit'];
+      args = [launcher, '--allow-target', '--target=worker', '--', 'node', '../../scripts/workspaces/runTypeScriptCli.mjs', '--noEmit'];
     }
     let child;
     let completed;
@@ -193,7 +193,7 @@ esac
 
 test('native publisher placement uses explicit payload environment before selecting its compiler envelope', { skip: process.platform !== 'linux' }, async t => {
   const { launcher, checkout, env, dispatched } = await createPublisherPlacementFixture(t);
-  const result = spawnSync('/bin/sh', [launcher, '--target=worker', '--env=HAPPIER_WORKSPACE_BUILD_MODE=strict', '--',
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=worker', '--env=HAPPIER_WORKSPACE_BUILD_MODE=strict', '--',
     'node', 'scripts/workspaces/buildTypeScriptPackageDist.mjs', '-p', 'tsconfig.json', '--noCheck'],
   { cwd: checkout, env, encoding: 'utf8' });
   assert.notEqual(result.status, 0, result.stderr);
@@ -203,7 +203,7 @@ test('native publisher placement uses explicit payload environment before select
 
 test('native publisher placement resolves its exact entry and compiler class from explicit payload cwd', { skip: process.platform !== 'linux' }, async t => {
   const { launcher, checkout, env, dispatched } = await createPublisherPlacementFixture(t, 17825792);
-  const result = spawnSync('/bin/sh', [launcher, '--target=worker', '--cwd=packages/protocol', '--',
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=worker', '--cwd=packages/protocol', '--',
     'node', '../../scripts/workspaces/buildTypeScriptPackageDist.mjs', '-p', 'tsconfig.json', '--noCheck'],
   { cwd: checkout, env: { ...env, HAPPIER_WORKSPACE_BUILD_MODE: 'strict' }, encoding: 'utf8' });
   assert.notEqual(result.status, 0, result.stderr);

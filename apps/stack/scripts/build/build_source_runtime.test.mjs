@@ -2961,7 +2961,7 @@ async function reloadFixtureGraph(t, source, { candidate = 'candidate' } = {}) {
   const stackBaseDir = fixture.path('stacks/qa');
   const sourceRoot = join(stackBaseDir, 'source-runtime');
   await mkdir(sourceRoot, { recursive: true });
-  const candidateRoot = fixture.path('candidate');
+  const candidateRoot = fixture.path(candidate);
   const runtimeDir = join(candidateRoot, 'apps/cli');
   await mkdir(join(runtimeDir, 'src'), { recursive: true });
   const daemon = { identity: 'candidate', runtimeDir, cliDir: runtimeDir, entrypoint: join(runtimeDir, 'src/index.mjs'),
@@ -3448,11 +3448,13 @@ async function restartReloadSelection(t) {
   const stacksRoot = dirname(graph.stackBaseDir);
   const past = (Date.now() - 60000) / 1000;
   await utimes(join(stacksRoot, 'source-bundles/runtime-candidate/source-bundle.json'), past, past);
-  // A newer completed daemon product is the retained fallback; only a pin keeps the candidate.
-  const newest = join(stacksRoot, 'source-bundles/runtime-newest');
-  await mkdir(newest, { recursive: true });
-  await writeFile(join(newest, 'index.mjs'), 'export {};');
-  await writeFile(join(newest, 'source-bundle.json'), JSON.stringify({ component: 'daemon', entrypoint: join(newest, 'index.mjs') }));
+  // Two newer completed daemon products are retained, so only a live pin keeps the candidate.
+  for (const name of ['previous', 'newest']) {
+    const product = join(stacksRoot, `source-bundles/runtime-${name}`);
+    await mkdir(product, { recursive: true });
+    await writeFile(join(product, 'index.mjs'), 'export {};');
+    await writeFile(join(product, 'source-bundle.json'), JSON.stringify({ component: 'daemon', entrypoint: join(product, 'index.mjs') }));
+  }
   // Process discovery is the OS boundary; retain the real pin and retirement owners.
   const readdirOwner = fs.promises.readdir;
   t.mock.method(fs.promises, 'readdir', async (path, ...args) =>

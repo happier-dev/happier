@@ -794,7 +794,7 @@ project_inherited_command_environment() {
 
 run_controller_coalesced() {
   coalesced_command=$(quote_remote "$launcher_path")
-  [ -z "$explicit_target" ] || coalesced_command="$coalesced_command $(quote_remote "--target=$explicit_target")"
+  [ -z "$explicit_target" ] || coalesced_command="$coalesced_command --allow-target $(quote_remote "--target=$explicit_target")"
   coalesced_command="$coalesced_command$explicit_remote_restart_options --"
   for coalesced_argument in "$@"; do
     coalesced_command="$coalesced_command $(quote_remote "$coalesced_argument")"
@@ -816,7 +816,7 @@ restart_launcher() {
   fi
   if [ -n "$explicit_target" ]; then
     [ "${explicit_tty-0}" != 1 ] || set -- --tty "$@"
-    set -- "--target=$explicit_target" "$@"
+    set -- --allow-target "--target=$explicit_target" "$@"
   fi
   [ -z "$command_repo_root" ] || set -- "--repo=$command_repo_root" "$@"
   if [ "${restart_via_execution_host-0}" = 1 ]; then
@@ -837,6 +837,7 @@ ensure_launcher_control_scope() {
 }
 
 explicit_target=
+allow_target=0
 runtime_build_target=${HSTACK_EXEC_RUNTIME_BUILD_TARGET-}
 runtime_build_components=${HSTACK_EXEC_RUNTIME_BUILD_COMPONENTS-}
 control_stdin=${HSTACK_EXEC_CONTROL_STDIN-0}
@@ -845,6 +846,7 @@ while [ "$#" -gt 0 ]; do
     --runtime-build-target=*) runtime_build_target=${1#*=} ;;
     --runtime-build-components=*) runtime_build_components=${1#*=} ;;
     --control-stdin) control_stdin=1 ;;
+    --allow-target) allow_target=1 ;;
     *) break ;;
   esac
   shift
@@ -874,6 +876,7 @@ fi
 case "${1-}" in
   --target=*)
     explicit_target=${1#--target=}
+    [ -n "$explicit_target" ] || { printf '%s\n' '[preferred-execution] --target requires a configured target name' >&2; exit 64; }
     shift
     ;;
   --target)
@@ -886,6 +889,10 @@ case "${1-}" in
     shift
     ;;
 esac
+if [ -n "$explicit_target" ] && [ "$allow_target" != 1 ]; then
+  printf '%s\n' '[preferred-execution] --target requires --allow-target; use the automatic dispatcher with hstack-exec -- COMMAND [ARG...]' >&2
+  exit 64
+fi
 case "$explicit_target" in
   ''|*[!A-Za-z0-9._-]*)
     if [ -n "$explicit_target" ]; then

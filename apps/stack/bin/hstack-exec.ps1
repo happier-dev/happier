@@ -4,6 +4,18 @@ $invocation = @($args)
 if ($invocation.Count -gt 0 -and $invocation[0] -eq '--local') {
     $invocation = @($invocation | Select-Object -Skip 1)
 }
+$allowTarget = $invocation.Count -gt 0 -and $invocation[0] -eq '--allow-target'
+if ($allowTarget) {
+    $invocation = @($invocation | Select-Object -Skip 1)
+}
+if ($invocation.Count -gt 0 -and ($invocation[0] -eq '--target' -or $invocation[0].StartsWith('--target='))) {
+    if ($allowTarget) {
+        [Console]::Error.WriteLine('[preferred-execution] hstack-exec on Windows runs locally. Use hstack dev-targets exec for exact remote execution.')
+    } else {
+        [Console]::Error.WriteLine('[preferred-execution] --target requires --allow-target; use the automatic dispatcher with hstack-exec -- COMMAND [ARG...]')
+    }
+    exit 64
+}
 if ($invocation.Count -gt 0 -and $invocation[0].StartsWith('--script=')) {
     $script = $invocation[0].Substring('--script='.Length)
     $rest = @($invocation | Select-Object -Skip 1)

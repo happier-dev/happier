@@ -17,6 +17,11 @@ const VERIFIED_QA_REF = 'refs/happier/verified/v0.3';
 export const DEFAULT_QA_GREEN_STACK = 'agent-qa-p03-qa-green-bed';
 export const RETAINED_QA_CUTS_ENV = 'HAPPIER_STACK_RETAINED_QA_CUTS';
 
+export function isManagedQaSourceStack(env) {
+  return env.HAPPIER_STACK_QA_TRAIN === '1' || Boolean(env.HAPPIER_STACK_QA_DAEMON_TARGETS?.trim());
+}
+
+
 const runGit = promisify(execFile);
 async function git(repoDir, args) {
   const env = { ...process.env };

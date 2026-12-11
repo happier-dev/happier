@@ -655,7 +655,6 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
   const candidates = [];
   const privateWeb = [];
   const runtimeStacks = [];
-  const completedRuntimes = [];
   const newestBuilt = new Map();
   const namedCuts = await readRetainedNamedQaCuts({ repoDir, stacksRoot });
   // Completion and selection share publication custody. Allocation names bind
@@ -686,9 +685,6 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     if (!entry.name.startsWith('.retired-') && !record.sourceCapture?.overlayDigest
       && namedCuts.has(record.sourceCapture?.revision)) references.push(directory);
     const component = record.component ?? (record.cliDir ? 'daemon' : 'server');
-    if (!entry.name.startsWith('.retired-') && (component === 'server' || component === 'daemon')) {
-      completedRuntimes.push({ directory, createdMs, component, serverComponent: record.serverComponent, dbProvider: record.dbProvider });
-    }
     // Interrupted retirement remains ordinary cleanup input, never a reusable
     // product or a replacement for the newest completed fallback.
     // Overlay builds are retained by their declaring Stack's selection. Keep
@@ -700,17 +696,17 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
         keys.push(JSON.stringify([component, record.serverComponent, record.dbProvider]));
       }
       for (const key of keys) {
-        const incumbent = newestBuilt.get(key);
-        if (!incumbent || createdMs > incumbent.createdMs
-          || (createdMs === incumbent.createdMs && directory.localeCompare(incumbent.directory) < 0)) {
-          newestBuilt.set(key, { directory, createdMs });
-        }
+        const retained = newestBuilt.get(key) ?? [];
+        retained.push({ directory, createdMs });
+        retained.sort((a, b) => b.createdMs - a.createdMs || a.directory.localeCompare(b.directory));
+        if (retained.length > 2) retained.pop();
+        newestBuilt.set(key, retained);
       }
     }
     if (fingerprint && isWorkspaceBundleLockActive(sourceBundleBuildLockPath(bundleRoot, fingerprint), {staleAfterMs:Infinity})) continue;
     candidates.push({ directory, info, completion, fingerprint });
   }
-  references.push(...[...newestBuilt.values()].map(({ directory }) => directory));
+  references.push(...[...newestBuilt.values()].flatMap(builds => builds.map(({ directory }) => directory)));
   for (const entry of await readdir(stacksRoot, {withFileTypes:true})) {
     if (!entry.isDirectory() || entry.name === 'source-bundles') continue;
     const stackBaseDir = join(stacksRoot, entry.name);
@@ -718,22 +714,6 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     const records = await readSourceRetentionStack(stackBaseDir);
     const { active, sharedReferences } = records;
     references.push(...sharedReferences);
-    if (reclaimShared && active && entry.name.startsWith('agent-qa-')) {
-      // Shared products are content-addressed, not owned by one consumer.
-      // Each live QA selection retains its closest completed predecessor of
-      // the same service shape; other consumers share those same directories.
-      for (const path of canonicalSourceReferences(readSourceSelectionPaths(stackBaseDir))) {
-        const selected = completedRuntimes.find(candidate => path === candidate.directory || path.startsWith(candidate.directory + sep));
-        if (!selected) continue;
-        let previous;
-        for (const candidate of completedRuntimes) {
-          if (candidate.component !== selected.component || candidate.serverComponent !== selected.serverComponent
-            || candidate.dbProvider !== selected.dbProvider || candidate.createdMs >= selected.createdMs) continue;
-          if (!previous || candidate.createdMs > previous.createdMs) previous = candidate;
-        }
-        if (previous) references.push(previous.directory);
-      }
-    }
     if (existsSync(sourceRoot)) {
       const entries = await readdir(sourceRoot, {withFileTypes:true});
       // Maintenance nominates only its exact private stacks; ordinary
