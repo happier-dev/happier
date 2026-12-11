@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { importDesignHtml } from '../artifacts/designMarkup.js';
 import {
   designAddedViewport,
+  designCaptureAltText,
   designEditedViewport,
   designMarkupHandoff,
   designSocialLaunch,
@@ -101,6 +103,17 @@ describe('Send to Social', () => {
     width: 1080,
     height: 1350,
   };
+
+  it('drafts ALT from the visible headline and subhead through inline formatting', () => {
+    const alt = designCaptureAltText({
+      frameId: 'launch', frameRevision: 1, stylesheet: '.concealed { display:none }', styles: {},
+      layerTree: importDesignHtml(
+        '<span>Announcement</span><h1><strong>Launch card</strong><span class="concealed">hidden copy</span></h1>'
+        + '<p><em>Available now.</em></p>',
+      ),
+    });
+    expect(alt).toBe('Launch card. Available now.');
+  });
 
   it('hands Social each saved capture with its reported digest and alt text', () => {
     expect(

@@ -168,30 +168,30 @@ const SHA256 = /^[a-f0-9]{64}$/u;
 export function designCaptureAltText(frame: DesignFrameV1): string {
   const styles = inlineDesignCascade(frame);
   const { roots, nodes } = frame.layerTree;
-  const pending = [...roots].reverse();
+  const pending: Array<{ id: string; section?: string[] }> = [...roots].reverse().map(id => ({ id }));
   const fallback: string[] = [];
-  const headline: string[] = [];
-  const body: string[] = [];
+  const headlines: string[][] = [];
+  const paragraphs: string[][] = [];
   while (pending.length) {
-    const nodeId = pending.pop()!;
-    const node = nodes[nodeId]!;
+    const { id, section } = pending.pop()!;
+    const node = nodes[id]!;
     if (node.kind === 'text') {
       if (node.text.trim()) fallback.push(node.text.trim());
+      section?.push(node.text);
       continue;
     }
-    const computed = styles.get(nodeId);
+    const computed = styles.get(id);
     if (computed?.display === 'none' || computed?.visibility === 'hidden' || node.tag === 'defs'
         || Object.hasOwn(node.attributes, 'hidden') || node.attributes['aria-hidden'] === 'true') continue;
-    const text = node.children.flatMap(id => {
-      const child = nodes[id];
-      return child?.kind === 'text' && child.text.trim() ? [child.text.trim()] : [];
-    }).join(' ');
-    if (/^h[1-6]$/u.test(node.tag) && text) headline.push(text);
-    if (node.tag === 'p' && text) body.push(text);
+    const collection = /^h[1-6]$/u.test(node.tag) ? headlines : node.tag === 'p' ? paragraphs : undefined;
+    const text = collection ? [] : section;
+    if (collection && text) collection.push(text);
     if (node.tag === 'img' && node.attributes.alt?.trim()) fallback.push(node.attributes.alt.trim());
-    for (let index = node.children.length - 1; index >= 0; index--) pending.push(node.children[index]!);
+    for (let index = node.children.length - 1; index >= 0; index--) pending.push({ id: node.children[index]!, section: text });
   }
-  const [lead, detail] = headline.length ? [headline[0], body[0]] : fallback;
+  const visibleCopy = (sections: string[][]) => sections.map(parts => parts.join('').replace(/\s+/gu, ' ').trim()).filter(Boolean);
+  const [headline, nextHeadline] = visibleCopy(headlines);
+  const [lead, detail] = headline ? [headline, visibleCopy(paragraphs)[0] ?? nextHeadline] : fallback;
   if (!lead || !detail) return lead ?? '';
   return `${lead}${/[.!?]$/u.test(lead) ? ' ' : '. '}${detail}`;
 }
