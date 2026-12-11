@@ -173,7 +173,7 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
   return {
     sessions: {
       ...controls,
-      resolveCloudSourceDescriptor(selection) {
+      resolveCloudSourceDescriptor(selection: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveCloudSourceDescriptor']>>[0]) {
         if (selection.kind === 'environment') {
           if (selection.selection === undefined) {
             return buildCodexAgentRuntimeDescriptorV1({ backendMode: 'appServer', appServerTransport: 'cloud' });
