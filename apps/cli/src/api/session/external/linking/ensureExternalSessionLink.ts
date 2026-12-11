@@ -378,14 +378,7 @@ function createExternalSessionLinkEnsureSpan(nowMs: () => number): ExternalSessi
   return span;
 }
 
-/**
- * One debug line per link operation names where its time went: the provider
- * surface and Account currentness, identity resolution, the indexed identity
- * lookup, the pre-backfill Account scan (pages fetched, rows decrypted; zero
- * once this Machine's backfill is complete), and the commit. Content-free:
- * phase names, durations and counts only.
- */
-export async function ensureExternalSessionLink(params: Readonly<{
+type ExternalSessionLinkInput = Readonly<{
   credentials: StoredCredentials;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   machineId: string;
@@ -404,7 +397,9 @@ export async function ensureExternalSessionLink(params: Readonly<{
   signal?: AbortSignal;
   deadlineAtMs?: number;
   nowMs?: () => number;
-}>, deps: Readonly<{
+}>;
+
+type ExternalSessionLinkDependencies = Readonly<{
   resolveExternalSessionProviderOps: (
     agentId: ExternalSessionsAgentId,
   ) => Promise<ExternalSessionExecutionSurface | null>;
@@ -419,7 +414,19 @@ export async function ensureExternalSessionLink(params: Readonly<{
     resolveSourceKey(candidate: ExternalSessionsSource): string | null;
     resolvePersistedSourceKeys(candidate: ExternalSessionsSource): readonly [string, ...string[]] | null;
   }> | null>;
-}>): Promise<{ sessionId: string; created: boolean; tag: string }> {
+}>;
+
+/**
+ * One debug line per link operation names where its time went: the provider
+ * surface and Account currentness, identity resolution, the indexed identity
+ * lookup, the pre-backfill Account scan (pages fetched, rows decrypted; zero
+ * once this Machine's backfill is complete), and the commit. Content-free:
+ * phase names, durations and counts only.
+ */
+export async function ensureExternalSessionLink(
+  params: ExternalSessionLinkInput,
+  deps: ExternalSessionLinkDependencies,
+): Promise<{ sessionId: string; created: boolean; tag: string }> {
   const span = createExternalSessionLinkEnsureSpan(() => performance.now());
   let outcome = 'failed';
   try {
@@ -448,40 +455,11 @@ export async function ensureExternalSessionLink(params: Readonly<{
   }
 }
 
-async function ensureExternalSessionLinkMeasured(params: Readonly<{
-  credentials: StoredCredentials;
-  machineId: string;
-  agentId: ExternalSessionsAgentId;
-  remoteSessionId: string;
-  source: ExternalSessionsSource;
-  linkData?: PluginAgentExternalSessionLinkData;
-  sourceDates?: ExternalSessionSourceDatesV1;
-  runtimeDescriptor?: RuntimeDescriptorV1 | null;
-  titleHint?: string | null;
-  directoryHint?: string | null;
-  expectedSourceKey?: string;
-  shouldCommit?: () => boolean;
-  indexedTagLookupProof?: ExternalSessionIndexedTagLookupProof;
-  requireIndexedTagLookup?: boolean;
-  signal?: AbortSignal;
-  deadlineAtMs?: number;
-  nowMs?: () => number;
-}>, deps: Readonly<{
-  resolveExternalSessionProviderOps: (
-    agentId: ExternalSessionsAgentId,
-  ) => Promise<ExternalSessionExecutionSurface | null>;
-  resolveCurrentAgent: (
-    agentId: ExternalSessionsAgentId,
-  ) => Promise<CurrentExternalSessionAgentIdentity | null>;
-  resolveSourceKeyOwner: (
-    agentId: ExternalSessionsAgentId,
-    source: ExternalSessionsSource,
-  ) => Promise<Readonly<{
-    sourceKey: string;
-    resolveSourceKey(candidate: ExternalSessionsSource): string | null;
-    resolvePersistedSourceKeys(candidate: ExternalSessionsSource): readonly [string, ...string[]] | null;
-  }> | null>;
-}>, span: ExternalSessionLinkEnsureSpan): Promise<{ sessionId: string; created: boolean; tag: string }> {
+async function ensureExternalSessionLinkMeasured(
+  params: ExternalSessionLinkInput,
+  deps: ExternalSessionLinkDependencies,
+  span: ExternalSessionLinkEnsureSpan,
+): Promise<{ sessionId: string; created: boolean; tag: string }> {
   const nowMs = params.nowMs ?? (() => Date.now());
   const [externalSessionProviderOps, accountEncryptionCurrentness] = await Promise.all([
     deps.resolveExternalSessionProviderOps(params.agentId),
