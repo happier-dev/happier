@@ -52,7 +52,11 @@ export default function UserProfileScreen() {
 
     // Load user profile on mount
     useEffect(() => {
-        if (!credentials || !id) return;
+        // Nothing can be read without a person to read it for and credentials to read it with: say so.
+        if (!credentials || !id) {
+            setIsLoading(false);
+            return;
+        }
 
         const loadUserProfile = async () => {
             setIsLoading(true);

@@ -109,4 +109,18 @@ describe('UserProfileScreen states', () => {
         expect(screen.getTextContent()).toContain('errors.userNotFound');
         expect(screen.findAllByProps({ testID: 'user-profile.header' }).length).toBeGreaterThan(0);
     });
+
+    it('settles on the not-found state when there are no credentials to read the person with', async () => {
+        const credentials = profileState.auth.credentials;
+        // A credential-free runtime (the Demo) never reads a profile: the wait must still end.
+        (profileState.auth as { credentials: unknown }).credentials = null;
+        try {
+            const screen = await renderScreen(React.createElement(UserProfileScreen));
+            await flushHookEffects({ cycles: 2, turns: 1 });
+            expect(screen.getTextContent()).toContain('errors.userNotFound');
+            expect(screen.findAllByProps({ testID: 'user-profile.loading' })).toHaveLength(0);
+        } finally {
+            profileState.auth.credentials = credentials;
+        }
+    });
 });
