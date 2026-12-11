@@ -10,6 +10,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import { installDemoBrowserStorage } from './demoStorage';
 
 const navigation = vi.hoisted(() => ({
@@ -109,6 +110,8 @@ const { bootDemoRuntime } = await import('./demoBoot');
 const { storage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { story, scope } = await bootDemoRuntime(new URL('?capture', startUrl));
+// Settle executor module loading before timing the mounted route's Demo response.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { AppPaneModalProvider } = await import('@/components/appShell/providers/AppPaneModalProvider');
 const { GlassNavigationThemeProvider } = await import('@/components/ui/glass/GlassNavigationThemeProvider');
 const { SafeAreaProvider, initialWindowMetrics } = await import('react-native-safe-area-context');
@@ -416,6 +419,11 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                 const content = body?.textContent?.trim() ?? '';
                 expect(content).not.toMatch(forbidden);
                 expect(node.querySelector('[data-testid="workspace-account-restoring"], [data-testid="workspace-route-hydrating"]')).toBeNull();
+                if (key === 'runs') {
+                    expect(content, `Runs body rendered: ${content || '<blank>'}`).toContain(t('common.demo.notInDemo'));
+                    expect(content).not.toContain(DEMO_UNAVAILABLE);
+                    return null;
+                }
                 if (routesRequiringDemoHostRefusal.has(key)) {
                     expect(content).toContain(t('common.demo.notInDemo'));
                     expect(content).toContain(t('common.demo.notInDemoReason'));

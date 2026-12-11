@@ -1,5 +1,6 @@
 import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
 import type { MachineExecutionRunsListResult } from '@/sync/ops/machineExecutionRuns';
+import { readDemoUnavailableSurfaceCopy } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { t } from '@/text';
 
 /** Opaque Home-qualified machine identity. Never parse this key. */
@@ -17,7 +18,8 @@ export type RunListUnavailableMachine = Readonly<{
 
 /** Present the producer's typed refusal consistently in a row and the page error. */
 export function machineRunReadFailureDetail(errorCode: string | null | undefined, fallback = t('detailPages.runs.machineReadFailed')): string {
-    return errorCode === 'RPC_FORBIDDEN' ? t('detailPages.runs.machineNotShared') : fallback;
+    return readDemoUnavailableSurfaceCopy(errorCode)?.title
+        ?? (errorCode === 'RPC_FORBIDDEN' ? t('detailPages.runs.machineNotShared') : fallback);
 }
 
 export type MachineRunReadAggregate =

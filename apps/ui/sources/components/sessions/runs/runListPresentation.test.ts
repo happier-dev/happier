@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DaemonExecutionRunEntrySchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { t } from '@/text';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 
 import { aggregateMachineRunReads, selectMachineRunsForPresentation, summarizeRunListPresentation } from './runListPresentation';
 
@@ -79,6 +80,13 @@ describe('Runs presentation', () => {
     it('keeps a skipped, offline or unobserved Machine unknown instead of confirming no runs', () => {
         expect(selectMachineRunsForPresentation({ runs: undefined, showFinished: false, requestedRunId: null })).toBeNull();
         expect(selectMachineRunsForPresentation({ runs: [], showFinished: false, requestedRunId: null })).toEqual([]);
+    });
+
+    it('presents a Demo registry refusal as readable copy', () => {
+        expect(aggregateMachineRunReads([{
+            serverId: 'home', machineId: 'demo',
+            result: { ok: false, error: DEMO_UNAVAILABLE, errorCode: DEMO_UNAVAILABLE },
+        }])).toMatchObject({ status: 'error', error: t('common.demo.notInDemo') });
     });
 
     it('preserves status and exact Run filters for an observed Machine', () => {
