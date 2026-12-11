@@ -16,7 +16,7 @@ import {
 import { bindExternalActionExecutionAuthorizationHttpPathV1, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 
-import { createTestAuth } from '../../src/testkit/auth';
+import { createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -85,6 +85,76 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
       version: 0,
     });
   }, 240_000);
+
+  it('uses an Account challenge for PQ enrollment and only persists terminal authority', async () => {
+    const testDir = run.testDir('auth-recovery-key-pq-enrollment');
+    server = await startServerLight({
+      testDir,
+      dbProvider: 'sqlite',
+      extraEnv: {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required_e2ee',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+      },
+    });
+    const { baseUrl } = server;
+    const auth = await createTestAuth(baseUrl);
+    const prepare = (token: string) => fetchJson<unknown>(`${baseUrl}/v1/account/encryption`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operation: 'prepare_pq_enrollment' }),
+    });
+    const account = await createTestAccountRecoveryAuth(baseUrl, auth);
+    const admitted = await prepare(account.token);
+    expect(admitted.status).toBe(200);
+    expect(admitted.data).toMatchObject({ status: 'ready' });
+    const terminal = await createTestTerminalAuth(baseUrl, auth);
+    const refused = await prepare(terminal.token);
+    expect(refused.status).toBe(403);
+    expect(refused.data).toMatchObject({ error: 'present_user_required' });
+
+    const cliHome = join(testDir, 'cli');
+    const profileId = 'pq-enrollment-test';
+    const env = {
+      ...process.env,
+      CI: '1',
+      HAPPIER_HOME_DIR: cliHome,
+      HAPPIER_ACTIVE_SERVER_ID: profileId,
+      HAPPIER_SERVER_URL: baseUrl,
+      HAPPIER_LOCAL_SERVER_URL: baseUrl,
+      HAPPIER_PUBLIC_SERVER_URL: baseUrl,
+      HAPPIER_WEBAPP_URL: baseUrl,
+      HAPPIER_TOKEN: undefined,
+    };
+    const cli = await resolveCliTestLaunchSpec({ testDir, env }, {
+      snapshotDir: join(testDir, 'cli-source'), preferSourceEntrypoint: true,
+    });
+    try {
+      const login = await new Promise<unknown>((resolve, reject) => {
+        const child = execFile(cli.command, [...cli.args, 'auth', 'recovery-key', 'login', '--secrets-json-stdin', '--json'], {
+          cwd: cli.cwd ?? testDir, env: { ...env, ...cli.env }, timeout: 60_000,
+        }, (error, stdout) => {
+          try { resolve(JSON.parse(stdout)); } catch {
+            reject(new Error(`Recovery-key login printed no JSON envelope (exit ${error?.code ?? 0})`));
+          }
+        });
+        child.stdin?.end(JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }));
+      });
+      expect(login).toMatchObject({ ok: true, data: { accountId: expect.any(String) } });
+      const { token } = JSON.parse(await readFile(join(cliHome, 'servers', profileId, 'access.key'), 'utf8')) as { token: string };
+      const currentness = await fetchJson<unknown>(`${baseUrl}/v1/account/encryption/currentness`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(currentness.status).toBe(200);
+      expect(AccountEncryptionCurrentnessResponseSchema.parse(currentness.data)).toMatchObject({
+        mode: 'e2ee', pqEnrollmentAvailable: true,
+      });
+      const storedAuthority = await prepare(token);
+      expect(storedAuthority.status).toBe(403);
+      expect(storedAuthority.data).toMatchObject({ error: 'present_user_required' });
+    } finally {
+      await cli.cleanup?.();
+    }
+  }, 300_000);
 
   it('re-pairs a retained unbound Machine with the recovery key and restores its Session-start reach', async () => {
     const testDir = run.testDir('auth-recovery-key-re-pair');

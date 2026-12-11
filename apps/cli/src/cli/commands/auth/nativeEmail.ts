@@ -239,6 +239,7 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   captured: CapturedNativeAttempt;
   expectedAccountId?: string;
   requireExistingAccount?: true;
+  credentialKind?: 'account';
   challenge: import('@happier-dev/protocol').KeyChallengeV2IssueResponse;
   proofSuite?: 'ml-dsa-65';
   secret: Uint8Array;
@@ -255,6 +256,7 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   const keyPair = input.locator ? null : tweetnacl.sign.keyPair.fromSeed(input.secret);
   const locator = input.locator ?? keyPair!.publicKey;
   const proofSuite = input.locator ? 'ml-dsa-65' : input.proofSuite ?? 'ed25519';
+  const credentialKind = input.credentialKind ?? 'terminal';
   const challenge = {
     ...input.challenge,
     ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}),
@@ -263,7 +265,7 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   const request = await (async () => {
     try {
       const signingInput = createKeyChallengeProofSigningInputV3({
-        proofSuite, purpose: 'account', credentialKind: 'terminal', locator, challenge,
+        proofSuite, purpose: 'account', credentialKind, locator, challenge,
       });
       const signature = proofSuite === 'ml-dsa-65'
         ? await (await import('@happier-dev/protocol/crypto/accountMlDsa65')).signInitialAccountMlDsa65Proof(
@@ -285,7 +287,7 @@ async function redeemNativePasswordChallenge(input: Readonly<{
         }
       }
       return KeyChallengeV2AuthRequestSchema.parse({
-        credentialKind: 'terminal',
+        ...(credentialKind === 'terminal' ? { credentialKind } : {}),
         challengeId: input.challenge.challengeId,
         publicKey: encodeBase64(locator),
         signature: encodeBase64(signature),
@@ -316,6 +318,25 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(NativeEmailPasswordLoginResponseV1Schema).parse(response.data).token;
 }
 
+async function issueExistingAccountRecoveryChallenge(input: Readonly<{
+  captured: CapturedNativeAttempt;
+  expectedAccountId?: string;
+  signal?: AbortSignal;
+}>) {
+  input.signal?.throwIfAborted();
+  assertStillCaptured(input.captured);
+  const issued = await postNative({
+    path: '/v1/auth/challenge',
+    body: input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {},
+    serverApiUrl: input.captured.serverApiUrl,
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  if (issued.status < 200 || issued.status >= 300) throw new NativeEmailCommandError('authentication_failed');
+  const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
+  assertStillCaptured(input.captured);
+  return challenge;
+}
+
 /** Bind an explicit recovery sign-in to the current Home without provisioning an Account. */
 export async function authenticateExistingAccountWithLegacySecret(input: Readonly<{
   secret: Uint8Array;
@@ -334,17 +355,7 @@ export async function authenticateExistingAccountWithLegacySecret(input: Readonl
     invitationToken: null,
   };
   const redeem = async (proofSuite?: 'ml-dsa-65') => {
-    input.signal?.throwIfAborted();
-    assertStillCaptured(captured);
-    const issued = await postNative({
-      path: '/v1/auth/challenge',
-      body: input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {},
-      serverApiUrl: input.serverApiUrl,
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
-    if (issued.status < 200 || issued.status >= 300) throw new NativeEmailCommandError('authentication_failed');
-    const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
-    assertStillCaptured(captured);
+    const challenge = await issueExistingAccountRecoveryChallenge({ ...input, captured });
     return await redeemNativePasswordChallenge({
       captured, challenge, expectedAccountId: input.expectedAccountId, secret: input.secret, locator: input.locator, requireExistingAccount: true,
       ...(proofSuite ? { proofSuite } : {}),
@@ -1056,6 +1067,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         } else if (accountId) {
           // Recovery-key login persists dataKey credentials and zeroes the raw recovery secret.
           // Enroll the Account's PQ recipient key while the incumbent secret is still in hand.
+          phase = 'account_pq_enrollment';
           const { enrollAccountPqWithRecoverySecret } = await import('@/auth/enrollAccountPqFromStoredCredentials');
           await enrollAccountPqWithRecoverySecret({
             accountId,
@@ -1070,6 +1082,12 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
               return true;
             },
             skipIfEnrolledOrNonE2ee: true,
+            acquirePresentUserToken: async () => {
+              const challenge = await issueExistingAccountRecoveryChallenge({ captured, expectedAccountId: accountId, signal });
+              return Buffer.from(await redeemNativePasswordChallenge({
+                captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret: parsed.bytes, signal,
+              }), 'utf8');
+            },
           });
         }
         assertStillCaptured(captured);

@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol/bugs/reports/redaction';
 import {
     ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     AccountEncryptionCurrentnessResponseSchema,
@@ -9,9 +10,16 @@ import {
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 
 import axios from '@/api/client/credentialAxios';
+import { createHttpStatusError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
 import { hasStoredSessionCredentialProvenance, readAccountE2eeCustody, readStoredCredentialsForServerId } from '@/persistence';
+
+function requireAccountPqHttpSuccess(response: Readonly<{ status: number; data: unknown }>): void {
+    if (response.status === 200) return;
+    throw createHttpStatusError(response.status, `Account proof enrollment returned HTTP ${response.status}`,
+        readServerRefusalCode(response.data) ?? undefined);
+}
 
 /**
  * Enroll an ordinary E2EE Account's PQ verification and X-Wing recipient keys
@@ -26,6 +34,7 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
     signal?: AbortSignal;
     credentialIsCurrent: () => Promise<boolean>;
     skipIfEnrolledOrNonE2ee?: boolean;
+    acquirePresentUserToken?: () => Promise<Buffer>;
 }>): Promise<void> {
     const headers = {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -42,12 +51,18 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
                 validateStatus: () => true,
             },
         );
-        if (currentnessResponse.status !== 200) return;
-        const currentness = AccountEncryptionCurrentnessResponseSchema.safeParse(currentnessResponse.data);
-        if (!currentness.success || currentness.data.mode !== 'e2ee' || currentness.data.pqEnrollmentAvailable) return;
+        // Predecessor Homes can lack this route and cannot require PQ enrollment.
+        if (currentnessResponse.status === 404) return;
+        requireAccountPqHttpSuccess(currentnessResponse);
+        const currentness = AccountEncryptionCurrentnessResponseSchema.parse(currentnessResponse.data);
+        if (currentness.mode !== 'e2ee' || currentness.pqEnrollmentAvailable) return;
     }
     const recoverySecret = new Uint8Array(input.recoverySecret);
+    let enrollmentToken: Buffer | undefined;
+    let lease: ReturnType<typeof registerSensitiveDiagnosticValues> | undefined;
     try {
+        enrollmentToken = await input.acquirePresentUserToken?.();
+        if (enrollmentToken) lease = registerSensitiveDiagnosticValues([enrollmentToken.toString('utf8')]);
         await enrollAccountFromRecoverySecretV1({
             homeId: input.homeId,
             accountId: input.accountId,
@@ -56,7 +71,7 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
             credentialIsCurrent: input.credentialIsCurrent,
             mutate: async body => {
                 const response = await axios.patch<unknown>(`${input.serverBaseUrl}/v1/account/encryption`, body, {
-                    headers,
+                    headers: enrollmentToken ? { ...headers, Authorization: `Bearer ${enrollmentToken.toString('utf8')}` } : headers,
                     signal: input.signal,
                     timeout: configuration.sessionControlHttpTimeoutMs,
                     validateStatus: () => true,
@@ -64,11 +79,13 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
                 if (response.status === 409 && body.operation === 'enroll_pq' && response.data !== null
                     && typeof response.data === 'object' && 'error' in response.data
                     && response.data.error === 'account_pq_enrollment_conflict') return null;
-                if (response.status !== 200) throw new Error(`Account proof enrollment returned HTTP ${response.status}`);
+                requireAccountPqHttpSuccess(response);
                 return AccountPqEnrollmentMutationResponseV1Schema.parse(response.data);
             },
         });
     } finally {
+        enrollmentToken?.fill(0);
+        lease?.close();
         recoverySecret.fill(0);
     }
 }

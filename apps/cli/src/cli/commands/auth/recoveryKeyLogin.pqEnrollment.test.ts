@@ -21,11 +21,15 @@ afterEach(() => {
 });
 
 describe('CLI recovery-key login PQ enrollment', () => {
-  it('enrolls an un-enrolled E2EE Account before persisting dataKey credentials', async () => {
+  it.each([
+    { description: 'enrolls an un-enrolled E2EE Account before persisting dataKey credentials', refusesEnrollment: false },
+    { description: 'preserves a Home refusal to enroll before persisting credentials', refusesEnrollment: true },
+  ])('$description', async ({ refusesEnrollment }) => {
     const secret = randomBytes(32);
     const accountId = 'acc-recovery-login-pq';
     const homeId = 'srv_recovery_login_pq';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+    const enrollmentToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId, kind: 'account' })).toString('base64url')}.sig`;
     const ed25519Pk = Buffer.from(deriveEd25519KeyPair(secret).publicKey).toString('base64url');
     const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
     const serverUrl = configuration.serverUrl;
@@ -63,9 +67,13 @@ describe('CLI recovery-key login PQ enrollment', () => {
         });
       }
       if (method === 'POST' && path === '/v1/auth') {
-        const body = JSON.parse(String(config.data)) as { proofSuite?: string };
-        if (body.proofSuite === 'ml-dsa-65') return reply(401, { error: 'Invalid signature' });
-        return reply(200, { success: true, token });
+        const body = JSON.parse(String(config.data)) as { proofSuite?: string; credentialKind?: 'terminal'; expectedAccountId?: string };
+        if (body.credentialKind === 'terminal') {
+          if (body.proofSuite === 'ml-dsa-65') return reply(401, { error: 'Invalid signature' });
+          return reply(200, { success: true, token });
+        }
+        expect(body.expectedAccountId).toBe(accountId);
+        return reply(200, { success: true, token: enrollmentToken });
       }
       if (method === 'GET' && path === '/v1/account/encryption/currentness') {
         return reply(200, createAccountEncryptionCurrentnessFixture({
@@ -79,8 +87,11 @@ describe('CLI recovery-key login PQ enrollment', () => {
           incumbentSignature?: string; possessionSignature?: string;
         };
         patchOps.push(body.operation);
+        expect(config.headers.get('Authorization')).toBe(`Bearer ${enrollmentToken}`);
         if (body.operation === 'prepare_pq_enrollment') {
-          return reply(200, { status: 'ready', ...facts });
+          return refusesEnrollment
+            ? reply(403, { error: 'present_user_required' })
+            : reply(200, { status: 'ready', ...facts });
         }
         expect(body.operation).toBe('enroll_pq');
         const enrollment = {
@@ -97,10 +108,19 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
 
+    if (refusesEnrollment) {
+      expect(JSON.parse(chunks.join(''))).toMatchObject({ ok: false, error: {
+        code: 'present_user_required', status: 403, phase: 'account_pq_enrollment',
+      } });
+      expect(patchOps).toEqual(['prepare_pq_enrollment']);
+      expect(writeDataKey).not.toHaveBeenCalled();
+      return;
+    }
     expect(process.exitCode ?? 0, chunks.join('')).toBe(0);
     expect(enrolled).toBe(true);
     expect(patchOps).toEqual(['prepare_pq_enrollment', 'enroll_pq']);
-    expect(writeDataKey).toHaveBeenCalledTimes(1);
+    expect(writeDataKey).toHaveBeenCalledOnce();
+    expect(writeDataKey).toHaveBeenCalledWith(expect.objectContaining({ token }));
     expect(stdout).toHaveBeenCalled();
   });
 
