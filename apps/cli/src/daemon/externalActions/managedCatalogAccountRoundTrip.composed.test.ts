@@ -41,7 +41,7 @@ import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { connect } from '@happier-dev/sdk';
+import { connect, HappierActionError, HappierTransportError } from '@happier-dev/sdk';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { createExternalActionDaemonDispatchResponse, ExternalActionRequestEnvelopeSchema, normalizeActionsSettingsV1,
   parseExternalActionDaemonDispatchResult,
@@ -1508,6 +1508,32 @@ describe('managed catalog original Account transport', () => {
         } else {
           // Direct Apply returns its admitted Run before the worker finishes.
           const directDecision = await deciding;
+          if (mode === 'e2ee' && protectedPat) {
+            expect(directDecision, JSON.stringify({ directDecision,
+              refusals: httpOutcomes.slice(homeRequestsBeforeDecision).filter(value => value.status >= 400),
+              admittedRunIds, claimedRunIds, installerStarts })).toMatchObject({
+              ok: true,
+              result: {
+                status: 'failed',
+                execution: {
+                  ok: false,
+                  errorCode: 'content_unavailable',
+                  failureCause: { phase: 'workflow.run.encryption', errorCode: 'encryption_material_unavailable' },
+                },
+              },
+            });
+            const settled = await runWithServerHttpBaseUrl(serverUrl, () => recipientStore!.read(card.artifactId));
+            expect(ApprovalRequestV2Schema.parse(JSON.parse(settled!.body as string))).toMatchObject({
+              status: 'failed',
+              execution: { ok: false, errorCode: 'content_unavailable' },
+            });
+            expect(admittedRunIds).toEqual([]);
+            expect(claimedRunIds).toEqual([]);
+            expect(installerStarts).toBe(0);
+            expect(agentStarts).toBe(0);
+            expect(await software.readInstalled()).toMatchObject({ installed: false, effects: [] });
+            return;
+          }
           expect(directDecision, JSON.stringify({ directDecision,
             refusals: httpOutcomes.slice(homeRequestsBeforeDecision).filter(value => value.status >= 400),
             admittedRunIds, claimedRunIds, installerStarts })).toMatchObject({ ok: true, result: { status: 'executed', execution: {
@@ -1806,6 +1832,38 @@ describe('managed catalog original Account transport', () => {
               admittedRunIds: [], claimedRunIds: [], agentStarts: 0, nativeApplyCount: 0,
             });
           };
+          if (mode === 'e2ee' && protectedPat) {
+            const credential = formatAccountApiTokenCredentialV1({ bearer: pat.token,
+              wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,
+              accountId: recipient.id, contentPublicKey: encodeBase64(publicKey) });
+            const client = connect({ endpoint: software.controlHttpOrigin()!, token: credential });
+            let refusal: unknown;
+            try {
+              await client.machine(machineId).actions.template.instantiate(BotTemplateInstantiateInputV1Schema.parse(copyInput));
+            } catch (error) {
+              refusal = error;
+            } finally { await client.close(); }
+            if (r18Pat === 'unrestricted') {
+              expect(refusal).toBeInstanceOf(HappierTransportError);
+              expect(refusal).toMatchObject({
+                code: 're_link_required',
+                message: 'The API credential needs current Account encryption material.',
+              });
+              expect(httpOutcomes.slice(homeRequestsBefore).filter(value =>
+                value.url.startsWith('/v1/actions/') || value.url.startsWith('/v1/artifacts'))).toEqual([]);
+            } else {
+              expect(refusal).toBeInstanceOf(HappierActionError);
+              expect(refusal).toMatchObject({
+                code: 'action_failed',
+                message: 'Re-link this device from a trusted device with the current Account content key.',
+              });
+            }
+            await assertNoCopyEffects([]);
+            expect(await software.readInstalled()).toMatchObject({ installed: false, effects: [] });
+            expect(httpOutcomes.slice(homeRequestsBefore).filter(value =>
+              value.method === 'POST' && value.url === '/v1/sessions')).toEqual([]);
+            return;
+          }
           const protectedResult = protectedPat ? await (async () => {
             const credential = formatAccountApiTokenCredentialV1({ bearer: pat.token,
               wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,
@@ -2155,6 +2213,28 @@ describe('managed catalog original Account transport', () => {
           return result;
         };
         const homeRequestsBefore = httpOutcomes.length;
+        if (mode === 'e2ee' && protectedPat) {
+          const artifactCountBefore = await db.artifact.count({ where: { accountId: recipient.id } });
+          let refusal: unknown;
+          try {
+            await postUpdate(input);
+          } catch (error) {
+            refusal = error;
+          }
+          expect(refusal).toBeInstanceOf(HappierActionError);
+          expect(refusal).toMatchObject({
+            code: 'action_failed',
+            message: 'Re-link this device from a trusted device with the current Account content key.',
+          });
+          expect(await db.artifact.count({ where: { accountId: recipient.id } })).toBe(artifactCountBefore);
+          expect(await readMetadata()).toMatchObject({ work: { templateInstance: { acceptedVersion: '1.1.9' } } });
+          expect(await software.readInstalled()).toMatchObject({ installed: false, effects: [] });
+          expect(admittedRunIds).toEqual([]);
+          expect(claimedRunIds).toEqual([]);
+          expect(installerStarts).toBe(0);
+          expect(agentStarts).toBe(0);
+          return;
+        }
         const publicResult: unknown = await postUpdate(input);
         expect(publicResult).toMatchObject({ execution: { ok: true, result: {
           kind: 'approval_request_created', actionId: 'template.updates.apply', artifactId: expect.any(String) } } });
