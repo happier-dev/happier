@@ -826,6 +826,12 @@ export function createProviderSettingsAccountHarness() {
                 const scope = storage.getState().profileScope;
                 if (scope?.accountId !== accountId) throw new Error('Provider fixture Account is not mounted');
             });
+            // Restoration dials the Account socket after the held sign-in resolves; Session and
+            // Machine RPC from the fixture's callers need that dial settled.
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            await waitForHomeGovernance(() => {
+                if (!apiSocket.getAccountEncryptionObservationBinding(connection!.credentials)) throw new Error('Provider fixture Account socket is not connected');
+            });
             const waivedActions = options.waivedActions;
             if (waivedActions?.length) {
                 await waitForHomeGovernance(() => {
