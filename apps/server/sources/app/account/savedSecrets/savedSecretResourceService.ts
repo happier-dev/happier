@@ -1716,7 +1716,7 @@ async function acceptNewHostedWorkerConsentsInTx(tx: Tx, input: Readonly<{
     storedContent: SavedSecretResourceStoredContentV1;
     termsAcceptance?: HostedTermsAcceptance;
     env?: NodeJS.ProcessEnv;
-}>, previous?: SavedSecretResourceStoredContentV1): Promise<boolean> {
+}>, previous?: SavedSecretResourceStoredContentV1 | null): Promise<boolean> {
     const before = previous ? hostedWorkerConsents(previous) : [];
     const added = hostedWorkerConsents(input.storedContent).filter(next => !before.some(current =>
         current.service === next.service && current.purpose === next.purpose));

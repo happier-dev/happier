@@ -76,7 +76,8 @@ export async function mutateProviderConnectionsRowInTx(tx: Tx, input: ProviderCo
   }
   if (input.expectedRevision === 'absent') {
     if (input.sourceSettingsVersion === undefined || input.content === null) throw new Error('Provider catalog initialization requires captured source currentness');
-    const settingsVersion = 'settingsVersion' in fence.account ? fence.account.settingsVersion : undefined;
+    const settingsVersion = 'settingsVersion' in fence.account && typeof fence.account.settingsVersion === 'number'
+      ? fence.account.settingsVersion : undefined;
     if (settingsVersion !== input.sourceSettingsVersion) return { status: 'settings-conflict' as const, revision: settingsVersion ?? 0 };
     validateAccountSettingsVersionAtPublicationInTx(tx, { accountId: input.accountId, expectedVersion: input.sourceSettingsVersion });
   } else if (input.sourceSettingsVersion !== undefined) throw new Error('Only catalog initialization admits a source Settings version');
