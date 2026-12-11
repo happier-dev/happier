@@ -158,9 +158,16 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   // facts its label tells it from them.
   const leadAlone = basisChip !== null || facts.length === 0;
   // The lead is the first fact of one row (lab d2views-COST "What the money means"), its basis chip right under the number.
-  const lead = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel={!leadAlone}
+  const leadFigure = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel={!leadAlone}
     label={t('usage.cost')} value={total.amountUsd} qualifier={qualifier} caption={leadCaption}
     valueFormatter={formatLead} basis={basisChip} /> : null;
+  // When the page names the basis, the lead amount still discloses the tokens behind its fact.
+  const leadDatum = leadFact && basisOnPage ? readCostFactBasis(leadFact, appCalls, null) : null;
+  const lead = leadDatum ? <ChartDatum testID={`${props.testID}.total-datum`} datum={{
+    ...leadDatum,
+    value: qualifier ? `${qualifier} ${leadDatum.value}` : leadDatum.value,
+    subtitle: joinUsageCaption(leadDatum.subtitle, leadCaption) || undefined,
+  }}>{leadFigure}</ChartDatum> : leadFigure;
   // One figure at rest (82E "Cost facts"): with a lead and its basis chip, the other facts are read in the chip's
   // disclosure, which already lists each with its value and basis (ddace6b7fd0). Without a chip they stay in view.
   if (lead && leadAlone)

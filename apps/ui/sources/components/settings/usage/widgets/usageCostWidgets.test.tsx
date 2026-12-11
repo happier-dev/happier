@@ -14,12 +14,14 @@ import { repriceUsageAnalyticsResponse} from '@happier-dev/protocol/usage/usageC
 import { type UsageAnalyticsContribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { addUsageMeasuredTokens, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { allocateUsageOutcomes } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
-import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
 import { projectUsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageCost';
 import { ScmPullRequestWorkEvidenceSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { summarizeUsageWork } from './usageWorkPresentation';
 import { usagePageCostTrend } from '../usageCostPresentation';
+import { UsageChartInteractions } from '../usageChartInteractions';
+import { ChartTooltip } from '@/components/ui/charts';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -370,6 +372,36 @@ describe('one selected money basis across Usage bodies', () => {
     const facts = readCostFacts(screen, 'facts');
     expect(facts.atRest).toHaveLength(0);
     expect(facts.chip).toContain(`${t('usage.board.page.factInvoice')} · USD 0.2`);
+  });
+
+  it('reveals the selected tariff token basis when the page already names the money basis', async () => {
+    const base = mountedCosts();
+    const query = normalizeUsageQuery({ ...base.query, costBasis: 'api_equivalent' });
+    const amountUsd = 0.00007;
+    const fact = { kind: 'api_equivalent', currency: 'USD', amountUsd, eventCount: 1, asOfMs: 1, complete: true };
+    const accounting = UsageAnalyticsQueryResponseSchema.parse({
+      v: 1,
+      totals: { tokens, eventCount: 2, cost: { reportedUsd: amountUsd, estimatedUsd: null, currency: 'USD',
+        costSource: 'provider_reported_api_equivalent', apiEquivalentUsd: amountUsd, pricingSource: 'catalog' } },
+      costFacts: [
+        { ...fact, source: 'provider_reported_api_equivalent', tokens: { ...tokens, input: 7, total: 7 } },
+        { ...fact, source: 'catalog', tokens: { ...tokens, input: 18, total: 18 } },
+      ],
+    });
+    const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: accounting }] },
+      bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(<UsageChartInteractions>
+      <UsagePageCaptionHost period={query.period} metric="cost" basisSaid costBasisKind="api_equivalent">
+        <UsageCostFactsWidget {...base} query={query} slice={slice} id="usage_cost_facts" testID="facts" />
+      </UsagePageCaptionHost>
+    </UsageChartInteractions>);
+    const tooltips = screen.findAllByType(ChartTooltip);
+    const vendor = tooltips.find(tooltip => tooltip.props.triggerTestID === 'facts.fact.provider_reported_api_equivalent.detail');
+    const lead = tooltips.find(tooltip => tooltip.props.triggerTestID === 'facts.total-datum');
+    expect(vendor?.props.subtitle).toContain(t('usage.board.page.factCostTokens', { tokens: '7' }));
+    expect(lead?.props.subtitle).toContain(t('usage.board.page.factApiTokens', { tokens: '18' }));
+    expect(lead?.props.value).toContain('0.00007');
+    expect(screen.findAllByType(HappierProvenanceChip).some(chip => chip.props.testID === 'facts.total.basis')).toBe(false);
   });
 
   it.each([
