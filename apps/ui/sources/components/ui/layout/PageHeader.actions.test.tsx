@@ -98,3 +98,32 @@ it('keeps the title editor mounted when the actions move between the title row a
   await screen.update(header('inline'));
   expect(screen.findHostByTestId('name') === name).toBe(true);
 });
+
+// A page that draws its own title row stands in the page column's top trailing corner, where a phone's Side Chat
+// launcher floats: its controls end before the launcher rather than under it (Q1-D4: Settings search and the launcher
+// drew two glyphs in one 28 px target and a click reached only the launcher).
+it('ends a self-titled page header\'s controls before the Side Chat launcher\'s corner', async () => {
+  const { SideChatLauncherReserveContext } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+  const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+  const reserveAfterSearch = async (reservePx: number, chromeShowsTitle: boolean) => {
+    screen = await renderScreen(
+      <SideChatLauncherReserveContext.Provider value={reservePx}>
+        <NavigationTitleChromeProvider showsTitle={chromeShowsTitle}>
+          <PageHeader testID="header" title="Settings" actionsPlacement="page" actionsLayout="inline"
+            actions={<RoundButton testID="search" title="Search" />} />
+        </NavigationTitleChromeProvider>
+      </SideChatLauncherReserveContext.Provider>,
+    );
+    const reserve = screen.findByTestId('header-side-chat-reserve');
+    const width = reserve ? (StyleSheet.flatten(reserve.props.style) as { width?: number }).width ?? 0 : 0;
+    await screen.unmount();
+    screen = null;
+    return width;
+  };
+
+  expect(await reserveAfterSearch(30, false)).toBeGreaterThan(0);
+  // No launcher (desktop, or no Side Chat host): no room is kept.
+  expect(await reserveAfterSearch(0, false)).toBe(0);
+  // A navigation bar above the page owns the corner and reserves it itself.
+  expect(await reserveAfterSearch(30, true)).toBe(0);
+});

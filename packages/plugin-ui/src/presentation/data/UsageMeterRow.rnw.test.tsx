@@ -67,6 +67,12 @@ it('draws a limit cell: the count over its plan limit, the sub line with its tin
     const rows = q('fourth')!.parentElement!.parentElement!.parentElement!.children;
     expect(rows).toHaveLength(2);
     expect(rows[1]!.children).toHaveLength(3);
+    // Its empty cells keep their columns (so grids stacked above one another stay aligned) but draw no rule into
+    // nothing: a lone meter in a row reads as one meter, not as a meter beside empty boxes (Plans "This month").
+    const ruleLeft = (cell: Element) => (cell as HTMLElement).style.borderLeftWidth;
+    expect(ruleLeft(rows[1]!.children[1]!)).toBe('');
+    expect(ruleLeft(rows[1]!.children[2]!)).toBe('');
+    expect(ruleLeft(rows[0]!.children[1]!)).toBe('1px');
   } finally { mount.unmount(); }
 });
 

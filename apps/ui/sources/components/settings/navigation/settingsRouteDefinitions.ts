@@ -14,6 +14,9 @@ type SettingsRouteChromeDefinition = Readonly<{
 export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefinition[] = [
     { name: 'index', titleKey: 'settings.title', headerBackTitleKey: 'common.home' },
     { name: 'account', titleKey: 'settings.account' },
+    // No route title: the page names itself from the paid-plans decision (`planSurfaceTitle`), and its tab and bar
+    // take that name (Plans on a paid Home, Support Happier self-hosted).
+    { name: 'plan' },
     { name: 'plan/funded', titleKey: 'planSurface.funding.title' },
     { name: 'account/security', titleKey: 'settingsAccount.security', headerBackTitleKey: 'settings.account' },
     { name: 'account/public-profile/index', titleKey: 'publicIdentity.profile.title', headerBackTitleKey: 'settings.account' },
@@ -142,6 +145,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'found', navigator: 'mcp', titleKey: 'capabilities.mcp.foundOnMachines' },
     { name: '[serverId]', navigator: 'mcp', titleKey: 'settings.mcpServersEditorTitle' },
     { name: 'memory', titleKey: 'settings.memorySearch' },
+    { name: 'background-tasks', titleKey: 'settingsBackgroundTasks.title' },
     { name: 'search', titleKey: 'conversationSearch.settingsTitle' },
     { name: 'notifications', titleKey: 'settings.notifications' },
     { name: 'notifications/push', titleKey: 'settingsNotifications.push.troubleshootTitle' },

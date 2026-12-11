@@ -32,6 +32,7 @@ import { PageFrameWidthsContext } from '@/components/ui/lists/listPresentation';
 import { NavigationHeaderActions, type NavigationHeaderAction } from '@/components/ui/layout/NavigationHeaderActions';
 import { useNavigationChromeShowsBack, useNavigationLeavesLargeTitle, useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 
 export { NavigationTitleChromeProvider, useNavigationTitleChromeShowsTitle } from './navigationTitleChrome';
 
@@ -331,10 +332,20 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
     const trailingActions = !chromeShowsTitle && props.navigationTrailing != null
         ? <>{menu}{props.navigationTrailing}</>
         : menu;
-    const actions = pageButtons || routeActions
+    // A page that draws its own title row (no navigation bar above it) stands in the page column's top trailing
+    // corner, where a phone's Side Chat launcher floats: its controls end before the launcher instead of under it, as
+    // a navigation band's do (Q1-D4: Settings search and the launcher drew two glyphs in one target).
+    const launcherReservePx = useSideChatLauncherReservePx();
+    const { theme } = useUnistyles();
+    const launcherReserve = !chromeShowsTitle && launcherReservePx > 0
+        ? <View testID={props.testID ? `${props.testID}-side-chat-reserve` : undefined}
+            style={{ width: Math.max(0, launcherReservePx - theme.space.s8) }} />
+        : null;
+    const ownActions = pageButtons || routeActions
         ? <View style={stylesheet.actions}>{pageActions}{routeActions}{pageButtons}{trailingActions}{hideMain}</View>
         : hideMain ? <>{pageActions}{trailingActions}{hideMain}</>
         : trailingActions === null ? pageActions : <>{pageActions}{trailingActions}</>;
+    const actions = ownActions != null && launcherReserve ? <>{ownActions}{launcherReserve}</> : ownActions;
     // A header whose only control is "⋯" ends its own Back line with it on a narrow page, as the phone bar would (lab b6/390).
     const overflowOnly = menu != null && pageActions == null && pageButtons == null && routeActions == null && hideMain == null
         && trailingActions === menu;

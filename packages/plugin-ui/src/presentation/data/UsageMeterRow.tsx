@@ -276,7 +276,8 @@ export type UsageMeterGridProps = Readonly<{
 /**
  * Limit cells (stacked {@link UsageMeterRow}s with a `sub`) in equal columns, with a hairline between every row and
  * every cell and none outside, so it sits open inside the sheet that holds it. Every cell of a row has the row's
- * height; a short last row keeps its empty cells so the hairlines run through. Below
+ * height; a short row keeps its empty cells, so columns stay aligned and the row hairline runs through, but an empty
+ * cell draws no rule beside it (a lone meter is not a meter beside empty boxes). Below
  * {@link USAGE_METER_GRID_ONE_COLUMN_BELOW_PX} it is one column and drops the empty cells.
  */
 export const UsageMeterGrid = React.memo(function UsageMeterGrid(props: UsageMeterGridProps) {
@@ -298,7 +299,7 @@ export const UsageMeterGrid = React.memo(function UsageMeterGrid(props: UsageMet
                     {Array.from({ length: columns }, (_, cellIndex) => (
                         <View key={cellIndex} style={[gridStyles.cell, {
                             paddingVertical: theme.spacing.medium, paddingHorizontal: theme.spacing.large,
-                        }, cellIndex > 0 ? { borderLeftWidth: 1, borderLeftColor: rule } : null]}>
+                        }, cellIndex > 0 && row[cellIndex] !== undefined ? { borderLeftWidth: 1, borderLeftColor: rule } : null]}>
                             {row[cellIndex] ?? null}
                         </View>
                     ))}

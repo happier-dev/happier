@@ -172,6 +172,15 @@ describe('Project destination instance titles', () => {
             projects.mockRestore();
         }
     });
+    // The Plans page names itself from the server's paid-plans decision ("Plans" on a paid Home, "Support Happier"
+    // self-hosted); its tab follows the page rather than a fixed route title (OWNED-AUDIT Q1: tab "Support Happier"
+    // over a page titled "Plans").
+    it('names the Plans tab from its page, which follows the paid-plans decision', () => {
+        const plan = destination('/settings/plan');
+        for (const title of [t('planSurface.titlePlans'), t('planSurface.titleSupport')]) {
+            expect(readDestinationInstanceTitle(catalog, plan, { publishedTitle: { source: 'page', ref: plan, title } })).toBe(title);
+        }
+    });
     it('keeps destination titles when collection content publishes a headline or an automatic detail selection', () => {
         for (const [href, headline] of [
             ['/machines', 'Calm'], ['/settings/machines', 'Calm'], ['/settings', 'Alice'],
