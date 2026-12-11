@@ -1893,7 +1893,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       backendTargetKey: 'backend:codex',
       machineId: 'm1',
       limit: 5,
-    });
+    }, expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
     expect((res as any).result.items).toEqual([{ id: 'plan', label: 'Plan' }]);
   });
 
@@ -1991,13 +1991,9 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
       expect(result.ok).toBe(true);
       const expectedInput = expect.objectContaining({ serverId: 'host-stamped' });
-      if (dependencyName === 'spawnConnectedServicesList' || dependencyName === 'agentsModelsList' || dependencyName === 'agentsConfigOptionsList') {
-        expect(deps[dependencyName]).toHaveBeenCalledWith(expectedInput, expect.objectContaining({
-          authority: 'present_user', surface: 'ui', serverId: 'host-stamped',
-        }));
-      } else {
-        expect(deps[dependencyName]).toHaveBeenCalledWith(expectedInput);
-      }
+      expect(deps[dependencyName]).toHaveBeenCalledWith(expectedInput, expect.objectContaining({
+        authority: 'present_user', surface: 'ui', serverId: 'host-stamped',
+      }));
     },
   );
 

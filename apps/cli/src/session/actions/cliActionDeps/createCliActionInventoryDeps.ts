@@ -127,7 +127,7 @@ function modeInventoryItemFromMode(entry: Readonly<{
   };
 }
 
-function modeInventoryItemsFromProbeResult(result: ProbedAgentModesResult): readonly ModeInventoryItem[] {
+function modeInventoryItemsFromProbeResult(result: Pick<ProbedAgentModesResult, 'availableModes'>): readonly ModeInventoryItem[] {
   return result.availableModes
     .map((entry) => modeInventoryItemFromMode(entry))
     .filter((entry): entry is ModeInventoryItem => entry !== null);
@@ -235,30 +235,19 @@ async function probeActionModelsBestEffort(params: Readonly<{
 
 async function probeActionModesBestEffort(params: Readonly<{
   args: Parameters<NonNullable<ActionExecutorDeps['agentsSessionModesList']>>[0];
-  agentId: string;
+  probeAgentId: string;
   backendTarget: BackendTargetRefV2 | null;
   rawSession?: Readonly<{
     path?: unknown;
-    host?: unknown;
-    machineId?: unknown;
   }> | null;
   accountSettings: import('@happier-dev/protocol').AccountSettings | null;
   credentials: StoredCredentials | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
 }>): Promise<ProbedAgentModesResult | null> {
-  const probeAgentId = await resolveProbeAgentId({
-    agentId: params.agentId,
-    backendTarget: params.backendTarget,
-  });
+  const { probeAgentId } = params;
   const { legacyCustomAcpCompat } = await import("@happier-dev/agents");
   if (!legacyCustomAcpCompat.isAgentLookupId(probeAgentId)) return null;
-  if (!machineTargetCanUseLocalProbe({
-    requestedMachineId: (params.args as { machineId?: unknown }).machineId,
-    rawSession: params.rawSession,
-  })) {
-    return null;
-  }
 
   const probe = params.args.probe;
   const cwd = normalizeStringValue(probe?.cwd) || normalizeStringValue(params.rawSession?.path) || sessionWorkingDirectory();
@@ -899,22 +888,29 @@ export function createCliActionInventoryDeps(params: Readonly<{
         ...(args.probe && probeResult ? { probeObservation: AgentModelsProbeObservationSchema.parse(probeResult) } : {}),
       }, args.limit);
     },
-    agentsSessionModesList: async (args) => {
+    agentsSessionModesList: async (args, context) => {
       const normalizedAgentId = normalizeStringValue((args as { agentId?: unknown }).agentId);
       const backendTargetKey = readBackendTargetKey(args as { backendTargetKey?: unknown });
       const backendTarget = readBackendTargetFromKey(backendTargetKey);
-      const captured = backendTarget?.sourceKind === 'configured' || backendTarget?.configuredBackendId
+      const usesMachineProbe = Boolean(args.machineId);
+      const captured = !usesMachineProbe && (backendTarget?.sourceKind === 'configured' || backendTarget?.configuredBackendId)
         ? await readAcpInventorySnapshot() : null;
-      const probeResult = await probeActionModesBestEffort({
-        args,
-        agentId: normalizedAgentId,
-        backendTarget,
-        rawSession: await readCurrentSessionWorkspace(),
-        accountSettings: captured?.account.settings ?? await readAccountSettings(),
-        credentials: params.savedSecretOperationContext?.credentials ?? params.credentials ?? null,
-        acpCatalogSnapshot: captured?.catalog,
-        savedSecretOperationContext: params.savedSecretOperationContext,
-      });
+      const probeAgentId = await resolveProbeAgentId({ agentId: normalizedAgentId, backendTarget });
+      if (usesMachineProbe && !probeAgentId) return { items: [], source: 'unavailable' };
+      const probeResult = usesMachineProbe
+        ? await probeMachineInventory({ args, context, agentId: probeAgentId, backendTarget,
+          method: 'probeModes', schema: AgentSessionModesProbeObservationSchema })
+        : await probeActionModesBestEffort({
+          args,
+          probeAgentId,
+          backendTarget,
+          rawSession: await readCurrentSessionWorkspace(),
+          accountSettings: captured?.account.settings ?? await readAccountSettings(),
+          credentials: params.savedSecretOperationContext?.credentials ?? params.credentials ?? null,
+          acpCatalogSnapshot: captured?.catalog,
+          savedSecretOperationContext: params.savedSecretOperationContext,
+        });
+      if (probeResult && 'ok' in probeResult) return probeResult;
       await captured?.assertCurrent();
       const probedItems = probeResult ? modeInventoryItemsFromProbeResult(probeResult) : [];
       return {

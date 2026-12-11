@@ -10,6 +10,7 @@ import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serv
 import type { DetectProviderMcpServersResult } from '@/mcp/providerDetection/detectProviderMcpServers';
 import axios from 'axios';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -77,6 +78,27 @@ describe('createCliActionInventoryDeps', () => {
     ] } });
   });
 
+  it('lists modes from the selected Machine when the caller belongs to another Machine', async () => {
+    const inventory = createCliActionInventoryDeps({
+      token: 'fixture-token', sessionId: 'session', mode: 'plain', ctx: null,
+      rawSession: { machineId: 'caller-machine', path: '/caller' },
+      callMachineAction: async ({ machineId, method, request }) => {
+        if (machineId !== 'selected-machine' || method !== RPC_METHODS.CAPABILITIES_INVOKE
+          || !request || typeof request !== 'object' || !('method' in request) || request.method !== 'probeModes') {
+          return { ok: false, error: { code: 'machine_unavailable' } };
+        }
+        return { ok: true, result: { agentId: 'codex', source: 'dynamic', availableModes: [{ id: 'plan', name: 'Plan' }] } };
+      },
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+
+    await expect(executor.execute('agents.session_modes.list', { agentId: 'codex', machineId: 'selected-machine' },
+      { surface: 'cli', authority: 'present_user' })).resolves.toMatchObject({
+      ok: true, result: { source: 'dynamic', items: [{ id: 'plan', label: 'Plan' }] },
+    });
+    await expect(executor.execute('agents.session_modes.list', { agentId: 'codex', machineId: 'unavailable-machine' },
+      { surface: 'cli', authority: 'present_user' })).resolves.toMatchObject({ ok: false, errorCode: 'machine_unavailable' });
+  });
 
   it('offers distinguishable canonical machine names through daemon input discovery without changing target identities', async () => {
     const codec = createMachineContentCodec({ encryptionMode: 'plain' });
@@ -179,12 +201,12 @@ describe('createCliActionInventoryDeps', () => {
     }, true);
   });
 
-  it('limits agent session modes read through the canonical runtime/plugin probe', async () => {
+  it('limits unscoped agent session modes read through the canonical local runtime probe', async () => {
     await withNativeInventory(async ({ directory }) => {
       const deps = createCliActionInventoryDeps({ token: 'token', sessionId: 'sess-1', mode: 'plain', ctx: null,
         rawSession: { host: 'local-machine', path: directory, metadata: {} } });
       await expect(deps.agentsSessionModesList!({ agentId: 'codex',
-        backendTargetKey: 'agent:happier.agent.codex/codex', machineId: 'local-machine', limit: 1,
+        backendTargetKey: 'agent:happier.agent.codex/codex', limit: 1,
       })).resolves.toEqual({ agentId: 'codex', items: [
         { id: 'plan', label: 'Plan', description: 'Native planning mode' },
       ], source: 'dynamic' });

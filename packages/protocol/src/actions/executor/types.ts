@@ -2756,7 +2756,7 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   }>, context?: ActionExecutorContext) => Promise<unknown>;
   agentsConfigOptionsList?: (args: Readonly<{ agentId?: string; machineId?: string; serverId?: string; limit?: number; backendTargetKey?: string; modelId?: string; probe?: AgentInventoryProbeInput; signal?: AbortSignal }>, context?: ActionExecutorContext) => Promise<unknown>;
-  agentsSessionModesList?: (args: Readonly<{ agentId?: string; machineId?: string; serverId?: string; limit?: number; backendTargetKey?: string; probe?: AgentInventoryProbeInput; signal?: AbortSignal }>) => Promise<unknown>;
+  agentsSessionModesList?: (args: Readonly<{ agentId?: string; machineId?: string; serverId?: string; limit?: number; backendTargetKey?: string; probe?: AgentInventoryProbeInput; signal?: AbortSignal }>, context?: ActionExecutorContext) => Promise<unknown>;
   spawnProfilesList?: (args: Readonly<{ agentId?: string; backendTargetKey?: string; limit?: number }>) => Promise<unknown>;
   spawnConnectedServicesList?: (args: Readonly<{ agentId?: string; backendTargetKey?: string; machineId?: string; serverId?: string; includeUnavailable?: boolean; includeDefaults?: boolean }>, context?: ActionExecutorContext) => Promise<unknown>;
   spawnMcpServersPreview?: (args: Readonly<{

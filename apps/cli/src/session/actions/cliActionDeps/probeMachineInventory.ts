@@ -2,20 +2,27 @@ import type { ActionExecutorContext, ActionExecutorDeps, BackendTargetRefV2 } fr
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { z } from 'zod/mini';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { createCliActionInventoryDeps } from './createCliActionInventoryDeps';
 import { projectObservedNativeModelCatalog } from '@/providers/modelManagement/nativeModelObservation';
 
-/** The selected Machine, not the calling MCP process, owns native inventory. */
+const inventoryActionByProbe = {
+  probeModels: 'agents.models.list',
+  probeModes: 'agents.session_modes.list',
+  probeConfigOptions: 'agents.config_options.list',
+} as const satisfies Record<string, ActionId>;
+
+/** The selected Machine owns native inventory. */
 export function createMachineInventoryProbe(params: Pick<Parameters<typeof createCliActionInventoryDeps>[0], 'callMachineAction' | 'serverId'>) {
   return async <T extends { agentId?: string; source?: 'static' | 'dynamic' | 'unavailable'; runtimeDescriptorV1Accepted?: boolean }>(input: Readonly<{
     args: Parameters<NonNullable<ActionExecutorDeps['agentsModelsList']>>[0];
     context?: ActionExecutorContext;
     agentId: string;
     backendTarget: BackendTargetRefV2 | null;
-    method: 'probeModels' | 'probeConfigOptions';
+    method: keyof typeof inventoryActionByProbe;
     schema: z.ZodMiniType<T>;
   }>): Promise<T | ActionExecuteFailure | null> => {
     if (!params.callMachineAction || !input.args.machineId) return null;
@@ -64,7 +71,7 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
           ...probe,
           ...(input.backendTarget ? { backendTarget: convertBackendTargetRefV2ToV1(input.backendTarget) } : {}),
         } }, context: input.context,
-        effectActionId: input.method === 'probeModels' ? 'agents.models.list' : 'agents.config_options.list',
+        effectActionId: inventoryActionByProbe[input.method],
         ...(signal ? { signal } : {}),
         ...(transportTimeoutMs === undefined ? {} : { timeoutMs: transportTimeoutMs }),
       });
