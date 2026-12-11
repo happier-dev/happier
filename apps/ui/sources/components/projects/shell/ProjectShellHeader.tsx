@@ -126,6 +126,24 @@ export function projectPageActionsKey(scopeId: string): string {
 }
 
 /**
+ * Single canonical ordering owner for Project overflow menus (desktop header and phone head):
+ * ordinary actions lead, the personalisation group (`[look?, customize?]`) sits below them,
+ * and destructive/retire operations (Forget <workspace>…) always land last behind a visual divider (lab `project-more`).
+ */
+export function orderProjectHeaderMenuActions(
+  actions: readonly PageHeaderMenuAction[],
+  personalisation: PageHeaderMenuAction | readonly PageHeaderMenuAction[],
+): readonly PageHeaderMenuAction[] {
+  const isTrailing = (action: PageHeaderMenuAction) => action.category === 'retire' || action.destructive === true;
+  const isPersonalisation = (action: PageHeaderMenuAction) => action.category === 'customize';
+  const leading = actions.filter((action) => !isTrailing(action) && !isPersonalisation(action));
+  const existingPersonalisation = actions.filter((action) => isPersonalisation(action) && !isTrailing(action));
+  const addedPersonalisation = Array.isArray(personalisation) ? personalisation : [personalisation];
+  const trailing = actions.filter(isTrailing);
+  return [...leading, ...addedPersonalisation, ...existingPersonalisation, ...trailing];
+}
+
+/**
  * The Project page header (12s1, lab `p-overview` HOME/FIT): the Project's name, the checkout chip,
  * the six page tabs on one route-owned selection, then New session and the Project's `⋯`. Tabs that
  * no longer fit the measured band move behind More; Context stays reachable there (D44).
@@ -218,25 +236,37 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
   const [pagePrimaryMenuOpen, setPagePrimaryMenuOpen] = React.useState(false);
   const onNewSession = props.onNewSession;
   const onOpenLook = props.onOpenLook ?? null;
+  const onCustomizeTabs = props.onCustomizeTabs;
   // Identity comes first: in twoRows, tier-3 Look folds into ⋯ before Publish collapses and before the name truncates.
   const foldLookIntoMenu = twoRows && onOpenLook !== null;
   const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
     const newSession: readonly PageHeaderMenuAction[] = pageOwnsPrimary && onNewSession
       ? [{ id: 'newSession', title: t('projects.open.newSession'), testID: `${testID}.menu.newSession`, onSelect: onNewSession }] : [];
-    const lookAction: PageHeaderMenuAction | null = foldLookIntoMenu && onOpenLook
-      ? { id: 'look', title: t('settingsAppearance.glassControls.look'), testID: `${testID}.menu.look`, category: 'customize', onSelect: onOpenLook } : null;
-    if (pageMenuRows === null && newSession.length === 0 && lookAction === null) return props.menuActions;
-    const baseActions = lookAction === null
-      ? props.menuActions
-      : (() => {
-          const trailingIndex = props.menuActions.findIndex(
-            (action) => action.category === 'customize' || action.category === 'retire' || action.destructive === true,
-          );
-          if (trailingIndex < 0) return [...props.menuActions, lookAction];
-          return [...props.menuActions.slice(0, trailingIndex), lookAction, ...props.menuActions.slice(trailingIndex)];
-        })();
-    return [...(pageMenuRows ?? []), ...newSession, ...baseActions];
-  }, [foldLookIntoMenu, onNewSession, onOpenLook, pageMenuRows, pageOwnsPrimary, props.menuActions, testID]);
+    const personalisation: PageHeaderMenuAction[] = [];
+    if (foldLookIntoMenu && onOpenLook) {
+      personalisation.push({
+        id: 'look',
+        title: t('settingsAppearance.glassControls.look'),
+        testID: `${testID}.menu.look`,
+        category: 'customize',
+        onSelect: onOpenLook,
+      });
+    }
+    if (onCustomizeTabs && !props.menuActions.some((action) => action.id === 'customize-project-tabs')) {
+      personalisation.push({
+        id: 'customize-project-tabs',
+        title: t('navigationPlacement.customize'),
+        testID: `${testID}.customize`,
+        category: 'customize',
+        onSelect: onCustomizeTabs,
+      });
+    }
+    if (pageMenuRows === null && newSession.length === 0 && personalisation.length === 0) return props.menuActions;
+    return orderProjectHeaderMenuActions(
+      [...(pageMenuRows ?? []), ...newSession, ...props.menuActions],
+      personalisation,
+    );
+  }, [foldLookIntoMenu, onCustomizeTabs, onNewSession, onOpenLook, pageMenuRows, pageOwnsPrimary, props.menuActions, testID]);
   const binding = React.useMemo(() => {
     const placement = props.placement;
     if (!placement) return null;
@@ -464,6 +494,7 @@ const ProjectNameIdentity = React.memo(function ProjectNameIdentity(
   const [truncated, setTruncated] = React.useState(false);
   const [hovered, setHovered] = React.useState(false);
   const [focused, setFocused] = React.useState(false);
+  const [focusVisible, setFocusVisible] = React.useState(false);
 
   const checkOverflow = React.useCallback((candidate?: unknown): boolean => {
     const nodes = [textRef.current, candidate];
@@ -494,11 +525,15 @@ const ProjectNameIdentity = React.memo(function ProjectNameIdentity(
     setHovered(true);
   }, [syncTruncation]);
   const onHoverOut = React.useCallback(() => setHovered(false), []);
-  const onFocus = React.useCallback((event?: { currentTarget?: unknown }) => {
+  const onFocus = React.useCallback((event?: { currentTarget?: unknown; target?: unknown }) => {
     syncTruncation(event?.currentTarget);
     setFocused(true);
+    setFocusVisible(isHappierFocusVisible(event?.target));
   }, [syncTruncation]);
-  const onBlur = React.useCallback(() => setFocused(false), []);
+  const onBlur = React.useCallback(() => {
+    setFocused(false);
+    setFocusVisible(false);
+  }, []);
 
   return (
     <Pressable
@@ -508,9 +543,17 @@ const ProjectNameIdentity = React.memo(function ProjectNameIdentity(
       onHoverOut={onHoverOut}
       onFocus={onFocus}
       onBlur={onBlur}
-      // Only a truncated name takes a keyboard focus stop; untruncated names stay quiet.
-      {...(truncated ? { tabIndex: 0 } : {})}
-      style={styles.identity}
+      // Explicitly exclude untruncated names from web Tab order (RNW Pressable otherwise defaults tabIndex to 0).
+      tabIndex={truncated ? 0 : -1}
+      focusable={truncated}
+      style={[
+        styles.identity,
+        HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+        happierFocusRingStyle({
+          visible: truncated && focusVisible,
+          color: theme.colors.border.focus,
+        }),
+      ]}
     >
       <Icon
         name="folder"
@@ -829,6 +872,7 @@ const styles = StyleSheet.create(() => ({
     flexShrink: 1,
     minWidth: 0,
     maxWidth: 220,
+    borderRadius: HAPPIER_SEGMENTED_METRICS.plain.radiusPx,
   },
   name: {
     ...Typography.default('semiBold'),

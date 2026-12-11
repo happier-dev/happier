@@ -235,8 +235,13 @@ describe('radio choice list', () => {
       const progress = view.container.querySelector<HTMLElement>('[data-testid="catalog.loading"]');
       expect(progress?.getAttribute('role')).toBe('progressbar');
       expect(progress?.getAttribute('aria-busy')).toBe('true');
-      expect(view.container.querySelector('[data-testid="catalog.loading:row:0"]')).not.toBeNull();
-      expect(view.container.querySelector('[data-testid="catalog.loading:row:1"]')).not.toBeNull();
+      const row0 = view.container.querySelector<HTMLElement>('[data-testid="catalog.loading:row:0"]');
+      const row1 = view.container.querySelector<HTMLElement>('[data-testid="catalog.loading:row:1"]');
+      expect(row0).not.toBeNull();
+      expect(row1).not.toBeNull();
+      // N7: full-bleed between-rows divider sits in layout via borderTopWidth (matching real choice rows, 0 px shift).
+      expect(row0?.style.borderTopWidth).toBeFalsy();
+      expect(Number.parseFloat(row1?.style.borderTopWidth ?? '0')).toBeGreaterThan(0);
     });
   });
 });

@@ -485,16 +485,16 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
         publish={{ onPublish: () => {}, liveAddress: null }}
         look={<React.Fragment>{React.createElement('View', { testID: 'project-look' })}</React.Fragment>}
         onOpenLook={onOpenLook}
+        onCustomizeTabs={() => {}}
         menuActions={[
           { id: 'available-on', title: 'Available on', onSelect: () => {} },
-          { id: 'customize', title: 'Customize', category: 'customize', onSelect: () => {} },
           { id: 'forget', title: 'Forget', category: 'retire', destructive: true, onSelect: () => {} },
         ]}
       />,
     );
     const band = screen.findHostByTestId('project-shell-header')!;
 
-    // Compact band (840px): Look stays inline in the header actions, not duplicated in the menu.
+    // Compact band (840px): Look stays inline in the header actions; header orders Customize… before Forget (N10).
     await React.act(async () => {
       band.props.onLayout({ nativeEvent: { layout: { width: 840, height: 56 } } });
     });
@@ -502,14 +502,14 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
     const findOverflowMenu = () =>
       screen.root
         .findAllByType(DropdownMenu)
-        .find((node) => node.props.items?.some((item: { id: string }) => item.id === 'customize'));
+        .find((node) => node.props.items?.some((item: { id: string }) => item.id === 'customize-project-tabs'));
     expect(findOverflowMenu()?.props.items.map((item: { id: string }) => item.id)).toEqual([
       'available-on',
-      'customize',
+      'customize-project-tabs',
       'forget',
     ]);
 
-    // Narrow twoRows band (640px): Look folds out of row 1 into the trailing personalisation group before Customize… (N1/N3).
+    // Narrow twoRows band (640px): Look folds out of row 1 into the trailing personalisation group before Customize… (N1/N3/N10).
     await React.act(async () => {
       band.props.onLayout({ nativeEvent: { layout: { width: 640, height: 56 } } });
     });
@@ -518,7 +518,7 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
     expect(twoRowsMenu?.props.items.map((item: { id: string }) => item.id)).toEqual([
       'available-on',
       'look',
-      'customize',
+      'customize-project-tabs',
       'forget',
     ]);
     await React.act(async () => {
@@ -527,8 +527,9 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
     expect(onOpenLook).toHaveBeenCalledTimes(1);
   });
 
-  it('reveals a truncated Project name through the shared tooltip owner on hover/focus, and stays silent when untruncated (N6)', async () => {
+  it('reveals a truncated Project name through the shared tooltip and focus ring, and keeps untruncated names out of Tab order (N6/N8/N9)', async () => {
     const longName = 'qa-deploy-core-c-20261211-very-long-project-name';
+    const { StyleSheet } = await import('react-native');
     const screen = await renderScreen(
       <ProjectShellHeader
         projectName={longName}
@@ -541,20 +542,28 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
       />,
     );
 
-    const identity = screen.findHostByTestId('project-shell-header.identity');
-    expect(identity).toBeTruthy();
+    const getIdentity = () => screen.findHostByTestId('project-shell-header.identity')!;
+    expect(getIdentity()).toBeTruthy();
+    // N9: untruncated identity is explicitly excluded from the web Tab order.
+    expect(getIdentity().props.tabIndex).toBe(-1);
+    expect(getIdentity().props.focusable).toBe(false);
+
     // Before truncation is measured, hovering does not show a tooltip.
     await React.act(async () => {
-      identity!.props.onHoverIn?.({ currentTarget: { scrollWidth: 120, clientWidth: 120 } });
+      getIdentity().props.onHoverIn?.({ currentTarget: { scrollWidth: 120, clientWidth: 120 } });
     });
     expect(
       screen.root.findAll((node) => node.props?.testID === 'project-shell-header.name.tooltip'),
     ).toHaveLength(0);
 
-    // Once the name overflows its container, hovering reveals the full name via DeferredAnchoredTooltip.
+    // Once the name overflows its container, it enters Tab order, uses the shared delegated focus ring (N8), and reveals the full name.
     await React.act(async () => {
-      identity!.props.onHoverIn?.({ currentTarget: { scrollWidth: 320, clientWidth: 180 } });
+      getIdentity().props.onHoverIn?.({ currentTarget: { scrollWidth: 320, clientWidth: 180 } });
     });
+    expect(getIdentity().props.tabIndex).toBe(0);
+    expect(getIdentity().props.focusable).toBe(true);
+    const identityStyle = StyleSheet.flatten(getIdentity().props.style) as Record<string, unknown>;
+    expect(identityStyle.outlineStyle).toBe('none');
     const tooltip = screen.root.findAll(
       (node) => node.props?.testID === 'project-shell-header.name.tooltip' && node.props?.label === longName,
     );

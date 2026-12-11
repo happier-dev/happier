@@ -315,7 +315,11 @@ export function HappierSkeletonRows(props: HappierSkeletonRowsProps) {
           })}
       style={[{ width: '100%', minWidth: 0 }, props.style]}
     >
-      {rows.map((index) => (
+      {rows.map((index) => {
+        const hasDivider = props.dividerColor !== undefined && (dividerPlacement === 'below' || index > firstIndex);
+        // Full-bleed between-rows rules (e.g. choice-row sheets) sit in layout via borderTopWidth so arriving rows replace them with 0 px shift.
+        const layoutBetweenDivider = hasDivider && geometry.dividerFullBleed === true && dividerPlacement === 'between';
+        return (
         <View
           key={index}
           {...(testIDFor(index) === undefined ? {} : { testID: testIDFor(index) })}
@@ -328,10 +332,11 @@ export function HappierSkeletonRows(props: HappierSkeletonRowsProps) {
             gap: geometry.gap,
             paddingLeft: geometry.insetStart,
             paddingRight: geometry.insetEnd,
+            ...(layoutBetweenDivider ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: props.dividerColor } : {}),
           }}
         >
-          {/* The hairline the real rows draw: from the row's text column (past its glyph) to its trailing inset, or full bleed. */}
-          {props.dividerColor !== undefined && (dividerPlacement === 'below' || index > firstIndex) ? (
+          {/* Inset hairlines stay overlaid so existing list-row heights remain unchanged. */}
+          {hasDivider && !layoutBetweenDivider ? (
             <View style={{
               position: 'absolute',
               height: geometry.dividerFullBleed ? StyleSheet.hairlineWidth : 1,
@@ -374,7 +379,8 @@ export function HappierSkeletonRows(props: HappierSkeletonRowsProps) {
             </View>
           )}
         </View>
-      ))}
+        );
+      })}
     </View>
   );
 }

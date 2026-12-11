@@ -61,6 +61,7 @@ import { useDeploymentProjectRoute } from '../deployments/useDeploymentProject';
 import { useDeploymentCollection } from '../deployments/useDeploymentReads';
 import { prefetchNewAppScreen, useOpenNewApp, type NewAppProjectCheckoutContext } from '../starters/newAppPresentation';
 import {
+  orderProjectHeaderMenuActions,
   ProjectCheckoutChip,
   ProjectShellHeader,
   type ProjectShellCheckout,
@@ -69,9 +70,12 @@ import {
   type ProjectShellPage,
 } from './ProjectShellHeader';
 
+export { orderProjectHeaderMenuActions } from './ProjectShellHeader';
+
 const OPEN_ELSEWHERE = '\u0000open-elsewhere';
 const SOURCE_HEADER_PAGES: readonly ProjectShellPage[] = [];
 const SOURCE_HEADER_MENU: readonly PageHeaderMenuAction[] = [];
+const EMPTY_MENU_ACTIONS: readonly PageHeaderMenuAction[] = Object.freeze([]);
 const keepSourcePage = () => {};
 
 type DeploymentEnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
@@ -393,20 +397,6 @@ export function useProjectShellCheckout(
 }
 
 /**
- * Orders Project overflow actions so Customize sits below ordinary Project actions and destructive/retire
- * operations (Forget <workspace>…) always land last behind a visual divider (lab `project-more`).
- */
-export function orderProjectHeaderMenuActions(
-  actions: readonly PageHeaderMenuAction[],
-  customizeAction: PageHeaderMenuAction,
-): readonly PageHeaderMenuAction[] {
-  const isTrailing = (action: PageHeaderMenuAction) => action.category === 'retire' || action.destructive === true;
-  const leading = actions.filter((action) => !isTrailing(action));
-  const trailing = actions.filter(isTrailing);
-  return [...leading, customizeAction, ...trailing];
-}
-
-/**
  * The Project header bound to its page (12s1): the route owns the selected page and checkout; this
  * host projects them and routes each choice through the existing owners — page tabs through the
  * Project route, New session through 23's editable draft (never auto-Send).
@@ -478,13 +468,7 @@ function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
           props: resolveProjectNavigationCustomizer({ items: catalog.items, device: 'desktop' }) });
       }), { tag: 'ProjectShellHeader.customize' });
     }, [catalog.items]);
-    const menuActions = React.useMemo(() => orderProjectHeaderMenuActions(props.menuActions ?? [], {
-      id: 'customize-project-tabs',
-      title: t('navigationPlacement.customize'),
-      testID: 'project-shell-header.customize',
-      category: 'customize',
-      onSelect: customize,
-    }), [props.menuActions, customize]);
+    const menuActions = props.menuActions ?? EMPTY_MENU_ACTIONS;
     const orderedPageIds = React.useMemo(() => placements.ordered.map(page => page.id), [placements.ordered]);
     const lookAnchorRef = React.useRef<View | null>(null);
     const [lookOpen, setLookOpen] = React.useState(false);
@@ -602,13 +586,15 @@ export function ProjectPhoneHeadView(props: Readonly<{
         onSelect: publish.onPublish,
       });
     }
-    actions.push({
-      id: 'look',
-      title: t('settingsAppearance.glassControls.look'),
-      testID: 'project-phone-head.look',
-      onSelect: () => setLookOpen(true),
-    });
-    return actions;
+    return orderProjectHeaderMenuActions(actions, [
+      {
+        id: 'look',
+        title: t('settingsAppearance.glassControls.look'),
+        testID: 'project-phone-head.look',
+        category: 'customize',
+        onSelect: () => setLookOpen(true),
+      },
+    ]);
   }, [publish]);
   return (
     <ProjectHeaderActions
