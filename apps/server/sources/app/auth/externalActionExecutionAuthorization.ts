@@ -7699,10 +7699,9 @@ export async function verifyExternalActionMachineRpcExecution(
     if (!readinessPurpose && !await hasCurrentExecutionMachineAdmission(binding, machine)) return refuse('machine_admission_after_principal');
     if (!binding.handoffAdmission && !resolveCredentialActionAdmissionV1({ spec: getActionSpec(credentialAction.data),
         authority: principal.authority, grant: 'grant' in binding ? binding.grant : null }).ok) return refuse('credential_action_admission');
-    if (abortSessionId && (execution.target.kind === 'session' && execution.target.sessionId !== abortSessionId
-        || abortSessionId !== installedAbortOrigin?.caller.sessionId && !await db.session.findFirst({
-            where: { id: abortSessionId, accountId: binding.accountId }, select: { id: true },
-        }))) return refuse('resolved_target');
+    if (abortSessionId && execution.target.kind === 'session' && execution.target.sessionId !== abortSessionId) {
+        return refuse('resolved_target');
+    }
     const readinessAdmission = readinessPurpose ? await resolveMachineAdmissionInTx(db, {
         actorAccountId: binding.accountId, machineId: binding.machineId, rpcMethod: request.method.slice(separator + 1),
         callerAuthority: principal.authority, executionBinding: binding,

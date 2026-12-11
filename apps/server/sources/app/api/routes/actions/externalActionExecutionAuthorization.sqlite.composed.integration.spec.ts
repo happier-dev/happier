@@ -18228,31 +18228,31 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const accountId = fixture.account.id;
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const [lead, child, unrelated, foreign] = await Promise.all([accountId, accountId, accountId, outsider.id].map(owner =>
+        const [lead, child, unrelated, granted, ungranted] = await Promise.all([accountId, accountId, accountId, outsider.id, outsider.id].map(owner =>
             db.session.create({ data: { accountId: owner, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } })));
         const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
-        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: foreign.id,
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: granted.id,
             accountId, createdByAccountId: outsider.id, accessLevel: 'edit' } });
         const childMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey } });
-        for (const report of [child, foreign]) {
-            await db.sessionFollowEdge.create({ data: { sourceKey: `session:${report.id}`, sourceSessionId: report.id,
-                destinationSessionId: lead.id, relation: 'manager', managerSourceSessionId: report.id, policyJson: '{}' } });
-        }
+        const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: outsider.id,
+            metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey } });
+        await db.sessionFollowEdge.create({ data: { sourceKey: `session:${child.id}`, sourceSessionId: child.id,
+            destinationSessionId: lead.id, relation: 'manager', managerSourceSessionId: child.id, policyJson: '{}' } });
         // Socket.IO room discovery and the publisher's native effect are system boundaries.
         const presence = createSessionPublisherPresence();
         const publishers = new Map<string, object>();
         const cancelled = vi.fn();
-        for (const session of [lead, child, unrelated]) {
-            const machineId = session.id === child.id ? childMachine.id : source.machineId;
-            await db.accessKey.create({ data: { accountId, machineId, sessionId: session.id, data: 'publisher-key' } });
+        for (const [session, machineId] of [[lead, source.machineId], [child, childMachine.id],
+            [unrelated, source.machineId], [granted, otherMachine.id], [ungranted, otherMachine.id]] as const) {
+            await db.accessKey.create({ data: { accountId: session.accountId, machineId, sessionId: session.id, data: 'publisher-key' } });
             const receiver = new RpcHandlerManager({ scopePrefix: session.id, localMachineId: machineId, encryptionMode: 'plain' });
             receiver.registerHandler('abort', () => { cancelled(session.id); });
             const publisher = { id: `publisher-${session.id}`, data: {}, timeout: () => ({
                 emitWithAck: (_event: string, request: SocketRpcRequestPayload) => receiver.handleRequest(request, undefined, 'authenticated_home_socket'),
             }) };
             const registration = await presence.registerPublisher({ socket: publisher,
-                binding: { accountId, machineId, sessionId: session.id },
+                binding: { accountId: session.accountId, machineId, sessionId: session.id },
                 completeActivitySnapshot: { state: 'active', activeCount: 1 } });
             expect(registration).toMatchObject({ status: 'registered' });
             for (const room of [publisher.id, getAccountSessionSocketRoom(session.accountId, session.id),
@@ -18318,10 +18318,18 @@ describe("external Action execution authorization", () => {
                         privateKey: fixture.keyPair.secretKey }) } };
             };
             expect(await request(packet(child.id), true)).toMatchObject({ ok: false, error: 'Forbidden' });
-            expect(await request(packet(foreign.id))).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
-                failureCause: { phase: 'rpc.admission.execution', errorCode: RPC_ERROR_CODES.FORBIDDEN,
-                    nativeErrorReason: 'resolved_target', httpStatus: 403 }, effectAttempted: false });
+            expect(await request({ method: `${ungranted.id}:abort`, requestId: crypto.randomUUID() })).toMatchObject({
+                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            });
+            expect(await request(packet(ungranted.id, await issue(ungranted.id)))).toMatchObject({
+                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            });
             expect(cancelled).not.toHaveBeenCalled();
+
+            expect(await request({ method: `${granted.id}:abort`, requestId: crypto.randomUUID() })).toMatchObject({ ok: true });
+            expect.soft(await request(packet(granted.id, await issue(granted.id)))).toMatchObject({ ok: true });
+            expect.soft(cancelled.mock.calls).toEqual([[granted.id], [granted.id]]);
+            cancelled.mockClear();
             expect(await request(packet(unrelated.id, await issue(unrelated.id)))).toMatchObject({ ok: true });
             expect(await request(packet(child.id))).toMatchObject({ ok: true });
             expect(cancelled.mock.calls).toEqual([[unrelated.id], [child.id]]);
