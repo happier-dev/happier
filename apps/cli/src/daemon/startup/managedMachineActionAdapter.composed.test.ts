@@ -25,7 +25,9 @@ import { configuration } from '@/configuration';
 import { updateSettings, writeStoredCredentialsForServerId, readStoredCredentialsForServerId, removeStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -598,11 +600,17 @@ describe('daemon managed Machine Action factory', () => {
         { nativeSandbox: 'failed', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'remote', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'cloud-remote', overrideProjectFiles: false, authoredPreset: true },
+        { nativeSandbox: 'cloud-sandbox', overrideProjectFiles: false, authoredPreset: false },
     ] as const)(
       'runs a reviewed Session preset through native qualification ($nativeSandbox, override=$overrideProjectFiles, authored=$authoredPreset)', async ({ nativeSandbox, overrideProjectFiles, authoredPreset }) => {
-        const cloud = nativeSandbox === 'cloud-remote';
-        const remote = nativeSandbox === 'remote' || cloud;
+        const cloud = nativeSandbox === 'cloud-remote' || nativeSandbox === 'cloud-sandbox';
+        const remote = nativeSandbox === 'remote' || nativeSandbox === 'cloud-remote';
         if (remote) await storeHome('srv_home');
+        if (cloud && !remote) {
+            const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+                runtimeOptions: { pluginIds: ['happier.agent.codex'], accountStorageDependencies: { readCredentials: async () => null } } });
+            onTestFinished(() => runtime.dispose());
+        }
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const accountCredentials = { token, encryption: null };
@@ -741,12 +749,15 @@ describe('daemon managed Machine Action factory', () => {
         vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(request => nativeRpc(request.method));
         const launched: unknown[] = [];
         const guestStarts: unknown[] = [];
-        const guestExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSpawnNew: async input => {
-            guestStarts.push(input);
-            return SessionSpawnNewResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId: 'guest-session',
-                executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
-                initialInput: { status: 'notRequested' } });
-        } });
+        const guestExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            resolveServerProfileScopeId: id => id === configuration.activeServerId ? preset.homeId : null,
+            sessionSpawnNew: async input => {
+                guestStarts.push(input);
+                return SessionSpawnNewResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId: 'guest-session',
+                    executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+                    initialInput: { status: 'notRequested' } });
+            },
+        });
         const isolationChildResults: unknown[] = [];
         let acquisitionChildCalls = 0;
         const isolationQualifications: boolean[] = [];
@@ -757,13 +768,15 @@ describe('daemon managed Machine Action factory', () => {
         const managed = adapter(true, remote ? (input, context, _machine, tag) => guestExecutor.execute('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(input), {
             surface: context.surface, authority: context.authority, actionCaller: context.actionCaller,
             actionsSettings: context.actionsSettings, runtimeAccountId: context.runtimeAccountId,
-            actionRequestId: 'guest-start', serverId: 'guest-specific-profile', managedContinuationSessionCreationTag: tag,
+            actionRequestId: 'guest-start', serverId: 'guest-specific-profile', serverIdentityId: preset.homeId,
+            managedContinuationSessionCreationTag: tag,
         }) : undefined, remote ? async () => true : undefined, signing.secretKey, accountCredentials, undefined, undefined, undefined,
             registry, 'installation', operations.runner.waitForCompletion);
         const deps = createCliActionDeps({ credentials: accountCredentials, token, sessionId: '', mode: 'plain', ctx: null,
             serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl,
             externalActionMachineRequestPrivateKey: signing.secretKey, externalActionMachineInstallationId: 'installation',
             actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
+            machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }),
             savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: accountCredentials,
                 serverHttpBaseUrl: serverUrl, isCurrent: async () => true, snapshot: { settings, settingsVersion: 1,
                     loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKey(accountCredentials),
@@ -826,8 +839,9 @@ describe('daemon managed Machine Action factory', () => {
             ...(cloud ? { initialInput: { text: 'Start in the saved Cloud environment.' } } : {}),
             ...(remote ? { sessionPlacement: { kind: 'preset', homeId: preset.homeId, presetId: preset.id,
                 ...(cloud ? { projectFiles: { kind: 'none' } } : {}) } } : {}),
-            ...(overrideProjectFiles ? { sessionPlacement: { kind: 'machine',
-                target: { serverId: configuration.activeServerId, machineId: 'controller' }, projectFiles: { kind: 'copy_once' } } } : {}),
+            ...(!remote && (cloud || overrideProjectFiles) ? { sessionPlacement: { kind: 'machine',
+                target: { serverId: configuration.activeServerId, machineId: 'controller' },
+                projectFiles: cloud ? { kind: 'none' } : { kind: 'copy_once' } } } : {}),
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, memoryEnabled: false,
             configuration: { mode: { value: null, updatedAtMs: 1 },
                 model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
@@ -853,16 +867,17 @@ describe('daemon managed Machine Action factory', () => {
         onTestFinished(() => requester.dispose());
         const rootContext: ActionExecutorContext = { surface: 'cli', authority: remote ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
             actionsSettings: normalizeActionsSettingsV1(settings.actionsSettingsV1), runtimeAccountId: 'account', actionRequestId: 'isolation-spawn',
-            serverId: configuration.activeServerId, externalActionExecutionAuthorization: requester.authorization, externalActionTarget: authorization.binding.target,
-            ...(cloud ? { serverIdentityId: preset.homeId } : {}),
+            serverId: configuration.activeServerId, serverIdentityId: preset.homeId,
+            externalActionExecutionAuthorization: requester.authorization, externalActionTarget: authorization.binding.target,
             ...(remote ? { sessionCreationDefaults: { context: {}, authoredChoices: {}, managedPresetAcquisition: acquisition } } : {}),
             originalActionEnvelope: envelope };
         const pendingResult = operations.observeExecution({ actionId: 'session.spawn_new', input, actionRequestId: 'isolation-spawn',
             actionContext: rootContext,
             execute: operation => executor.execute('session.spawn_new', input, { ...rootContext, ...operation }) });
         let launchedWhileAcquiring: unknown[] = [];
-        if (nativeSandbox !== 'unsupported' && !remote) {
-            await acquireAccepted;
+        const accepted = nativeSandbox !== 'unsupported' && !remote
+            && await Promise.race([acquireAccepted.then(() => true), pendingResult.then(() => false)]);
+        if (accepted) {
             expect(isolationChildResults).toMatchObject([{ ok: true }]);
             await acquireStarted;
             expect(await operations.handlers.getV2({ operationId: 'isolation-operation-1' }))
@@ -876,17 +891,6 @@ describe('daemon managed Machine Action factory', () => {
             : undefined;
         const diagnostic = JSON.stringify({ result, isolationChildResults, isolationQualifications, isolationFailure,
             isolationAdmissions, isolationReports, isolationChildOperation, acquisitionChildCalls, roles, launched });
-        if (cloud) {
-            expect({ result, acquisitionChildCalls }, diagnostic).toMatchObject({
-                result: { ok: false, errorCode: 'cloud_placement_unsupported',
-                    details: { type: 'error', code: 'cloud_placement_unsupported', retryable: false } },
-                acquisitionChildCalls: 0,
-            });
-            expect(isolationAdmissions).toEqual([]);
-            expect(guestStarts).toEqual([]);
-            expect(launched).toEqual([]);
-            return;
-        }
         if (remote) {
             expect(result, diagnostic).toMatchObject({ ok: true, result: { type: 'success',
                 disposition: 'created', sessionId: 'guest-session', executionTarget: { machineId: 'actual-guest' },
@@ -898,14 +902,15 @@ describe('daemon managed Machine Action factory', () => {
                 sessionCreationTag: deriveSessionCreationTagV1({
                     callerCreationNamespace: JSON.stringify(['cli', configuration.activeServerId, 'account']), creationKey: input.creationKey!,
                 }),
-                sessionPlacement: { kind: 'managed', projectFiles: { kind: 'sync', mode: 'keep_synced' } },
+                sessionPlacement: { kind: 'managed', projectFiles: cloud ? { kind: 'none' } : { kind: 'sync', mode: 'keep_synced' } },
                 managedCreation: { managedId: machine.id, controller },
+                ...(cloud ? { configuration: input.configuration, initialInput: input.initialInput } : {}),
             }]);
             return;
         }
         if (nativeSandbox === 'unsupported') {
-            expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { type: 'error', code: 'target_unavailable',
-                failureCause: { nativeErrorReason: 'not_available_in_sandbox_type' } } });
+            expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+                failureCause: { phase: 'session.spawn_new', errorCode: 'target_unavailable', nativeErrorReason: 'not_available_in_sandbox_type' } });
             expect(isolationAdmissions).toEqual([]);
             expect(roles).toEqual([]);
             expect(launched).toEqual([]);
@@ -914,9 +919,8 @@ describe('daemon managed Machine Action factory', () => {
         expect(launchedWhileAcquiring, diagnostic).toEqual([]);
         if (nativeSandbox === 'failed') {
             expect(isolationChildOperation, diagnostic).toMatchObject({ kind: 'found', operation: { state: 'failed' } });
-            const failure = { type: 'error', code: 'spawn_failed',
-                launchError: { kind: 'launch_error', code: 'native_acquire_failed' } };
-            expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: failure });
+            expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'native_acquire_failed',
+                failureCause: { phase: 'machines.managed.acquire', errorCode: 'native_acquire_failed' } });
             expect(launched).toEqual([]);
             return;
         }
@@ -937,7 +941,10 @@ describe('daemon managed Machine Action factory', () => {
         expect(machine.enrolledMachineId).toBeUndefined();
         expect(launched).toHaveLength(1);
         expect(launched[0]).toMatchObject({ nativeSandbox: 'on', managedTargetPlacement: {
-            projectFiles: overrideProjectFiles ? { kind: 'copy_once' } : { kind: 'sync', mode: 'keep_synced' },
+            projectFiles: cloud ? { kind: 'none' } : overrideProjectFiles ? { kind: 'copy_once' } : { kind: 'sync', mode: 'keep_synced' },
+        } });
+        if (cloud) expect(launched[0]).toMatchObject({ runtimeDescriptorV1: {
+            agent: { source: 'cloud', savedEnvironmentId: 'fixture-environment' },
         } });
     });
 

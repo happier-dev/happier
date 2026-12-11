@@ -28,7 +28,7 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
   const machineId = 'enrolled-managed-controller';
   const executionTarget = { serverId, machineId };
   const settings = accountSettingsParse({ memoryUpkeepInNewBots: false });
-  const run = async (actorAccountId: string, useSandboxPolicy = false) => {
+  const run = async (actorAccountId: string, useManagedTarget = false) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: actorAccountId })).toString('base64url')}.fixture`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
     const effects = { preparation: 0, readiness: 0, vendorStarts: 0 };
@@ -46,13 +46,7 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       sessionSpawnDirectTargetTransport: {
         machineId, readMachineMetadataSnapshot: () => ({
           status: 'ready', metadataVersion: 1,
-          metadata: useSandboxPolicy ? { isolationPolicyV1: {
-            configuredSandboxes: {
-              local: { provisioner: { pluginId: 'fixture.sandbox', localId: 'local' }, presetId: 'fixture' },
-            },
-            workKinds: { sessions: { kind: 'sandbox', configuredSandboxId: 'local', lifecycle: 'fresh' },
-              botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
-          } } : { isolationV1: { environment: 'managed-guest', provisionerId: buildQualifiedPluginContributionKey({
+          metadata: { isolationV1: { environment: 'managed-guest', provisionerId: buildQualifiedPluginContributionKey({
             pluginId: 'fixture.machine', localId: 'managed',
           }) } },
         }),
@@ -65,6 +59,9 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
           // catalog and Cloud descriptor resolution run with the actual Agent.
           spawn: async request => {
             expect(request.runtimeDescriptorV1?.agent).toMatchObject({ source: 'cloud', ...environment });
+            if (useManagedTarget) expect(request.managedTargetPlacement).toEqual({
+              managedId: 'managed-target', workspaceRoot: '/fixture/observer', projectFiles: { kind: 'none' },
+            });
             effects.vendorStarts++;
             return { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Synthetic vendor launch reached' };
           },
@@ -79,6 +76,7 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } },
       connectedServices: { v: 2, bindingsByServiceId: {} },
       sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
+      ...(useManagedTarget ? { managedTargetPlacement: { managedId: 'managed-target', workspaceRoot: '/fixture/observer' } } : {}),
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
         providerEnvironment: { selection: environment } },
@@ -129,9 +127,8 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       assert.deepEqual(denied, { result: { type: 'error', code: 'permission_denied', retryable: false },
         effects: { preparation: 0, readiness: 0, vendorStarts: 0 } });
       if (agentId === 'codex') {
-        const refused = await run(custodianAccountId, true);
-        assert.deepEqual(refused, { result: { type: 'error', code: 'cloud_placement_unsupported', retryable: false },
-          effects: { preparation: 0, readiness: 0, vendorStarts: 0 } });
+        const managed = await run(custodianAccountId, true);
+        assert.deepEqual(managed.effects, { preparation: 1, readiness: 1, vendorStarts: 1 }, JSON.stringify(managed));
       }
       const owned = await run(custodianAccountId);
       assert.deepEqual(owned.effects, { preparation: 1, readiness: 1, vendorStarts: 1 }, JSON.stringify(owned));

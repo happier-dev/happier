@@ -18,52 +18,6 @@ afterEach(() => {
 });
 
 describe('session creation target preparation transport failures', () => {
-  it('refuses a Cloud Session sandbox placement before preparing or spawning the vendor runtime', async () => {
-    const serverId = 'srv_cloud_sandbox';
-    const executionTarget = { serverId, machineId: 'controller' };
-    httpGet.mockImplementation(async (url: string) => {
-      if (url.endsWith('/v1/account/encryption/currentness')) {
-        return { status: 200, data: { mode: 'plain', version: 1,
-          signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-      }
-      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (url.endsWith('/v1/home/governance/get')) return { status: 200, data: { homeDefaults: null } };
-      return { status: 404 };
-    });
-    httpPost.mockImplementation(async (url: string) => {
-      if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
-      return { status: 200, data: { status: 'ok', rows: [], nextCursor: null } };
-    });
-    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'cloud-controller-owner' })).toString('base64url')}.signature`;
-    const prepare = vi.fn(async () => { throw new Error('unexpected directory preparation'); });
-    const spawn = vi.fn(async () => { throw new Error('unexpected vendor launch'); });
-    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId,
-      serverIdentityId: serverId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://cloud-sandbox.test',
-      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
-      machineAdmissionTransport: async () => { throw new Error('unexpected input admission'); },
-      sessionSpawnDirectTargetTransport: { machineId: executionTarget.machineId,
-        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
-        prepare, spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
-      },
-    });
-    const creationKey = 'cloud-sandbox';
-    const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget,
-      directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
-      managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/repo' },
-      initialInput: { text: 'Read the README' },
-      configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
-        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
-        providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', providerSessionId: '5db9d20b-19f9-41b8-a786-0f42369fd81d' } },
-    });
-    const result = await deps.sessionSpawnNew!({ ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'cli',
-      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
-    });
-    expect(result).toMatchObject({ type: 'error', code: 'cloud_placement_unsupported', retryable: false });
-    expect(prepare).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
-  });
-
   it('keeps the approved controller location in the new Session recipe', async () => {
     const serverId = 'srv_controller_target_home';
     const controller = { machineId: 'controller', installationId: 'installation' };

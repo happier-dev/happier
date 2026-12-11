@@ -62,9 +62,11 @@ Session controller. Fresh launches carry an opaque `providerEnvironment`
 selection through Session configuration. The selected Agent plugin validates it
 at admission and records the admitted environment in its runtime descriptor.
 Exact continuation uses `providerSessionResume` and keeps the existing thread
-environment. Admission refuses Session-level managed placement, including a
-remote preset, with `cloud_placement_unsupported` before acquisition. A managed
-Machine remains eligible as the controller. Without a saved ID, Codex qualifies
+environment. Cloud can use an enrolled Machine, an admitted preset that enrolls
+a controller, or a supported sandbox. The ordinary launch owns acquisition and
+the controller's private runtime directory. Cloud placement requires no Project
+file transfer, including when a preset would otherwise copy Project files.
+Without a saved ID, Codex qualifies
 the selected checkout's GitHub.com origin and starts in its default hosted
 environment. A plain local folder is unsupported. Later sends address the exact
 thread ID and inherit that thread's environment. The normal Session event writer

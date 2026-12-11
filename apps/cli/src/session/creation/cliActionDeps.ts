@@ -305,15 +305,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
     return readSessionCreationTargetPreparationResultV1(rawPreparedTarget);
   };
   const admitSpawnPlacement = (
-    input: Pick<SessionSpawnNewInputV2, 'configuration' | 'managedTargetPlacement' | 'sessionPlacement'>,
-    context?: ActionExecutorContext,
+    input: Pick<SessionSpawnNewInputV2, 'configuration' | 'sessionPlacement'>,
   ) => {
     const placement = params.sessionSpawnBirthContext?.sessionPlacement ?? input.sessionPlacement;
     const cloudSelection = readAgentSessionCloudLaunchV1(input.configuration);
-    // A selected preset acquires a target for this invocation. An enrolled Machine
-    // can still serve as the controller when selected directly.
-    if (cloudSelection && (input.managedTargetPlacement || placement?.kind === 'in_place'
-      || placement?.kind === 'preset' || context?.sessionCreationDefaults?.managedPresetAcquisition)) {
+    // Workflow birth placement can override the placement validated at Action ingress.
+    if (cloudSelection && placement?.kind === 'in_place') {
       return { type: 'error', result: cloudPlacementRefusal } as const;
     }
     return { type: 'accepted', placement, cloudSelection } as const;
@@ -378,7 +375,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: false },
         };
       }
-      const admission = admitSpawnPlacement(input, context);
+      const admission = admitSpawnPlacement(input);
       if (admission.type === 'error') return admission;
       const { placement } = admission;
       const presetPlacement = await readPreparedPresetPlacement(context);
@@ -407,7 +404,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         : { type: 'not_required' as const, preparedTarget, presetPlacement };
     },
     sessionSpawnNew: async (input, continuation) => {
-      const admission = admitSpawnPlacement(input, input.context);
+      const admission = admitSpawnPlacement(input);
       if (admission.type === 'error') return admission.result;
       const { placement: sessionPlacement, cloudSelection } = admission;
       const [{ resolveSessionSpawnManagedDefaults }, { createAccountServerActionDeps },
@@ -1156,9 +1153,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // Resolve policy once. A retained Session may rejoin despite a later policy
       // refusal, so the fresh-only callback consumes the captured outcome.
       const isolationDecision = reviewedIsolation?.decision ?? captureSpawnIsolation(defaults.resolveIsolation);
-      if (cloudSelection && isolationDecision.ok && isolationDecision.value?.choice.kind === 'sandbox') {
-        return cloudPlacementRefusal;
-      }
       const prepareProjectFiles = needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement,
         projectFiles: effectiveProjectFiles, executionTarget });
       // The captured source path belongs to its Machine. Only the target owner
@@ -1540,7 +1534,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           prepareSessionIsolation,
           organizationPlacement: normalizedPlacement,
           ...(placementOrigin && placementOriginSupported ? { placementOrigin } : {}),
-          ...(managedTargetPlacement ? { managedTargetPlacement } : {}),
+          ...(managedTargetPlacement ? { managedTargetPlacement: cloudSelection && effectiveProjectFiles?.kind === 'none'
+            ? { ...managedTargetPlacement, projectFiles: effectiveProjectFiles }
+            : managedTargetPlacement } : {}),
           ...(authoringOrigin !== undefined ? { authoringOrigin } : {}),
           ...(resolvedModelSelection ? { modelSelection: resolvedModelSelection } : {}),
           ...(profileId ? { profileId } : {}),
