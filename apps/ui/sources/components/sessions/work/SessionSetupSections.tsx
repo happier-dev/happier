@@ -276,8 +276,9 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
   const triggerRows = React.useMemo(() => habitRow ? automations.rows.filter(row => row !== habitRow) : automations.rows,
     [automations.rows, habitRow]);
   // Retry and the pending/failed treatment cover the section's own read and the readers of what writes here.
-  const combined = React.useMemo(() => ({ ...automations, rows: triggerRows, read: { ...read, status, retry } }),
-    [automations, triggerRows, read, status, retry]);
+  const combined = React.useMemo(() => ({ ...automations, rows: triggerRows,
+    read: { ...read, status, retry, failure: read.failure ?? session?.failure } }),
+    [automations, triggerRows, read, status, retry, session?.failure]);
   // Who the habit runs is its own saved trigger's reviewers (the Session's lifetime set).
   const habitReviewers = React.useMemo(() => readReviewHabitReviewers(habitRow
     ? sessionSets.find(set => set.automationId === habitRow.automationId) : null), [habitRow, sessionSets]);

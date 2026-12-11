@@ -91,7 +91,8 @@ export function useSessionWorkflowContext(sessionId: string | null, options: Rea
     const status = read.status === 'failed' || (accountDemanded && accountRead.status === 'failed') ? 'failed'
         : read.status === 'loading' || (accountDemanded && accountRead.status === 'loading') ? 'loading'
             : 'ready';
-    return { read, sets, status: lifetime === null ? 'loading' as const : status,
+    // Whichever of the two reads failed names its typed cause for the section that presents the combined status.
+    return { read, sets, status: lifetime === null ? 'loading' as const : status, failure: read.failure ?? accountRead.failure,
         machineId, pullRequestLinks: read.pullRequestLinks ?? LOADING_LINKS, retry,
         observationFailure: failure?.scopeKey === scopeKey ? failure.value : null };
 }

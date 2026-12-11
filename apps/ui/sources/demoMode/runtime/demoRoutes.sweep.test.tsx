@@ -262,6 +262,8 @@ const routesRequiringDemoRefusal = new Set([
     'settings/prompts/docs/[id]/export',
     'settings/external-sessions',
     'settings/home',
+    'settings/secrets',
+    'settings/connected-services/secrets',
 ]);
 
 function usesSignedOutEntry(route: string): boolean {
@@ -286,6 +288,9 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'workflows/events/[eventKey]':
             // The Demo has no live event feed: the owner draws its own paused state instead of a feed.
             return has('workflow-events:pick:feed') && content.includes(t('workflows.events.paused'));
+        case 'settings/machines/pools/new':
+            // A creation form has no record to find: its editor is the page.
+            return has('settings.machinePools.editor.header') && has('settings.machinePools.editor.name');
         case 'settings/prompts/templates/[id]':
             return has('promptTemplate.header') && has('promptTemplate.token');
         case 'settings/connected-services/connect':
