@@ -261,8 +261,8 @@ describe('managed catalog original Account transport', () => {
   let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>;
   beforeAll(async () => { database = await createLightSqliteHarness({ tempDirPrefix: 'happier-fx16-catalog-', initAuth: true, initEncrypt: true,
     env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } }); }, 120_000);
-  beforeEach(async () => { await home.reset(); provisionerCatalog.reset(); channel = await createRequesterCurrentnessSocketHarness(); });
-  afterEach(async () => { await channel.close(); vi.restoreAllMocks(); });
+  beforeEach(async () => { vi.stubEnv('HAPPIER_CODEX_PATH', process.execPath); await home.reset(); provisionerCatalog.reset(); channel = await createRequesterCurrentnessSocketHarness(); });
+  afterEach(async () => { vi.unstubAllEnvs(); await channel.close(); vi.restoreAllMocks(); });
   afterAll(async () => { await pluginReloadController.shutdown(); await home.reset(); await database.close(); });
 
   it.each(([
@@ -412,7 +412,8 @@ describe('managed catalog original Account transport', () => {
     const serverUrl = channel.serverUrl;
     const machineId = `template-settlement-${mode}-${crypto.randomUUID()}`;
     const userToken = await createAccountTokenForTests(recipient.id, { kind: 'account', authority: 'present_user' });
-    const installedToken = await createAccountTokenForTests(machineCustodian.id, { kind: 'terminal', authority: 'account_automation' });
+    const installedToken = await createAccountTokenForTests(machineCustodian.id, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+    const installedSignInId = (await auth.verifyToken(installedToken))?.signIn?.id;
     const authorToken = await createAccountTokenForTests(author.id, { kind: 'account', authority: 'present_user' });
     const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
     let resolveRequesterRuntime: ResolveRequesterSessionRuntimeContext;
@@ -552,6 +553,7 @@ describe('managed catalog original Account transport', () => {
       }),
     });
     await db.machine.create({ data: { id: machineId, accountId: machineCustodian.id, installationId,
+      ...(installedSignInId ? { signInId: installedSignInId } : {}),
       installationPublicKey: software.pair.publicKey, metadata: software.readHomeMachine().metadata,
       dataEncryptionKey: Buffer.from(software.readHomeMachine().dataEncryptionKey!, 'base64'),
       metadataVersion: 1, active: true, lastActiveAt: new Date(),
@@ -671,6 +673,7 @@ describe('managed catalog original Account transport', () => {
     registerAuthPingRoute(app); registerAccountProfileRoute(app); registerPluginAvailabilityRoutes(app);
     const featurePayload = FeaturesResponseSchema.parse(createRootLayoutFeaturesResponse({
       features: { bots: { enabled: true }, automations: { enabled: true }, workflows: { enabled: true },
+        machines: { enabled: true, accessClassRead: { enabled: true } },
         ...(surface === 'voice' ? { voice: { enabled: true } } : {}) },
       capabilities: { ...resolveSessionProtocolCapabilitiesFeature().capabilities,
         ...(sharedSpawn ? resolveMachineRpcFeature(process.env).capabilities : {}),
@@ -1258,7 +1261,7 @@ describe('managed catalog original Account transport', () => {
             signal: lifetime.signal, turnOrigin: requireVoiceApproval ? 'synthetic' : 'person',
           })));
           const { voiceApprovalGuidance, ...execution } = reply;
-          if (requireVoiceApproval) expect(voiceApprovalGuidance).toBe('tap_required');
+          if (requireVoiceApproval) expect(voiceApprovalGuidance).toBe('spoken_decision');
           return ActionExecuteResultSchema.parse(execution);
         };
       }
@@ -2121,13 +2124,13 @@ describe('managed catalog original Account transport', () => {
             expect(original, JSON.stringify(original)).toMatchObject({ ok: true });
             if (!original.ok) throw new Error(original.errorCode);
             const prior = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(original.result);
-            expect(prior.run).toMatchObject({ state: 'failed', machineId });
+            expect(prior.run).toMatchObject({ state: 'interrupted', machineId });
             if (!prior.definition || !prior.acceptedContext) throw new Error('Accepted Setup unavailable');
             const { project, definition: _definition, originSessionId, ...start } = prepareWorkflowRunStartV1({ definition: prior.definition,
               acceptedContext: prior.acceptedContext, replay: { runId: originalRunId } });
             if (!project) throw new Error('Accepted Setup target unavailable');
             const runId = crypto.randomUUID();
-            const started = await ui.execute('workflow.run.start', { ...start, runId }, {
+            const started = await ui.executeConfirmed('workflow.run.start', { ...start, runId }, {
               ...context, defaultSessionMachineId: machineId,
               ...(originSessionId ? { defaultSessionId: originSessionId } : {}), externalActionTarget: { kind: 'machine', machineId,
                 project: projectAcceptedWorkflowRunTarget(project) },
@@ -2498,7 +2501,8 @@ describe('managed catalog original Account transport', () => {
     const io = new Server(createServer());
     app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
     enableErrorHandlers(app); enableAuthentication(app);
-    registerAccountEncryptionRoutes(app); registerAccountSettingsRoutes(app); machinesRoutes(app); artifactsRoutes(app);
+    registerAccountEncryptionRoutes(app); registerAccountSettingsRoutes(app); registerAutomationActionIndexRoutes(app);
+    machinesRoutes(app); artifactsRoutes(app);
     app.get('/v1/account/profile', async () => ({ id: account.id }));
     app.get('/v1/features', async () => FeaturesResponseSchema.parse({ features: {},
       capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
@@ -3982,8 +3986,9 @@ describe('managed catalog original Account transport', () => {
     app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
     enableErrorHandlers(app); enableAuthentication(app);
     registerAccountEncryptionRoutes(app); registerAccountSettingsRoutes(app); registerAccountProfileRoute(app);
+    registerAutomationActionIndexRoutes(app);
     registerPluginAvailabilityRoutes(app); machinesRoutes(app);
-    app.get('/v1/features', async () => FeaturesResponseSchema.parse({ features: {},
+    app.get('/v1/features', async () => FeaturesResponseSchema.parse({ features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
       capabilities: { serverIdentity: { serverIdentityId: homeId },
         guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } }));
     const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
