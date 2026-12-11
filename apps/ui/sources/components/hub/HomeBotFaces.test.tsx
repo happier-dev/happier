@@ -313,6 +313,28 @@ it('shows faces only in the sidebar Row, each name in its tooltip, and keeps the
   expect(screen.getTextContent()).toContain('Helper 0');
 });
 
+it.each(['home', 'phoneList', 'column'] as const)(
+  'keeps a Bot caption to one line in %s, so a long name ends in an ellipsis instead of breaking inside a word',
+  async (presentation) => {
+    await seedBots(3);
+    storage.setState({ settings: { ...storage.getState().settings, botFacesLayout: 'grid' as const } });
+    const screen = await renderScreen(
+      <InjectedAuthProvider credentials={null}>
+        <HomeBotFaces presentation={presentation} />
+      </InjectedAuthProvider>,
+    );
+    try {
+      const captions = screen.root.findAll(
+        (node) => node.props.variant === 'micro' && typeof node.props.children === 'string',
+      );
+      expect(captions.map((node) => node.props.children)).toEqual(expect.arrayContaining(['Helper 0', 'Helper 1', 'Helper 2']));
+      expect(captions.every((node) => node.props.numberOfLines === 1)).toBe(true);
+    } finally {
+      await screen.unmount();
+    }
+  },
+);
+
 it('draws nothing when the person turns Bot faces on Home off', async () => {
   await seedBots(3);
   const before = storage.getState();

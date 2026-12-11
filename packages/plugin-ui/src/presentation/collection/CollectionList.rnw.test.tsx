@@ -341,6 +341,52 @@ describe('HappierCollectionList (list presentation)', () => {
     }
   });
 
+  // BR-2 (boundary review 2026-12-11): a section heading's own operations (⋯, "+") are tier-three controls. Under a
+  // precise pointer they wait for the label's hover or focus, or while one of their menus is open; a browser that
+  // cannot hover (a finger) always shows them.
+  it('shows a disclosure label\'s actions only while it is hovered, focused or held open under a precise pointer, and always on touch', async () => {
+    const previousMatchMedia = globalThis.matchMedia;
+    const setPointer = (fine: boolean) => vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: fine && (query === '(pointer: fine)' || query === '(hover: hover)'),
+      addEventListener: () => {}, removeEventListener: () => {} }));
+    const glyphHost: HappierCollectionListHost = { ...host, useGroupGlyphColor: () => '#000' };
+    const label = (held = false) => (
+      <HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Leads" count={0}
+        disclosure={{ expanded: true, onToggle: () => {} }}
+        actions={<View testID="group-actions-probe" />} actionsHeld={held} />
+    );
+    const hiddenFrom = (container: HTMLElement, testID: string) => {
+      const target = container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+      expect(target).not.toBeNull();
+      for (let node: HTMLElement | null = target; node && node !== container; node = node.parentElement) {
+        if (getComputedStyle(node).opacity === '0') return true;
+      }
+      return false;
+    };
+    setPointer(true);
+    const mount = mountThroughReactNativeWeb(label());
+    try {
+      const root = mount.container.querySelector<HTMLElement>('[data-testid="group"]')!;
+      expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(true);
+      act(() => { root.dispatchEvent(new Event('pointerover', { bubbles: true })); });
+      expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(false);
+      act(() => { root.dispatchEvent(new Event('pointerout', { bubbles: true })); });
+      expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(true);
+      await mount.render(label(true));
+      expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(false);
+    } finally {
+      mount.unmount();
+    }
+    setPointer(false);
+    const touch = mountThroughReactNativeWeb(label());
+    try {
+      expect(hiddenFrom(touch.container, 'group-actions-probe')).toBe(false);
+    } finally {
+      touch.unmount();
+      vi.stubGlobal('matchMedia', previousMatchMedia);
+    }
+  });
+
   it('labels a group with its title and count', () => {
     const mount = mountThroughReactNativeWeb(
       <HappierCollectionListGroupLabel host={host} title="Available to install" count={4} first />,

@@ -39,7 +39,6 @@ import {
 } from '@/components/widgets/nearViewport';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -58,21 +57,20 @@ import { HomeHubReadingColumn } from './HomeHubSectionList';
 export type HomeBotFacesPresentation = 'home' | 'column' | 'phoneList';
 
 /** `names: false` draws the faces alone, each name in its tooltip and accessible name. */
-type FacesMetrics = Readonly<{ facePx: number; cellPx: number; nameLines: 1 | 2; names: boolean }>;
+type FacesMetrics = Readonly<{ facePx: number; cellPx: number; names: boolean }>;
 
 // Column Grid: 24 px faces in cells on the rows' gutter, as wide as puts the first face's edge on the column's text
 // edge, with the rows' glyphs and labels under it (owner, 2026-12-01: one set of sidebar lines). The phone list keeps
 // 30 in 62 (`botsRailPhone`).
 const COLUMN_FACE_PX = 24;
 const FACES_METRICS: Readonly<Record<HomeBotFacesPresentation, FacesMetrics>> = {
-  home: { facePx: 44, cellPx: 60, nameLines: 1, names: true },
+  home: { facePx: 44, cellPx: 60, names: true },
   column: {
     facePx: COLUMN_FACE_PX,
     cellPx: COLUMN_FACE_PX + 2 * (HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset),
-    nameLines: 2,
     names: true,
   },
-  phoneList: { facePx: 30, cellPx: 62, nameLines: 2, names: true },
+  phoneList: { facePx: 30, cellPx: 62, names: true },
 };
 /**
  * The sidebar's Row: the faces alone, left-aligned from the column's text edge with even gaps, each in a hover chip
@@ -82,11 +80,8 @@ const COLUMN_ROW_FACE_INSET_PX = 4;
 const COLUMN_ROW_METRICS: FacesMetrics = {
   facePx: COLUMN_FACE_PX,
   cellPx: COLUMN_FACE_PX + 2 * COLUMN_ROW_FACE_INSET_PX,
-  nameLines: 1,
   names: false,
 };
-
-const MICRO_LINE_HEIGHT_PX = Number(Typography.variant('micro').lineHeight ?? 0);
 
 /** The edge fade over a cut-off face: wide enough that the half face reads as "more", never as the end. */
 const RAIL_FADE_PX = 36;
@@ -358,12 +353,10 @@ function FaceCell(
         <Text
           variant="micro"
           emphasis={props.emphasized ? 'medium' : undefined}
-          numberOfLines={metrics.nameLines}
+          numberOfLines={1}
           style={[
             styles.name,
             props.emphasized ? styles.nameEmphasized : null,
-            // Two-line names keep both lines' height, so a short name never lifts its face off the row's line.
-            metrics.nameLines === 2 ? styles.nameTwoLines : null,
           ]}
         >
           {props.name}
@@ -456,9 +449,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   nameEmphasized: {
     color: theme.colors.text.primary,
-  },
-  nameTwoLines: {
-    minHeight: 2 * MICRO_LINE_HEIGHT_PX,
   },
   allBots: {
     alignItems: 'center',
