@@ -4,7 +4,7 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, 
 import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { availableParallelism, hostname } from 'node:os';
-import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers, isTypeScriptCompilationClass } from '../dev_targets/command_resources.mjs';
+import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
@@ -328,7 +328,7 @@ export function createAdmissionBroker({ root,
   let sample = { availableMemoryKiB: 0, totalMemoryKiB: 0, reservedMemoryKiB: 0,
     residentMemoryKiB: 0, unreservedMemoryKiB: 0, achievableMemoryKiB: 0 };
   let totalCpuCores;
-  let cpu = { pressure: 0, overrunCharges: new Map() };
+  let cpu = { pressure: 0, slotCharges: new Map() };
   let sampleCount = 0;
   let arrivalOrder = 0;
   let headPledge;
@@ -428,11 +428,14 @@ export function createAdmissionBroker({ root,
     return nearestRank(supersets, 0.5) ?? nearestRank(family, 0.5)
       ?? nearestRank(sameProjects, 0.5) ?? nearestRank(sameClass, 0.5);
   }
+  function recordedIdentityCpuMilliCores(key) {
+    return key ? nearestRank(recordedIdentityPeaks().get(cpuHistoryKey(key)) ?? [], 0.95) : undefined;
+  }
   function workerCeiling(item, cold) {
     // A smaller explicit limit retains modes such as single-threaded TypeScript.
     // A current catalog declaration still follows exact-identity history.
     if (Number.isSafeInteger(item.cpuCost) && item.cpuCost !== cold) return item.cpuCost;
-    const observed = nearestRank(recordedIdentityPeaks().get(cpuHistoryKey(identityKey(item))) ?? [], 0.95);
+    const observed = recordedIdentityCpuMilliCores(identityKey(item));
     return Math.min(totalCpuCores, observed === undefined ? cold : Math.ceil(observed * 1.5 / 1000));
   }
   function requestedColdFloorKiB(item) {
@@ -552,14 +555,14 @@ export function createAdmissionBroker({ root,
       ? slot.admittedAt + slot.p99DurationMs - now : undefined;
   }
   function slotResourceBudget(now = Date.now(), observation = cpu) {
-    const { pressure, overrunCharges } = observation;
+    const { pressure, slotCharges } = observation;
     let reservedMemoryKiB = 0;
     let reservedCpuCores = 0;
     let memoryReleasingWithinBoundKiB = 0;
     for (const slot of slots.values()) {
       const chargeKiB = slot.workingSetKiB ?? slot.floorKiB;
       reservedMemoryKiB += chargeKiB;
-      reservedCpuCores += overrunCharges.get(slot) ?? slot.cpuCores;
+      reservedCpuCores += slotCharges.get(slot) ?? slot.cpuCores;
       const remainingMs = remainingSlotTimeMs(slot, now);
       // Keep the existing release assumption for slots without a duration.
       // A known deadline that passed or lies beyond the bound cannot justify a pledge.
@@ -574,36 +577,45 @@ export function createAdmissionBroker({ root,
       memoryWithinBoundKiB: memoryBalanceKiB + memoryReleasingWithinBoundKiB };
   }
   function canRepriceCpu(slot) {
-    return (slot.admitted || slot.recovered) && isTypeScriptCompilationClass(slot.resourceClass ?? slot.className)
-      && slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt);
+    return (slot.admitted || slot.recovered) && !slot.missingCpuCharge;
   }
   function readCpuForOffer() {
-    const overrunCharges = new Map();
+    const slotCharges = new Map();
     try {
       const runnable = readCpuPressure();
       if (!Number.isSafeInteger(runnable) || runnable < 0) {
         throw Object.assign(new Error('Invalid runnable CPU observation'), { code: 'HSTACK_CPU_OBSERVATION_UNAVAILABLE' });
       }
-      const hardPids = [];
-      const overruns = new Map();
+      const hardPids = new Set();
+      const repriced = new Map();
       const now = Date.now();
+      const agedCpuWait = waiting.some(item => item.waitingForCpu && overdue(item, now) && ordinaryCapacityWaiter(item));
       for (const slot of slots.values()) {
         if (!slot.admitted && !slot.recovered) continue;
-        if (canRepriceCpu(slot) && remainingSlotTimeMs(slot, now) <= 0) overruns.set(slot.pid, slot);
-        else hardPids.push(slot.pid);
+        let floor;
+        if (canRepriceCpu(slot)) {
+          const observed = recordedIdentityCpuMilliCores(slot.identityKey);
+          if (remainingSlotTimeMs(slot, now) <= 0) floor = 1;
+          else if (observed !== undefined) floor = Math.min(slot.cpuCores, Math.ceil(observed / 1000));
+          else if (agedCpuWait) floor = 1;
+        }
+        if (floor === undefined) hardPids.add(slot.pid);
+        else repriced.set(slot.pid, { slot, floor });
       }
-      // The original grant still bounds the payload. Past its usual duration,
-      // charge the dedicated scope's live runnable work (at least one core).
-      // Hard scopes go first so a shared scope cannot discount two grants.
-      const onScope = overruns.size ? (pid, cores) => {
-        const slot = overruns.get(pid);
-        if (slot) overrunCharges.set(slot, Math.max(1, cores));
+      // Grant headroom to the payload at launch. For admission accounting,
+      // keep its unpadded learned demand or observed runnable work, whichever
+      // is higher. Overruns and cold jobs holding up an aged waiter can lend
+      // down to their live use, retaining one core. Unmeasured scopes keep
+      // their grant. Read hard scopes first so a shared scope discounts at most once.
+      const onScope = repriced.size ? (pid, cores) => {
+        const workload = repriced.get(pid);
+        if (workload && !hardPids.has(pid)) slotCharges.set(workload.slot, Math.max(workload.floor, cores));
       } : undefined;
-      const admitted = readAdmittedRunnableThreads([...hardPids, ...overruns.keys()], runnable, undefined, onScope);
-      return { pressure: runnable - admitted, overrunCharges };
+      const admitted = readAdmittedRunnableThreads([...hardPids, ...repriced.keys()], runnable, undefined, onScope);
+      return { pressure: runnable - admitted, slotCharges };
     } catch (error) {
       recordFailure(error);
-      return { pressure: totalCpuCores, overrunCharges: new Map() };
+      return { pressure: totalCpuCores, slotCharges: new Map() };
     }
   }
   function accountedCpuCores(item, workers) {
@@ -953,7 +965,8 @@ export function createAdmissionBroker({ root,
   }
   function hasCpuWait() {
     return waiting.some(item => !item.slot && !item.blocked && item.waitingForCpu)
-      && (cpu.pressure > 0 || [...slots.values()].some(canRepriceCpu));
+      && (cpu.pressure > 0 || [...slots.values()].some(slot =>
+        canRepriceCpu(slot) && (slot.cpuCores > 1 || cpu.slotCharges.get(slot) > 1)));
   }
   const coherenceRunning = () => [...slots.values()].some(slot => slot.admitted && isCoherence(slot));
   function refreshWatchers() {
@@ -1060,7 +1073,7 @@ export function createAdmissionBroker({ root,
     // the head. Evaluate on this release, never retroactively or on a new timer.
     if (headReservation(headPledge?.item).active) {
       headPledge.memoryKiB += slot.workingSetKiB ?? slot.floorKiB;
-      headPledge.cpuCores += cpu.overrunCharges.get(slot) ?? slot.cpuCores;
+      headPledge.cpuCores += cpu.slotCharges.get(slot) ?? slot.cpuCores;
     }
     return true;
   }

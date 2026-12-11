@@ -987,6 +987,88 @@ test('admitted scope runnable threads leave remaining cores available', linux, a
   assert.equal(outcome.reason, 'HSTACK_CPU_BUSY');
 });
 
+for (const learned of [true, false]) test(`a queued source bundle starts on quiet ${learned ? 'learned' : 'cold'} validation scopes`, { ...linux, timeout: 6000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const uid = process.getuid();
+  const pids = [900001, 900002, 900003, 900004];
+  const threadsFor = pid => [pid, pid + 10, pid + 20, pid + 30];
+  const proc = new Map([['/proc/self/cgroup', '0::/\n']]);
+  const threadFiles = new Map();
+  for (const pid of pids) {
+    const scope = `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-${pid}-fixture.scope`;
+    proc.set(`/proc/${pid}/cgroup`, `0::${scope}\n`);
+    const threadsFile = `/sys/fs/cgroup${scope}/cgroup.threads`;
+    threadFiles.set(pid, threadsFile);
+    proc.set(threadsFile, threadsFor(pid).join('\n'));
+  }
+  const setRunnable = (pid, cores) => {
+    threadsFor(pid).forEach((tid, index) => proc.set(`/proc/${tid}/stat`, `${tid} (validation) ${index < cores ? 'R' : 'S'} 0 0`));
+  };
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (path, ...args) => proc.get(path) ?? read(path, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  let runnable = 0;
+  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => runnable });
+  const className = 'validation';
+  const entry = 'node validation-cpu-fixture.mjs';
+  const key = JSON.stringify(['cpu-millicores/validation', '.', entry, []]);
+  if (learned) await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [1500] }));
+  for (const pid of pids) {
+    const active = await (await acquire(root, 10, t, { className, component: '.', entry, pid })).admit();
+    assert.equal(active.admitted.workers, 3);
+    setRunnable(pid, 3);
+    runnable += 3;
+  }
+  const bundle = await acquire(root, 25, t, { className: 'source-bundle',
+    entry: 'node apps/stack/scripts/build/build_source_runtime.mjs' });
+  const full = await requestAdmissionSample(root);
+  assert.equal(full.activeCount, 4);
+  assert.equal(full.waitingCount, 1);
+  assert.equal(full.reservedCpuCores, 12);
+  assert.ok(full.availableMemoryKiB - full.reservedMemoryKiB >= 25);
+  assert.equal(clock.active.size, 1, 'the CPU waiter uses the existing capacity catch-up');
+
+  for (const pid of pids) setRunnable(pid, 1);
+  proc.delete(threadFiles.get(pids[0]));
+  runnable = 4;
+  const checkCapacity = async () => {
+    const probe = await request(root, { kind: 'check', className: 'source-bundle', floorKiB: 10 });
+    const result = await probe.next();
+    probe.socket.destroy();
+    return result;
+  };
+  if (!learned) {
+    await clock.tick();
+    assert.equal((await checkCapacity()).reason, 'HSTACK_CPU_BUSY', 'cold grants hold before the wait bound');
+    assert.equal(clock.active.size, 1, 'the existing catch-up stays armed while capacity is unavailable');
+    now += headReservationDelayMs;
+  }
+  const ready = await checkCapacity();
+  assert.equal(ready.kind, 'admitted', `observed CPU should be available; broker says ${ready.reason}`);
+  await clock.tick();
+  const started = await bundle.admit();
+  assert.equal(started.admitted.workers, 2);
+  const quieter = await requestAdmissionSample(root);
+  assert.equal(quieter.activeCount, 5, 'no incumbent finished');
+  assert.equal(quieter.waitingCount, 0);
+  assert.equal(quieter.reservedCpuCores, 3 + 3 * (learned ? 2 : 1) + 2,
+    'missing scope keeps its grant and measured scopes retain their applicable floor');
+  assert.equal(quieter.cpuPressureCores, 1, 'unattributable work stays charged as host pressure');
+  assert.equal(clock.active.size, 0, 'admission withdraws the catch-up when no waiter remains');
+
+  if (learned) {
+    setRunnable(pids[1], 4);
+    runnable += 3;
+    const busy = await checkCapacity();
+    assert.equal(busy.reason, 'HSTACK_CPU_BUSY');
+    assert.equal(busy.reservedCpuCores, 13, 'a runnable burst must be counted even above the original grant');
+  }
+});
+
 test('overrun compilation grants make room for a fifth compile when their scopes are quiet', { ...linux, timeout: 6000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

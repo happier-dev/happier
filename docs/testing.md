@@ -1536,9 +1536,12 @@ Remote Stack retirement in current 0.3 development uses the canonical trusted-pr
 In current 0.3 development, runtime builds use native AUTO to select and synchronize an eligible worker from the command pool. Daemon builds prefer eligible native OS/architecture workers over supported cross builders; server/web placement keeps load-based ranking. A capacity wait retains the selected worker's native queue position without spawning alternative launchers. The launcher forwards `--control-stdin` directly: the admitted worker emits READY before the controller sends its build request, and a started worker's result never triggers payload replay. Explicit local placement and unavailable-target local fallback use the same native admission owner.
 
 In current 0.3 development, `admission_broker.mjs` is the Linux queue owner.
-It considers requests from oldest to newest. The oldest eligible waiter's
-pledge holds subsequent releases only after its measured 22m24s wait bound;
-before then, released capacity can also backfill younger fitting requests. Eligibility requires the minimum floor to fit
+Repo-local source reloads lead the service order. Requests past their learned
+class duration come next in arrival order, followed by requests past the
+22m24s wait bound in arrival order, then by class rank with arrival as the
+tiebreaker. Preparation priority and head eligibility can change while a
+request waits. A memory-blocked eligible head can hold capacity as soon as its
+floor is achievable. Eligibility requires the minimum floor to fit
 current achievable memory and, once aged, the memory available within another
 wait bound. A waiter retains its age and becomes eligible when capacity recovers. Once its floor fits, the head receives capacity first.
 The broker's published `unreservedMemoryKiB` deducts the same pledge, so AUTO
@@ -1549,6 +1552,13 @@ requests release their offered capacity and partial leases, then wait for their
 own resource changes. A head blocked by an active publication also waits without
 reserving its floor before its first offer. A physically fitting request can wait without an admission
 deadline; `--no-wait` instead returns a typed busy result.
+For CPU, the worker grant includes headroom above the exact identity's
+successful-run history. A readable dedicated scope charges the larger of its
+rounded historical CPU demand and its current runnable threads, with the
+historical floor bounded by the grant. After a duration overrun, or when an
+aged CPU waiter is held up by a cold scope, that scope charges at least one core
+plus any runnable demand above it. Offered work and unmeasurable scopes keep
+their grants. The existing capacity catch-up revisits blocked CPU requests.
 Source-workspace plugin packs, author checks and interactive daemon
 registration wait for compiler capacity when declared bundled author
 dependencies need rebuilding. The same package batch owns the reservation,
