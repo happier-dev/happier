@@ -43,6 +43,7 @@ export type WorkflowInspectorProps = Readonly<{
     onChangeGroupDisclosure?: (groupId: string, expanded: boolean) => void;
     /** Closes the popover presentation ("Done"). */
     onDone?: () => void;
+    onShowResult?: () => void;
     authoringFacts?: SessionAuthoringControlFacts;
     existingSessions?: readonly WorkflowExistingSessionOption[];
     sessionOptionsStatus?: React.ComponentProps<typeof WorkflowContinuityControls>['sessionOptionsStatus'];
@@ -65,7 +66,7 @@ export function WorkflowInspector(props: WorkflowInspectorProps): React.ReactEle
     const block = findWorkflowBlock(props.draft, props.subject.blockId);
     // A subject that no longer resolves renders nothing and the host closes its presentation.
     if (block === null) return null;
-    // Keyed by block so a pushed page (Result, Only run when) never carries over to another block.
+    // Keyed by block so a pushed settings page never carries over to another block.
     return <WorkflowStepPlaceContext.Provider value={props.place ?? null}>
         <WorkflowBlockOptions key={block.id} {...props} block={block} />
     </WorkflowStepPlaceContext.Provider>;

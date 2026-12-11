@@ -1450,7 +1450,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     composerScope={props.composerScope}
                     inspector={buildSettingsProps(settingsPopover.blockId)}
                     editable={documentEditable}
-                    {...(onShowResult === undefined ? {} : { onShowResult })}
+                    onShowResult={onShowResult}
                     testIDPrefix={`${testIDPrefix}-step-io`}
                 />
             ) : settingsBlockKind === 'code' ? () => (
@@ -1467,10 +1467,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     testIDPrefix={`${testIDPrefix}-step-io`}
                 />
             ) : null}
-            settings={(
+            settings={({ onShowResult }) => (
                 <WorkflowEditorInspector
                     {...buildSettingsProps(settingsPopover.blockId)}
                     onDone={closeSettingsPopover}
+                    onShowResult={onShowResult}
                 />
             )}
             {...(stepIoValueContext === undefined ? {} : { valueContext: stepIoValueContext })}

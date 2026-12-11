@@ -74,6 +74,9 @@ export type WorkflowTestStepRequest = Readonly<{
   seed?: Readonly<{ seededFromRunId: string; sourceAttemptId: string }>;
 }>;
 
+type WorkflowStepIoNavigation = Readonly<{ onShowResult: () => void }>;
+type WorkflowStepIoSettings = React.ReactNode | ((navigation: WorkflowStepIoNavigation) => React.ReactNode);
+
 const NO_PINS: readonly WorkflowPinnedOutput[] = Object.freeze([]);
 
 function readBlockFacts(
@@ -115,10 +118,10 @@ export function WorkflowStepIoOverlay(
     anchorRef: React.RefObject<View | null>;
     /** The Step tab, for a prompt step; `null` for every other block. */
     renderStepTab:
-      | ((input: Readonly<{ onShowResult?: () => void }>) => React.ReactNode)
+      | ((navigation: WorkflowStepIoNavigation) => React.ReactNode)
       | null;
     /** The block's settings (Step options in the overlay's presentation). */
-    settings: React.ReactNode;
+    settings: WorkflowStepIoSettings;
     valueContext?: WorkflowValueContext;
     /** The Run "Last run" reads: the debugged Run, the latest test run, or the workflow's most recent Run. */
     runId: string | null;
@@ -169,50 +172,15 @@ export function WorkflowStepIoOverlay(
     props.pinScope?.workflowId ?? null,
   );
   const pins = props.pinScope === null ? NO_PINS : livePins;
-  const remembered = useWorkflowStepIoPaneWidths();
-  const [overlayWidth, setOverlayWidth] = React.useState<number | null>(null);
-  const [expanded, setExpanded] = React.useState(false);
   const [kind, name, label] =
-    facts === null
-      ? [null, '', '']
-      : (JSON.parse(facts) as [string, string, string]);
-  const hasStepTab = props.renderStepTab !== null && (kind === 'step' || kind === 'code');
-  const [centreTab, setCentreTab] = React.useState<WorkflowStepIoCentreTab>(
-    props.initialTab === 'step' ? 'step' : 'settings',
-  );
-  const shownCentre: WorkflowStepIoCentreTab = hasStepTab
-    ? centreTab
-    : 'settings';
-  const [phoneTab, setPhoneTab] = React.useState<WorkflowStepIoTab>(
-    props.initialTab,
-  );
-  const presentation = resolveWorkflowStepIoPresentation({
-    compact: props.compact,
-    overlayWidthPx: overlayWidth,
-  });
-  const tabs = presentation === 'tabs';
-  const shownPhoneTab: WorkflowStepIoTab =
-    phoneTab === 'step' && !hasStepTab ? 'settings' : phoneTab;
-
-  useEscapeLayer({
-    priority: ESCAPE_LAYER_PRIORITIES.overlay,
-    focusReturnRef: props.anchorRef,
-    onEscape: () => {
-      props.onClose();
-      return true;
-    },
-  });
-
-  const onLayout = React.useCallback((event: LayoutChangeEvent) => {
-    const width = Math.round(event.nativeEvent.layout.width);
-    setOverlayWidth((current) => (current === width ? current : width));
-  }, []);
+    facts === null ? [null, '', ''] : (JSON.parse(facts) as [string, string, string]);
+  const renderStepTab = kind === 'step' || kind === 'code' ? props.renderStepTab : null;
 
   if (facts === null) return null;
 
   // A value pressed in Input joins the prompt as a typed reference, one undoable document edit.
   const insert =
-    hasStepTab && props.editable
+    renderStepTab !== null && props.editable
       ? (option: WorkflowConditionValueOption) =>
           props.onChange(
             updateWorkflowBlock(draftStore.get(), blockId, (current) =>
@@ -294,15 +262,8 @@ export function WorkflowStepIoOverlay(
       testIDPrefix={id}
     />
   );
-  const centre =
-    shownCentre === 'step' && props.renderStepTab !== null
-      ? props.renderStepTab(
-          tabs ? { onShowResult: () => setPhoneTab('output') } : {},
-        )
-      : props.settings;
-
   const header = (
-    <View style={styles.header}>
+    <>
       <View style={styles.title}>
         <InlineTextField
           style={styles.titleText}
@@ -348,6 +309,92 @@ export function WorkflowStepIoOverlay(
           testID={`${id}-test-step`}
         />
       )}
+    </>
+  );
+
+  return (
+    <WorkflowStepIoFrame
+      testID={id}
+      label={label}
+      initialTab={props.initialTab}
+      compact={props.compact}
+      anchorRef={props.anchorRef}
+      onClose={props.onClose}
+      header={header}
+      inputPane={inputPane}
+      outputPane={outputPane}
+      renderStepTab={renderStepTab}
+      settings={props.settings}
+    />
+  );
+}
+
+/** Shared Step I/O presentation for authored blocks and triggers. The subject supplies its content and writes. */
+export function WorkflowStepIoFrame(props: Readonly<{
+  testID: string;
+  label: string;
+  initialTab: WorkflowStepIoTab;
+  compact: boolean;
+  anchorRef: React.RefObject<View | null>;
+  onClose: () => void;
+  header?: React.ReactNode;
+  inputPane: React.ReactNode;
+  outputPane: React.ReactNode;
+  renderStepTab?: ((navigation: WorkflowStepIoNavigation) => React.ReactNode) | null;
+  settings: WorkflowStepIoSettings;
+}>): React.ReactElement {
+  const { testID: id, label, inputPane, outputPane } = props;
+  const remembered = useWorkflowStepIoPaneWidths();
+  const [overlayWidth, setOverlayWidth] = React.useState<number | null>(null);
+  const [expanded, setExpanded] = React.useState(false);
+  const renderStepTab = props.renderStepTab ?? null;
+  const hasStepTab = renderStepTab !== null;
+  const [centreTab, setCentreTab] = React.useState<WorkflowStepIoCentreTab>(
+    props.initialTab === 'step' ? 'step' : 'settings',
+  );
+  const shownCentre: WorkflowStepIoCentreTab = hasStepTab
+    ? centreTab
+    : 'settings';
+  const [phoneTab, setPhoneTab] = React.useState<WorkflowStepIoTab>(
+    props.initialTab,
+  );
+  const presentation = resolveWorkflowStepIoPresentation({
+    compact: props.compact,
+    overlayWidthPx: overlayWidth,
+  });
+  const tabs = presentation === 'tabs';
+  const hasInput = inputPane !== null && inputPane !== undefined;
+  const shownPhoneTab: WorkflowStepIoTab =
+    (phoneTab === 'step' && !hasStepTab) || (phoneTab === 'input' && !hasInput) ? 'settings' : phoneTab;
+  const outputScrollRef = React.useRef<ScrollView>(null);
+  const onShowResult = React.useCallback(() => {
+    if (tabs) setPhoneTab('output');
+    else outputScrollRef.current?.scrollTo({ y: 0, animated: true });
+  }, [tabs]);
+  const navigation = { onShowResult };
+
+  useEscapeLayer({
+    priority: ESCAPE_LAYER_PRIORITIES.overlay,
+    focusReturnRef: props.anchorRef,
+    onEscape: () => {
+      props.onClose();
+      return true;
+    },
+  });
+
+  const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+    const width = Math.round(event.nativeEvent.layout.width);
+    setOverlayWidth((current) => (current === width ? current : width));
+  }, []);
+
+  const centre =
+    shownCentre === 'step' && renderStepTab !== null
+      ? renderStepTab(navigation)
+      : typeof props.settings === 'function' ? props.settings(navigation) : props.settings;
+
+  const header = (
+    <View style={styles.header}>
+      {props.header ?? <Text style={[styles.title, styles.titleText]}>{label}</Text>}
       {tabs ? null : (
         <IconButton
           iconName={expanded ? 'arrows-in' : 'arrows-out'}
@@ -400,7 +447,7 @@ export function WorkflowStepIoOverlay(
       <View style={styles.centreTabs}>
         <SegmentedTabBar<WorkflowStepIoTab>
           tabs={[
-            { id: 'input', label: t('workflows.run.stepIo.input') },
+            ...(hasInput ? [{ id: 'input' as const, label: t('workflows.run.stepIo.input') }] : []),
             ...(hasStepTab
               ? [{ id: 'step' as const, label: t('workflows.run.stepIo.step') }]
               : []),
@@ -414,7 +461,7 @@ export function WorkflowStepIoOverlay(
           }}
           accessibilityLabel={label}
           testID={`${id}-tabs`}
- testIDPrefix={`${id}-tabs`}
+          testIDPrefix={`${id}-tabs`}
         />
       </View>
       {shownPhoneTab === 'step' || shownPhoneTab === 'settings' ? (
@@ -427,7 +474,7 @@ export function WorkflowStepIoOverlay(
     </View>
   ) : (
     <View style={styles.columns}>
-      <ResizableDockedPane
+      {hasInput ? <ResizableDockedPane
         widthPx={fitted.input}
         minWidthPx={WORKFLOW_STEP_IO_SIDE_MIN_PX}
         maxWidthPx={
@@ -447,7 +494,7 @@ export function WorkflowStepIoOverlay(
             {inputPane}
           </ScrollView>
         </View>
-      </ResizableDockedPane>
+      </ResizableDockedPane> : null}
       <View style={styles.centre} testID={`${id}-centre`}>
         <View style={styles.columnHeader}>
           <Text style={styles.columnHeaderTitle}>{t('workflows.run.stepIo.settings')}</Text>
@@ -461,7 +508,7 @@ export function WorkflowStepIoOverlay(
         maxWidthPx={
           overlayWidth === null
             ? fitted.output
-            : maxWorkflowStepIoSideWidth(overlayWidth, fitted.input)
+            : maxWorkflowStepIoSideWidth(overlayWidth, hasInput ? fitted.input : 0)
         }
         onCommitWidthPx={(width) =>
           rememberWorkflowStepIoPaneWidth('output', width)
@@ -471,7 +518,7 @@ export function WorkflowStepIoOverlay(
         testID={`${id}-output-pane`}
       >
         <View style={[styles.fill, styles.outputPaneFrame]}>
-          <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
+          <ScrollView ref={outputScrollRef} style={styles.fill} keyboardShouldPersistTaps="handled">
             {outputPane}
           </ScrollView>
         </View>

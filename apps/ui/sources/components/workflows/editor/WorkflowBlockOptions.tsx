@@ -59,7 +59,6 @@ import { formatWorkflowGroupSentence, WorkflowGroupOptions } from './WorkflowGro
 import type { WorkflowInspectorProps } from './WorkflowInspector';
 import { formatWorkflowLoopSentence, WorkflowLoopOptions } from './WorkflowLoopEditor';
 import { formatWorkflowResultSummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
-import { WorkflowResultFieldsEditor } from './WorkflowResultFieldsEditor';
 import {
     WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE,
     WorkflowFieldReset,
@@ -99,7 +98,7 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
  * copy of the draft.
  */
 
-type OptionsPage = 'main' | 'result' | 'condition';
+type OptionsPage = 'main' | 'condition';
 
 const BOTTOM_EDGE = { bottom: true } as const;
 
@@ -203,8 +202,7 @@ function blockTitle(block: WorkflowBlock): string {
     return workflowBlockReferenceLabel(block);
 }
 
-function subPageTitle(page: OptionsPage, block: WorkflowBlock): string | null {
-    if (page === 'result') return t('workflows.page.inspector.resultTitle');
+function subPageTitle(page: OptionsPage): string | null {
     if (page === 'condition') return t('workflows.condition.whenTitle');
     return null;
 }
@@ -285,7 +283,7 @@ export function WorkflowSettingsFrame(props: Readonly<{
 export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ block: WorkflowBlock }>): React.ReactElement {
     const { block, draft, onChange, testIDPrefix } = props;
     const [page, setPage] = React.useState<OptionsPage>('main');
-    const subPage = subPageTitle(page, block);
+    const subPage = subPageTitle(page);
 
     return (
         <WorkflowSettingsFrame
@@ -326,8 +324,6 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
                         />
                     </SectionContentRow>
                 </ItemGroup>
-            ) : page === 'result' ? (
-                <ResultPage {...props} />
             ) : (
                 <MainPage {...props} onOpenPage={setPage} />
             )}
@@ -524,7 +520,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                             testID={`${testIDPrefix}-result`}
                             title={t('workflows.page.inspector.resultTitle')}
                             subtitle={formatWorkflowResultSummary(block.result)}
-                            onPress={() => props.onOpenPage('result')}
+                            onPress={props.onShowResult}
                         />
                     </ItemGroup>
                     {onlyRunWhen}
@@ -555,7 +551,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                             testID={`${testIDPrefix}-result`}
                             title={t('workflows.page.inspector.resultTitle')}
                             subtitle={formatWorkflowResultSummary(block.output)}
-                            onPress={() => props.onOpenPage('result')}
+                            onPress={props.onShowResult}
                         />
                     </ItemGroup>
                     <AdvancedGroup {...props} />
@@ -612,21 +608,6 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                 </ItemGroup>
             );
     }
-}
-
-/** The Result destination: a step's, Wait's, or Code step's result shape, pushed into the same surface (04 §6.1). */
-function ResultPage(props: WorkflowInspectorProps & Readonly<{ block: WorkflowBlock }>): React.ReactElement | null {
-    const { block } = props;
-    if (block.kind !== 'step' && block.kind !== 'wait' && block.kind !== 'code') return null;
-    return (
-        <WorkflowResultFieldsEditor
-            draft={props.draft}
-            block={block}
-            onChange={props.onChange}
-            editable={props.documentEditable !== false}
-            testIDPrefix={props.testIDPrefix}
-        />
-    );
 }
 
 /** Advanced: the result-wait deadline, a quiet summary until set or opened. */
@@ -844,16 +825,6 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, step.id, timeoutMs))}
                         testIDPrefix={testIDPrefix}
                     />
-                    {settingsTab ? null : (
-                        <StepOptionRow trackKey="result" label={t('workflows.page.inspector.resultTitle')}>
-                            <StepOptionPushValue
-                                testID={`${testIDPrefix}-result`}
-                                label={t('workflows.page.inspector.resultTitle')}
-                                value={formatWorkflowResultSummary(step.result)}
-                                onPress={() => props.onOpenPage('result')}
-                            />
-                        </StepOptionRow>
-                    )}
                     {/* Adding an input lives with Result (named results), not on the step's footer, so selecting a step never
                         reveals a row (DESIGN-7 N27): the editor's "+" action on the label edge, its own line under Returns
                         (WF-ACCEPT-1119B fix 2). The new input is edited in the document, where bound inputs read. */}

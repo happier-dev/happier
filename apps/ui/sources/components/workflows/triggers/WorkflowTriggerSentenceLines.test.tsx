@@ -56,6 +56,7 @@ describe('editing a sentence trigger filter', () => {
     try {
       expect(buildTriggerDefinition({ when: current, enabled: true, sessionId: null })).not.toBeNull();
       await screen.pressByTestIdAsync('p-sentence-trigger:habit-detail');
+      expect(screen.findByTestId('p-sentence-trigger:habit-detail-step-io')).not.toBeNull();
       await screen.pressByTestIdAsync('automation-event-filter-add-clause');
       expect(current).toMatchObject({ filterInvalid: true });
       expect(screen.findByTestId('habit')).not.toBeNull();
@@ -76,6 +77,25 @@ describe('editing a sentence trigger filter', () => {
       expect(screen.findByTestId(valueID)?.props.value).toBe('');
     } finally { await screen.unmount(); }
   });
+});
+
+it('collapses the Input tab for a schedule and retains that trigger’s Settings and Output', async () => {
+  const screen = await renderScreen(
+    <WorkflowSentenceRowsContext.Provider value>
+      <WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]} onAdd={() => {}}
+        onStartsOpenChange={() => {}} editable={false}
+        lines={[{ key: 'schedule', startId: null, startTitle: 'On a schedule', detail: 'Weekdays', enabled: true,
+          incomplete: false, payloadless: true, onSelectStart: () => {}, onRemove: () => {}, renderRows: () => null }]}
+      />
+    </WorkflowSentenceRowsContext.Provider>,
+  );
+  const editor = 'p-sentence-trigger:schedule-detail-step-io';
+  try {
+    await screen.pressByTestIdAsync('p-sentence-trigger:schedule-detail');
+    expect(screen.findHostByTestId(`${editor}-tabs:settings`)).not.toBeNull();
+    expect(screen.findHostByTestId(`${editor}-tabs:input`)).toBeNull();
+    expect(screen.findHostByTestId(`${editor}-tabs:output`)).not.toBeNull();
+  } finally { await screen.unmount(); }
 });
 
 describe('the sentence When clause as labelled rows (phone builder sheet)', () => {

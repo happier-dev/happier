@@ -33,6 +33,9 @@ import { useWorkflowSessionBinding } from '../editor/useWorkflowSessionBinding';
 import { WorkflowBlockListEditor } from '../editor/WorkflowBlockListEditor';
 import { WorkflowEventValueContext } from '../editor/WorkflowEventValueContext';
 import { WorkflowInspector } from '../editor/WorkflowInspector';
+import { WorkflowStepIoOverlay } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { WorkflowStepIoStepTab } from '../editor/stepIo/WorkflowStepIoStepTab';
+import { useWorkflowRunInvocationHistory } from '../run/useWorkflowRunInvocationHistory';
 import { useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { renderWorkflowCardFieldRow } from '../editor/workflowCardFieldRow';
 import { WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
@@ -50,6 +53,7 @@ const BUILDER_MAX_HEIGHT_PX = 720;
 const TEST_ID = 'workflow-builder';
 
 const NO_INPUTS: readonly never[] = [];
+const noRunSelection = () => {};
 const readBlocks = (draft: { blocks: readonly WorkflowBlock[] }) =>
   draft.blocks;
 const readName = (draft: { name: string }) => draft.name;
@@ -127,9 +131,18 @@ function WorkflowSentenceBuilderBody(
   const name = useWorkflowEditorSelector(draftStore, readName);
   const step = blocks[0] ?? null;
   const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
-  const [customizingBlockId, customizeBlock] = React.useState<string | null>(null);
+  const [stepOptions, setStepOptions] = React.useState<{
+    blockId: string;
+    anchorRef: React.RefObject<View | null>;
+  } | null>(null);
+  const closeStepOptions = React.useCallback(() => setStepOptions(null), []);
+  const openStepOptions = React.useCallback((blockId: string, anchorRef: React.RefObject<View | null>) => {
+    selectBlock(blockId);
+    setStepOptions({ blockId, anchorRef });
+  }, []);
+  const runHistory = useWorkflowRunInvocationHistory(null, lifetime);
   const selectSentenceBlock = React.useCallback((blockId: string | null) => {
-    customizeBlock(null);
+    setStepOptions(null);
     selectBlock(blockId);
   }, []);
   const machine = useServerScopedMachine(serverId, project?.machineId ?? null);
@@ -192,11 +205,12 @@ function WorkflowSentenceBuilderBody(
       }}
     />
   );
-  const validation = validateWorkflowEditorPage(draftStore.get(), {
+  const readValidation = (draft: ReturnType<typeof readDraft>) => validateWorkflowEditorPage(draft, {
     stagedAttachments: composerCustody.readStagedAttachments(),
     authoringFacts: host.authoringFacts,
     triggerEvents: triggers.triggerEvents,
   });
+  const validation = readValidation(readDraft());
   const close = props.onRequestClose;
   const openEditor = () => {
     const route = sentence.openInEditor();
@@ -237,6 +251,10 @@ function WorkflowSentenceBuilderBody(
     onChange: changeProject,
     accountLifetime: lifetime,
   } satisfies NonNullable<React.ComponentProps<typeof WorkflowInspector>['place']>;
+  const inspector = {
+    presentation: 'pane' as const, onChange, documentEditable: true, validation,
+    authoringFacts: host.authoringFacts, place, testIDPrefix: `${TEST_ID}-inspector`,
+  };
   return (
     <FloatingOverlay
       maxHeight={props.maxHeight}
@@ -303,20 +321,7 @@ function WorkflowSentenceBuilderBody(
             whenClause={whenClause}
             place={place}
             composerScope={host.composerScope}
-            renderStepCard={(blockId) => customizingBlockId ? (
-              <WorkflowInspector
-                subject={{ kind: 'block', blockId: customizingBlockId }}
-                presentation="popover"
-                draft={draftStore.get()}
-                onChange={onChange}
-                documentEditable
-                validation={validation}
-                authoringFacts={host.authoringFacts}
-                place={place}
-                onDone={() => customizeBlock(null)}
-                testIDPrefix={`${TEST_ID}-inspector`}
-              />
-            ) : (
+            renderStepCard={(blockId) => (
               <WorkflowBlockListEditor
                 draft={draftStore.get()}
                 readDraft={readDraft}
@@ -329,7 +334,8 @@ function WorkflowSentenceBuilderBody(
                 composerCustody={composerCustody}
                 onChange={onChange}
                 onSelect={selectSentenceBlock}
-                onCustomize={customizeBlock}
+                onCustomize={openStepOptions}
+                editingBlockId={stepOptions === null ? undefined : null}
                 onlyBlockId={blockId}
                 // A new sentence is incomplete by design; Save stays disabled until it is not.
                 revealIssues={false}
@@ -344,6 +350,51 @@ function WorkflowSentenceBuilderBody(
         </WorkflowSentenceRowsContext.Provider>
         </WorkflowEventValueContext.Provider>
         {savesAs}
+        <WorkflowEventValueContext.Provider value={eventValueContext}>
+          {stepOptions === null ? null : (
+            <WorkflowStepIoOverlay
+              key={stepOptions.blockId}
+              draftStore={draftStore}
+              blockId={stepOptions.blockId}
+              initialTab="settings"
+              onChange={onChange}
+              editable
+              compact={props.sheet}
+              anchorRef={stepOptions.anchorRef}
+              renderStepTab={({ onShowResult }) => <WorkflowStepIoStepTab
+                draftStore={draftStore}
+                blockId={stepOptions.blockId}
+                onChange={onChange}
+                readValidation={readValidation}
+                revealIssues={false}
+                composerCustody={composerCustody}
+                composerScope={host.composerScope}
+                inspector={inspector}
+                editable
+                onShowResult={onShowResult}
+                testIDPrefix={`${TEST_ID}-step-io`}
+              />}
+              settings={({ onShowResult }) => <WorkflowInspector
+                {...inspector}
+                onShowResult={onShowResult}
+                subject={{ kind: 'block', blockId: stepOptions.blockId }}
+                draft={readDraft()}
+              />}
+              valueContext={eventValueContext}
+              runId={null}
+              runChoices={NO_INPUTS}
+              onSelectRun={noRunSelection}
+              runDefinition={null}
+              runHistory={runHistory}
+              runLifetime={lifetime}
+              debugCut={null}
+              canSeedRun={false}
+              pinScope={null}
+              onClose={closeStepOptions}
+              testIDPrefix={TEST_ID}
+            />
+          )}
+        </WorkflowEventValueContext.Provider>
       </View>
     </FloatingOverlay>
   );

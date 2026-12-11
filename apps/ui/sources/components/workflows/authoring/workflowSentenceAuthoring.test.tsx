@@ -235,6 +235,10 @@ it('opens both conditional Sentence branches in their existing cards and retains
                 await act(async () => screen.changeTextByTestId(`workflow-builder-action-${id}-field-message-text`, text));
             }
             await screen.pressByTestIdAsync('workflow-builder-sentence-step:then-message');
+            await screen.pressByTestIdAsync('workflow-builder-action-then-message-options');
+            expect(screen.findHostByTestId('workflow-builder-step-io-close')).not.toBeNull();
+            await screen.pressByTestIdAsync('workflow-builder-step-io-close');
+            expect(screen.findHostByTestId('workflow-builder-step-io-close')).toBeNull();
             expect(screen.findAllByType(WorkflowActionBlockEditor).filter(node => node.props.selected)
                 .map(node => node.props.block.id)).toEqual(['then-message']);
             const retained = await read();

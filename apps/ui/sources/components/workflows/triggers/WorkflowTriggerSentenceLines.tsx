@@ -7,8 +7,9 @@ import {
   DropdownMenu,
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
-import { Popover } from '@/components/ui/popover/Popover';
+import { useLayerOverlayPortal, useOverlayPortal } from '@/components/ui/popover/OverlayPortal';
+import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
+import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import {
@@ -17,6 +18,7 @@ import {
   WorkflowSentenceUnit,
   WorkflowSentenceWord,
 } from '../sentence/WorkflowSentenceChip';
+import { WorkflowStepIoFrame } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { TriggerEventStepContext, type TriggerEventStep } from './TriggerPluginEventRows';
 import type { WorkflowTriggerStartOption } from './workflowTriggerStarts';
@@ -41,9 +43,10 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   onRemove: () => void;
   /** The trigger's own rows from the When card (`WorkflowTriggerBlock`), opened from its detail chip. */
   renderRows: () => React.ReactNode;
+  payloadless?: boolean;
+  renderOutput?: () => React.ReactNode;
 }>;
 
-const SENTENCE_POPOVER_MAX_WIDTH_PX = 420;
 const REMOVE_ID = 'sentence:remove';
 
 /** "A pull request opens" reads "a pull request opens" after "When"; a name or acronym keeps its capitals. */
@@ -195,6 +198,9 @@ export function WorkflowTriggerSentenceLines(
                   struck={!line.enabled}
                   title={line.startTitle}
                   renderRows={line.renderRows}
+                  compact={rows}
+                  payloadless={line.payloadless}
+                  renderOutput={line.renderOutput}
                 />
               </WorkflowSentenceUnit>
             )}
@@ -280,7 +286,7 @@ function WorkflowSentenceStartMenu(
   );
 }
 
-/** A trigger's detail chip: its own When-card rows, in a popover below it (the shared sheet on a phone). */
+/** A trigger's detail chip opens the same Step I/O frame as a workflow step. */
 function WorkflowSentenceRowsChip(
   props: Readonly<{
     testID: string;
@@ -289,16 +295,40 @@ function WorkflowSentenceRowsChip(
     placeholder: boolean;
     struck: boolean;
     renderRows: () => React.ReactNode;
+    compact: boolean;
+    payloadless?: boolean;
+    renderOutput?: () => React.ReactNode;
   }>,
 ) {
   const [open, setOpen] = React.useState(false);
-  // An Event's setup is the popover's next step (as in the Link sheet): it replaces the rows, with its own footer.
+  // Event setup replaces the Settings rows and retains the trigger owner's draft.
   const [stepping, setStepping] = React.useState(false);
   const anchorRef = React.useRef<View | null>(null);
   const close = React.useCallback(() => {
     setOpen(false);
     setStepping(false);
   }, []);
+  const portalId = React.useId();
+  const layerPortal = useLayerOverlayPortal();
+  const nearestPortal = useOverlayPortal();
+  const portal = nearestPortal ?? layerPortal;
+  const overlay = open ? (
+    <WorkflowStepIoFrame
+      testID={`${props.testID}-step-io`}
+      label={stepping ? t('workflows.triggers.popover.configureEvent') : props.title}
+      initialTab="settings"
+      compact={props.compact}
+      anchorRef={anchorRef}
+      onClose={close}
+      inputPane={props.payloadless ? null : <Text style={styles.rows}>{t('workflows.run.stepIo.noValues')}</Text>}
+      outputPane={props.renderOutput?.() ?? <Text style={styles.rows}>{t('workflows.run.stepIo.noRunValue')}</Text>}
+      settings={<TriggerEventStepProvider editing={stepping} onEditingChange={setStepping}>
+        {props.payloadless ? <Text style={styles.rows}>{t('workflows.run.stepIo.triggerNoPayload')}</Text> : null}
+        {props.renderRows()}
+      </TriggerEventStepProvider>}
+    />
+  ) : null;
+  useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: open, content: overlay });
   return (
     <>
       <WorkflowSentenceChip
@@ -312,40 +342,7 @@ function WorkflowSentenceRowsChip(
         onPress={() => (open ? close() : setOpen(true))}
         testID={props.testID}
       />
-      {open ? (
-        <Popover
-          open
-          anchorRef={anchorRef}
-          placement="bottom"
-          phonePresentation="sheet"
-          // The block already supplies the trigger's heading. The setup step uses the sheet's heading.
-          sheetHeader={stepping ? undefined : 'none'}
-          accessibilityLabel={stepping ? t('workflows.triggers.popover.configureEvent') : props.title}
-          portal={{
-            web: { target: 'body' },
-            native: true,
-            matchAnchorWidth: false,
-          }}
-          maxWidthCap={SENTENCE_POPOVER_MAX_WIDTH_PX}
-          onRequestClose={close}
-        >
-          {({ maxHeight, maxWidth }) => (
-            <TriggerEventStepProvider editing={stepping} onEditingChange={setStepping} maxHeight={maxHeight}>
-              {stepping ? props.renderRows() : (
-                <FloatingOverlay
-                  maxHeight={maxHeight}
-                  surfaceChrome="theme"
-                  containerStyle={{
-                    width: Math.min(maxWidth, SENTENCE_POPOVER_MAX_WIDTH_PX),
-                  }}
-                >
-                  <View style={styles.rows}>{props.renderRows()}</View>
-                </FloatingOverlay>
-              )}
-            </TriggerEventStepProvider>
-          )}
-        </Popover>
-      ) : null}
+      {portal === null ? overlay : null}
     </>
   );
 }

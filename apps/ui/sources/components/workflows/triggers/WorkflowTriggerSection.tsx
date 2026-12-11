@@ -389,6 +389,14 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const ownNone = rows.length === 0 && pending.length === 0 && props.status === 'ready';
     const sharedSettled = definitionIds.length === 0 || shared.status === 'loaded';
     const nothingYet = ownNone && sharedTriggers.length === 0 && sharedSettled;
+    const renderHistory = (row: WorkflowTriggerRowModel) => {
+        const set = props.set;
+        if (row.kind !== 'saved' || !set) return null;
+        return <WorkflowTriggerRunHistory automationId={set.automationId} triggerId={row.triggerId}
+            nextRunAt={set.enabled ? readNextRunAt(row) : null} accountLifetime={props.accountLifetime}
+            hold={set.enabled ? readTriggerScheduleHold(set, row.triggerId) : undefined}
+            triggerName={formatTriggerSummary(row.trigger)} trigger={row.trigger} />;
+    };
     const blocks: React.ReactNode[] = [
         ...rows.map((row, index) => {
             const edited = edits[row.key];
@@ -433,12 +441,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             kind: 'add', clientId: row.clientId, trigger: { ...add.trigger, enabled: !row.enabled },
                         }));
                     } })}
-                    {...(row.kind === 'saved' && props.set ? {
+                    {...(props.presentation !== 'sentence' && row.kind === 'saved' && props.set ? {
                         onToggleHistory: () => toggleHistory(row.key),
-                        history: historyKey === row.key ? <WorkflowTriggerRunHistory automationId={props.set.automationId} triggerId={row.triggerId}
-                            nextRunAt={props.set.enabled ? readNextRunAt(row) : null} accountLifetime={props.accountLifetime}
-                            hold={props.set.enabled ? readTriggerScheduleHold(props.set, row.triggerId) : undefined}
-                            triggerName={formatTriggerSummary(row.trigger)} trigger={row.trigger} /> : undefined,
+                        history: historyKey === row.key ? renderHistory(row) : undefined,
                     } : {})}
                 />
             );
@@ -493,12 +498,15 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         setEdits(({ [row.key]: _dropped, ...rest }) => rest);
                         change(removeWorkflowTriggerRow(props.draft, rowRef(row)));
                     },
+                    payloadless: when?.kind === 'schedule',
+                    renderOutput: () => renderHistory(row),
                     renderRows: () => blocks[index] };
             }),
             ...pendingRows.map(({ item, title, nativeSourceName, incomplete }, index): WorkflowTriggerSentenceLine => ({ key: `new:${item.clientId}`,
                 startId: readWorkflowTriggerStartId(item.when), startTitle: title, detail: nativeSourceName ?? null, enabled: item.enabled ?? true, incomplete,
                 onSelectStart: (id) => selectStart(item.when, id, (next) => editPending(item.clientId, next)),
                 onRemove: () => removePending(item.clientId),
+                payloadless: item.when.kind === 'schedule',
                 renderRows: () => blocks[rows.length + index] })),
         ];
         return (

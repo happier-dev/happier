@@ -4490,6 +4490,8 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         try {
             const screen = await renderScreen(<Host />);
             await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+            await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
+            await screen.pressByTestIdAsync('workflow-editor-step-io-step-replies');
             await screen.pressByTestIdAsync('workflow-editor-step-io-output-result-field-fixed-header');
             const name = () => screen.findAll((node) => node.props?.testID === 'workflow-editor-step-io-output-result-field-fixed-name'
                 && typeof node.props?.onChangeText === 'function')[0]!;
