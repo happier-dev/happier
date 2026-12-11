@@ -1937,6 +1937,72 @@ describe('admitted requester Action projection', () => {
     } finally { await prepared?.dispose(); }
   });
 
+  it('retains local contentRoot for a forwarded cross-Machine deployment child only when the receiving custodian and local Account match the requester', async () => {
+    const seed = new Uint8Array(32).fill(94);
+    const machineKey = deriveAccountMachineKeyFromRecoverySecret(seed);
+    const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const contentRoot = new Uint8Array(32).fill(95);
+    const peerInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(96));
+    const job = DeploymentChildRpcV1Schema.parse({
+      v: 1, kind: 'review', actionId: 'deployments.deploy',
+      machineId: 'peer-machine', installationId: 'peer-installation',
+      input: {
+        serverId: 'stable-home', environmentId: 'env-1', targetLinkId: 'link-1',
+        expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'req-key',
+        contentArtifactId: 'candidate-1', contentHeaderVersion: 1, contentBodyVersion: 1,
+      },
+    });
+    const purpose = {
+      kind: 'machine_rpc' as const, method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
+      recipient: { machineId: 'peer-machine', installationId: 'peer-installation' },
+    };
+    const encryptedSettings = sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), kind: 'account_settings',
+      material: { type: 'contentRoot', contentRoot }, payload: { workDepthLimit: 5 }, randomBytes: nacl.randomBytes,
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200,
+        data: { content: { t: 'encrypted', c: encryptedSettings }, version: 1 } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'e2ee', version: 1, settingsVersion: 1, accountScopedWriteV2At: 1, updatedAt: 1,
+        signingKeyFingerprint: 'bob-signing', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+      } };
+      throw new Error(`Unexpected requester read ${url}`);
+    });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+    const encryption = { type: 'dataKey' as const, machineKey, publicKey };
+    const signedRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'boxed-deploy-root', binding: {
+      accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'e2ee', serverIdentityId: 'stable-home', machineId: 'controller-machine',
+      installationId: 'controller-installation', actionId: 'deployments.deploy', requestId: 'request',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'controller-machine' },
+      environmentId: 'env-1', deploymentChildRoot: true,
+    } });
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: signedRoot, purpose,
+      credentials: encodeRequesterCredentials({ token: 'requester-bob', encryption }),
+      installationPublicKey: peerInstallation.publicKey, randomBytes: nacl.randomBytes });
+    const prepare = (receivingCustodianAccountId: string | undefined, authenticatedOwnAccountId: string) =>
+      requesterAccountOwner.prepareRequesterAccountActionContext({
+        authorization: sealed, purpose, machineId: 'peer-machine', installationId: 'peer-installation',
+        installationPrivateKey: peerInstallation.secretKey, serverId: 'home-profile', serverIdentityId: 'stable-home',
+        serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => true,
+        ...(receivingCustodianAccountId ? { receivingCustodianAccountId } : {}),
+        ownCredentials: { token: 'installed-peer-terminal', encryption: { ...encryption, contentRoot } },
+        resolveAuthenticatedOwnAccountId: async () => authenticatedOwnAccountId,
+        createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }),
+      });
+    expect(await prepare(undefined, 'bob')).toBeNull();
+    expect(await prepare('alice', 'bob')).toBeNull();
+    expect(await prepare('bob', 'alice')).toBeNull();
+    const prepared = await prepare('bob', 'bob');
+    try {
+      const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
+      expect(admitted?.credentials.token).toBe('requester-bob');
+      expect(admitted?.accountSettingsContext.settings.workDepthLimit).toBe(5);
+    } finally { await prepared?.dispose(); }
+  });
+
   it.each(['plain', 'e2ee'] as const)('scopes borrowed own-Account credentials without retiring installed custody (%s)', async mode => {
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'own-account-root', binding: {
       accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 },

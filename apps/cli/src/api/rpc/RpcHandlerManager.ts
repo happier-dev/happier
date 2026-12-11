@@ -1317,6 +1317,7 @@ export class RpcHandlerManager {
                         || serviceMoveChild && childFamily === 'backup_receiver_setup' && targetMethod === BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action)
                         ? { deploymentChildExecution: workspaceSyncSourceExecution.data } : {}),
                     ...(finitePreparation ? { verifyWorkspaceSyncPrepareCurrent: async () => !controller.signal.aborted } : {}),
+                    ...(machineAdmission?.success ? { receivingCustodianAccountId: machineAdmission.data.custodianAccountId } : {}),
                     signal: controller.signal }));
                 nextPhase('input_binding');
                 if (!prepared) {

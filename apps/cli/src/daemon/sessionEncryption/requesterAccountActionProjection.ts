@@ -1155,6 +1155,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   /** Manager-owned admission of the exact forwarded finite child. */
   verifyServiceMoveChildCurrent?: () => Promise<boolean>;
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
+  /** Home-verified custodian Account of the receiving Machine for a forwarded cross-Machine child RPC. */
+  receivingCustodianAccountId?: string;
   resolveCurrentMachineExecutionOriginContext(signal?: AbortSignal): Promise<CurrentMachineExecutionOriginContext | null>;
   createExecutor(context: RequesterAccountActionContext, installation: NonNullable<ReturnType<typeof readInstallationIdentityIfExistsSync>>):
     NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
@@ -1250,6 +1252,7 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
 type PrepareRequesterAccountActionContextInput = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
+  receivingCustodianAccountId?: string;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
   ownExternalSessionCloudRead?: true;
   machineId: string;
@@ -1347,7 +1350,9 @@ async function prepareRequesterAccountActionContextWithCustody(
     const resolveAuthenticatedAccountId = !hasBox && sessionCustody
       ? async () => sessionCustody.attribution.accountId
       : credentials.token === input.ownCredentials?.token ? input.resolveAuthenticatedOwnAccountId : undefined;
-    const ownCustody = hasBox && root.data.binding.accountId === readRequesterAccountContextTargetOwnerAccountIdV1(root.data, input.purpose)
+    const targetOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(root.data, input.purpose)
+      ?? ((moveRecipient || preparation) ? input.receivingCustodianAccountId : undefined);
+    const ownCustody = hasBox && root.data.binding.accountId === targetOwnerAccountId
       ? input : undefined;
     const admitted = await admitRequesterAccountActionContextForAccount({ ...input, credentials,
       ...(deploymentChild ? { deploymentChild } : {}),

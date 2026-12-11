@@ -163,6 +163,8 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
   verifyServiceMoveChildCurrent?: () => Promise<boolean>;
   /** Already Home-admitted original child packet; a private continuation, never Action input. */
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
+  /** Home-verified custodian Account of the receiving Machine for a forwarded cross-Machine child RPC. */
+  receivingCustodianAccountId?: string;
   signal?: AbortSignal;
 }>) => Promise<Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;

@@ -21,7 +21,7 @@ import { ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { collectActionSpecRpcMethodsForScopes, SESSION_SPAWN_NEW_RPC_SCOPES,
   MACHINE_SESSION_LIFECYCLE_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcRegistration';
 import { PRIVATE_SPAWN_SESSION_RPC_METHODS } from '@/rpc/handlers/spawnSessionOptionsContract';
-import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createDeploymentCandidatePublicationV1, ExternalActionExecutionAuthorizationV1Schema, projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema } from '@happier-dev/protocol/socketRpc';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/actions/externalActionApi';
 import { ApiMachineClient } from '@/api/apiMachine';
@@ -46,7 +46,9 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import * as installationStore from '@/daemon/identity/store';
-import { encodeStoredCredentials } from '@/persistence';
+import { encodeRequesterCredentials, encodeStoredCredentials } from '@/persistence';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { ScmWorkEvidenceAdmissionSchema } from '@happier-dev/protocol/scm';
@@ -456,6 +458,131 @@ describe('authorizeMachineRpcRequest', () => {
       ]) expect(await verifyMachineRpcAdmissionCurrent(refused)).toBe(false);
       expect(network).not.toHaveBeenCalled();
     } finally { network.mockRestore(); }
+  });
+
+  it('admits cross-Machine deployments.deploy review child on a same-Account PQC E2EE peer and refuses foreign custodians', async () => {
+    const seed = new Uint8Array(32).fill(41);
+    const machineKey = deriveAccountMachineKeyFromRecoverySecret(seed);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const contentRoot = new Uint8Array(32).fill(42);
+    const controllerKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+    const peerKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
+    const encryption = { type: 'dataKey' as const, machineKey, publicKey };
+    const encryptedSettings = sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), kind: 'account_settings',
+      material: { type: 'contentRoot', contentRoot }, payload: { workDepthLimit: 4 }, randomBytes: tweetnacl.randomBytes,
+    });
+    const target = { kind: 'machine' as const, machineId: 'controller-nl1' };
+    const job = DeploymentChildRpcV1Schema.parse({
+      v: 1, kind: 'review', actionId: 'deployments.deploy',
+      machineId: 'peer-nl3', installationId: 'peer-nl3-installation',
+      input: {
+        serverId: 'home', environmentId: 'env-1', targetLinkId: 'link-1',
+        expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'deploy-key-1',
+        contentArtifactId: 'candidate-artifact-1', contentHeaderVersion: 1, contentBodyVersion: 1,
+      },
+    });
+    const rootInput = { serverId: 'home', environmentId: 'env-1', targetLinkId: 'link-1', requestKey: 'deploy-key-1' };
+    const originalActionEnvelope = { v: 1 as const, requestId: 'root-deploy-req', target, input: rootInput };
+    const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope);
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'retained-deploy-root', binding: {
+        accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+        custodianAccountId: 'bob', serverIdentityId: 'home', machineId: 'controller-nl1',
+        installationId: 'controller-nl1-installation', actionId: 'deployments.deploy',
+        requestId: originalActionEnvelope.requestId, target, environmentId: 'env-1', deploymentChildRoot: true,
+        deploymentCandidatePublication: createDeploymentCandidatePublicationV1({
+          accountId: 'bob', serverIdentityId: 'home', actionId: 'deployments.deploy',
+          requestId: originalActionEnvelope.requestId, requestEnvelopeDigest, environmentId: 'env-1',
+          source: { id: 'source-1', revision: 1 },
+        }),
+        requestEnvelopeDigest,
+      },
+    });
+    const method = `peer-nl3:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
+    const requestId = '1123456789abcdef0123456789abcdef';
+    const deploymentChildRouting = projectDeploymentChildRoutingV1(job);
+    const sealed = sealExternalActionRequesterAccountContextV1({
+      authorization: root,
+      purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
+        recipient: { machineId: 'peer-nl3', installationId: 'peer-nl3-installation' } },
+      credentials: encodeRequesterCredentials({ token: 'requester-bob', encryption }),
+      installationPublicKey: peerKeys.publicKey, randomBytes: tweetnacl.randomBytes,
+    });
+    const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, job, { method, callId: requestId });
+    const execution = WorkspaceSyncSourceExecutionV1Schema.parse({
+      method, requestId, params, originalActionEnvelope,
+      externalActionExecution: {
+        v: 1, authorization: sealed, effectActionId: 'deployments.deploy', target,
+        installationId: root.binding.installationId, deploymentChildRouting,
+        machineSignature: signExternalActionMachineRpcRequestV1({
+          authorizationToken: sealed.token, requesterAccountContext: sealed.requesterAccountContext,
+          effectActionId: 'deployments.deploy', target, installationId: root.binding.installationId,
+          method, requestId, params, deploymentChildRouting, privateKey: controllerKeys.secretKey,
+        }),
+      },
+    });
+    const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+      version: 1, installationId: 'peer-nl3-installation', createdAt: 1,
+      publicKey: Buffer.from(peerKeys.publicKey).toString('base64url'),
+      privateKey: Buffer.from(peerKeys.secretKey).toString('base64url'),
+    });
+    const postSpy = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { v: 1, ok: true } });
+    const getSpy = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: 'bob' } };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'encrypted', c: encryptedSettings }, version: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'e2ee', version: 1, settingsVersion: 1, accountScopedWriteV2At: 1, updatedAt: 1,
+        signingKeyFingerprint: 'bob-signing', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+      } };
+      throw new Error(`Unexpected requester HTTP read ${url}`);
+    });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    try {
+      const runPeer = async (peerCustodianAccountId: string, authenticatedOwnAccountId: string) => {
+        const machineAdmission = {
+          actorAccountId: 'bob', custodianAccountId: peerCustodianAccountId,
+          machineId: 'peer-nl3', installationId: 'peer-nl3-installation',
+          role: 'use' as const, encryptionMode: 'e2ee' as const,
+        };
+        const boundary: MachineRpcAdmissionBoundary = {
+          machineId: 'peer-nl3', resolveInstallationId: () => 'peer-nl3-installation',
+          resolveCustodianAccountId: async () => peerCustodianAccountId,
+          resolveHomeServerIdentityId: async () => 'home',
+          verifyMachineAdmission: received => verifyMachineRpcAdmissionCurrent({
+            ...received, privateKey: peerKeys.secretKey, daemonToken: 'peer-daemon', serverHttpBaseUrl: 'https://home.invalid',
+          }),
+        };
+        const rpc = new RpcHandlerManager({
+          scopePrefix: 'peer-nl3', localMachineId: 'peer-nl3', encryptionMode: 'plain',
+          prepareRequesterAccountContext: input => prepareInstalledRequesterAccountActionContext({
+            ...input, purpose: input.purpose ?? { kind: 'external_action' },
+            machineId: 'peer-nl3', serverId: 'home', serverHttpBaseUrl: 'https://home.invalid',
+            ownCredentials: { token: 'peer-installed-terminal', encryption: { ...encryption, contentRoot } },
+            resolveAuthenticatedOwnAccountId: async () => authenticatedOwnAccountId,
+            resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'peer-nl3', serverIdentityId: 'home' }),
+            createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()),
+          }),
+          authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, boundary, source),
+        });
+        rpc.registerHandler(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, async received => ({ ok: true, reviewed: received }));
+        const raw = await rpc.handleRequest({
+          method, params, requestId, callerAuthority: 'present_user',
+          machineAdmission, callerInputAuthorization: sealed, workspaceSyncSourceExecution: execution, originalActionEnvelope,
+        });
+        return socketRpcCodec.decodeResult({ mode: 'plain' }, { ok: true, result: raw }, requestId);
+      };
+
+      // Foreign peer custodian or mismatched local Account must still be refused (cross-person isolation).
+      await expect(runPeer('alice', 'bob')).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      await expect(runPeer('bob', 'alice')).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+
+      // Same-Account peer Machine must retain its local contentRoot and admit the review child.
+      await expect(runPeer('bob', 'bob')).resolves.toEqual({ ok: true, reviewed: job });
+    } finally {
+      installed.mockRestore(); postSpy.mockRestore(); getSpy.mockRestore(); await channel.close();
+    }
   });
 
   it('keeps retained SOURCE roots bound to the exact current requester-owned TARGET admission', async () => {
