@@ -41,8 +41,15 @@ export async function requireCodexCloudGitHubOrigin(
   env: Readonly<Record<string, string>>,
 ): Promise<void> {
   // Match Codex's project discovery in the same cwd and native identity.
-  const result = await context.services.exec.run({
-    executable: { provider: 'path', command: 'git' },
+  const { exec } = context.services;
+  const git = await exec.systemTools.resolve({
+    toolId: 'git',
+    purpose: 'Read the GitHub origin for a Codex Cloud session',
+    cwd: request.cwd,
+    signal: context.signal,
+  });
+  const result = await exec.run({
+    executable: git.executable,
     cwd: request.cwd,
     env,
     args: ['remote', 'get-url', 'origin'],

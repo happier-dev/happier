@@ -87,10 +87,11 @@ export const CODEX_PLUGIN = definePlugin({
         access: ['read'],
       },
     }, {
-      id: 'codex-process', capability: 'process', reason: 'Run the declared Codex executable.',
+      id: 'codex-process', capability: 'process', reason: 'Run Codex and read the Git origin for Cloud sessions.',
       scope: {
         executables: [
           { kind: 'systemTool', id: 'codex-cli' },
+          { kind: 'systemTool', id: 'git' },
           { kind: 'managedDependency', id: 'codex-acp' },
         ],
         envKeys: ['CODEX_HOME', 'CODEX_SQLITE_HOME', ...CODEX_PROVIDER_OWNED_ENV_KEYS, CODEX_NATIVE_UPSTREAM_CONFIG_ENV,
@@ -529,6 +530,7 @@ export const CODEX_PLUGIN = definePlugin({
   },
   systemTools: {
     'codex-cli': { title: 'OpenAI Codex CLI', executableNames: ['codex'] },
+    git: { title: 'Git', executableNames: ['git'], allowedArguments: ['remote', 'get-url', 'origin'] },
   },
   managedDependencies: {
     'codex-acp': {

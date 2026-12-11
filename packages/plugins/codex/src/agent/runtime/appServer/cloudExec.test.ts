@@ -64,8 +64,9 @@ function createExecFixture(count = 1, gitOrigin?: string) {
   });
   let next = 0;
   const spawn = vi.fn<ExecService['spawn']>(async () => children[next++]!.handle);
+  const gitExecutable = { kind: 'systemTool', id: { pluginId: 'happier.agent.codex', localId: 'git' } } as const;
   const run = vi.fn<ExecService['run']>(async ({ executable }) => {
-    if (executable.provider !== 'path' || executable.command !== 'git') {
+    if (executable !== gitExecutable) {
       return await children[next++]!.handle.wait();
     }
     return {
@@ -74,7 +75,12 @@ function createExecFixture(count = 1, gitOrigin?: string) {
       stdoutTruncated: false, stderrTruncated: false,
     };
   });
-  const resolve = vi.fn(async () => ({ executable: { provider: 'path', command: 'codex' }, executablePath: '/fixture/codex' }));
+  const resolve = vi.fn<ExecService['systemTools']['resolve']>(async ({ toolId }) => ({
+    executable: toolId === 'git'
+      ? gitExecutable
+      : { kind: 'systemTool', id: { pluginId: 'happier.agent.codex', localId: 'codex-cli' } },
+    executablePath: toolId === 'git' ? '/fixture/git' : '/fixture/codex',
+  }));
   const signal = new AbortController().signal;
   const context = {
     signal, session: { services: {} },
@@ -116,6 +122,10 @@ describe('Codex Cloud Session Exec boundary', () => {
       ...fixture.request, cwd: '/checkout', sessionDirectoryKind: 'path', kind: 'create',
       runtimeDescriptorV1: runtimeDescriptorV1!,
     });
+    expect(fixture.run).toHaveBeenCalledWith(expect.objectContaining({
+      executable: { kind: 'systemTool', id: { pluginId: 'happier.agent.codex', localId: 'git' } },
+      cwd: '/checkout', args: ['remote', 'get-url', 'origin'],
+    }), expect.objectContaining({ signal: fixture.context.signal }));
     const send = session.send({ ...input, causalPermissionAuthority: {
       kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo',
     } });
@@ -149,7 +159,7 @@ describe('Codex Cloud Session Exec boundary', () => {
       })).rejects.toMatchObject({
         code: 'codex_cloud_github_origin_required', message: expect.stringMatching(/GitHub\.com origin.*saved environment ID/),
       });
-      expect(fixture.resolve).not.toHaveBeenCalled();
+      expect(fixture.resolve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ toolId: 'git' }));
       expect(fixture.spawn).not.toHaveBeenCalled();
     },
   );
@@ -341,7 +351,7 @@ describe('Codex Cloud Session Exec boundary', () => {
       ...fixture.request, kind: 'create',
       runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
     })).rejects.toMatchObject({ code: 'codex_cloud_github_origin_required' });
-    expect(fixture.resolve).not.toHaveBeenCalled();
+    expect(fixture.resolve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ toolId: 'git' }));
     expect(fixture.spawn).not.toHaveBeenCalled();
   });
 
