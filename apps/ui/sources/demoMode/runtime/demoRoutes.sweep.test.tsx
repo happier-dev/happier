@@ -334,6 +334,10 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'terminal':
         case 'terminal/connect':
             return has('terminal-connect-surface-head') && has('terminal-connect-next');
+        case 'settings/desktop':
+            return has('settings-desktop-unavailable');
+        case 'settings/attachments':
+            return has('settings-attachments-disabled');
         case 'projects/new-app':
             // DEPLOY-R10-ACCEPT-1207: the accepted first step asks what to deploy.
             return content.includes(t('newApp.startTitle')) && content.includes(t('newApp.startDescription'));
@@ -362,10 +366,10 @@ const webPortalTestIds: Readonly<Partial<Record<string, string>>> = {
     'external/browse': 'external-sessions-browse:modal',
 };
 
-/** A Settings page the route registry titles presents that title without a failure alert. */
+/** A Settings page the route registry titles presents that title with something to act on, not only a retry. */
 function rendersOwnSettingsPage(pathname: string, body: Element, content: string): boolean {
     const titleKey = resolveSettingsRouteTitleKey(pathname);
-    return titleKey !== null && content.includes(t(titleKey)) && body.querySelector('[role="alert"]') === null;
+    return titleKey !== null && content.includes(t(titleKey)) && hasActionableSettingsControl(body);
 }
 
 function findRouteBody(route: string, root: HTMLElement): Element | null {
@@ -375,10 +379,7 @@ function findRouteBody(route: string, root: HTMLElement): Element | null {
         ?? root.querySelector('[data-demo-qa-route-body]');
 }
 
-function rendersSettingsControls(route: string, body: Element, content: string): boolean {
-    const page = settingsPages.find(candidate => candidate.route === `/${route}`);
-    if (!page?.titleKey || !page.subtitleKey) return false;
-    if (!content.includes(t(page.titleKey)) || !content.includes(t(page.subtitleKey))) return false;
+function hasActionableSettingsControl(body: Element): boolean {
     const navigationLabels = [t('common.back'), t('common.close'), t('common.cancel'), t('common.retry')];
     return Array.from(body.querySelectorAll('input, select, textarea, button, [role="switch"], [role="combobox"], [role="radio"], [role="checkbox"], [role="button"]'))
         .some(control => {
@@ -386,6 +387,13 @@ function rendersSettingsControls(route: string, body: Element, content: string):
             const label = control.getAttribute('aria-label') ?? control.textContent?.trim();
             return Boolean(label && !navigationLabels.includes(label));
         });
+}
+
+function rendersSettingsControls(route: string, body: Element, content: string): boolean {
+    const page = settingsPages.find(candidate => candidate.route === `/${route}`);
+    if (!page?.titleKey || !page.subtitleKey) return false;
+    if (!content.includes(t(page.titleKey)) || !content.includes(t(page.subtitleKey))) return false;
+    return hasActionableSettingsControl(body);
 }
 
 function rendersExpectedMissingRecord(route: string, params: Readonly<Record<string, string>>, body: Element, content: string) {
