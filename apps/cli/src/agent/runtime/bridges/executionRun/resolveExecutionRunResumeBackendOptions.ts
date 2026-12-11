@@ -78,3 +78,14 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
     },
   };
 }
+
+/** Host-only launch options for a new Run that continues from a retained launch. */
+export function resolveRetainedExecutionRunStartOptions(run: ExecutionRunState) {
+  const { start, ...selection } = resolveExecutionRunResumeBackendOptions({ run });
+  const projectSourceRef = run.launch?.projectSourceRef;
+  return {
+    ...start,
+    ...selection,
+    ...(projectSourceRef ? { retainedProjectSourceRef: projectSourceRef } : {}),
+  };
+}

@@ -516,8 +516,9 @@ describe('canonical review Run comments', () => {
   it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });
     repositories.push(fixture.rootPath);
+    const comparisonScope = mode === 'saved-work' ? {} : { sessionId: 'session-1' };
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'first round();\n');
-    const first = await captureScmComparison({ cwd: fixture.rootPath, sessionId: 'session-1', source: { kind: 'workingTree' } });
+    const first = await captureScmComparison({ cwd: fixture.rootPath, ...comparisonScope, source: { kind: 'workingTree' } });
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
     let creates = 0;
     let updates = 0;
@@ -533,13 +534,15 @@ describe('canonical review Run comments', () => {
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'second round();\n');
     const comments = createReviewRunCommentService({ cwd: fixture.rootPath,
       scope: { workspace: { machineId: 'machine-1', path: fixture.rootPath } }, execute: transport(), reviewRecords: records });
+    const projectSourceRef = { serverId: 'home', sourceId: 'review-project-source' };
     const initial: ExecutionRunState = { ...run(), status: mode === 'saved-work' ? 'cancelled' : 'succeeded',
       requesterWorkAttributionV1: { serverId: 'home', accountId: 'new-native-round', machineId: 'machine-1', installationId: 'installation-1' },
       retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode === 'launch-cleanup-failed' || mode.startsWith('paid-') ? 'ephemeral' : 'resumable',
-      ...(mode === 'saved-work' ? { reviewWorkPreparedCwd: fixture.rootPath } : {}),
+      ...(mode === 'saved-work' ? { sessionId: null, reviewWorkPreparedCwd: fixture.rootPath } : {}),
       ...(mode === 'resumable' ? { resumeHandle: { kind: 'provider_session.v1',
         backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'claude' }), providerSessionId: 'original-conversation' } } : {}),
       launch: { cwd: fixture.rootPath, modelId: 'selected-model', connectedServicesSelection: null, reviewOutputSelection: null,
+        ...(mode === 'saved-work' ? { projectSourceRef } : {}),
         sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { effort: { updatedAt: 1, value: 'high' } } } },
       ...(mode === 'fresh' ? {} : { structuredMeta: { kind: 'review_findings.v2', payload: {
         ...buildReviewFindingsV2Payload({ runId: 'review-run', callId: 'review-call', backendId: 'claude',
@@ -607,12 +610,15 @@ describe('canonical review Run comments', () => {
     expect(started[0]?.resumeHandle ?? null).toEqual(mode === 'resumable' ? initial.resumeHandle : null);
     if (mode === 'saved-work') {
       expect(started[0]?.intentInput).toMatchObject({ reviewRetryFromRunId: initial.runId });
+      expect(started[0]).toHaveProperty('retainedProjectSourceRef', projectSourceRef);
+      expect(started[0]?.projectContext).toBeUndefined();
       expect(started[0]?.requesterWorkAttributionV1).toEqual(initial.requesterWorkAttributionV1);
       const state = projectExecutionRunPublicState(initial);
       expect(state.reviewSavedWorkAvailable).toBe(true);
       expect(JSON.stringify(state)).not.toContain(fixture.rootPath);
     } else {
       expect(started[0]?.intentInput).not.toHaveProperty('reviewRetryFromRunId');
+      expect(started[0]).not.toHaveProperty('retainedProjectSourceRef');
     }
     const prompt = ReviewProfile.buildPrompt({ ...initial, intentInput: started[0]?.intentInput });
     expect(prompt).toContain('"reviewId":"stable-review"');
@@ -625,12 +631,12 @@ describe('canonical review Run comments', () => {
     }
     const nextInput = started[0]?.intentInput as { comparisonId: string };
     expect(nextInput.comparisonId).not.toBe(first.comparison.id);
-    const next = await readCapturedScmComparison({ cwd: fixture.rootPath, sessionId: 'session-1', comparisonId: nextInput.comparisonId });
+    const next = await readCapturedScmComparison({ cwd: fixture.rootPath, ...comparisonScope, comparisonId: nextInput.comparisonId });
     expect(JSON.stringify(next?.comparison.inventory)).toContain('second round();');
     expect(await records.read('stable-review')).toMatchObject({ rounds: [
       { ordinal: 1, comparisonId: first.comparison.id }, { ordinal: 2, comparisonId: nextInput.comparisonId,
         comparisonCapture: { target: { kind: 'machine', machineId: 'machine-1' }, input: {
-          cwd: fixture.rootPath, sessionId: 'session-1', source: { kind: 'workingTree' }, comparisonId: nextInput.comparisonId,
+          cwd: fixture.rootPath, ...comparisonScope, source: { kind: 'workingTree' }, comparisonId: nextInput.comparisonId,
         } } },
     ] });
     expect({ creates, updates }).toEqual({ creates: 1, updates: 1 });

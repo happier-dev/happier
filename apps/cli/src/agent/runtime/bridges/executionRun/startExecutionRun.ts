@@ -248,7 +248,7 @@ type ExecuteBoundedRun = (args: {
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,
-  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'nativeRequester'> {
+  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'nativeRequester' | 'retainedProjectSourceRef'> {
   const {
     signal: _signal,
     resolvedRole: _resolvedRole,
@@ -257,6 +257,7 @@ export function omitExecutionRunRoleCompositionContext(
     reviewNarration: _reviewNarration,
     requesterWorkAttributionV1: _requesterWorkAttributionV1,
     nativeRequester: _nativeRequester,
+    retainedProjectSourceRef: _retainedProjectSourceRef,
     ...startParams
   } = params;
   return startParams;
@@ -746,9 +747,9 @@ async function startAdmittedExecutionRunInWorkspace(
     typeof args.params.modelId === 'string' && args.params.modelId.trim().length > 0
       ? args.params.modelId.trim()
       : undefined;
+  const projectSourceRef = args.params.projectContext?.sourceRef ?? args.params.retainedProjectSourceRef;
   const launch = {
-    ...(args.params.sessionId === null && args.params.projectContext?.sourceRef
-      ? { projectSourceRef: args.params.projectContext.sourceRef } : {}),
+    ...(args.params.sessionId === null && projectSourceRef ? { projectSourceRef } : {}),
     ...(args.params.runnerAgentTarget ? { runnerAgentTarget: args.params.runnerAgentTarget } : {}),
     ...(args.params.reviewOutputSelection !== undefined
       ? { reviewOutputSelection: args.params.reviewOutputSelection } : {}),

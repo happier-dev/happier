@@ -44,7 +44,7 @@ import type {
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
-import { resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
+import { resolveRetainedExecutionRunStartOptions } from './resolveExecutionRunResumeBackendOptions';
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -191,14 +191,14 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       const { reviewRetryFromRunId: _previousRetry, ...roundInput } = paidSelection
         ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, newRound.data.costConsent)
         : readRecord(run.intentInput);
-      const { start: retainedStart, ...selection } = resolveExecutionRunResumeBackendOptions({ run });
+      const retainedStart = resolveRetainedExecutionRunStartOptions(run);
       const previousInput = run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
       const previousRoundContext = {
         reviewRound: 'reviewRound' in previousInput ? previousInput.reviewRound : null,
         reviewFindings: newRound.data.fresh ? null : readRetainedReviewFindings(run),
       };
       try {
-        const started = await args.startRun({ ...retainedStart, ...selection, ...retainedStartContext,
+        const started = await args.startRun({ ...retainedStart, ...retainedStartContext,
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
           instructions: run.instructions,
           intentInput: { ...roundInput,

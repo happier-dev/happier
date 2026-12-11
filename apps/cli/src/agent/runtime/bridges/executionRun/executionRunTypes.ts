@@ -1,4 +1,5 @@
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import type {
   AcpConfigOptionOverridesV1,
   ActionExecuteFailure,
@@ -58,7 +59,9 @@ export type ExecutionRunManagerStartParams = Readonly<{
   /** Host-only caller lifetime for pending Voice initialization; detached after start accepts. */
   signal?: AbortSignal;
   projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
-  projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
+  projectContext?: ProjectSessionDefaultsContextSelectionV1;
+  /** Host-only Project identity carried from a retained launch for checkpoint custody. */
+  retainedProjectSourceRef?: ProjectSessionDefaultsContextSelectionV1['sourceRef'];
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   /** Nonsecret host-admitted custody identity; never accepted from authored Run input. */
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;

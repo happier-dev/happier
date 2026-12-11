@@ -78,7 +78,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('executionRunRegistry', () => {
-  it('retries saved work with the same live Profile custody and removes it with Run history', async () => {
+  it('retries saved work within the admitted Project and Profile custody and removes it with Run history', async () => {
     const requester = { serverId: 'home', accountId: 'reviewer', machineId: 'machine', installationId: 'installation' };
     const custody = (packageName: string) => normalizePluginSourceCustodyV1({
       kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName },
@@ -89,7 +89,7 @@ describe('executionRunRegistry', () => {
       profileId: 'acme.review/finite', profileSourceCustody: custody('@acme/review'),
       instructions: 'Review the repository', permissionMode: 'read_only', retentionPolicy: 'resumable',
       runClass: 'bounded', ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2,
-      launch: { cwd: happyHomeDir },
+      launch: { cwd: happyHomeDir, projectSourceRef: { serverId: 'home', sourceId: 'review-project' } },
       intentInput: { scope: 'repository', reviewRound: { reviewId: 'review', roundOrdinal: 1 }, reviewReviewerId: 'reviewer-slot' },
       requesterWorkAttributionV1: requester,
     } as const;
@@ -122,6 +122,11 @@ describe('executionRunRegistry', () => {
     await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'other-profile-source',
       intentInput: { ...next.intentInput, reviewRoundSettlement: 'execution' },
       profileSourceCustody: custody('@acme/other-review'),
+    }, happyHomeDir, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
+
+    await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'other-project-source',
+      intentInput: { ...next.intentInput, reviewRoundSettlement: 'execution' },
+      launch: { ...next.launch, projectSourceRef: { ...next.launch.projectSourceRef, sourceId: 'other-project' } },
     }, happyHomeDir, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
 
     await executionRunRegistry.deleteRetainedExecutionRunHistory(previous.runId);
