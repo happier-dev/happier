@@ -57,15 +57,19 @@ const env = {
     }], teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] } }),
 };
 
+function createFixtureArtifact(accountId: string) {
+    return db.artifact.create({ data: { id: randomUUID(), accountId, kind: 'fixture', bodyVersion: 1,
+        header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'fixture' })),
+        body: decodeBase64(encodePlainArtifactStoredContent({})), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+}
+
 async function createSource(accountId: string) {
     const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
         serverId, requestKey: randomUUID(), name: 'Analytics source', audience: [],
     }));
     if (!source.ok) throw new Error(source.error);
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: 'test' } });
-    const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId, kind: 'fixture', bodyVersion: 1,
-        header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'fixture' })),
-        body: decodeBase64(encodePlainArtifactStoredContent({})), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+    const artifact = await createFixtureArtifact(accountId);
     const environment = await db.deploymentEnvironment.create({ data: {
         contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
         projectSourceId: source.source.id, createdByAccountId: accountId, controllerMachineId: machine.id,
@@ -82,7 +86,7 @@ describe('hosted analytics Data View source', () => {
     });
     afterAll(async () => { vi.unstubAllGlobals(); await harness?.close(); });
 
-    it('reads the retained Run across hosted View renewal until the owner withdraws it', async () => {
+    it.each(['Account', 'Team'] as const)('reads the retained Run for the %s source across hosted View renewal until withdrawal', async sourceOwner => {
         harness.resetEnv({ ...env, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
             HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
             HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: '1' });
@@ -90,7 +94,18 @@ describe('hosted analytics Data View source', () => {
             publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro', planSource: 'manual',
         } });
         const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
-        const { artifact, environment } = await createSource(owner.id);
+        const creator = sourceOwner === 'Account' ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await createSource(creator.id);
+        const { environment } = source;
+        const artifact = sourceOwner === 'Account' ? source.artifact : await createFixtureArtifact(owner.id);
+        if (sourceOwner === 'Team') {
+            const team = await db.team.create({ data: { name: 'Scheduled analytics', paidSeats: 2 } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: creator.id, role: 'owner', status: 'active' },
+                { teamId: team.id, accountId: owner.id, role: 'member', status: 'active' },
+            ] });
+            await db.projectSource.update({ where: { id: environment.projectSourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+        }
         const id = randomUUID();
         const automationId = randomUUID();
         const headers = { 'x-test-user-id': owner.id };
@@ -123,6 +138,7 @@ describe('hosted analytics Data View source', () => {
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
             if (sql.includes('grouping(bucket)')) {
                 queries++;
+                if (url.searchParams.get('param_partition') !== `hosted:${creator.id}:${environment.id}`) return new Response('');
                 return new Response([
                     { isTotal: 1, bucket: 0, events: 30, actors: 0 },
                     { isTotal: 0, bucket: since, events: 10, actors: 0, rawTransportCanary },
@@ -133,11 +149,12 @@ describe('hosted analytics Data View source', () => {
         });
         try {
             await registerPrivateBrokerCredential(storage.url, {
-                binding, target: { kind: 'analytics_view', ownerAccountId: owner.id, environmentId: environment.id },
+                binding, target: { kind: 'analytics_view', ownerAccountId: creator.id, environmentId: environment.id },
                 accountRecoveryPublicKey: account.enrollment.binding.ed25519Pk, enrollment: account.enrollment, proofLifetimeMs,
             });
             const workerBroker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
-                submissionTokens: [submissionToken], key: { keyId: 'analytics-view-test', publicKey, privateKey }, analyticsEnv: env });
+                submissionTokens: [{ homeId: serverId, token: submissionToken }],
+                key: { keyId: 'analytics-view-test', publicKey, privateKey }, analyticsEnv: env });
             broker = workerBroker;
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', brokerOrigin);
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submissionToken);
@@ -169,7 +186,7 @@ describe('hosted analytics Data View source', () => {
                     issuedAt, expiresAt: issuedAt + proofLifetimeMs,
                     automationId, triggerId, triggerRevision: trigger.revision, dataViewId: id, dataViewRevision: artifact.bodyVersion,
                     schedule: { kind: 'once', scheduledAt }, startsAt: scheduledAt,
-                    source: { kind: 'analytics_view', ownerAccountId: owner.id, definition },
+                    source: { kind: 'analytics_view', ownerAccountId: creator.id, definition },
                 } as const;
                 const signed = await account.signDataView(arm);
                 const brokerHeaders = { authorization: `Bearer ${submissionToken}` };
@@ -205,23 +222,33 @@ describe('hosted analytics Data View source', () => {
                 const privateRun = {
                     homeId: serverId, accountId: owner.id, automationId, triggerId,
                     triggerRevision: trigger.revision, dataViewId: id, dataViewRevision: artifact.bodyVersion,
-                    scheduledFor: scheduledAt, leaseExpiresAt: Date.now() + 30_000,
+                    scheduledFor: scheduledAt, leaseExpiresAt: Date.now() + 30_000, analyticsPartitionAccountId: creator.id,
                 };
                 const substitutedAddress = await workerBroker.app.inject({ method: 'POST',
                     url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, headers: brokerHeaders,
                     payload: { ...privateRun, analyticsAddress: { serverId, environmentId: randomUUID() } } });
                 expect(substitutedAddress.statusCode, substitutedAddress.body).toBe(409);
                 expect(substitutedAddress.json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
-                await db.account.update({ where: { id: owner.id }, data: { plan: 'lite' } });
-                const denied = await runPrivateHostedDataView(view, {
-                    runId: run.id, requesterAccountId: owner.id, automationId, triggerId, jobKind: 'data_view_run',
-                    dataViewId: id, dataViewRevision: artifact.bodyVersion, attempt: 1,
-                    causeTriggerRevision: trigger.revision, causeScheduledFor: scheduledAt,
-                    occurrenceKey: run.occurrenceKey!, leaseExpiresAt: new Date(privateRun.leaseExpiresAt),
-                }, process.env, new AbortController().signal);
-                expect(denied).toMatchObject({ ok: false, code: 'hosted_analytics_not_included' });
-                expect(queries).toBe(0);
-                await db.account.update({ where: { id: owner.id }, data: { plan: 'pro' } });
+                if (sourceOwner === 'Team') {
+                    const substitutedPartition = await workerBroker.app.inject({ method: 'POST',
+                        url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, headers: brokerHeaders,
+                        payload: { ...privateRun, analyticsAddress, analyticsPartitionAccountId: owner.id } });
+                    expect(substitutedPartition.statusCode, substitutedPartition.body).toBe(409);
+                    expect(substitutedPartition.json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
+                    expect(queries).toBe(0);
+                }
+                if (sourceOwner === 'Account') {
+                    await db.account.update({ where: { id: owner.id }, data: { plan: 'lite' } });
+                    const denied = await runPrivateHostedDataView(view, {
+                        runId: run.id, requesterAccountId: owner.id, automationId, triggerId, jobKind: 'data_view_run',
+                        dataViewId: id, dataViewRevision: artifact.bodyVersion, attempt: 1,
+                        causeTriggerRevision: trigger.revision, causeScheduledFor: scheduledAt,
+                        occurrenceKey: run.occurrenceKey!, leaseExpiresAt: new Date(privateRun.leaseExpiresAt),
+                    }, process.env, new AbortController().signal);
+                    expect(denied).toMatchObject({ ok: false, code: 'hosted_analytics_not_included' });
+                    expect(queries).toBe(0);
+                    await db.account.update({ where: { id: owner.id }, data: { plan: 'pro' } });
+                }
                 const worker = startGrowthWorker();
                 try {
                     const settled = await vi.waitFor(async () => {

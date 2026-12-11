@@ -21,7 +21,7 @@ import { loadAutomationScheduleOccurrences } from '@/app/automations/automationS
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
-import { readAutomationTriggerRecipientContextInTx } from '@/app/automations/automationArmingGrant';
+import { readAutomationTriggerRecipientContextInTx, readHostedDataViewDeliveryReviewInTx } from '@/app/automations/automationArmingGrant';
 import { AccountScopedWritePolicyChangedError } from "@/app/encryption/accountScopedWritePolicy";
 import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
 import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
@@ -1277,7 +1277,7 @@ export function registerAutomationV3Routes(
 
     app.get("/v3/automations/:id", {
         preHandler: [app.authenticate, requirePresentUser],
-        schema: { params: z.object({ id: z.string() }) },
+        schema: { params: z.object({ id: z.string() }), querystring: z.object({ dataViewReview: z.optional(z.literal('1')) }) },
     }, async (request, reply) => {
         const row = await getAutomation({
             accountId: request.userId,
@@ -1291,10 +1291,16 @@ export function registerAutomationV3Routes(
             return sendStoredContentFailure(reply);
         }
         try {
-            return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
-                row,
-                accountCurrentness,
-            ));
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(row, accountCurrentness);
+            const { cloudDataViewId, cloudDataViewRevision } = row;
+            if (!request.query.dataViewReview || !detail.observationOnly || cloudDataViewId === null || cloudDataViewRevision === null) {
+                return reply.send(detail);
+            }
+            const hostedDataViewDeliveryReview = await inReadSnapshot(tx => readHostedDataViewDeliveryReviewInTx(tx, {
+                accountId: row.accountId, automationId: row.id,
+                target: { dataViewId: cloudDataViewId, revision: cloudDataViewRevision },
+            }));
+            return reply.send({ ...detail, hostedDataViewDeliveryReview });
         } catch (error) {
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);

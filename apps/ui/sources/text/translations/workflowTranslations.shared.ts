@@ -82,6 +82,8 @@ const biCopy = {
     hostedResultRenewed: 'Cloud access renewed for future runs',
     hostedResultNeedsConsent: 'This View changed. Review it and give Cloud access again.',
     hostedResultNeedsRearm: 'Review and renew Cloud access for this scheduled View.',
+    hostedAlertRearmReview: 'Keep the existing scheduled alert. Compare periods by {{seasonality}}.',
+    hostedDigestRearmReview: 'Keep the existing scheduled digest.',
     hostedBrokerDatabaseLogin: 'Broker database connection string',
     hostedBrokerDatabaseLoginBody: 'Enter the connection string for this View’s database. Leave it blank if your operator already enrolled it.',
     hostedBrokerSignerUnavailable: 'Open the installed Happier app with the encrypted account that owns this View.',

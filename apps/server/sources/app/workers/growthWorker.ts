@@ -254,7 +254,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         'Data View cleanup failed');
                 }
                 let outcome;
-                let projection = result.ok ? { ciphertext: result.projectionCiphertext, rowCount: result.rowCount } : undefined;
+                let projection: Parameters<typeof settleCloudAutomationRun>[0]['projection'] = result.ok
+                    ? { ciphertext: result.projectionCiphertext, rowCount: result.rowCount } : undefined;
                 if (!result.ok) {
                     outcome = { kind: result.code === 'broker_operation_outcome_uncertain' ? 'outcome_uncertain' as const : 'failed' as const,
                         errorCode: result.code };

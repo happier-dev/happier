@@ -24,6 +24,8 @@ import {
     automationRunGrantXWingContextV1,
     type AccountArmedWorkflowGrantV1,
     type AutomationArmingGrantV1,
+    type AutomationCloudDataViewTarget,
+    type AutomationDefinitionDetail,
     type HostedRestrictedRunDeliveryV2,
     type MachineAutomationRunSecretGrantV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -36,7 +38,7 @@ import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourc
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { allowHostedArmedWorkflowResourcesInTx, allowSavedSecretAutomationUsesInTx, readOwnedHostedCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx, readQualifiedConnectedServiceCredentialMutationBasisInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
-import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
+import { parseHostedDataViewDeliveryBinding, readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readAccountSealRecipientInTx, type AccountSealRecipient } from '@/app/encryption/accountRecipientEnvelopeReadiness';
@@ -255,6 +257,27 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
         return { ...material, resourceId: binding.credentialResourceId, connectionRevision: binding.connectionRevision,
             expectedRevision: binding.credentialRevision, armExpiresAt: new Date(pin.expiresAtMs), armIdentity, scopedCustody };
     });
+}
+
+/** Review the incumbent Channels arm without transferring delivery custody or mutating its pinned revision. */
+export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    automationId: string;
+    target: AutomationCloudDataViewTarget;
+}>): Promise<NonNullable<AutomationDefinitionDetail['hostedDataViewDeliveryReview']>> {
+    const { accountId, automationId, target } = input;
+    const view = await tx.dataView.findFirst({ where: { accountId, id: target.dataViewId },
+        select: { revision: true, sourceRef: true, invalidatedAt: true } });
+    if (!view) return { kind: 'unavailable' };
+    if (!parseHostedDataViewDeliveryBinding(view.sourceRef)) return { kind: 'source_only' };
+    if (view.revision !== target.revision || view.invalidatedAt) return { kind: 'unavailable' };
+    const arm = await readCurrentHostedChannelsArmInTx(tx, {
+        accountId, automationId, dataViewId: target.dataViewId, dataViewRevision: target.revision, now: new Date(),
+    });
+    if (!arm?.custody) return { kind: 'unavailable' };
+    return { kind: 'delivery', target, series: arm.intent === 'alert'
+        ? { kind: 'alert', seasonality: arm.condition.seasonality }
+        : { kind: 'digest' } };
 }
 
 async function prepareHostedEscrowContent(tx: Tx, grant: HostedEscrowRequest, accountId: string,

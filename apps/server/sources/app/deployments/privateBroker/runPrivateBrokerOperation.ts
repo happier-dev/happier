@@ -36,7 +36,7 @@ export async function verifyBrokerRequest(
 }
 
 /** Consume before the effect. A lost acknowledgement and a lost result both preserve the durable consume. */
-export async function runPrivateBrokerOperation<T extends z.ZodMiniType>(input: Readonly<{
+export async function runPrivateBrokerOperation<T extends z.ZodMiniType<object>>(input: Readonly<{
     store: BrokerStore;
     request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string };
     digest: string;

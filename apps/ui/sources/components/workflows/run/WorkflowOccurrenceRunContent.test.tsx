@@ -399,6 +399,122 @@ describe('canonical Run page occurrence target', () => {
         }
     });
 
+    it.each([{ kind: 'alert', seasonality: 'weekday' }, { kind: 'digest' }] as const)(
+        'preserves an existing $kind schedule and signs its reviewed series', async series => {
+        const { Platform } = await import('react-native');
+        const { Modal } = await import('@/modal');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
+        const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
+        const { createWorkflowAutomationDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PrivateBrokerDataViewEnrollmentPackageV1Schema,
+            SignedPrivateBrokerDataViewArmV1Schema, createPrivateBrokerDataViewArmSigningInputV1 } =
+            await import('@happier-dev/protocol/dataViews/privateBrokerDataViewV1');
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const { row, artifactId, hostedDataViewId, view } = await seedHostedViewOccurrence('data_view_rearm_required', 'native Analytics');
+            const artifact = harness.artifacts(serverId).read(artifactId);
+            if (!artifact) throw new Error('Expected the seeded View');
+            const accountId = 'account-a';
+            const secret = new Uint8Array(32).fill(38);
+            const signingKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret));
+            const wrappingKey = await createXWingDraft11Recipient(new Uint8Array(32).fill(50));
+            const enrollment = PrivateBrokerDataViewEnrollmentPackageV1Schema.parse({
+                v: 1, binding: { homeId: RUN_HOME_IDENTITY, accountId, brokerId: 'private-broker', tenantId: 'tenant', projectId: 'project',
+                    resourceId: 'broker:analytics-environment', resourceRevision: 1 },
+                target: { kind: 'analytics_view', ownerAccountId: accountId, environmentId: 'analytics-environment' },
+                accountSigningPublicKey: encodeBase64(signingKey, 'base64url'),
+                wrappingKey: { keyId: 'broker-key', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') }, proofLifetimeMs: 30_000,
+            });
+            const encryption = await Encryption.create(secret);
+            const dataKey = ArtifactEncryption.generateDataEncryptionKey();
+            const codec = new ArtifactEncryption(dataKey);
+            const { header, body } = encodeAnalyticsViewArtifact({ ...view, ...(series.kind === 'alert' ? { hostedDataViewId } : {}) });
+            harness.artifacts(serverId).replaceStoredRow({ ...artifact, encryptionMode: 'e2ee',
+                header: await codec.encryptHeader(header), body: await codec.encryptBody({ body }),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
+            });
+            await connection?.dispose();
+            connection = null;
+            harness.answer(serverId, 'GET /v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 0 } });
+            harness.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+            connection = await restoreServerAccountForTest({ serverUrl: 'https://run-detail.test', serverIdentityId: RUN_HOME_IDENTITY,
+                accountId, credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                    secret: encodeBase64(secret, 'base64url') }, request: harness.request });
+            const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+            const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 3, triggerId });
+            harness.answer(serverId, 'GET /v3/automations/a1', { body: { ...definition,
+                observationOnly: { kind: 'observationOnly', templateVersion: 3 }, hostedDataViewArtifactId: artifactId,
+                hostedDataViewDeliveryReview: { kind: 'delivery', target: { dataViewId: hostedDataViewId, revision: 1 }, series },
+                triggers: definition.triggers.map(trigger => ({ ...trigger, nextRunAt: 86_400_000 })),
+            } });
+            const signedRequests: unknown[] = [];
+            harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: input => {
+                signedRequests.push(input);
+                return { body: { ok: true } };
+            } });
+            await harness.setActionPolicy(serverId, ['workflow.trigger.list', 'artifact.get'], 'ui', 'allowed');
+            vi.mocked(Modal.prompt).mockResolvedValueOnce(JSON.stringify(enrollment));
+            const screen = await open(row);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
+            await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy());
+            expect(signedRequests).toEqual([]);
+            await screen.pressByTestIdAsync('hosted-terms-accept');
+            await screen.pressByTestIdAsync('hosted-terms-continue');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renewed')).toBeTruthy());
+            const signed = SignedPrivateBrokerDataViewArmV1Schema.parse(signedRequests[0]);
+            expect(signed.request).toMatchObject({ operation: 'dataView.arm', automationId: 'a1', triggerId, triggerRevision: 1,
+                dataViewId: hostedDataViewId, dataViewRevision: 1, series, source: { kind: 'analytics_view',
+                    definition: { operation: 'trend', input: { environmentId: 'analytics-environment' } } } });
+            await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(signed.request),
+                decodeBase64(signed.signature, 'base64url'), signingKey)).resolves.toBe(true);
+            expect(harness.requests.some(request => request.method === 'PUT' && request.path === '/v3/automations/a1')).toBe(false);
+            expect(harness.requests.some(request => request.method !== 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toBe(false);
+        } finally {
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
+    });
+
+    it('binds the incumbent SQL alert definition from the opened View and verified Saved Query', async () => {
+        const { bindHostedDataViewBrokerSource } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+        const { computeSavedDatabaseQueryContentDigestV1, encodeAnalyticsViewArtifact, openAnalyticsViewArtifact,
+            SavedDatabaseQueryReadResultV1Schema } = await import('@happier-dev/database-protocol/v1');
+        const { computePrivateBrokerDataViewSourceDigestV1 } = await import('@happier-dev/protocol/dataViews/privateBrokerDataViewV1');
+        const savedQuery = { ownerAccountId: 'account-a', rowId: 'query-revenue', revision: 3 };
+        const connectionRef = { ownerAccountId: 'account-a', connectionId: 'revenue-db' };
+        const sql = 'SELECT day, revenue FROM daily_revenue WHERE status = $1';
+        const parameters = [{ name: 'status', defaultValue: { type: 'text', value: 'settled' } }] as const;
+        const contentDigest = computeSavedDatabaseQueryContentDigestV1({ connectionRef, sql, parameters: [...parameters] });
+        const query = SavedDatabaseQueryReadResultV1Schema.parse({ ...savedQuery, connectionRef, sql, parameters,
+            queryId: 'revenue', label: 'Revenue by day', status: 'verified', visibility: 'private', access: 'owner', contentDigest });
+        const seriesMapping = { periodColumn: 'day', measureColumn: 'revenue', granularity: 'day' } as const;
+        const boundParameter = { type: 'text', value: 'paid' } as const;
+        const definition = encodeAnalyticsViewArtifact({ title: 'Revenue', source: { kind: 'database-query', savedQuery },
+            presentation: { kind: 'table', series: seriesMapping }, parameters: [boundParameter], hostedDataViewId: 'hosted-revenue' });
+        const view = openAnalyticsViewArtifact({ ...definition, artifactId: 'view-revenue', ownerAccountId: 'account-a',
+            access: 'owner', publicAudience: 'none', revision: { headerVersion: 1, bodyVersion: 2 } });
+        const enrollment = { v: 1, binding: { homeId: RUN_HOME_IDENTITY, accountId: 'account-a', brokerId: 'private-broker',
+            tenantId: 'tenant', projectId: 'project', resourceId: 'broker:revenue-db', resourceRevision: 1 },
+        target: { kind: 'database_query', engine: 'postgresql', connectionRef, savedQuery, queryContentDigest: contentDigest },
+        accountSigningPublicKey: 'fixture-key', wrappingKey: { keyId: 'broker-key', publicKey: 'fixture-key' }, proofLifetimeMs: 30_000,
+        } as const satisfies Parameters<typeof bindHostedDataViewBrokerSource>[1];
+        const series = { kind: 'alert', seasonality: 'weekday' } as const;
+        expect(bindHostedDataViewBrokerSource(view, enrollment, { savedQuery: query, series })).toEqual({
+            kind: 'database_query', engine: 'postgresql', connectionRef, savedQuery,
+            contentDigest: computePrivateBrokerDataViewSourceDigestV1({ statement: { sql, parameters: [boundParameter] },
+                connectionRef, parameters, series: seriesMapping }),
+        });
+        expect(() => bindHostedDataViewBrokerSource(view, enrollment, {
+            savedQuery: { ...query, sql: 'SELECT 1' }, series,
+        })).toThrow('broker_scope_mismatch');
+    });
+
     it('sends an installed Account signature covering the concrete funnel, schedule and trigger revision', async () => {
         const { Platform } = await import('react-native');
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
@@ -419,12 +535,13 @@ describe('canonical Run page occurrence target', () => {
         const signingKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret));
         const wrappingKey = await createXWingDraft11Recipient(new Uint8Array(32).fill(49));
         const accountId = 'account-a';
+        const partitionAccountId = 'team-source-creator';
         const environmentId = 'analytics-prod';
         const homeId = RUN_HOME_IDENTITY;
         const enrollment = PrivateBrokerDataViewEnrollmentPackageV1Schema.parse({
             v: 1, binding: { homeId, accountId, brokerId: 'private-broker', tenantId: 'tenant', projectId: 'project',
                 resourceId: 'broker:analytics-prod', resourceRevision: 1 },
-            target: { kind: 'analytics_view', ownerAccountId: accountId, environmentId },
+            target: { kind: 'analytics_view', ownerAccountId: partitionAccountId, environmentId },
             accountSigningPublicKey: encodeBase64(signingKey, 'base64url'),
             wrappingKey: { keyId: 'broker-key', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') }, proofLifetimeMs: 30_000,
         });
@@ -456,7 +573,8 @@ describe('canonical Run page occurrence target', () => {
                 dataViewRevision: 2, schedule, startsAt: 60_000, source }, { accountLifetime });
             const signed = SignedPrivateBrokerDataViewArmV1Schema.parse(signedBodies[0]);
             expect(signed.request).toMatchObject({ operation: 'dataView.arm', homeId, accountId, triggerRevision: 3,
-                dataViewRevision: 2, schedule, source: { kind: 'analytics_view', definition: { ...query, measure: 'conversionFromStart' } } });
+                dataViewRevision: 2, schedule, source: { kind: 'analytics_view', ownerAccountId: partitionAccountId,
+                    definition: { ...query, measure: 'conversionFromStart' } } });
             const signature = decodeBase64(signed.signature, 'base64url');
             await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(signed.request), signature, signingKey))
                 .resolves.toBe(true);

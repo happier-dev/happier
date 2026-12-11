@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -12,7 +12,7 @@ import {
 import { AutomationValidationError, assertHostedDataViewSchedule } from '@/app/automations/automationValidation';
 import { computeNextDueAtForAutomation } from '@/app/automations/automationSchedulingService';
 import { CLOUD_AUTOMATION_LEASE_MS } from '@/app/automations/cloudAutomationLease';
-import { hostedAnalyticsPartition } from '@/app/deployments/hostedAnalyticsPartitionReads';
+import { hostedAnalyticsPartitionForAccount } from '@/app/deployments/hostedAnalyticsPartitionReads';
 import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
 import { runHostedDatabaseViewEffect } from '@/app/dataViews/hostedDatabaseViewEffect';
 import { runHostedAnalyticsViewEffect } from '@/app/dataViews/hostedAnalyticsViewEffect';
@@ -52,12 +52,14 @@ function occurrenceOperationId(arm: PrivateBrokerDataViewArmV1, scheduledFor: nu
 
 export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store: Awaited<ReturnType<typeof connectPrivateBrokerStore>>,
     settings: Readonly<{ brokerId: string; key: PrivateBrokerPublicKeyV1 & { privateKey: Uint8Array };
+        authenticatedHome: (request: FastifyRequest) => string | undefined;
         analyticsEnv?: NodeJS.ProcessEnv; databaseEnv?: NodeJS.ProcessEnv }>,
 ) {
     app.post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, async (request, reply) => {
         const signed = SignedPrivateBrokerDataViewArmV1Schema.safeParse(request.body);
         if (!signed.success || signed.data.request.brokerId !== settings.brokerId) return reply.code(400).send(brokerUnavailable());
         const { request: input, signature } = signed.data;
+        if (input.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
         const binding = await store.read(input.resourceId).catch(() => null);
         if (binding === null) return reply.code(503).send(brokerUncertain());
         if (!binding || !('kind' in binding.target)) return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
@@ -97,6 +99,7 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
         const parsed = PrivateBrokerDataViewRunV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send(brokerUnavailable());
         const run = parsed.data;
+        if (run.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
         const stored = await store.readStandingDataView(run).catch(() => null);
         if (stored === null) return reply.code(503).send(brokerUncertain());
         const arm = stored?.arm;
@@ -110,7 +113,8 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
         }
         const source = arm.source;
         if (source.kind === 'analytics_view' && (run.analyticsAddress?.serverId !== source.definition.input.serverId
-            || run.analyticsAddress?.environmentId !== source.definition.input.environmentId)) {
+            || run.analyticsAddress?.environmentId !== source.definition.input.environmentId
+            || run.analyticsPartitionAccountId !== source.ownerAccountId)) {
             return reply.code(409).send(brokerFailure('data_view_rearm_required'));
         }
         const binding = await store.read(arm.resourceId).catch(() => null);
@@ -149,7 +153,7 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
                             ? await runHostedAnalyticsViewEffect({ ...common,
                                 view: { ...HOSTED_DATA_VIEW_LIMITS, id: run.dataViewId, revision: run.dataViewRevision },
                                 source: source.definition, env: settings.analyticsEnv ?? {},
-                                partition: hostedAnalyticsPartition({ kind: 'account', accountId: pin.ownerAccountId }, pin.ownerAccountId, pin.environmentId) })
+                                partition: hostedAnalyticsPartitionForAccount(pin.ownerAccountId, pin.environmentId) })
                             : null;
                     if (!outcome) return brokerUnavailable();
                     const { ok, ...body } = outcome.body;

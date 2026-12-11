@@ -110,8 +110,8 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     const source = loaded.admission.source;
     if (request.projectSourceId !== source.id || request.sourceRevision !== source.revision
         || request.expectedTargetLinkRevision !== link.revision
-        || request.providerAccountId !== claim.providerIdentity.providerAccountId
-        || request.providerProjectId !== claim.providerIdentity.providerResourceId
+        || request.providerAccountId !== claim.providerIdentity?.providerAccountId
+        || request.providerProjectId !== claim.providerIdentity?.providerResourceId
         || !isDeepStrictEqual(request.providerEnvironment, claim.providerEnvironment)
         || !sameScmHostingRepositoryIdentity(request.repository, claim.repositoryAccess?.repository)) {
         return deploymentFailure('deployment_conflict');

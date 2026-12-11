@@ -1,5 +1,5 @@
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PrivateBrokerEffectResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import { PrivateBrokerEffectResultV1Schema, projectPrivateBrokerDeploymentReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
     type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
@@ -37,7 +37,7 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
         const run = await submitPrivateBrokerOperation(proof, PrivateBrokerEffectResultV1Schema, AbortSignal.any([signal, deadline]));
         if (run.ok) {
             outcome = { result: run.result };
-            state = run.result.state === 'queued' || run.result.state === 'running' ? 'running_unverified' : run.result.state;
+            state = projectPrivateBrokerDeploymentReceiptStateV1(run.result.state);
         } else {
             const code = run.errorCode ?? run.error;
             outcome = { error: code, ...(run.failureCause === undefined ? {} : { failureCause: run.failureCause }) };

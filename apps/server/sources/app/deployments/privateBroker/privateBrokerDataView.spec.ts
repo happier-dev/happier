@@ -24,6 +24,7 @@ describe('broker admission for scheduled Data Views', () => {
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
         const key = { keyId: 'broker-test-key', publicKey, privateKey };
         const submissionToken = randomBytes(32).toString('base64url');
+        const foreignHomeToken = randomBytes(32).toString('base64url');
         const proofLifetimeMs = 60_000;
         const connectionRef = { ownerAccountId: 'account-a', connectionId: 'connection' };
         const savedQuery = { ownerAccountId: 'account-a', rowId: 'query', revision: 1 };
@@ -36,11 +37,13 @@ describe('broker admission for scheduled Data Views', () => {
                 enrollment: account.enrollment,
             });
             const broker = await createPrivateDeploymentBroker({
-                databaseUrl: storage.url, brokerId: binding.brokerId, submissionTokens: [submissionToken], key,
+                databaseUrl: storage.url, brokerId: binding.brokerId, submissionTokens: [
+                    { homeId: binding.homeId, token: submissionToken }, { homeId: 'other-home', token: foreignHomeToken },
+                ], key,
             });
             try {
-                const post = (url: string, payload: object) => broker.app.inject({
-                    method: 'POST', url, headers: { authorization: `Bearer ${submissionToken}` }, payload,
+                const post = (url: string, payload: object, bearer = submissionToken) => broker.app.inject({
+                    method: 'POST', url, headers: { authorization: `Bearer ${bearer}` }, payload,
                 });
                 const time = () => {
                     const issuedAt = Date.now();
@@ -66,10 +69,11 @@ describe('broker admission for scheduled Data Views', () => {
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, forged)).json())
                     .toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, signed)).json()).toEqual({ ok: true });
-                const run = (databaseDefinition: object, changes = {}) => post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, {
+                const run = (databaseDefinition: object, changes = {}, bearer?: string) => post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, {
                     ...scope, ...view, homeId: binding.homeId, accountId: binding.accountId,
                     scheduledFor, leaseExpiresAt: Date.now() + 30_000, databaseDefinition, ...changes,
-                });
+                }, bearer);
+                expect((await run(definition, {}, foreignHomeToken)).statusCode).toBe(403);
                 for (const substitution of [
                     { ...definition, statement: { ...definition.statement, sql: 'SELECT 2' } },
                     { ...definition, statement: { ...definition.statement, parameters: [{ type: 'string', value: 'altered' }] } },
@@ -102,7 +106,7 @@ describe('broker admission for scheduled Data Views', () => {
             const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
             const submissionToken = randomBytes(32).toString('base64url');
             const broker = await createPrivateDeploymentBroker({
-                databaseUrl: storage.url, brokerId: 'private-broker', submissionTokens: [submissionToken],
+                databaseUrl: storage.url, brokerId: 'private-broker', submissionTokens: [{ homeId: 'home', token: submissionToken }],
                 key: { keyId: 'broker-test-key', publicKey, privateKey },
             });
             try {

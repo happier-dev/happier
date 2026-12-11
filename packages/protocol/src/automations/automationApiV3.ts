@@ -16,6 +16,7 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
+import { PrivateBrokerDataViewSeriesV1Schema } from '../dataViews/privateBrokerDataViewV1.js';
 
 import {
   AutomationReplyHandoffStateV1Schema,
@@ -259,6 +260,12 @@ export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictO
   revision: z.number().check(z.int(), z.positive()),
 }));
 export type AutomationCloudDataViewTarget = z.infer<typeof AutomationCloudDataViewTargetSchema>;
+
+const HostedDataViewDeliveryReviewV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('source_only') }),
+  z.strictObject({ kind: z.literal('unavailable') }),
+  z.strictObject({ kind: z.literal('delivery'), target: AutomationCloudDataViewTargetSchema, series: PrivateBrokerDataViewSeriesV1Schema }),
+]));
 
 export { AutomationArmingResourceV1Schema };
 
@@ -664,6 +671,7 @@ export const AutomationScheduleHoldV1Schema = lazyZodSchema(() => {
  * demand. Ordinary summary/status/source projections omit its private envelopes.
  */
 export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof AutomationDefinitionBaseSchema, {
+    hostedDataViewDeliveryReview: z.ZodMiniOptional<typeof HostedDataViewDeliveryReviewV1Schema>;
     triggers: z.ZodMiniArray<typeof AutomationTriggerDetailSchema>;
     managedGithubRepositoryHooks: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
         triggerId: typeof AutomationTriggerIdSchema;
@@ -689,6 +697,8 @@ export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeo
         typeof AutomationStoredWorkflowDefinitionRecipeV2ReadSchema,
     ]>>;
 }>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationDefinitionBaseSchema, {
+  /** Present only on the opt-in exact Data View schedule review. */
+  hostedDataViewDeliveryReview: z.optional(HostedDataViewDeliveryReviewV1Schema),
   triggers: z.array(AutomationTriggerDetailSchema),
   /** Present only in the result of a Save that attempted managed hook registration. */
   managedGithubRepositoryHooks: z.optional(z.array(z.strictObject({

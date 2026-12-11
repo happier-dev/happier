@@ -17,10 +17,15 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 
 const engine = z.enum(['postgresql', 'mysql']);
 const seasonality = z.enum(['none', 'weekday', 'hour', 'weekday_hour']);
+export const PrivateBrokerDataViewSeriesV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('alert'), seasonality }),
+    z.strictObject({ kind: z.literal('digest') }),
+]));
 
 export const PrivateBrokerDataViewPinV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({
         kind: z.literal('analytics_view'),
+        // Account namespace of the native events, which may differ from the enrolled View owner's Account.
         ownerAccountId: DeploymentIdentifierV1Schema,
         environmentId: DeploymentIdentifierV1Schema,
     }),
@@ -75,10 +80,7 @@ export const PrivateBrokerDataViewArmV1Schema = lazyZodSchema(() => z.strictObje
         }),
         databaseSource,
     ]),
-    series: z.optional(z.discriminatedUnion('kind', [
-        z.strictObject({ kind: z.literal('alert'), seasonality }),
-        z.strictObject({ kind: z.literal('digest') }),
-    ])),
+    series: z.optional(PrivateBrokerDataViewSeriesV1Schema),
 }));
 
 export const PrivateBrokerDataViewRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
@@ -117,6 +119,7 @@ export const PrivateBrokerDataViewRunV1Schema = lazyZodSchema(() => z.strictObje
     scheduledFor: DeploymentTimestampV1Schema, leaseExpiresAt: DeploymentTimestampV1Schema,
     databaseDefinition: z.optional(z.json()),
     analyticsAddress: z.optional(PrivateBrokerDataViewAnalyticsAddressV1Schema),
+    analyticsPartitionAccountId: z.optional(DeploymentIdentifierV1Schema),
 }));
 export type PrivateBrokerDataViewRunV1 = z.output<typeof PrivateBrokerDataViewRunV1Schema>;
 

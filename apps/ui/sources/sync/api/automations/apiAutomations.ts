@@ -192,8 +192,10 @@ export async function getAutomationDefinition(
     credentials: AuthCredentials,
     automationId: string,
     context?: AutomationRequestContext,
+    options?: Readonly<{ dataViewReview: true }>,
 ): Promise<AutomationDefinitionDetail> {
-    const raw = await readAutomationApiJson(`/v3/automations/${encodeURIComponent(automationId)}`, {
+    const query = options?.dataViewReview ? '?dataViewReview=1' : '';
+    const raw = await readAutomationApiJson(`/v3/automations/${encodeURIComponent(automationId)}${query}`, {
         headers: getAutomationAuthHeaders(credentials),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
     return AutomationDefinitionDetailSchema.parse(raw);

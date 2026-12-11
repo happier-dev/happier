@@ -1,8 +1,9 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import fastify from 'fastify';
+import fastify, { type FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
+import { isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -17,7 +18,7 @@ import { DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/de
 import { PrivateBrokerDataViewPinV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import {
     DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema,
-    SignedPrivateBrokerEffectV1Schema, createBrokerEffectSigningInputV1,
+    SignedPrivateBrokerEffectV1Schema, createBrokerEffectSigningInputV1, projectPrivateBrokerDeploymentReceiptStateV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
@@ -40,7 +41,7 @@ function matchesDeploymentPin(input: PrivateBrokerTargetPinV1, target: unknown):
 type WorkerBrokerSettings = Readonly<{
     databaseUrl: string;
     brokerId: string;
-    submissionTokens: readonly string[];
+    submissionTokens: readonly Readonly<{ homeId: string; token: string }>[];
     key: PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>;
     fetchProvider?: typeof fetch;
     analyticsEnv?: NodeJS.ProcessEnv;
@@ -72,21 +73,28 @@ export async function registerPrivateBrokerCredential(databaseUrl: string, input
 }
 
 export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettings) {
-    const tokens = settings.submissionTokens.map(hash);
+    const tokens = settings.submissionTokens.map(({ homeId, token }) => ({ homeId, digest: hash(token) }));
+    if (new Set(settings.submissionTokens.map(({ token }) => token)).size !== tokens.length) {
+        throw new Error('Private deployment broker submission tokens must be unique');
+    }
+    const authenticatedHomes = new WeakMap<FastifyRequest, string>();
     const store = await connectPrivateBrokerStore(settings.databaseUrl);
     const app = fastify({ logger: false });
     app.addHook('onClose', () => store.close());
     app.addHook('onRequest', (request, reply, done) => {
         const auth = request.headers.authorization;
         const submitted = auth?.startsWith('Bearer ') ? hash(auth.slice(7)) : null;
-        if (!submitted || !tokens.some(token => timingSafeEqual(token, submitted))) {
+        const authenticated = submitted && tokens.find(({ digest }) => timingSafeEqual(digest, submitted));
+        if (!authenticated) {
             void reply.code(403).send(unavailable());
             return;
         }
+        authenticatedHomes.set(request, authenticated.homeId);
         done();
     });
     app.setErrorHandler((_error, _request, reply) => reply.code(503).send(unavailable()));
-    registerPrivateBrokerDataViewRoutes(app, store, settings);
+    const authenticatedHome = (request: FastifyRequest) => authenticatedHomes.get(request);
+    registerPrivateBrokerDataViewRoutes(app, store, { ...settings, authenticatedHome });
 
     function runInspection(input: PrivateBrokerInspectionRequestV1, digest: string, signal: AbortSignal) {
         return runPrivateBrokerOperation({
@@ -113,6 +121,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             const parsed = SignedPrivateBrokerOperationV1Schema.safeParse(request.body);
             if (!parsed.success) return reply.code(400).send(unavailable());
             const { request: input, signature } = parsed.data;
+            if (input.homeId !== authenticatedHome(request)) return reply.code(403).send(unavailable());
             if ((input.operation === 'vercel.inspect') !== inspection || input.brokerId !== settings.brokerId) {
                 return reply.code(400).send(unavailable());
             }
@@ -154,6 +163,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             return reply.code(400).send(unavailable());
         }
         const { request: input, signature } = parsed.data;
+        if (input.homeId !== authenticatedHome(request)) return reply.code(403).send(unavailable());
         const binding = await store.read(input.resourceId).catch(() => null);
         if (binding === null) return reply.code(503).send(uncertain());
         if (!binding || input.accountId !== binding.scope.accountId) {
@@ -180,7 +190,8 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                         const prior = await store.readOutcome(input.priorDeploymentId);
                         const receipt = PrivateBrokerEffectResultV1Schema.safeParse(prior?.result);
                         if (!receipt.success || prior?.resource_id !== input.resourceId
-                            || receipt.data.environmentId !== input.environmentId || receipt.data.result.state !== 'succeeded'
+                            || receipt.data.environmentId !== input.environmentId
+                            || !isDeploymentRollbackSourceEligibleV1(projectPrivateBrokerDeploymentReceiptStateV1(receipt.data.result.state))
                             || !receipt.data.result.providerDeploymentId) return failure('deployment_conflict');
                         priorProviderDeploymentId = receipt.data.result.providerDeploymentId;
                     }

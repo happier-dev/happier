@@ -8594,11 +8594,13 @@ analytics Data Views.
    Terminate HTTPS on the isolation host and allow private network access to
    that HTTPS origin only for the broker submission services.
 3. Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ACCEPT_TOKENS` on the worker to the
-   space-separated base64url submission tokens, each from 32 random bytes. Set
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN` and that service's
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN` on Home. Use the private
-   HTTPS origin without a path. Rotate service tokens separately from the
-   broker wrapping key and client Account signer.
+   space-separated `homeId=token` entries. Use each Home's verified server
+   identity and a distinct base64url token from 32 random bytes. Replace any
+   existing bare tokens with Home-bound entries before updating the broker.
+   Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN` and
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN` on the corresponding Home.
+   Use the private HTTPS origin without a path. Rotate service tokens
+   separately from the broker wrapping key and client Account signer.
 4. Verify the Account recovery public key, tenant and Project owner with the
    operator channel. Run the same worker in one-shot mode by setting
    `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE` to a JSON file with `binding`,
@@ -8610,10 +8612,12 @@ analytics Data Views.
    its clock, so keep the worker and enrolled client clocks synchronized.
 5. Pin the exact Vercel Source, repository, provider project and Environment.
    For a SQL View, pin the qualified connection and verified saved query
-   revision and content digest. For a native analytics View, pin its
-   Environment and the Account namespace that owns its events. Configure
-   `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the isolated worker for native
-   analytics runs.
+   revision and content digest. For a native analytics View, pin its Environment
+   and set the target's `ownerAccountId` to the Account namespace that owns the
+   events. Use the Project Source's owner for an Account Source and the Source's
+   creator for a Team Source. The Team Source creator can differ from the Account
+   that owns and arms the View. Configure `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL`
+   on the isolated worker for native analytics runs.
 6. Issue a replacement Vercel token or database login with the access needed
    for the reviewed effect. Revoke the Home-readable credential at its
    provider and remove the old Saved Secret. Enter the replacement through the
@@ -8627,7 +8631,13 @@ using the operator enrollment package. The signed arming binds the trigger,
 schedule, View revision and exact query. For a funnel, open the View with its
 concrete ordered steps before renewing. The broker runs the signed steps on
 the pinned analytics partition. A run with missing or stale arming reports
-`data_view_rearm_required`.
+`data_view_rearm_required`. Run matching Home and broker builds so they agree
+on the private analytics partition request.
+
+An existing alert or digest can reuse its current Channels consent and published
+View revision. The installed client reviews the saved query, schedule and
+calculation before signing the broker arm. Delivery still requires a current
+Channels grant.
 
 #### Recover an unconfirmed request
 

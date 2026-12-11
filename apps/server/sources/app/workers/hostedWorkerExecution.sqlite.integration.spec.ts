@@ -242,6 +242,7 @@ describe("hostedWorkerExecution (narrow-privilege worker classes + domain-minted
                 // @ts-expect-error The connection worker rejects a runtime controller's admission.
                 await expect(readConnectionWorkerSecretInTx(tx, wakeAdmission.value))
                     .resolves.toEqual({ ok: false, error: "worker_class_purpose_forbidden" });
+                // @ts-expect-error A historical deployment owner cannot authorize runtime wake.
                 await expect(readRuntimeWorkerWakeSecretInTx(tx, { ...wakeAdmission.value, domainOwner: "deployment_environment" }))
                     .resolves.toEqual({ ok: false, error: "worker_class_purpose_forbidden" });
                 await expect(readConnectionWorkerSecretInTx(tx, { ...ingressAdmission.value, domainOwner: "managed_machine" }))

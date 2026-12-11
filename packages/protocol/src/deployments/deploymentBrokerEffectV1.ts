@@ -1,7 +1,7 @@
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { DeploymentTargetRoleResultV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { DeploymentTargetRoleResultV1Schema, type DeploymentTargetRoleResultV1 } from '../plugins/contributions/deploymentTargetRolesV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -53,6 +53,11 @@ export type SignedPrivateBrokerEffectV1 = z.infer<typeof SignedPrivateBrokerEffe
 export const PrivateBrokerEffectResultV1Schema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(true), environmentId: DeploymentIdentifierV1Schema, result: DeploymentTargetRoleResultV1Schema,
 }));
+
+/** An acknowledged build releases the Home worker while the provider finishes it. */
+export function projectPrivateBrokerDeploymentReceiptStateV1(state: DeploymentTargetRoleResultV1['state']) {
+    return state === 'queued' || state === 'running' ? 'running_unverified' : state;
+}
 
 export function createBrokerEffectSigningInputV1(request: PrivateBrokerEffectRequestV1): Uint8Array {
     return new TextEncoder().encode(`happier:private-deployment-broker:effect:v1\0${createCanonicalJsonSigningInput(request)}`);

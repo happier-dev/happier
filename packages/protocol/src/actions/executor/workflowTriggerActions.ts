@@ -136,7 +136,7 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
   list: (input: Readonly<Partial<AutomationDefinitionListRequest>>) => Promise<AutomationDefinitionListResponse>;
   listDetails: (input: Readonly<Partial<AutomationDefinitionListRequest>>) => Promise<AutomationDefinitionDetailsResponse>;
   readTriggerEventDeclarations?: (input: AutomationTriggerEventDeclarationsRequest) => Promise<AutomationTriggerEventDeclarationsResponse>;
-  get: (automationId: string) => Promise<AutomationDefinitionDetail | null>;
+  get: (automationId: string, options?: Readonly<{ dataViewReview: true }>) => Promise<AutomationDefinitionDetail | null>;
   /** Awaited encoding adapters re-run this owner-supplied check immediately before transport. */
   create: (input: AutomationDefinitionCreateRequest, beforeWrite?: () => Promise<void>, signal?: AbortSignal) => Promise<AutomationDefinitionDetail>;
   reconcile: (automationId: string, input: AutomationDefinitionReconcileRequest,
@@ -955,7 +955,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       } else triggers.push(trigger);
     }
     const base = { ...triggerSetReceipt(row, options?.missedSchedules), triggers };
-    if (row.observationOnly) return { set: { ...base, observationOnly: row.observationOnly, health: 'available' } };
+    if (row.observationOnly) return { set: { ...base, observationOnly: row.observationOnly, health: 'available',
+      ...(row.hostedDataViewDeliveryReview === undefined ? {} : { hostedDataViewDeliveryReview: row.hostedDataViewDeliveryReview }) } };
     if (prepared) {
       const context = prepared.fields.context;
       const workspace = context?.workspace;
@@ -1365,6 +1366,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const row = await read(input.automationId);
         if (!row.templateCiphertext || !await deps.requiresLegacyReview?.(row) || !deps.convertLegacy) refuseInput('legacy_conversion_review_invalid');
         return { sets: [await projection(row, await deps.convertLegacy(row, caller))] };
+      }
+      if ('dataViewReview' in input) {
+        if (caller?.surface !== 'ui' || isWorkflowTriggerAgentCallerV1(caller)) refuse('present_user_required');
+        const row = await deps.automations.get(input.automationId, { dataViewReview: true });
+        if (!row?.observationOnly || row.scopeSessionId != null) refuse('content_unavailable');
+        return { sets: [await projection(row)] };
       }
       if ('automationId' in input) {
         return { sets: [await projection(await read(input.automationId))] };

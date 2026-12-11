@@ -71,7 +71,7 @@ describe('isolated worker Vercel inspection', () => {
                 binding, target, accountRecoveryPublicKey: enrollment.binding.ed25519Pk, enrollment, proofLifetimeMs,
             });
             const broker = await createPrivateDeploymentBroker({
-                databaseUrl, brokerId: binding.brokerId, submissionTokens: [submissionToken],
+                databaseUrl, brokerId: binding.brokerId, submissionTokens: [{ homeId: binding.homeId, token: submissionToken }],
                 key: { keyId, publicKey, privateKey }, fetchProvider,
             });
             closeBroker = broker.close;

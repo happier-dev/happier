@@ -397,6 +397,15 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(JSON.stringify(arm)).not.toContain(routingIdentityKey);
                 expect(armed.body).not.toContain(routingIdentityKey);
                 expect(await db.accountLegalAcceptance.count({ where: { accountId, context: 'hosted_secret_delegation' } })).toBe(0);
+                const review = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?dataViewReview=1`,
+                    headers: { 'x-test-user-id': accountId } });
+                expect(review.statusCode, review.body).toBe(200);
+                expect(review.json().hostedDataViewDeliveryReview).toEqual({
+                    kind: 'delivery', target: { dataViewId: view.id, revision: view.revision },
+                    series: { kind: 'alert', seasonality: condition.seasonality },
+                });
+                expect(review.body).not.toContain(routingIdentityKey);
+                expect(review.body).not.toContain('test-only-login');
             } else {
                 expect(observationOnly).toMatchObject({ hostedDataViewAlert: { condition, destination } });
             }

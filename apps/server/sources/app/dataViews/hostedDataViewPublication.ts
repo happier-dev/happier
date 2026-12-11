@@ -47,11 +47,14 @@ export async function readHostedDataViewDeliveryBindingInTx(tx: Tx, input: Reado
         where: { accountId: input.accountId, id: input.dataViewId, revision: input.dataViewRevision, invalidatedAt: null },
         select: { sourceRef: true, consentedAt: true },
     });
-    if (!view?.consentedAt || !view.sourceRef || typeof view.sourceRef !== 'object'
-        || Array.isArray(view.sourceRef) || !('deliveryBinding' in view.sourceRef)) return null;
-    const binding = HostedDataViewDeliveryBindingV1Schema.safeParse(view.sourceRef.deliveryBinding);
+    return view?.consentedAt ? parseHostedDataViewDeliveryBinding(view.sourceRef) : null;
+}
+
+export function parseHostedDataViewDeliveryBinding(sourceRef: unknown) {
+    if (!sourceRef || typeof sourceRef !== 'object' || Array.isArray(sourceRef) || !('deliveryBinding' in sourceRef)) return null;
+    const binding = HostedDataViewDeliveryBindingV1Schema.safeParse(sourceRef.deliveryBinding);
     return binding.success ? {
-        ...binding.data, intent: view.sourceRef.deliveryIntent === 'digest' ? 'digest' as const : 'alert' as const,
+        ...binding.data, intent: 'deliveryIntent' in sourceRef && sourceRef.deliveryIntent === 'digest' ? 'digest' as const : 'alert' as const,
     } : null;
 }
 

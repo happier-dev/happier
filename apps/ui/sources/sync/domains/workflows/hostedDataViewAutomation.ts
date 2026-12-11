@@ -1,6 +1,8 @@
 import {
     AnalyticsViewHostedConsentResultV1Schema,
     AnalyticsViewUpdateResultV1Schema,
+    SAVED_DATABASE_QUERY_READ_ACTION_V1,
+    SavedDatabaseQueryReadResultV1Schema,
     openAnalyticsViewArtifact,
     resolveAnalyticsViewHostedSourceV1,
     type AnalyticsViewHostedConsentInputV1,
@@ -16,12 +18,14 @@ import type { AutomationCloudDataViewTarget } from '@happier-dev/protocol/automa
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { PrivateBrokerDataViewEnrollmentPackageV1Schema, type PrivateBrokerDataViewEnrollmentPackageV1,
     type SignedPrivateBrokerDataViewArmV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { resolveCurrentContributedAction } from '@/components/appShell/currentUiContext/contributedActionInvocation';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
+import { metricSeriesSeasonalityLabels } from '@/components/workflows/presentation/workflowValuePresentation';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -31,14 +35,14 @@ import { t } from '@/text';
 import { callWorkflowAction } from './callWorkflowAction';
 import { assertHostedDataViewBrokerAccount, bindHostedDataViewBrokerSource, brokerRefusal, readHostedDataViewBrokerArm,
     requireInstalledDataViewBrokerClient, retainHostedDataViewBrokerEnrollment, writeHostedDataViewBroker } from './hostedDataViewBroker';
-import { addWorkflowTrigger, reviewWorkflowTriggerSet, updateWorkflowTrigger, type WorkflowTriggerWriteResult } from './workflowTriggerActions';
+import { addWorkflowTrigger, reviewHostedDataViewTriggerSet, updateWorkflowTrigger, type WorkflowTriggerWriteResult } from './workflowTriggerActions';
 
 type ViewOperation = Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal: AbortSignal }>;
 type ScheduleTrigger = Extract<AutomationTriggerDefinitionInput, { kind: 'schedule' }>;
 type Enrollment = PrivateBrokerDataViewEnrollmentPackageV1;
 type ArmIntent = Extract<Parameters<typeof writeHostedDataViewBroker>[1], { operation: 'dataView.arm' }>;
 type TriggerIdentity = ReturnType<typeof deriveWorkflowObservationTriggerIdentityV1>;
-type Publication = Readonly<{ target: AutomationCloudDataViewTarget; source: ArmIntent['source'] }>;
+type Publication = Readonly<{ target: AutomationCloudDataViewTarget; source: ArmIntent['source']; series?: ArmIntent['series'] }>;
 
 async function readViewArtifact(artifactId: string, operation: ViewOperation) {
     const { artifact } = await callWorkflowAction({
@@ -53,27 +57,35 @@ async function requestViewConsent(
     { source, title }: SavedAnalyticsViewV1,
     signal: AbortSignal,
     schedule?: ScheduleTrigger['schedule'],
+    series?: ArmIntent['series'],
 ): Promise<AnalyticsViewHostedConsentInputV1['consent'] | null> {
     const hosted = resolveAnalyticsViewHostedSourceV1(source);
     if (hosted.kind === 'machine_only') brokerRefusal(hosted.code);
     const needsDatabaseLogin = hosted.kind === 'database_query';
     const sourceLabel = needsDatabaseLogin ? t('workflows.triggers.hosted.consent', { title })
         : t('workflows.triggers.hosted.sourceConsent', { title });
-    const label = schedule ? [sourceLabel, formatTriggerSummary({ kind: 'schedule', schedule }),
-        ...(schedule.kind === 'cron' ? [schedule.timezone] : [])].join('\n') : sourceLabel;
-    if (!await requestHostedTermsAcceptance(signal, label)) return null;
+    const label = [sourceLabel];
+    if (schedule) {
+        label.push(formatTriggerSummary({ kind: 'schedule', schedule }));
+        if (schedule.kind === 'cron') label.push(schedule.timezone);
+    }
+    if (series?.kind === 'alert') label.push(t('workflows.bi.hostedAlertRearmReview', { seasonality: t(metricSeriesSeasonalityLabels[series.seasonality]) }));
+    if (series?.kind === 'digest') label.push(t('workflows.bi.hostedDigestRearmReview'));
+    if (!await requestHostedTermsAcceptance(signal, label.join('\n'))) return null;
     return { cloudMayReadSource: true, ...(needsDatabaseLogin ? { cloudMayReadDatabaseLogin: true } : {}) };
 }
 
-function viewAuthoringContext({ scope }: ServerAccountScopeLifetime) {
+function viewAuthoringContext({ scope }: ServerAccountScopeLifetime, identity: PluginContributionIdentityV1 = {
+    pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent,
+}) {
     const authoringAction = resolveCurrentContributedAction(
         () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
-        { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent },
+        identity,
     );
     const machineId = authoringAction ? null : resolveUiAccountActionFallbackMachineId(scope);
     return {
         surface: 'ui', authority: 'present_user', expectedAccountId: scope.accountId,
-        ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } } : {}),
+        ...(machineId ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}),
     } as const;
 }
 
@@ -107,7 +119,7 @@ async function publishConsentedView(
     if (id !== dataViewId || revision !== viewRef.revision.bodyVersion + (view.hostedDataViewId === undefined ? 1 : 0)) {
         brokerRefusal('data_view_revision_conflict');
     }
-    return { target: { dataViewId, revision }, source: nativeSource ?? bindHostedDataViewBrokerSource(view, enrollment, brokerSource) };
+    return { target: { dataViewId, revision }, source: nativeSource ?? bindHostedDataViewBrokerSource(view, enrollment, { receipt: brokerSource }) };
 }
 
 export function newHostedDataViewAutomationDraft(artifactId: string) {
@@ -124,21 +136,15 @@ export function newHostedDataViewAutomationDraft(artifactId: string) {
 }
 type HostedDataViewAutomationDraft = ReturnType<typeof newHostedDataViewAutomationDraft>;
 
-async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationDraft, automationId: string,
-    operation: ViewOperation, renewedSchedule?: ScheduleTrigger['schedule']) {
-    if (draft.publication && draft.enrollment) return true;
-    const { accountLifetime, signal } = operation;
-    requireInstalledDataViewBrokerClient(operation);
-    const view = openAnalyticsViewArtifact(await readViewArtifact(draft.artifactId, operation));
-    const consent = await requestViewConsent(view, signal, renewedSchedule);
-    if (!consent) return false;
-    let enrollment = draft.enrollment ?? readHostedDataViewBrokerArm(accountLifetime, automationId)?.enrollment;
+async function requestViewEnrollment(draft: HostedDataViewAutomationDraft, view: SavedAnalyticsViewV1, automationId: string,
+    operation: ViewOperation): Promise<Enrollment | null> {
+    let enrollment = draft.enrollment ?? readHostedDataViewBrokerArm(operation.accountLifetime, automationId)?.enrollment;
     if (!enrollment) {
         const copy = 'projects.deployments.platformLink.brokerPilot';
         const raw = await Modal.prompt(t(`${copy}.package`), t(`${copy}.packageBody`), {
             inputType: 'secure-text', confirmText: t(`${copy}.usePackage`),
         });
-        if (raw === null) return false;
+        if (raw === null) return null;
         try {
             enrollment = PrivateBrokerDataViewEnrollmentPackageV1Schema.parse(JSON.parse(raw));
         } catch {
@@ -152,7 +158,7 @@ async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationD
             }
             const connectionString = await Modal.prompt(t('workflows.bi.hostedBrokerDatabaseLogin'),
                 t('workflows.bi.hostedBrokerDatabaseLoginBody'), { inputType: 'secure-text', confirmText: t('common.continue') });
-            if (connectionString === null) return false;
+            if (connectionString === null) return null;
             if (connectionString.trim() || draft.enrollmentPending.signed) {
                 await writeHostedDataViewBroker(enrollment, { operation: 'dataView.enroll', connectionString }, operation, draft.enrollmentPending);
             }
@@ -161,6 +167,19 @@ async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationD
         }
     }
     draft.enrollment = enrollment;
+    return enrollment;
+}
+
+async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationDraft, automationId: string,
+    operation: ViewOperation, renewedSchedule?: ScheduleTrigger['schedule']) {
+    if (draft.publication && draft.enrollment) return true;
+    const { accountLifetime, signal } = operation;
+    requireInstalledDataViewBrokerClient(operation);
+    const view = openAnalyticsViewArtifact(await readViewArtifact(draft.artifactId, operation));
+    const consent = await requestViewConsent(view, signal, renewedSchedule);
+    if (!consent) return false;
+    const enrollment = await requestViewEnrollment(draft, view, automationId, operation);
+    if (!enrollment) return false;
 
     const context = viewAuthoringContext(accountLifetime);
     const { artifactId, revision, title, source, presentation, parameters } = view;
@@ -183,14 +202,14 @@ async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationD
 }
 
 async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operation: ViewOperation, identity: TriggerIdentity,
-    schedule: ScheduleTrigger['schedule'], expectedTriggerRevision: number, writeTrigger: () => Promise<WorkflowTriggerWriteResult>) {
+    schedule: ScheduleTrigger['schedule'], expectedTriggerRevision: number, resolveTriggerSet: () => Promise<WorkflowTriggerWriteResult['set']>) {
     const { enrollment, publication } = draft;
     if (!enrollment || !publication) brokerRefusal('data_view_rearm_required');
     if (draft.arm && createCanonicalJsonSigningInput(draft.arm.schedule) !== createCanonicalJsonSigningInput(schedule)) {
         brokerRefusal('data_view_rearm_required');
     }
     if (!draft.arm) {
-        const { set } = await writeTrigger();
+        const set = await resolveTriggerSet();
         const trigger = set.triggers.find(item => item.id === identity.triggerId);
         if (set.automationId !== identity.automationId || !set.observationOnly || trigger?.kind !== 'schedule'
             || !set.enabled || !trigger.enabled || trigger.revision !== expectedTriggerRevision || set.hostedDataViewArtifactId !== draft.artifactId
@@ -202,6 +221,7 @@ async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operati
         draft.arm = {
             operation: 'dataView.arm', ...identity, triggerRevision: trigger.revision, schedule, startsAt,
             dataViewId: publication.target.dataViewId, dataViewRevision: publication.target.revision, source: publication.source,
+            ...(publication.series === undefined ? {} : { series: publication.series }),
         };
     }
     retainHostedDataViewBrokerEnrollment(operation.accountLifetime, draft.artifactId, draft.arm, enrollment);
@@ -221,9 +241,9 @@ export async function saveHostedDataViewAutomation(
         const scope = { accountLifetime, signal };
         const identity = deriveWorkflowObservationTriggerIdentityV1(accountLifetime.scope.accountId, draft.actionRequestId);
         if (!await prepareHostedDataViewPublication(draft, identity.automationId, scope)) return false;
-        return await writeHostedSchedule(draft, scope, identity, trigger.schedule, 0, () => addWorkflowTrigger({
+        return await writeHostedSchedule(draft, scope, identity, trigger.schedule, 0, async () => (await addWorkflowTrigger({
             cloudDataView: draft.publication?.target, observationOnly: { kind: 'observationOnly' }, trigger,
-        }, { ...scope, context: { actionRequestId: draft.actionRequestId } }));
+        }, { ...scope, context: { actionRequestId: draft.actionRequestId } })).set);
     } finally {
         retirement.dispose();
     }
@@ -241,7 +261,7 @@ export async function renewHostedDataViewAutomation(
         await writeHostedDataViewBroker(draft.enrollment, draft.arm, operation, draft.pending);
         return true;
     }
-    const definition = await reviewWorkflowTriggerSet(target.automationId, operation);
+    const definition = await reviewHostedDataViewTriggerSet(target.automationId, operation);
     const scheduleTrigger = target.triggerId === undefined && definition.triggers.length === 1 ? definition.triggers[0]
         : definition.triggers.find(item => item.id === target.triggerId);
     if (scheduleTrigger?.kind !== 'schedule' || !definition.observationOnly || definition.hostedDataViewArtifactId !== draft.artifactId) {
@@ -249,11 +269,34 @@ export async function renewHostedDataViewAutomation(
     }
     if (!enable && (!definition.enabled || !scheduleTrigger.enabled)) brokerRefusal('data_view_rearm_required');
     const { kind, schedule, overlapPolicy, preflightFilter, defaultApprovalProfileId } = scheduleTrigger;
+    const identity = { automationId: target.automationId, triggerId: scheduleTrigger.id };
+    const delivery = definition.hostedDataViewDeliveryReview;
+    if (!delivery) brokerRefusal('data_view_rearm_required');
+    if (delivery.kind === 'unavailable') brokerRefusal('offline_delivery_requires_home_custody');
+    if (delivery.kind === 'delivery') {
+        const view = openAnalyticsViewArtifact(await readViewArtifact(draft.artifactId, operation));
+        if (view.revision.bodyVersion !== delivery.target.revision
+            || (view.hostedDataViewId !== undefined && view.hostedDataViewId !== delivery.target.dataViewId)) {
+            brokerRefusal('data_view_rearm_required');
+        }
+        if (!await requestViewConsent(view, operation.signal, schedule, delivery.series)) return false;
+        const enrollment = await requestViewEnrollment(draft, view, target.automationId, operation);
+        if (!enrollment) return false;
+        const savedQuery = view.source.kind === 'database-query' ? await callWorkflowAction({
+            actionId: ACTION_INVOKE_ACTION_ID_V1, ...operation, confirmed: true, parseResult: SavedDatabaseQueryReadResultV1Schema.parse,
+            context: viewAuthoringContext(operation.accountLifetime, SAVED_DATABASE_QUERY_READ_ACTION_V1),
+            input: { action: SAVED_DATABASE_QUERY_READ_ACTION_V1, input: view.source.savedQuery },
+        }) : undefined;
+        const { series, target: publicTarget } = delivery;
+        const source = bindHostedDataViewBrokerSource(view, enrollment, { savedQuery, series });
+        draft.publication = { target: publicTarget, source, series };
+        return writeHostedSchedule(draft, operation, identity, schedule, scheduleTrigger.revision, async () => definition);
+    }
     if (!await prepareHostedDataViewPublication(draft, target.automationId, operation, schedule)) return false;
     const trigger = { kind, schedule, overlapPolicy, preflightFilter, defaultApprovalProfileId, advanceRevision: true } as const;
-    return writeHostedSchedule(draft, operation, { automationId: target.automationId, triggerId: scheduleTrigger.id },
-        schedule, scheduleTrigger.revision + 1, () => updateWorkflowTrigger({
+    return writeHostedSchedule(draft, operation, identity,
+        schedule, scheduleTrigger.revision + 1, async () => (await updateWorkflowTrigger({
             automationId: target.automationId, triggerId: scheduleTrigger.id, expectedRevision: definition.revision,
             patch: { cloudDataView: draft.publication?.target, trigger, ...(enable ? { enabled: true } : {}) },
-        }, operation));
+        }, operation)).set);
 }

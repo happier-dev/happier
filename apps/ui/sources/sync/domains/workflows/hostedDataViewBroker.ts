@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
-import { bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1,
-    type AnalyticsViewHostedConsentResultV1Schema, type SavedAnalyticsViewV1 } from '@happier-dev/database-protocol/v1';
+import { bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, isDatabaseQueryAnalyticsViewV1,
+    type AnalyticsViewHostedConsentResultV1Schema, type SavedAnalyticsViewV1,
+    type SavedDatabaseQueryReadResultV1 } from '@happier-dev/database-protocol/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -69,35 +70,56 @@ function exactMatch(left: unknown, right: unknown) {
 }
 
 /** Recover executable operands from the opened View and the independently supplied enrollment pin. */
-export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrollment: Enrollment, receipt?: DatabaseReceipt): BrokerSource {
+export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrollment: Enrollment,
+    { receipt, savedQuery, series }: Readonly<{
+        receipt?: DatabaseReceipt;
+        savedQuery?: SavedDatabaseQueryReadResultV1;
+        series?: PrivateBrokerDataViewArmV1['series'];
+    }> = {}): BrokerSource {
     const { target, binding } = enrollment;
     if (view.access !== 'owner' || view.ownerAccountId !== binding.accountId) brokerRefusal('data_view_access_denied');
     if (view.source.kind === 'product-analytics') {
         const { query, collectorMachineId } = view.source;
-        if (target.kind !== 'analytics_view' || target.ownerAccountId !== view.ownerAccountId || receipt || collectorMachineId
+        if (target.kind !== 'analytics_view' || receipt || savedQuery || collectorMachineId
             || !areServerProfileIdentifiersEquivalent(query.input.serverId, binding.homeId) || query.input.environmentId !== target.environmentId) {
             brokerRefusal('broker_scope_mismatch');
         }
-        const measure = query.operation === 'funnel' && 'measure' in view.presentation ? { measure: view.presentation.measure } : {};
+        const measure = (query.operation === 'funnel' || (query.operation === 'trend' && series?.kind === 'alert'))
+            && 'measure' in view.presentation ? { measure: view.presentation.measure } : {};
         const parsed = PrivateBrokerAnalyticsViewDefinitionV1Schema.safeParse({ ...query,
             input: { ...query.input, serverId: binding.homeId }, ...measure });
         if (!parsed.success) brokerRefusal('data_view_rearm_required');
-        return { kind: 'analytics_view', definition: parsed.data, ownerAccountId: view.ownerAccountId };
+        return { kind: 'analytics_view', definition: parsed.data, ownerAccountId: target.ownerAccountId };
     }
-    if (target.kind !== 'database_query' || !receipt || !exactMatch(view.source.savedQuery, target.savedQuery)
-        || !exactMatch(receipt.savedQuery, target.savedQuery) || !exactMatch(receipt.definition.connectionRef, target.connectionRef)
-        || receipt.engine !== target.engine || receipt.credentialResourceId !== binding.resourceId
-        || receipt.credentialRevision !== binding.resourceRevision || receipt.definition.series !== undefined) {
+    if (target.kind !== 'database_query' || !exactMatch(view.source.savedQuery, target.savedQuery)) {
         brokerRefusal('broker_scope_mismatch');
     }
-    const { statement, connectionRef, parameters } = receipt.definition;
-    const savedQuery = { sql: statement.sql, connectionRef, parameters };
-    const digest = computeSavedDatabaseQueryContentDigestV1(savedQuery);
-    if (digest !== target.queryContentDigest || digest !== receipt.contentDigest) brokerRefusal('broker_scope_mismatch');
-    const bound = bindSavedDatabaseQueryParametersV1({ parameters: view.parameters ?? [] }, savedQuery);
-    if (!exactMatch(statement, bound.statement)) brokerRefusal('broker_scope_mismatch');
+    const mapping = series?.kind === 'alert' && isDatabaseQueryAnalyticsViewV1(view) ? view.presentation.series : undefined;
+    let query;
+    if (savedQuery) {
+        const { ownerAccountId, rowId, revision, connectionRef, sql, parameters, status, contentDigest } = savedQuery;
+        if (receipt || status !== 'verified' || sql === undefined || !exactMatch({ ownerAccountId, rowId, revision }, target.savedQuery)) {
+            brokerRefusal('broker_scope_mismatch');
+        }
+        query = { sql, connectionRef, parameters, contentDigest };
+    } else {
+        if (!receipt || !exactMatch(receipt.savedQuery, target.savedQuery)
+            || receipt.engine !== target.engine || receipt.credentialResourceId !== binding.resourceId
+            || receipt.credentialRevision !== binding.resourceRevision || !exactMatch(receipt.definition.series ?? null, mapping ?? null)) {
+            brokerRefusal('broker_scope_mismatch');
+        }
+        const { statement, connectionRef, parameters } = receipt.definition;
+        query = { sql: statement.sql, connectionRef, parameters: [...parameters], contentDigest: receipt.contentDigest };
+    }
+    const { sql, connectionRef, parameters, contentDigest } = query;
+    if (!exactMatch(connectionRef, target.connectionRef) || contentDigest !== target.queryContentDigest
+        || computeSavedDatabaseQueryContentDigestV1({ sql, connectionRef, parameters }) !== contentDigest) {
+        brokerRefusal('broker_scope_mismatch');
+    }
+    const bound = bindSavedDatabaseQueryParametersV1({ parameters: view.parameters ?? [] }, query);
+    if (receipt && !exactMatch(receipt.definition.statement, bound.statement)) brokerRefusal('broker_scope_mismatch');
     return { kind: 'database_query', engine: target.engine, connectionRef, savedQuery: target.savedQuery,
-        contentDigest: computePrivateBrokerDataViewSourceDigestV1({ ...bound, parameters }) };
+        contentDigest: computePrivateBrokerDataViewSourceDigestV1({ ...bound, parameters, ...(mapping ? { series: mapping } : {}) }) };
 }
 
 type BrokerIntent = AuthoredArm | (TriggerPin & { operation: 'dataView.disarm' })

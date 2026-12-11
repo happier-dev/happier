@@ -23,7 +23,8 @@ import { canEditDeploymentEnvironmentData, type DeploymentAuthentication } from 
 import { lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
-import { createHostedAnalyticsPartitionReads, hostedAnalyticsPartition as hostedPartition } from './hostedAnalyticsPartitionReads';
+import { createHostedAnalyticsPartitionReads, hostedAnalyticsPartition as hostedPartition,
+    hostedAnalyticsPartitionAccountId, hostedAnalyticsPartitionForAccount } from './hostedAnalyticsPartitionReads';
 import { admitHostedAnalyticsReadInTx } from './hostedAnalyticsReadAdmission';
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
@@ -174,10 +175,11 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             const source = sourceFromRow(environment.projectSource);
             if (!source.success) return invalidKey;
             const owner = sourceOwner(source.data);
+            const partitionAccountId = hostedAnalyticsPartitionAccountId(owner, source.data.createdByAccountId);
             return { admitted: true as const, owner, accountId: source.data.createdByAccountId,
-                partitionAccountId: owner.kind === 'account' ? owner.accountId : source.data.createdByAccountId,
+                partitionAccountId,
                 environmentId: environment.id,
-                partition: hostedPartition(owner, source.data.createdByAccountId, environment.id) };
+                partition: hostedAnalyticsPartitionForAccount(partitionAccountId, environment.id) };
         });
     }
 

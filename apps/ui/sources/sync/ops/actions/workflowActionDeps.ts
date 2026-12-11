@@ -345,9 +345,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return listAutomationDefinitionDetails(account.credentials, input, account);
         }),
         readTriggerEventDeclarations: (input) => current(() => readAutomationTriggerEventDeclarations(account.credentials, input, account)),
-        get: (automationId) => current(async () => {
+        get: (automationId, options) => current(async () => {
             try {
-                return await getAutomationDefinition(account.credentials, automationId, account);
+                return await getAutomationDefinition(account.credentials, automationId, account, options);
             } catch (error) {
                 if (error instanceof AutomationApiError && error.status === 404) return null;
                 throw error;

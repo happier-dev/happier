@@ -211,13 +211,22 @@ export async function addWorkflowTrigger(request: z.input<typeof WorkflowTrigger
 
 /** Open retained Session ciphertext on this device only; never publish its plaintext into list state. */
 export async function reviewWorkflowTriggerSet(automationId: string, options: CallOptions = {}): Promise<WorkflowTriggerSetV1> {
+    return readWorkflowTriggerReview({ automationId, review: true }, options);
+}
+
+export async function reviewHostedDataViewTriggerSet(automationId: string, options: CallOptions): Promise<WorkflowTriggerSetV1> {
+    return readWorkflowTriggerReview({ automationId, dataViewReview: true }, options);
+}
+
+async function readWorkflowTriggerReview(selection: Readonly<{ automationId: string } & ({ review: true } | { dataViewReview: true })>,
+    options: CallOptions): Promise<WorkflowTriggerSetV1> {
     const result = await callTriggerAction(
         'workflow.trigger.list',
-        WorkflowTriggerListRequestV1Schema.parse({ automationId, review: true }),
+        WorkflowTriggerListRequestV1Schema.parse(selection),
         (value) => WorkflowTriggerListResultV1Schema.parse(value),
         options,
     );
-    const set = result.sets.find((candidate) => candidate.automationId === automationId);
+    const set = result.sets.find((candidate) => candidate.automationId === selection.automationId);
     if (!set || result.sets.length !== 1) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
     return set;
 }

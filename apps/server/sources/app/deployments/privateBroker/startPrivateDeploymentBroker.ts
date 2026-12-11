@@ -7,6 +7,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { DeploymentBrokerEnrollmentPackageV1Schema, PrivateBrokerCredentialBindingV1Schema,
     PrivateBrokerTargetPinV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateBrokerDataViewEnrollmentPackageV1Schema, PrivateBrokerDataViewPinV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
 
@@ -15,12 +16,20 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
     const brokerId = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ID?.trim();
     const keyId = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_ID?.trim();
     const keyFile = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_FILE?.trim();
-    const submissionTokens = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ACCEPT_TOKENS?.trim().split(/\s+/u) ?? [];
+    const configuredTokens = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ACCEPT_TOKENS?.trim().split(/\s+/u) ?? [];
+    const submissionTokens = z.array(z.strictObject({
+        homeId: DeploymentIdentifierV1Schema,
+        token: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+    })).safeParse(configuredTokens.map(assignment => {
+        const separator = assignment.indexOf('=');
+        return separator === -1
+            ? { homeId: '', token: '' }
+            : { homeId: assignment.slice(0, separator), token: assignment.slice(separator + 1) };
+    }));
     const pinFile = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE?.trim();
     const portText = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PORT?.trim();
     const port = Number(portText);
-    if (!databaseUrl || !brokerId || !keyId || !keyFile || submissionTokens.length === 0
-        || submissionTokens.some(token => !/^[A-Za-z0-9_-]{43}$/u.test(token))
+    if (!databaseUrl || !brokerId || !keyId || !keyFile || !submissionTokens.success || submissionTokens.data.length === 0
         || (!pinFile && (!portText || !/^\d+$/u.test(portText) || port < 1 || port > 65535))) {
         throw new Error('Private deployment broker worker configuration is incomplete');
     }
@@ -49,7 +58,8 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                 process.stdout.write(`${JSON.stringify(enrollment)}\n`);
                 return;
             }
-            const broker = await createPrivateDeploymentBroker({ databaseUrl, brokerId, key: { keyId, publicKey, privateKey }, submissionTokens,
+            const broker = await createPrivateDeploymentBroker({
+                databaseUrl, brokerId, key: { keyId, publicKey, privateKey }, submissionTokens: submissionTokens.data,
                 analyticsEnv: {
                     HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL,
                     HAPPIER_ANALYTICS_RETENTION_DAYS: env.HAPPIER_ANALYTICS_RETENTION_DAYS,

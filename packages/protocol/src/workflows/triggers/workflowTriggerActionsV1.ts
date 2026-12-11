@@ -263,6 +263,7 @@ export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ lifetimeSession: z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }) }),
   z.strictObject({ lifetimeSession: z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }), automationId: asProtocolZod(AutomationIdV1Schema) }),
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), review: z.literal(true) }),
+  z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), dataViewReview: z.literal(true) }),
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), triggerId: AutomationTriggerIdSchema }),
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema) }),
 ]));
@@ -466,6 +467,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   health: z.ZodMiniEnum<{ available: 'available'; source_unavailable: 'source_unavailable' }>;
   observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
   hostedDataViewArtifactId: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId;
+  hostedDataViewDeliveryReview: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview;
   legacy: z.ZodMiniOptional<z.ZodMiniObject<{
     editable: z.ZodMiniLiteral<false>;
     reason: z.ZodMiniLiteral<'created_in_0_2'>;
@@ -510,6 +512,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   health: z.enum(['available', 'source_unavailable']),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   hostedDataViewArtifactId: AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId,
+  hostedDataViewDeliveryReview: AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview,
   legacy: z.optional(z.strictObject({ editable: z.literal(false), reason: z.literal('created_in_0_2'),
     lockedReason: z.optional(z.enum(['session_key_required', 'migration_required', 'decryption_failed', 'review_required'])),
     placements: z.optional(z.array(zMini.pick(WorkflowProjectTargetV1Schema, { machineId: true, directory: true }))),

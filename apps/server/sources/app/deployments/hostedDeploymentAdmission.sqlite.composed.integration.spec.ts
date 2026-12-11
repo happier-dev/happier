@@ -439,6 +439,7 @@ describe('hosted deployment admission', () => {
             let mutationResponseLost = false;
             let nativeDeploys = 0;
             let nativeRollbacks = 0;
+            let rollbackSourceReady = false;
             const provider = vi.fn<typeof fetch>(async (url, init) => {
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer isolated-provider-token');
                 const targetUrl = new URL(String(url));
@@ -450,17 +451,18 @@ describe('hosted deployment admission', () => {
                     });
                     if (mutationResponseLost) throw new TypeError('provider mutation response lost');
                     return Response.json({ id: `dpl_exact_${nativeDeploys}`, projectId: 'prj_exact', name: 'backend',
-                        target: 'production', readyState: 'READY', aliasAssigned: true, alias: ['backend.vercel.app'] });
+                        target: 'production', readyState: nativeDeploys === 2 ? 'QUEUED' : 'READY', aliasAssigned: nativeDeploys !== 2,
+                        alias: ['backend.vercel.app'] });
                 }
-                if (targetUrl.pathname === '/v1/projects/prj_exact/rollback/dpl_exact_1') {
+                if (targetUrl.pathname === '/v1/projects/prj_exact/rollback/dpl_exact_2') {
                     nativeRollbacks += 1;
                     expect(init?.method).toBe('POST');
-                    return new Response(null, { status: 201 });
+                    return rollbackSourceReady ? new Response(null, { status: 201 }) : new Response(null, { status: 409 });
                 }
                 expect(init?.method).toBe('GET');
                 if (responseLost) throw new TypeError('provider response lost');
                 if (targetUrl.pathname === '/v9/projects/prj_exact') return Response.json({ id: 'prj_exact', accountId: 'team_exact', name: 'backend',
-                    ...(nativeRollbacks ? { lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact_1', jobStatus: 'succeeded' } } : {}),
+                    ...(nativeRollbacks && rollbackSourceReady ? { lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact_2', jobStatus: 'succeeded' } } : {}),
                     link: { type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: 'main' } });
                 expect(targetUrl.pathname).toBe('/v1/integrations/search-repo');
                 return Response.json({ repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'backend' }] });
@@ -471,7 +473,7 @@ describe('hosted deployment admission', () => {
                     binding, target, accountRecoveryPublicKey: enrollment.binding.ed25519Pk, enrollment, proofLifetimeMs,
                 });
                 const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
-                    submissionTokens: [submissionToken], key, fetchProvider: provider });
+                    submissionTokens: [{ homeId: binding.homeId, token: submissionToken }], key, fetchProvider: provider });
                 try {
                     let workerStatus: number | undefined;
                     let dropWorkerResponse = false;
@@ -587,21 +589,37 @@ describe('hosted deployment admission', () => {
                         const second = await post(`${path}/deploy`, { ...deploy, brokerEffect: secondProof });
                         expect(second.statusCode, second.body).toBe(200);
                         await worker.settled();
-                        await expect(db.deployment.findUniqueOrThrow({ where: { id: secondProof.request.operationId } }))
-                            .resolves.toMatchObject({ state: 'succeeded' });
+                        const secondId = secondProof.request.operationId;
+                        await expect(db.deployment.findUniqueOrThrow({ where: { id: secondId } }))
+                            .resolves.toMatchObject({ state: 'running_unverified' });
+                        expect((await privateSubmit(secondProof)).json()).toMatchObject({ ok: true,
+                            result: { state: 'queued', providerDeploymentId: 'dpl_exact_2' } });
                         expect(nativeDeploys).toBe(2);
 
-                        const rollbackProof = await signEffect({ ...effect, operation: 'vercel.rollback', operationId: randomUUID(),
-                            priorDeploymentId: firstId, expectedTargetLinkRevision: await currentTargetLinkRevision() });
-                        const rollback = { ...intent, deploymentId: firstId, brokerEffect: rollbackProof };
-                        expect((await post(`${path}/rollback`, { ...rollback, deploymentId: secondProof.request.operationId })).json())
+                        const signRollback = async () => await signEffect({ ...effect, operation: 'vercel.rollback', operationId: randomUUID(),
+                            priorDeploymentId: secondId, expectedTargetLinkRevision: await currentTargetLinkRevision() });
+                        const refusedProof = await signRollback();
+                        const rollback = { ...intent, deploymentId: secondId, brokerEffect: refusedProof };
+                        expect((await post(`${path}/rollback`, { ...rollback, deploymentId: firstId })).json())
                             .toMatchObject({ ok: false, error: 'deployment_conflict' });
-                        const rolled = await post(`${path}/rollback`, rollback);
+                        const refused = await post(`${path}/rollback`, rollback);
+                        expect(refused.statusCode, refused.body).toBe(200);
+                        await worker.settled();
+                        expect(nativeRollbacks).toBe(1);
+                        const nativeRefusal = (await privateSubmit(refusedProof)).json();
+                        expect(nativeRefusal).toMatchObject({ ok: false, errorCode: 'deployment_conflict', failureCause: { httpStatus: 409 } });
+                        expect(nativeRollbacks).toBe(1);
+
+                        rollbackSourceReady = true;
+                        const rollbackProof = await signRollback();
+                        const rolled = await post(`${path}/rollback`, { ...rollback, brokerEffect: rollbackProof });
                         expect(rolled.statusCode, rolled.body).toBe(200);
                         await worker.settled();
                         await expect(db.deployment.findUniqueOrThrow({ where: { id: rollbackProof.request.operationId } }))
                             .resolves.toMatchObject({ state: 'succeeded' });
-                        expect(nativeRollbacks).toBe(1);
+                        expect((await privateSubmit(rollbackProof)).json()).toMatchObject({ ok: true,
+                            result: { state: 'succeeded', providerDeploymentId: 'dpl_exact_2' } });
+                        expect(nativeRollbacks).toBe(2);
 
                         mutationResponseLost = true;
                         const lostProof = await signEffect({ ...deployProof.request, operationId: randomUUID(),

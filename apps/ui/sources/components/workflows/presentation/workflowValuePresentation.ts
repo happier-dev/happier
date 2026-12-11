@@ -13,6 +13,13 @@ import { en } from '@/text/translations/en';
 
 export type WorkflowValuePresentationContext = Pick<WorkflowDefinitionV1, 'blocks'>;
 
+export const metricSeriesSeasonalityLabels = {
+    none: 'workflows.condition.anomalyNoSeasonality',
+    weekday: 'workflows.condition.anomalyWeekday',
+    hour: 'workflows.condition.anomalyHour',
+    weekday_hour: 'workflows.condition.anomalyWeekdayHour',
+} as const;
+
 /** The same human field name reads an Action row, a child input and a reference. */
 export function formatWorkflowFieldLabel(name: string, title?: string): string {
     if (Object.hasOwn(en.workflows.page.fields, name)) {
