@@ -28,6 +28,7 @@ import { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/run
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -267,12 +268,34 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
       && !params.context?.externalActionCredential
       && !params.context?.rpcSessionAuthorization,
     );
+    const sameAccountApiTokenAuthorization = Boolean(
+      admittedBinding
+      && 'credentialId' in admittedBinding
+      && hostAccountId !== null
+      && bindingAccountId !== null
+      && hostAccountId === bindingAccountId
+      && admittedBinding.custodianAccountId === bindingAccountId
+      && hostServerIdentityId !== null
+      && bindingServerIdentityId !== null
+      && hostServerIdentityId === bindingServerIdentityId
+      && httpProjection !== undefined
+      && httpProjection.accountId === bindingAccountId
+      && httpProjection.serverIdentityId === bindingServerIdentityId
+      && authorization?.requesterAccountProjection?.accountId === bindingAccountId
+      && readRequesterDeploymentArtifactStore(authorization) !== null
+      && (!params.context?.externalActionCredential || params.context.externalActionCredential.accountId === bindingAccountId)
+      && !params.context?.rpcSessionAuthorization,
+    );
     const operationContext = capturedOperation ?? (
-      (!params.context?.externalActionExecutionAuthorization || sameAccountSignedAuthorization)
-      && !params.context?.externalActionCredential && !params.context?.rpcSessionAuthorization
+      ((!params.context?.externalActionExecutionAuthorization
+          && !params.context?.externalActionCredential && !params.context?.rpcSessionAuthorization)
+        || sameAccountSignedAuthorization
+        || sameAccountApiTokenAuthorization)
       && snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
       ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
-        isCurrent: async () => isCurrent() }) : undefined);
+        isCurrent: async () => isCurrent()
+          && (!sameAccountApiTokenAuthorization
+            || Boolean(await httpProjection?.isCurrent() && await authorization?.requesterAccountProjection?.isCurrent())) }) : undefined);
     if (!requesterOperation && operationContext && (operationContext.credentials.token !== hostCredentials.token
       || normalizeServerHttpBaseUrl(operationContext.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(hostServerUrl))) {
       return authorityChanged;

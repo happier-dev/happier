@@ -14,6 +14,9 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/c
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { executeMachineActionAtDaemon } from '../../../../ui/sources/sync/ops/actions/executeMachineActionAtDaemon';
+import { bindPresentUserActionConfirmation } from '../../../../ui/sources/sync/ops/actions/presentUserConfirmation';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentReceiptResultV1Schema,
@@ -61,7 +64,7 @@ afterEach(() => { vi.mocked(undici.fetch).mockReset(); vi.unstubAllGlobals(); re
 
 // Own-UI review and CLI durable approval share the real factory, Account runtime
 // and purpose owner. Only Home/provider HTTP and temporary OS custody vary.
-it.each(['compact repository', 'compact repository build running', 'compact repository accepted read', 'compact repository refused admission', 'compact repository provider refusal', 'compact repository missing ref', 'compact repository missing requester executor', 'generic', 'qualified', 'changed candidate', 'registry retired', 'transition refused', 'encrypted'] as const)(
+it.each(['native compact intent', 'compact repository', 'compact repository build running', 'compact repository accepted read', 'compact repository refused admission', 'compact repository provider refusal', 'compact repository missing ref', 'compact repository missing requester executor', 'generic', 'qualified', 'changed candidate', 'registry retired', 'transition refused', 'encrypted'] as const)(
 'reviews the actual Account deployment before reserving (%s)', async scenario => {
     const compactRepository = scenario.startsWith('compact repository');
     let artifactWrites = 0;
@@ -342,6 +345,36 @@ it.each(['compact repository', 'compact repository build running', 'compact repo
             expect(reservations).toBe(0); expect(providerSends).toBe(0);
             return;
         }
+        if (scenario === 'native compact intent') {
+            // Keep the compact intent and carry its reviewed candidate in the confirmation,
+            // so replay uses the content Artifact and request key the person actually reviewed.
+            const intent = { serverId, environmentId: environment.environment.id, targetLinkId: link.targetLink.id };
+            const dispatched: unknown[] = [];
+            const reviewed: unknown[] = [];
+            const result = await executeMachineActionAtDaemon('deployments.deploy', intent, context,
+                async (input, reviewDigest, reviewedDeploymentInput) => {
+                    dispatched.push(input);
+                    const received = await execute('deployments.deploy', input,
+                        reviewDigest ? bindPresentUserActionConfirmation('deployments.deploy', input, context, reviewDigest, reviewedDeploymentInput) : context);
+                    // The Machine transport carries the Action payload, not its local executor envelope.
+                    return received.ok ? received.result : received;
+                }, async review => {
+                    reviewed.push(review.input);
+                    expect(reservations).toBe(0); expect(providerSends).toBe(0);
+                    return true;
+                });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { state: 'succeeded' } });
+            expect(reviewed).toHaveLength(1);
+            expect(reviewed[0]).toMatchObject({ ...intent, requestKey: expect.any(String), contentArtifactId: expect.any(String) });
+            expect(dispatched).toEqual([intent, intent]);
+            expect(reservations).toBe(1); expect(providerSends).toBe(1);
+            const stored = z.array(z.looseObject({ header: z.string() })).parse((await app.inject('/v1/artifacts')).json());
+            expect(stored.filter(row => {
+                const header = z.looseObject({ kind: z.string() }).safeParse(decodePlainArtifactStoredContent(row.header));
+                return header.success && isApprovalArtifactKindV1(header.data.kind);
+            })).toEqual([]);
+            return;
+        }
         const candidate = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => deps.prepareDeployCandidate({
             environmentId: environment.environment.id, ...(compactRepository ? { targetLinkId: link.targetLink.id }
                 : { sourceIntent: environment.content.definition, sourceMethod: 'gitIntegration' as const }),
@@ -480,5 +513,218 @@ it.each(['compact repository', 'compact repository build running', 'compact repo
                 note('cleanup-complete');
             }
         }
+    }
+});
+
+it('admits an E2EE PAT with explicit encryption access through executeAccountPluginAction for inspect while refusing unprojected or foreign PATs', async () => {
+    const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+    const { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await import('@happier-dev/protocol/auth/accountApiTokens');
+    const { encodeBase64, wrapApiTokenEncryptionAccessV1 } = await import('@happier-dev/protocol');
+    const { retainApiTokenDeploymentContentAccess } = await import('@/auth/apiTokenDeploymentCustody');
+    const { prepareApiTokenDeploymentAccountProjection } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
+    const { getActiveAccountSettingsSnapshotLifetimeToken } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const home = await mkdtemp(join(tmpdir(), 'deployment-role-e2ee-pat-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    const app = fastify();
+    const disposers: (() => void)[] = [];
+    try {
+        env.patch({ HAPPIER_HOME_DIR: home });
+        reloadConfiguration();
+        const identity = await readOrCreateInstallationIdentity();
+        const accountId = 'e2ee-pat-owner';
+        const serverId = 'srv_e2ee_pat_test';
+        const machineId = 'machine-e2ee-pat';
+        const credentialId = '00000000-0000-4000-8000-000000000077';
+        const principalId = 'principal-e2ee-pat';
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const accountKeys = tweetnacl.box.keyPair();
+        const credentials: StoredCredentials = {
+            token,
+            encryption: { type: 'dataKey', machineKey: accountKeys.secretKey, publicKey: accountKeys.publicKey },
+            credentialProvenance: 'stored_session',
+        };
+        const authored = await registerAuthoredAccountActionRelease(app, accountId, {
+            encryptionMode: 'e2ee',
+            primary: {
+                manifest,
+                projectRoot: resolve(import.meta.dirname, '../../..'),
+                entryPath: resolve(import.meta.dirname, '../../plugins/runtime/deploymentRoleAccount.test-support.ts'),
+            },
+        });
+        const service = { pluginId: authored.pluginId, localId: 'platform' };
+        const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'action.invoke': ['cli'] } });
+        const settingsContent = prepareAccountSettingsV2Content({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            credentials,
+            raw: { actionsSettingsV1: actionsSettings },
+            envelopeKind: 'encrypted',
+            randomBytes: tweetnacl.randomBytes,
+        });
+        const wrappingSecret = tweetnacl.randomBytes(32);
+        const contentPublicKey = encodeBase64(accountKeys.publicKey, 'base64');
+        const encryptionAccess = wrapApiTokenEncryptionAccessV1({
+            context: { accountId, serverIdentityId: serverId, tokenId: credentialId, contentPublicKey },
+            wrappingSecret,
+            contentPrivateKey: accountKeys.secretKey,
+            randomBytes: tweetnacl.randomBytes,
+        });
+        app.post(ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, async () => ({
+            v: 1, accountId, tokenId: credentialId, encryptionAccess,
+        }));
+        app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+        app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
+            mode: 'e2ee', version: 1, updatedAt: 1, contentKeyFingerprint: computeContentPublicKeyFingerprint(accountKeys.publicKey),
+        }));
+        app.get('/v1/account/profile', async () => ({ id: accountId }));
+        app.get('/v2/account/settings', async () => ({ content: settingsContent, version: 1 }));
+        const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service, accountId: 'recorded-linker' }, status: 'connected',
+            authenticationModeId: 'token', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true,
+            configurationRevision: null, kind: 'token', expiresAt: null, displayName: 'Recorded linker', scopes: [],
+        });
+        app.get('/v4/connect/qualified/accounts', async () => ({ service, accounts: [profile] }));
+        const features = {
+            features: { connectedServices: { enabled: true } },
+            capabilities: { serverIdentity: { serverIdentityId: serverId }, connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+        };
+        app.get('/v1/features', async () => features);
+        app.get('/v1/features/authenticated', async () => features);
+        const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+        const { encodePluginUiArtifactArchiveBodyV1 } = await import('@happier-dev/protocol/plugins/ui/artifactArchive');
+        const { encryptWithDataKey } = await import('@/api/encryption');
+        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+        for (const artifact of authored.hostedArtifacts) {
+            const dataKey = tweetnacl.randomBytes(32);
+            const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'artifact',
+                suite: 'legacy',
+                dataKey,
+                recipientPublicKey: accountKeys.publicKey,
+                randomBytes: tweetnacl.randomBytes,
+            }));
+            const header = encodeBase64(encryptWithDataKey(artifact.archive.header, dataKey));
+            const body = encodeBase64(encryptWithDataKey({ body: encodePluginUiArtifactArchiveBodyV1(artifact.archive.body) }, dataKey));
+            authored.artifacts.seed(artifact.artifactId, header, body, dataEncryptionKey);
+        }
+
+        const inspectAction = { pluginId: authored.pluginId, localId: 'inspect' };
+        const credentialRef = { service, accountId: 'recorded-linker' };
+        const inspectInput = {
+            v: 1 as const,
+            serverId,
+            sourceMethod: 'gitIntegration' as const,
+            credentialRef,
+            credentialPrincipal: {
+                kind: 'account' as const,
+                accountId,
+                purpose: { consumer: inspectAction, purpose: 'deploy-manage' },
+                target: { kind: 'account' as const, account: credentialRef },
+            },
+            providerEnvironment: { kind: 'native' as const, selection: { kind: 'production' as const } },
+        };
+
+        const host = {
+            token, credentials, sessionId: 'daemon-e2ee-pat', mode: 'e2ee' as const, ctx: null,
+            serverId, serverIdentityId: serverId, serverHttpBaseUrl, happyHomeDir: home,
+            runtimeActionMachineId: machineId,
+        };
+        const deps = createCliActionExecutorHarness(host).deps;
+
+        const makePatContext = async (options: { patAccountId: string; withContentAccess: boolean }) => {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+                v: 1,
+                token: `pat-${options.patAccountId}-${options.withContentAccess}`,
+                binding: {
+                    serverIdentityId: serverId,
+                    accountId: options.patAccountId,
+                    principalId,
+                    credentialId,
+                    grant: API_TOKEN_FULL_GRANT_V1,
+                    accountEncryptionMode: 'e2ee',
+                    machineId,
+                    installationId: identity.installationId,
+                    custodianAccountId: accountId,
+                    actionId: DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
+                    requestId: `req-${options.patAccountId}-${options.withContentAccess}`,
+                    requestEnvelopeDigest: 'e'.repeat(43),
+                    target: { kind: 'machine', machineId },
+                },
+            });
+            Object.defineProperty(authorization, 'requesterHttpProjection', {
+                enumerable: false,
+                value: {
+                    accountId: options.patAccountId,
+                    serverId,
+                    serverIdentityId: serverId,
+                    serverHttpBaseUrl,
+                    accountEncryptionMode: 'e2ee',
+                    isCurrent: async () => true,
+                    createRequestHeaders: async () => ({ 'x-happier-action-proof': 'e2ee-pat-proof' }),
+                },
+            });
+            if (options.withContentAccess) {
+                disposers.push(retainApiTokenDeploymentContentAccess(authorization, {
+                    contentPublicKey,
+                    wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+                }));
+                const projected = await prepareApiTokenDeploymentAccountProjection(authorization);
+                expect(projected).not.toBeNull();
+                disposers.push(projected!.dispose);
+            }
+            return {
+                surface: 'cli' as const,
+                authority: 'account_automation' as const,
+                actionCaller: { kind: 'host' as const },
+                serverId,
+                serverIdentityId: serverId,
+                runtimeAccountId: options.patAccountId,
+                actionRequestId: `req-${options.patAccountId}-${options.withContentAccess}`,
+                actionsSettings,
+                requiredContributedActionDangerLevel: 'safe' as const,
+                externalActionExecutionAuthorization: authorization,
+                externalActionCredential: { accountId: options.patAccountId, principalId, credentialId, grant: API_TOKEN_FULL_GRANT_V1 },
+                externalActionTarget: { kind: 'machine' as const, machineId },
+                signExternalActionApprovalInput: async () => ({ v: 1 as const, machineId, installationId: identity.installationId, signature: 'fixture' }) as never,
+            };
+        };
+
+        // 1. Same-Account E2EE PAT with explicit encryption access succeeds through Connected Account purpose admission.
+        const admittedContext = await makePatContext({ patAccountId: accountId, withContentAccess: true });
+        const admitted = await executeAccountPluginAction({
+            host, deps, actionId: 'action.invoke',
+            input: { action: inspectAction, input: inspectInput },
+            context: admittedContext,
+        });
+        expect(admitted, JSON.stringify(admitted)).toMatchObject({
+            matched: true,
+            result: { ok: true, result: { v: 1, state: 'queued', observedAtMs: 1 } },
+        });
+        expect(getActiveAccountSettingsSnapshotLifetimeToken()).toBeGreaterThan(0);
+
+        // 2. Same-Account E2EE PAT without encryption access (unprojected) is refused (never borrows host Connected Account purposes).
+        const bareContext = await makePatContext({ patAccountId: accountId, withContentAccess: false });
+        const bare = await executeAccountPluginAction({
+            host, deps, actionId: 'action.invoke',
+            input: { action: inspectAction, input: inspectInput },
+            context: bareContext,
+        });
+        expect(bare, JSON.stringify(bare)).toMatchObject({ matched: true, result: { ok: false } });
+
+        // 3. Foreign-Account PAT (cross-person) is refused.
+        const foreignContext = await makePatContext({ patAccountId: 'foreign-account', withContentAccess: false });
+        const foreign = await executeAccountPluginAction({
+            host, deps, actionId: 'action.invoke',
+            input: { action: inspectAction, input: inspectInput },
+            context: foreignContext,
+        });
+        expect(foreign, JSON.stringify(foreign)).toMatchObject({ matched: true, result: { ok: false } });
+    } finally {
+        for (const dispose of disposers.reverse()) dispose();
+        await app.close();
+        env.restore();
+        reloadConfiguration();
+        await rm(home, { recursive: true, force: true });
     }
 });
