@@ -13,6 +13,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import type { ArtifactDataKeyCache } from './syncArtifacts';
 import type { Artifact, ArtifactCreateRequest, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ArtifactBodyV1Schema, type ArtifactBlobStoredContentV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -295,7 +296,12 @@ describe('createArtifactWithHeaderViaApi', () => {
     expect(artifactDataKeys.size).toBe(0);
     expect(added).toEqual([]);
   });
-  it.each(['plain', 'e2ee'] as const)('uploads and reads binary bytes in %s without disclosing a mismatched or substituted payload', async (mode) => {
+  it.each([
+    ['plain', 'artifact.legacy', 'image/png'],
+    ['e2ee', 'artifact.legacy', 'image/png'],
+    ['plain', DESIGN_WORK_ARTIFACT_KIND_V1, 'application/vnd.happier.design-package.v1'],
+    ['e2ee', DESIGN_WORK_ARTIFACT_KIND_V1, 'application/vnd.happier.design-package.v1'],
+  ] as const)('opens %s %s binary previews without disclosing a mismatched or substituted payload', async (mode, kind, mime) => {
     const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(9)) : null;
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
     const added: DecryptedArtifact[] = [];
@@ -335,15 +341,15 @@ describe('createArtifactWithHeaderViaApi', () => {
     });
     const { createArtifactWithHeaderViaApi, fetchArtifactForViewFromApi, fetchArtifactBinaryFromApi } = await import('./syncArtifacts');
     const bytes = new Uint8Array([0, 255, 128, 13, 10]);
-    const artifactId = await createArtifactWithHeaderViaApi({ credentials: { token: 't' }, header: { kind: 'artifact.legacy', title: 'Image' },
-      body: { bytes, mime: 'image/png' }, encryption, artifactDataKeys, request, addArtifact: artifact => added.push(artifact) });
+    const artifactId = await createArtifactWithHeaderViaApi({ credentials: { token: 't' }, header: { kind, title: 'Preview' },
+      body: { bytes, mime }, encryption, artifactDataKeys, request, addArtifact: artifact => added.push(artifact) });
     if (!saved || !blob) throw new Error('Missing uploaded bytes');
     const wire: ArtifactCreateRequest = saved;
     const storedBody = mode === 'plain' ? decodePlainArtifactStoredContent(wire.body)
       : await new ArtifactEncryption(artifactDataKeys.get(artifactId)!.dataKey).decryptBody(wire.body);
     const body = ArtifactBodyV1Schema.parse(Reflect.get(storedBody as object, 'body'));
     if (typeof body === 'string') throw new Error('Binary must remain a reference');
-    expect(body).toMatchObject({ mime: 'image/png', sizeBytes: bytes.length, blobId: wire.blob?.blobId });
+    expect(body).toMatchObject({ mime, sizeBytes: bytes.length, blobId: wire.blob?.blobId });
     expect(added[0]?.body).toEqual(body);
     request.mockClear();
     const headerOpens = vi.spyOn(ArtifactEncryption.prototype, 'decryptHeaderRaw');

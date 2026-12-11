@@ -6,10 +6,8 @@ import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { freezeRegistryWorkflowV1 } from '@happier-dev/protocol/registries';
 
-import {
-  ArtifactReadOnlyPreview,
-  readArtifactPreview,
-} from '@/components/artifacts/ArtifactReadOnlyPreview.web';
+import { ArtifactReadOnlyPreview } from '@/components/artifacts/ArtifactReadOnlyPreview.web';
+import { resolveArtifactReadOnlyViewer } from '@/components/artifacts/artifactReadOnlyViewer.web';
 
 import { openStorePayloadPreview } from './storePayloadPreview';
 
@@ -40,7 +38,7 @@ it('opens a frozen Store Workflow in the shared viewer and keeps its exact publi
   expect(opened?.exactText).toContain('Ping ops@acme.test before shipping');
 
   // The viewer chunk loads on open; warm it so the wait measures the mount, not the first transform.
-  await readArtifactPreview(opened?.artifact?.rawHeader?.kind)!();
+  await resolveArtifactReadOnlyViewer(opened?.artifact?.rawHeader?.kind)!();
   const host = document.createElement('div');
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -92,6 +90,6 @@ it('opens selected Design Template bytes as a viewer-registered frozen preview',
     },
     'Pricing kit',
   );
-  expect(readArtifactPreview(opened?.artifact?.rawHeader?.kind)).toBeDefined();
+  expect(resolveArtifactReadOnlyViewer(opened?.artifact?.rawHeader?.kind)).toBeDefined();
   expect(opened?.exactText).toContain('Pricing');
 });

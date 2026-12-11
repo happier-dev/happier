@@ -1,4 +1,4 @@
-import { DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
@@ -103,7 +103,10 @@ export const plugin = definePlugin({
         [DESIGN_PANEL_WORKFLOW.id]: { title: DESIGN_PANEL_WORKFLOW.title, definition: DESIGN_PANEL_WORKFLOW.definition },
     },
     openableContentViewers: {
-        'design-preview': { artifactKinds: [DESIGN_PREVIEW_ARTIFACT_KIND_V1], browserEntry: './src/render/designPreviewBrowser.ts' },
+        'design-preview': {
+            artifactKinds: [DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1],
+            browserEntry: './src/render/designPreviewBrowser.ts',
+        },
         'project-design-manifest': {
             destination: DESIGN_PROJECT_REPO_FILE_VIEWER_ID,
             contentClasses: ['text'], relativePathPattern: DESIGN_REPO_MANIFEST_PATH_PATTERN,

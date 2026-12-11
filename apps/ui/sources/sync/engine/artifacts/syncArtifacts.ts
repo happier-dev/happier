@@ -8,6 +8,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { doesApprovalInventoryKindMatchHeader, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
+import { resolveArtifactReadOnlyViewer } from '@/components/artifacts/artifactReadOnlyViewer';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1,
     type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -1505,12 +1506,14 @@ export async function prepareOpenedArtifactViewFromApi(
 ): Promise<ArtifactViewRead> {
     const { artifact } = params;
     if (!artifact.isDecrypted) return { artifact };
-    if (isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header)) {
+    const header = artifact.rawHeader ?? artifact.header;
+    if (isArtifactHtmlHeaderV1(header)) {
         return { artifact, htmlPreview: await fetchArtifactHtmlPreviewFromApi({ ...params, artifact }) };
     }
     const reference = artifact.body;
     if (reference !== null && reference !== undefined && typeof reference === 'object'
-        && resolveFileViewerKind({ path: artifact.title ?? '', mimeType: reference.mime }).previewable) {
+        && (resolveArtifactReadOnlyViewer(header?.kind) !== undefined
+            || resolveFileViewerKind({ path: artifact.title ?? '', mimeType: reference.mime }).previewable)) {
         return { artifact, binaryBytes: await fetchArtifactBinaryFromApi({ ...params, artifact, reference }) };
     }
     // Other files retain their explicit, later authenticated Download operation.

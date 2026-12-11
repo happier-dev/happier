@@ -2,6 +2,7 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
     DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    DESIGN_WORK_ARTIFACT_KIND_V1,
     WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -62,10 +63,11 @@ describe('ArtifactReadOnlyPreview (native)', () => {
         expect(screen.getTextContent()).toContain('Approve the release');
     });
 
-    it('renders a frozen Design preview through the shared HtmlDocumentFrame instead of fallback', async () => {
+    it.each([DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1])(
+        'renders %s through the shared HtmlDocumentFrame instead of falling back to the stored body', async kind => {
         const work = {
             v: 1,
-            kind: 'design_work.v1',
+            kind: DESIGN_WORK_ARTIFACT_KIND_V1,
             roots: ['frame'],
             nodes: { frame: { kind: 'frame', title: 'Pricing', children: [] } },
             frames: {
@@ -103,8 +105,8 @@ describe('ArtifactReadOnlyPreview (native)', () => {
             title: 'Pricing kit',
             headerVersion: 1,
             bodyVersion: 1,
-            rawHeader: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
-            body: new TextDecoder().decode(bytes),
+            rawHeader: { kind },
+            body: kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 ? new TextDecoder().decode(bytes) : JSON.stringify(work),
         };
 
         const screen = await renderScreen(

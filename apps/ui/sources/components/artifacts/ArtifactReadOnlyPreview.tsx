@@ -1,8 +1,4 @@
 import * as React from 'react';
-import {
-    DESIGN_PREVIEW_ARTIFACT_KIND_V1,
-    WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
-} from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
@@ -11,6 +7,8 @@ import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
+
+import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer';
 
 /**
  * What a read-only viewer opens: an opened Artifact, or a frozen copy held only in memory (a Store payload under
@@ -34,10 +32,11 @@ export type ArtifactReadOnlyPreviewProps = React.PropsWithChildren<Readonly<{
 export function ArtifactReadOnlyPreview({ artifact, binaryBytes, children }: ArtifactReadOnlyPreviewProps) {
     const header = artifact.rawHeader ?? artifact.header;
     if (!header) return children;
-    if (header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1) {
+    const viewer = resolveArtifactReadOnlyViewer(header.kind);
+    if (viewer === 'workflow') {
         return <NativeWorkflowReadOnlyPreview body={artifact.body}>{children}</NativeWorkflowReadOnlyPreview>;
     }
-    if (header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
+    if (viewer === 'design') {
         return (
             <NativeDesignReadOnlyPreview
                 key={JSON.stringify([artifact.id, artifact.headerVersion, artifact.bodyVersion])}

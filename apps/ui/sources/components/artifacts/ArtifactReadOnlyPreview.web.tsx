@@ -3,17 +3,12 @@ import type { ArtifactReadOnlyViewerV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { t } from '@/text';
 
-import { artifactReadOnlyViewerLoaders } from './artifactReadOnlyViewerLoaders.generated.js';
+import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer.web';
 import type { ArtifactReadOnlyPreviewProps } from './ArtifactReadOnlyPreview';
-
-/** Resolve only for an opened artifact. Card summaries never enter the viewer graph. */
-export function readArtifactPreview(kind: unknown): (() => Promise<ArtifactReadOnlyViewerV1>) | undefined {
-    return typeof kind === 'string' ? artifactReadOnlyViewerLoaders.get(kind) : undefined;
-}
 
 export function ArtifactReadOnlyPreview({ artifact, binaryBytes, children }: ArtifactReadOnlyPreviewProps) {
     const header = artifact.rawHeader ?? artifact.header;
-    const load = readArtifactPreview(header?.kind);
+    const load = resolveArtifactReadOnlyViewer(header?.kind);
     if (!load || !header) return children;
     return <OpenedPreview key={JSON.stringify([artifact.id, artifact.headerVersion, artifact.bodyVersion])}
         header={header} title={artifact.title || t('artifacts.untitled')} storedBody={artifact.body}

@@ -3,13 +3,56 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
-import { ArtifactReadOnlyPreview, readArtifactPreview } from './ArtifactReadOnlyPreview.web';
+import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview.web';
+import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer.web';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+
+it('opens an owned Design Work in the browser viewer', async () => {
+    const load = resolveArtifactReadOnlyViewer(DESIGN_WORK_ARTIFACT_KIND_V1);
+    expect(load).toBeDefined();
+    await load!();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const artifact: DecryptedArtifact = {
+        id: 'pricing-work', title: 'Pricing', headerVersion: 1, bodyVersion: 1, seq: 1,
+        isDecrypted: true, createdAt: 0, updatedAt: 0,
+        rawHeader: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+        body: JSON.stringify({
+            v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
+            nodes: { frame: { kind: 'frame', title: 'Starter Plan', children: [] } },
+            frames: {
+                frame: {
+                    frameId: 'frame', frameRevision: 1, stylesheet: '', styles: {},
+                    layerTree: { roots: ['copy'], nodes: { copy: { kind: 'text', text: 'Start here' } } },
+                },
+            },
+            viewports: [], themeModes: [], assets: [],
+        }),
+    };
+
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    vi.stubGlobal('ResizeObserver', class {
+        observe() {}
+        disconnect() {}
+    });
+    try {
+        await act(async () => root.render(
+            <ArtifactReadOnlyPreview artifact={artifact}><p>Generic artifact preview</p></ArtifactReadOnlyPreview>,
+        ));
+        expect(host.querySelector('[role="region"][aria-label="Design canvas"]')).not.toBeNull();
+        expect(host.textContent).not.toContain('Generic artifact preview');
+    } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+        host.remove();
+    }
+});
 
 it('opens a declared Workflow viewer and falls back for unrecognized kinds and unreadable content', async () => {
     const host = document.createElement('div');
@@ -32,7 +75,7 @@ it('opens a declared Workflow viewer and falls back for unrecognized kinds and u
     ));
 
     try {
-        const load = readArtifactPreview(WORKFLOW_DEFINITION_ARTIFACT_KIND_V1);
+        const load = resolveArtifactReadOnlyViewer(WORKFLOW_DEFINITION_ARTIFACT_KIND_V1);
         expect(load).toBeDefined();
         await expect(load!()).resolves.toHaveProperty('mount');
         await render(artifact);
