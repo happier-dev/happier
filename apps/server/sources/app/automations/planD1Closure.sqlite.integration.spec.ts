@@ -6,11 +6,14 @@ import {
 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/src/daemon/workflows/workflowCoordinator.testkit';
+import { reserveWorkflowRunObservation } from '@/app/workflows/workflowRunService';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 
+import { decodeAutomationRunCause } from './automationRunCauseCodec';
 import { claimAutomationRun } from "./automationClaimService";
 import { createAutomation } from "./automationCrudService";
 import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueService";
@@ -145,6 +148,73 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             runId: firstClaim.run!.id,
             checkpointEnvelope,
         });
+    });
+
+    it("D1-C01: starts one Agent for two concurrent occurrences with the same observation", async () => {
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const dueAt = new Date("2026-12-09T12:00:00.000Z");
+        const automation = await createAutomation({ accountId, input: {
+            automationId: randomUUID(), name: "Concurrent check", enabled: true,
+            executionRecipe: executionRecipe(), assignments: [{ machineId: MACHINE_ID }],
+            triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true, overlapPolicy: "allow_concurrent",
+                schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null } } }],
+        } });
+        await db.automationTrigger.update({ where: { id: triggerId }, data: { nextRunAt: dueAt } });
+        const agentStarts: string[] = [];
+        const definition = {
+            version: 1 as const,
+            inputs: [{ name: 'snapshot', valueType: 'string' as const, required: true }],
+            defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            observationFingerprint: { kind: 'input' as const, name: 'snapshot' },
+            blocks: [{ kind: 'step' as const, id: 'investigate', execution: { conversation: { kind: 'fresh' as const } },
+                document: { text: 'Investigate the failed check.', references: [], attachments: [] },
+                input: [], result: { kind: 'text' as const } }],
+        };
+        const checkout = { machineId: MACHINE_ID, directory: '/tmp/d1-closure', checkoutRootPath: '/tmp/d1-closure' };
+        async function claimTick(tick: Date) {
+            await runAutomationScheduleWorkerPass({ now: tick });
+            const { run, accountCurrentness } = await claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+                claimRequest: { machineInstallationId: `installation-${MACHINE_ID}`, nonce: `d1-concurrent-${randomUUID()}`,
+                    expiresAt: new Date(Date.now() + 300_000) },
+            });
+            if (!run || !accountCurrentness) throw new Error('expected a due occurrence to be claimed');
+            return { ...run, accountCurrentness };
+        }
+        const first = await claimTick(dueAt);
+        const second = await claimTick(new Date(dueAt.getTime() + 60_000));
+        const reserve = (claim: typeof first) => reserveWorkflowRunObservation({
+            accountId, runId: claim.id, machineId: MACHINE_ID, parentAttempt: claim.attempt,
+            accountCurrentness: claim.accountCurrentness,
+            key: Buffer.alloc(32, 7).toString('base64url'),
+        });
+        const execute = (claim: typeof first) => createTestWorkflowCoordinator({
+            store: createInMemoryWorkflowCoordinatorStore(),
+            resolveWorkspace: async () => ({ ok: true, workspace: checkout }),
+            executeStep: async (invocation) => {
+                await invocation.beforeInputAdmission();
+                agentStarts.push(claim.id);
+                return { kind: 'completed', result: 'investigated' };
+            },
+        }).run({
+            runId: claim.id, definition, inputs: { snapshot: 'same-failed-head' },
+            automationCause: decodeAutomationRunCause(claim),
+            executionTarget: { kind: 'session' },
+            authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+            reserveObservation: async () => (await reserve(claim)).reserved,
+        });
+        expect(second.id).not.toBe(first.id);
+        const outcomes = await Promise.all([execute(first), execute(second)]);
+        expect(agentStarts).toHaveLength(1);
+        expect(outcomes).toContainEqual(expect.objectContaining({ state: 'skipped', skippedReason: 'unchanged' }));
+        expect(await db.automationRun.count({ where: { automationId: automation.id, observationReservationKey: { not: null } } })).toBe(1);
+
+        const [winner, duplicate] = agentStarts[0] === first.id ? [first, second] : [second, first];
+        expect(await reserve(winner)).toEqual({ reserved: true, runId: winner.id });
+        expect(await reserve(duplicate)).toEqual({ reserved: false, runId: winner.id });
+        await db.automationRun.update({ where: { id: winner.id }, data: { state: 'failed' } });
+
+        const next = await claimTick(new Date(dueAt.getTime() + 120_000));
+        expect(await reserve(next)).toEqual({ reserved: true, runId: next.id });
     });
 
     it("D1-C04-C05: records both preflight rejection and default scheduled-check coalescing through the worker", async () => {

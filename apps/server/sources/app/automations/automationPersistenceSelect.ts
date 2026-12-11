@@ -198,3 +198,7 @@ export const automationRunWithAutomationSelect = {
             workflowDefinitionId: true, scopeSessionId: true },
     },
 } satisfies Prisma.AutomationRunSelect;
+
+export const LAST_SUCCEEDED_TRIGGER_RUN_ORDER = [
+    { finishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" },
+] as const;

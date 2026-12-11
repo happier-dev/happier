@@ -64,6 +64,7 @@ const REJOINABLE_STORAGE_OPERATIONS: ReadonlySet<string> = new Set([
   'admit',
   'accepted-snapshot.resolve',
   'initialize',
+  'observation.reserve',
   'invocations.admit',
   'invocations.recover',
 ]);

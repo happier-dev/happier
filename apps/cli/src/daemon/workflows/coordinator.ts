@@ -1050,6 +1050,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     cancelCleanup?: true;
     /** Persisted observation fingerprint from the last succeeded Run's checkpoint. */
     previousObservationFingerprint?: Readonly<{ fingerprint: string; workflowRevision?: WorkflowArtifactRevisionV1 }>;
+    /** Home's idempotent reservation for this exact triggered Run and observation. */
+    reserveObservation?: (fingerprint: string) => Promise<boolean>;
     /** Current Workflow definition revision for revision-scoped fingerprint deduplication. */
     workflowRevision?: WorkflowArtifactRevisionV1;
     /** Bypasses observation fingerprint deduplication ("Run again anyway"). */
@@ -1072,7 +1074,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, workflowRevision, bypassObservationDedupe, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, signal }) => {
       const rootOwnerKey = deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const holds = new WorkflowReviewHolds(runId, publishActivity);
       activeHolds = holds;
@@ -1168,8 +1170,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           const sameRevision = sameStrictJsonValue(previousObservationFingerprint?.workflowRevision, workflowRevision);
           if (
             !bypassObservationDedupe
-            && sameRevision
-            && previousObservationFingerprint?.fingerprint === rawFingerprint
+            && ((sameRevision && previousObservationFingerprint?.fingerprint === rawFingerprint)
+              || (reserveObservation !== undefined && !await reserveObservation(rawFingerprint)))
           ) {
             observationSkippedUnchanged = true;
             return true;

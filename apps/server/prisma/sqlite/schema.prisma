@@ -3916,6 +3916,7 @@ model AutomationRun {
     causeSessionLifecyclePolicyKind AutomationSessionLifecyclePolicyKind?
     causeSessionLifecycleConfiguredCount Int?
     occurrenceKey      String?
+    observationReservationKey String?
     legacyManualIdempotencyKey String? @map("idempotencyKey")
     occurrenceEvidenceEqualityTag String?
     causeSourceSelectorId String?
@@ -3986,6 +3987,7 @@ model AutomationRun {
     /// owner rather than a stricter one. Schedule, non-idempotent V3 manual,
     /// and retained released-V2 manual rows keep a null key.
     @@unique([automationId, occurrenceKey])
+    @@unique([triggerId, observationReservationKey], map: "AutomationRun_trigger_observation_key")
     @@unique([automationId, legacyManualIdempotencyKey], map: "AutomationRun_automationId_idempotencyKey_key")
     @@index([triggerId, state])
     @@index([accountId, originKind, createdAt, id], map: "AutomationRun_account_origin_created_id_idx")

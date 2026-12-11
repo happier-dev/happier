@@ -1,3 +1,11 @@
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+
+export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  reserved: z.boolean(),
+  runId: z.string().check(z.minLength(1)),
+}));
+
 export const WORKFLOW_RUN_STORAGE_HTTP_PATH = '/v3/automations/runs/workflow-storage';
 
 /**
@@ -36,7 +44,7 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
 export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
   operation:
     | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'summaries' | 'recovery.list'
-    | 'invocations.list' | 'invocations.admit' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
+    | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
     | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'
     | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'run-key.census' | 'run-key.commit';
 }>;

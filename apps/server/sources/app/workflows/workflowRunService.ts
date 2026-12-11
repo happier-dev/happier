@@ -74,7 +74,9 @@ import { tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim'
 import { readRetainedAutomationRunExecutionInputForWorkflowAdmission, validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
 import { db } from "@/storage/db";
 import { decodeStoredText, encodeStoredText } from "@/storage/storedContent";
-import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { isTerminalAutomationRunStateV3 } from "@happier-dev/protocol/automations/automationRunStateV3";
+import { LAST_SUCCEEDED_TRIGGER_RUN_ORDER } from "@/app/automations/automationPersistenceSelect";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
@@ -3341,6 +3343,55 @@ function workflowInputAdmissionWhere(params: Readonly<{
             lifecycle: { in: ["cancel_requested", "cancelled", "outcome_uncertain"] },
         } } }),
     };
+}
+
+/** Reserve an observation on the admitted Run before handing it to an Agent. */
+export async function reserveWorkflowRunObservation(params: Readonly<{
+    accountId: string; runId: string; machineId: string; parentAttempt: number;
+    accountCurrentness: AutomationAccountCurrentnessWitnessV1; key: string;
+}>): Promise<Readonly<{ reserved: boolean; runId: string }>> {
+    return await inTx(async tx => {
+        await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+        const admitted = { ...workflowInputAdmissionWhere(params), causeKind: "trigger" as const };
+        const run = await tx.automationRun.findFirst({ where: admitted, select: { triggerId: true, observationReservationKey: true } });
+        if (!run?.triggerId) throw new WorkflowRunServiceError("run_access_denied");
+        if (run.observationReservationKey === params.key) return { reserved: true, runId: params.runId };
+        if (run.observationReservationKey !== null) throw new WorkflowRunServiceError("currentness_conflict");
+        const triggerId = run.triggerId;
+        const incumbent = await tx.automationRun.findUnique({
+            where: { triggerId_observationReservationKey: { triggerId, observationReservationKey: params.key } },
+            select: { id: true, state: true },
+        });
+        if (incumbent) {
+            if (!isTerminalAutomationRunStateV3(incumbent.state)) return { reserved: false, runId: incumbent.id };
+            if (incumbent.state === "succeeded") {
+                const latest = await tx.automationRun.findFirst({
+                    where: { accountId: params.accountId, triggerId, state: "succeeded" },
+                    orderBy: [...LAST_SUCCEEDED_TRIGGER_RUN_ORDER],
+                    select: { id: true },
+                });
+                if (latest?.id === incumbent.id) return { reserved: false, runId: incumbent.id };
+            }
+            // Failed handoffs and a success superseded by a newer observation release their key.
+            await tx.automationRun.updateMany({
+                where: { id: incumbent.id, accountId: params.accountId, observationReservationKey: params.key },
+                data: { observationReservationKey: null },
+            });
+        }
+        try {
+            const updated = await tx.automationRun.updateMany({
+                where: { ...admitted, observationReservationKey: null },
+                data: { observationReservationKey: params.key },
+            });
+            if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        } catch (error) {
+            if (isPrismaErrorCode(error, "P2002")) {
+                throw new TransactionReplayRequiredError("workflow-observation-reservation-conflict");
+            }
+            throw error;
+        }
+        return { reserved: true, runId: params.runId };
+    }, { transactionClass: "workflow-reserve-observation" });
 }
 
 type WorkflowInvocationFactParams = Readonly<{

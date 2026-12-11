@@ -43,6 +43,7 @@ import { freezeAutomationRunInput } from "./automationRunAdmissionService";
 import {
     automationRunCauseSelect,
     automationRunWithAutomationSelect,
+    LAST_SUCCEEDED_TRIGGER_RUN_ORDER,
     automationRunWithoutExecutionWhere,
 } from "./automationPersistenceSelect";
 import {
@@ -694,7 +695,7 @@ async function readLastSucceededTriggerRunTx(
     // Do not filter missing checkpoints: an uncertified latest success means always review.
     const previous = await tx.automationRun.findFirst({
         where: { accountId: run.accountId, triggerId: run.triggerId, state: "succeeded" },
-        orderBy: [{ finishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+        orderBy: [...LAST_SUCCEEDED_TRIGGER_RUN_ORDER],
         select: succeededCheckpointRowSelect,
     });
     if (!previous) return {};

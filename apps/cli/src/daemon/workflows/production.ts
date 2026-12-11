@@ -2,7 +2,9 @@ import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mut
 import { readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { WorkflowRunObservationReservationResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
 import { postWorkflowRunSummaryToAuthorizedSource, type WorkflowPostSummaryEventOccurrence } from './postSummaryToSource';
@@ -3253,6 +3255,33 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
     }
     const bypassObservationDedupe = claim.automationCause?.kind === 'manual';
+    const observationTriggerId = claim.automationCause?.kind === 'trigger' ? claim.automationCause.triggerId : undefined;
+    const observationMaterial = accountEncryption?.material?.material;
+    if (observationTriggerId !== undefined && accepted.definition.observationFingerprint !== undefined
+      && accountWitness.mode === 'e2ee' && observationMaterial === undefined) {
+      return { state: 'failed', reason: 'content_unavailable' };
+    }
+    const reserveObservation = observationTriggerId === undefined || accepted.definition.observationFingerprint === undefined
+      ? undefined
+      : async (fingerprint: string) => {
+        const scope = JSON.stringify(['happier:workflow-observation-reservation:v1', observationTriggerId,
+          workflowRevision?.headerVersion ?? null, workflowRevision?.bodyVersion ?? null, fingerprint]);
+        let key: string;
+        if (observationMaterial === undefined) {
+          key = createHash('sha256').update(scope).digest('base64url');
+        } else {
+          const secret = observationMaterial.type === 'contentRoot'
+            ? observationMaterial.contentRoot.slice()
+            : resolveAccountContentSecretKey(observationMaterial);
+          try { key = createHmac('sha256', secret).update(scope).digest('base64url'); }
+          finally { secret.fill(0); }
+        }
+        const reservation = WorkflowRunObservationReservationResponseV1Schema.parse(await storage.execute({
+          operation: 'observation.reserve', runId: claim.runId,
+          parentAttempt: claim.attempt, accountCurrentness: accountWitness, key,
+        }, claim.signal ? { signal: claim.signal } : {}));
+        return reservation.reserved;
+      };
     const runCoordinator = async (): Promise<WorkflowCoordinatorResult> => {
       logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claim.runId,
         phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
@@ -3275,6 +3304,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ? { automationCause: initial.run.origin.cause } : {}),
           ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
           ...(previousObservationFingerprint ? { previousObservationFingerprint } : {}),
+          ...(reserveObservation ? { reserveObservation } : {}),
           ...(workflowRevision !== undefined ? { workflowRevision } : {}),
           ...(bypassObservationDedupe ? { bypassObservationDedupe: true } : {}),
           ...(claim.signal ? { signal: claim.signal } : {}) }));
