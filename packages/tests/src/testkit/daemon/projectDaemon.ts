@@ -60,7 +60,7 @@ type ExecuteProjectPersonAction = (actionId: ActionId, input: unknown,
  * every consent is made separately by the person through the real UI client. */
 export async function startProjectDaemonFixture(params: Readonly<{
   testDir: string;
-  /** Use the Account's real terminal credential when pairing is outside the journey. */
+  /** Mint a real terminal credential for each Machine when pairing is outside the journey. */
   daemonAuthentication?: 'existing-terminal';
   completeTerminalConnect?: typeof completeTerminalConnectForTest;
   /** Real TLS ingress; a guest network may name its actual controller-side interface. */
@@ -452,7 +452,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
           if (options.pairedHome) return readEnrolledProjectDaemonHome({ homeDir, serverId, accountToken: account.auth.token });
           if (params.daemonAuthentication === 'existing-terminal') {
             return seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: actionServerApiUrl,
-              auth: account.terminal, mode: 'dataKey', expectedHomeServerIdentityId: serverId });
+              auth: account.auth, mode: 'dataKey', expectedHomeServerIdentityId: serverId });
           }
           return enrollProjectDaemonHome({ homeDir, testDir: directory,
             serverUrl: actionServerApiUrl, serverId, sourceOptions, account, cliLaunchSpec: options.cliLaunchSpec, env: enrollmentEnv,
