@@ -153,7 +153,7 @@ describe('PlanQuotaSection', () => {
       expect(sub).not.toContain('Included in your plan');
     });
 
-    it('says one lowered limit on its own row, with the tick where the new limit falls, and changes nothing else', async () => {
+    it.each(['hostedIngressEventsPerMonth', 'webhookDeliveriesPerMonth'])('shows a lower %s on its own quota row', async limitKey => {
       const before = await renderScreen(<PlanQuotaSection data={withLimits()} />);
       const ids = rowIds(before);
       const plain = new Map(ids.map((id) => [id, text(before, id)]));
@@ -162,7 +162,7 @@ describe('PlanQuotaSection', () => {
       await before.unmount();
 
       const screen = await renderScreen(<PlanQuotaSection data={on([
-        { path: 'plans.pro.limits.hostedIngressEventsPerMonth', from: 25_000, to: 20_000 },
+        { path: `plans.pro.limits.${limitKey}`, from: 25_000, to: 20_000 },
       ])} />);
 
       const sub = text(screen, 'plan-quota-row-hosted_ingress_events:sub');

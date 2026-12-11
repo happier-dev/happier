@@ -127,6 +127,7 @@ describe('Team › Seats', () => {
       'team-seats-auto-approve-row',
     ]));
     expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$144');
+    expect(screen.findByTestId('team-seats-guests-line')?.props.children).toBe('teams.billing.guestsLine(count=1,cap=5)');
     expect(harness.requestsFor(SEATS_PATH)).toHaveLength(1);
     expect(ids(screen)).not.toContain('team-billing-portal');
     expect(ids(screen)).not.toContain('team-billing-cancel');

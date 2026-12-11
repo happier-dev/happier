@@ -1,4 +1,5 @@
 import {
+  ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS,
   SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
   type AccountLimitsV1,
   type AccountPlanQuotaV1,
@@ -102,16 +103,6 @@ export function metricCopy(
       };
   }
 }
-
-/** The plan limit each month meter is counted against, as a scheduled plan change names it. */
-const MONTH_METRIC_LIMIT_KEY: Readonly<Record<PlanQuotaMetric, keyof AccountLimitsV1>> = {
-  hosted_ingress_events: 'hostedIngressEventsPerMonth',
-  analytics_events: 'hostedAnalyticsEventsPerMonth',
-  voice_seconds: 'voiceMinutesPerMonth',
-  growth_crawl_pages: 'growthCrawlPagesPerMonth',
-  growth_gsc_syncs: 'growthGscSyncsPerMonth',
-  growth_social_jobs: 'growthSocialJobsPerMonth',
-};
 
 /** The unit a month meter's limit reads in, after its figure: " min" for voice, nothing for a count. */
 function metricUnit(metric: PlanQuotaMetric): string {
@@ -587,7 +578,9 @@ export function buildPlanQuotaGroups(
   const month = buildQuotaMonthRows(quota ?? null, locale).map((row) => {
     const metric = row.metric;
     if (!metric) return row;
-    return lowered(row, lowering, MONTH_METRIC_LIMIT_KEY[metric], (to) => ({
+    const limitKey = ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS[metric].find(key => lowering?.byLimit.has(key));
+    if (!limitKey) return row;
+    return lowered(row, lowering, limitKey, (to) => ({
       to: `${formatNumber(to)}${metricUnit(metric)}`,
       ...loweredShare(
         fromDisplayUnits(metric, to),

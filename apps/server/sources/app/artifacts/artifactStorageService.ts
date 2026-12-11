@@ -4,7 +4,8 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
-import { poolTeamLimitsBySeats, readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
+import { winningTeamAccountIdsSql } from "@/app/plans/accountEntitlementSql";
+import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPredicate, artifactVisibleWhere,
@@ -137,14 +138,12 @@ export function homeMaySetArtifactAccountLimit(env: NodeJS.ProcessEnv): boolean 
 type Entitlement = Awaited<ReturnType<typeof readAccountPlanEntitlementInTx>>;
 
 function budgetForEntitlement(env: NodeJS.ProcessEnv, entitlement: Entitlement) {
-    const team = entitlement?.team;
-    const effectiveLimits = entitlement
-        ? (team ? poolTeamLimitsBySeats(entitlement.resolved.limits, team.paidSeats) : entitlement.resolved.limits)
-        : null;
+    const teamPool = entitlement?.teamPool;
+    const effectiveLimits = teamPool?.limits ?? entitlement?.resolved.limits;
     const limitBytes = effectiveLimits?.artifactStorageBytes === undefined || effectiveLimits.artifactStorageBytes === null
         ? null
         : storageSize(effectiveLimits.artifactStorageBytes);
-    return { config: readArtifactStorageEnv(env), teamId: team?.id, limitBytes };
+    return { config: readArtifactStorageEnv(env), teamPool, limitBytes };
 }
 
 async function readArtifactBudgetInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv) {
@@ -168,17 +167,17 @@ export async function readArtifactStorageUsageInTx(
     return countArtifactStorageInTx(tx, accountId, budget);
 }
 
-async function countArtifactStorageInTx(tx: Tx, accountId: string, { config, teamId, limitBytes }: ArtifactBudget): Promise<ArtifactStorageUsageV1> {
+async function countArtifactStorageInTx(tx: Tx, accountId: string, { config, teamPool, limitBytes }: ArtifactBudget): Promise<ArtifactStorageUsageV1> {
     const dialect = storageSql();
     const { sql, identifier, mysql } = dialect;
     const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
     const billed = artifactKindBillsSql(dialect, sql.sql`a.${identifier("kind")}`);
-    const publisherScope = (column: Sql) => teamId ? sql.sql`${column} IN (
-        SELECT ${identifier("accountId")} FROM ${identifier("TeamMembership")}
-        WHERE ${identifier("teamId")} = ${teamId} AND ${identifier("status")} = 'active'
-    )` : sql.sql`${column} = ${accountId}`;
+    const publisherScope = (column: Sql) => teamPool
+        ? sql.sql`${column} IN (SELECT ${identifier("accountId")} FROM billed_accounts)`
+        : sql.sql`${column} = ${accountId}`;
     const scope = publisherScope(sql.sql`a.${identifier("accountId")}`);
     const rows = await tx.$queryRaw<Array<{ usedBytes: ByteCount }>>(sql.sql`
+        ${teamPool ? sql.sql`WITH billed_accounts AS (${winningTeamAccountIdsSql(teamPool.table, teamPool.teamId, teamPool.now)})` : sql.empty}
         SELECT COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
         FROM (
             SELECT ${identifier("accountId")}, ${identifier("contentBytes")}

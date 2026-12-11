@@ -7,6 +7,14 @@ const CLOUD_PRO_PLAN_ID = 'pro';
 const CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH = 500_000;
 export const HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT = 5;
 
+/** Guest places follow seated members. Billing quantity may differ during provider reconciliation. */
+export function paidTeamGuestCapacity(
+  population: Readonly<{ activeMemberCount: number; activeGuestCount: number }>,
+  seatDelta = 0,
+): number {
+  return (population.activeMemberCount - population.activeGuestCount + seatDelta) * HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT;
+}
+
 /**
  * Canonical Happier Cloud Free base limits.
  * Self-hosted Homes remain unlimited (`plans: []`) and do not read this catalog.

@@ -5,6 +5,7 @@ import {
     SPEND_BEARING_HOSTED_LIMIT_KEYS_V1,
 } from "@happier-dev/protocol";
 import type { AccountLimitsV1, PlanDefinitionV1, PlansConfigV1 } from "@happier-dev/protocol";
+import { readAccountPlanMonthlyQuotaLimit } from "@happier-dev/protocol/plans/accountPlanV1";
 import { CLOUD_TEAM_MEMBER_LIMITS, HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -198,11 +199,10 @@ export function resolveLimitTableForConfig(env: NodeJS.ProcessEnv, configured: P
     const config = configured && {
         ...configured,
         plans: configured.plans.map((plan) => {
+            const ingressLimit = readAccountPlanMonthlyQuotaLimit(plan.limits, 'hosted_ingress_events');
             const limits: AccountLimitsV1 = {
                 ...plan.limits,
-                ...(plan.limits.hostedIngressEventsPerMonth === undefined && plan.limits.webhookDeliveriesPerMonth !== undefined
-                    ? { hostedIngressEventsPerMonth: plan.limits.webhookDeliveriesPerMonth }
-                    : {}),
+                ...(ingressLimit !== undefined && { hostedIngressEventsPerMonth: ingressLimit }),
             };
             const inheritedSpendLimits: Partial<AccountLimitsV1> = {};
             for (const key of SPEND_BEARING_HOSTED_LIMIT_KEYS_V1) {

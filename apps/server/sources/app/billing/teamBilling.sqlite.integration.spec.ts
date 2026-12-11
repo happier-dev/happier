@@ -3,6 +3,10 @@ import { createHmac, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { admitAutomationRunTx } from "@/app/automations/automationRunAdmissionService";
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
 import { createTeamInvitationForActorInTx } from "@/app/teams/invitations/invitationService";
 import { archiveTeamInTx } from "@/app/teams/lifecycle";
 import { removeTeamMemberForActorInTx, setTeamMemberRoleForActorInTx } from "@/app/teams/memberships/memberAdministration";
@@ -26,6 +30,114 @@ describe("Team seats and checkout (SQLite integration)", () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-team-billing-", initAuth: false });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it("shares run allowances across seated members after Polar confirms a promotion", async () => {
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000);
+        const team = await db.team.create({ data: { name: "Team with a shared turn allowance", paidSeats: 1, planEndsAt: periodEnd } });
+        const createAccount = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const [owner, guest] = await Promise.all([createAccount(), createAccount()]);
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: "guest" } });
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, supporter: null,
+                plans: [{ id: "plus", name: "Plus", prices: [], limits: {
+                    sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+                    pinnedSessions: null, artifactStorageBytes: null, concurrentInteractiveRuns: 2, automationConcurrentRuns: 1,
+                } }],
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+            }),
+        };
+        let providerUnits = 1;
+        const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === "/v1/subscriptions/pool-subscription" && init?.method === "PATCH") {
+                providerUnits = JSON.parse(String(init.body)).units;
+                return Response.json({ units: providerUnits });
+            }
+            if (path === "/v1/subscriptions/") return Response.json({
+                items: [{ id: "pool-subscription", product_id: productId, status: "active", units: providerUnits,
+                    recurring_interval: "month", current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+                    product: { metadata: { happier_kind: "team" } } }],
+                pagination: { max_page: 1, total_count: 1 },
+            });
+            return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+        });
+        const app = createAuthenticatedTestApp();
+        registerTeamBillingRoutes(app, { env, polar, canVerifyCheckout: true });
+        registerAccountPlanRoute(app);
+        Object.entries(env).forEach(([key, value]) => vi.stubEnv(key, value));
+        try {
+            const request = await inTx(tx => setTeamMemberRoleForActorInTx(tx, {
+                teamId: team.id, actorAccountId: owner.id, membershipId: membership.id, role: "member",
+            }));
+            expect(request).toMatchObject({ ok: true, outcome: "seat_pending" });
+            const pending = await db.teamSeatRequest.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } });
+            const decision = (accountId: string) => app.inject({
+                method: "POST", url: "/v1/teams/seats/requests/decide", headers: { "x-test-user-id": accountId },
+                payload: { v: 1, teamId: team.id, requestId: pending.id, decision: "approve" },
+            });
+            expect((await decision(guest.id)).statusCode).toBe(403);
+            expect(providerUnits).toBe(1);
+            const confirmed = await decision(owner.id);
+            expect(confirmed.statusCode, confirmed.body).toBe(200);
+            expect(confirmed.json()).toMatchObject({ status: "confirmed" });
+            expect(providerUnits).toBe(2);
+            const begin = async (accountId: string) => {
+                const session = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: "{}" } });
+                return applySessionTurnMutation({ actorUserId: accountId, authentication: createPresentUserSessionAccessAuthentication(),
+                    mutation: { v: 1, sessionId: session.id, turnId: randomUUID(), mutationId: randomUUID(),
+                        observedAt: Date.now(), action: "begin", workDepth: 0 } });
+            };
+            const ownersTurns = [await begin(owner.id), await begin(owner.id), await begin(owner.id)];
+            const promotedMemberTurn = await begin(guest.id);
+            const refused = await begin(guest.id);
+            const createAutomation = async (accountId: string) => {
+                const machine = await db.machine.create({ data: { id: randomUUID(), accountId, kind: "persistent", metadata: "{}" } });
+                return db.automation.create({ data: { accountId, name: "Shared allowance", enabled: true, targetType: "new_session",
+                    templateCiphertext: JSON.stringify({ kind: "happier_automation_template_plain_v1", payload: { prompt: "ping" } }),
+                    templateVersion: 1, assignments: { create: { machineId: machine.id, enabled: true, priority: 0 } } } });
+            };
+            const [ownerAutomation, promotedMemberAutomation] = await Promise.all([createAutomation(owner.id), createAutomation(guest.id)]);
+            const run = (automation: typeof ownerAutomation) => {
+                const now = new Date();
+                return inTx(tx => admitAutomationRunTx({ tx, accountId: automation.accountId, automationId: automation.id, now,
+                    cause: { kind: "manual", invokedAt: now.getTime() }, manualIdempotencyKey: randomUUID() }));
+            };
+            const ownerRuns = [await run(ownerAutomation), await run(ownerAutomation)];
+            const refusedRun = await run(promotedMemberAutomation);
+            const plan = await app.inject({ method: "GET", url: "/v1/account/plan?includeQuota=1",
+                headers: { "x-test-user-id": guest.id } });
+            expect(plan.statusCode, plan.body).toBe(200);
+            expect.soft(ownersTurns.map(result => result.ok)).toEqual([true, true, true]);
+            expect.soft(promotedMemberTurn).toMatchObject({ ok: true });
+            expect.soft(plan.json()).toMatchObject({
+                limits: { concurrentInteractiveRuns: 4, automationConcurrentRuns: 2 },
+                quota: { live: { concurrentAgents: 4, workflowRuns: 2 } },
+            });
+            expect.soft(refused).toMatchObject({ ok: false, code: "concurrent_interactive_runs_limit", limit: 4, current: 4 });
+            expect.soft(ownerRuns.map(result => result.kind)).toEqual(["admitted", "admitted"]);
+            expect.soft(refusedRun).toEqual({ kind: "ineligible", reason: "concurrentRunLimitReached" });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 3 } });
+            const seats = await app.inject({
+                method: "POST", url: "/v1/teams/billing/seats", headers: { "x-test-user-id": owner.id },
+                payload: { v: 1, teamId: team.id },
+            });
+            expect(seats.statusCode, seats.body).toBe(200);
+            expect(seats.json()).toMatchObject({ paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0 });
+            const guests = await Promise.all(Array.from({ length: 10 }, createAccount));
+            await db.teamMembership.createMany({ data: guests.map(account => ({ teamId: team.id, accountId: account.id, role: "guest" })) });
+            const nextGuest = await createAccount();
+            await expect(inTx(tx => admitTeamMemberInTx(tx, {
+                teamId: team.id, accountId: nextGuest.id, role: "guest", historyAccess: "from_membership",
+            }))).resolves.toEqual({ ok: false, error: "team_seats_required", details: { current: 10, free: 10 } });
+        } finally {
+            await app.close();
+            vi.unstubAllEnvs();
+        }
+    });
 
     it("commits cancellation with Team archive and retries a verified Team contract outside that transaction", async () => {
         const team = await db.team.create({ data: { name: "Archive paid Team", paidSeats: 2 } });

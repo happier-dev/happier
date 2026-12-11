@@ -1,12 +1,13 @@
 import type { AccountLimitsV1, AccountPlanQuotaV1 } from '@happier-dev/protocol';
+import { ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS, readAccountPlanMonthlyQuotaLimit } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
 import { readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
 import { readBackupVaultGenerationStartInTx } from '@/app/backupVault/lifecycle';
 import { measuredVaultBytes } from '@/app/economics/operatorCosts';
-import { countRegisteredPersistentMachinesInTx, readHostedAccountLimitsInTx, readHostedTeamLimitsInTx, type HostedAccountLimitsResult,
-    TEAM_LIMIT_SCALING_DIMENSION } from './accountPlanEntitlement';
+import { countConcurrentAutomationRunsInTx, countConcurrentInteractiveRunsInTx, countRegisteredPersistentMachinesInTx,
+    readHostedAccountLimitsInTx, readHostedTeamLimitsInTx, type HostedAccountLimitsResult, TEAM_LIMIT_SCALING_DIMENSION } from './accountPlanEntitlement';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS,
     utcUsagePeriodExpiresAt } from './hostedUsageBucket';
 
@@ -24,22 +25,13 @@ export function resolveAccountQuotaOwner(accountId: string, team: Readonly<{ id:
         : { ownerKind: 'account' as const, ownerId: accountId };
 }
 
-const BUCKET_LIMIT_KEYS = {
-    hosted_ingress_events: 'hostedIngressEventsPerMonth',
-    growth_crawl_pages: 'growthCrawlPagesPerMonth',
-    growth_gsc_syncs: 'growthGscSyncsPerMonth',
-    growth_social_jobs: 'growthSocialJobsPerMonth',
-    analytics_events: 'hostedAnalyticsEventsPerMonth',
-} as const satisfies Record<BucketMetric, keyof AccountLimitsV1>;
-
 export function bucketLimit(limits: AccountLimitsV1, metric: BucketMetric, selfHosted: boolean): number | null {
     if (selfHosted) return null;
-    return limits[BUCKET_LIMIT_KEYS[metric]]
-        ?? (metric === 'hosted_ingress_events' ? limits.webhookDeliveriesPerMonth : undefined) ?? 0;
+    return readAccountPlanMonthlyQuotaLimit(limits, metric) ?? 0;
 }
 
 export function bucketLimitIsPooledPerSeat(metric: BucketMetric): boolean {
-    return TEAM_LIMIT_SCALING_DIMENSION[BUCKET_LIMIT_KEYS[metric]] === 'pooled_per_seat';
+    return TEAM_LIMIT_SCALING_DIMENSION[ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS[metric][0]] === 'pooled_per_seat';
 }
 
 async function readBucketMetersInTx(tx: Tx, input: Readonly<{
@@ -82,18 +74,13 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         ?? await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: true });
     if (!entitlement.ok) return null;
     const owner = resolveAccountQuotaOwner(input.accountId, entitlement.team);
-    const teamLimits = entitlement.team
-        ? await readHostedTeamLimitsInTx(tx, entitlement.team.id, input.env, now) : null;
-    if (teamLimits && !teamLimits.ok) return null;
-    const limits = teamLimits?.ok ? teamLimits.value.pooledLimits : entitlement.limits;
+    const limits = entitlement.teamPool?.limits ?? entitlement.limits;
     const meters = await readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now,
         ...(entitlement.team ? { personalQuota: { accountId: input.accountId, limits: entitlement.limits } } : {}) });
     const voice = await readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement);
     const connectedMachines = await countRegisteredPersistentMachinesInTx(tx, input.accountId, entitlement.registeredMachinePool, now);
-    const concurrentAgents = await tx.sessionTurn.count({ where: { status: 'in_progress', workDepth: 0,
-        session: { accountId: input.accountId } } });
-    const workflowRuns = await tx.automationRun.count({ where: { accountId: input.accountId,
-        state: { in: ['queued', 'claimed', 'running'] } } });
+    const concurrentAgents = await countConcurrentInteractiveRunsInTx(tx, input.accountId, entitlement.runPool);
+    const workflowRuns = await countConcurrentAutomationRunsInTx(tx, input.accountId, entitlement.runPool);
     const wallet = await readSandboxWalletInTx(tx, input.accountId, now);
     const vault = await tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
         select: { dayKey: true, vaultBytes: true, measuredMask: true } });

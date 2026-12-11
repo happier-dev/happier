@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT, paidTeamGuestCapacity } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type {
   TeamMembershipV1,
   TeamSeatsV1,
@@ -264,7 +264,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
           testID="team-seats-guests"
           title={t('teams.billing.guestsTitle', {
             count: value.activeGuestCount,
-            cap: value.paidSeats * HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
+            cap: paidTeamGuestCapacity(value),
           })}
           description={t('teams.billing.guestsDescription', {
             perSeat: HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
@@ -423,7 +423,7 @@ function SeatsSummary(
               >
                 {t('teams.billing.guestsLine', {
                   count: seats.activeGuestCount,
-                  cap: seats.paidSeats * HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
+                  cap: paidTeamGuestCapacity(seats),
                 })}
               </Text>
             </View>

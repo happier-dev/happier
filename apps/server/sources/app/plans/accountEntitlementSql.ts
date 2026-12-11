@@ -53,6 +53,18 @@ export function winningTeamJoinSql(table: LimitTable, now: Date): Prisma.Sql {
         )`;
 }
 
+/** Accounts whose effective allowance is funded by this Team. Start with its indexed membership scope. */
+export function winningTeamAccountIdsSql(table: ResolvedLimitTable, teamId: string, now: Date): Prisma.Sql {
+    const { sql, identifier: id } = storageSql();
+    return sql.sql`
+        SELECT account.${id('id')} AS ${id('accountId')}
+        FROM ${id('TeamMembership')} poolMember
+        JOIN ${id('Account')} account ON account.${id('id')} = poolMember.${id('accountId')}
+        ${winningTeamJoinSql(table, now)}
+        WHERE poolMember.${id('teamId')} = ${teamId} AND candidate.${id('id')} = ${teamId}
+    `;
+}
+
 /** Count the persistent Machines paid for by one Team using the same entitlement winner as registration. */
 export async function countTeamRegisteredMachinesInTx(
     tx: Tx, table: ResolvedLimitTable, teamId: string, now: Date,
@@ -60,11 +72,8 @@ export async function countTeamRegisteredMachinesInTx(
     const { sql, identifier: id } = storageSql();
     const [row] = await tx.$queryRaw<Array<{ count: number | bigint }>>(sql.sql`
         SELECT COUNT(*) AS count
-        FROM ${id('TeamMembership')} poolMember
-        JOIN ${id('Account')} account ON account.${id('id')} = poolMember.${id('accountId')}
-        ${winningTeamJoinSql(table, now)}
-        JOIN ${id('Machine')} machine ON machine.${id('accountId')} = account.${id('id')}
-        WHERE poolMember.${id('teamId')} = ${teamId} AND candidate.${id('id')} = ${teamId}
+        FROM ${id('Machine')} machine
+        WHERE machine.${id('accountId')} IN (${winningTeamAccountIdsSql(table, teamId, now)})
           AND machine.${id('kind')} = 'persistent'
           AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
     `);

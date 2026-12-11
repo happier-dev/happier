@@ -411,6 +411,25 @@ export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
 }));
 export type AccountPlanQuotaV1 = z.infer<typeof AccountPlanQuotaV1Schema>;
 
+/** Plan limits that fund each monthly meter, with legacy config names last. */
+export const ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS = {
+  hosted_ingress_events: ['hostedIngressEventsPerMonth', 'webhookDeliveriesPerMonth'],
+  growth_crawl_pages: ['growthCrawlPagesPerMonth'],
+  growth_gsc_syncs: ['growthGscSyncsPerMonth'],
+  growth_social_jobs: ['growthSocialJobsPerMonth'],
+  analytics_events: ['hostedAnalyticsEventsPerMonth'],
+  voice_seconds: ['voiceMinutesPerMonth'],
+} as const satisfies Record<AccountPlanQuotaV1['meters'][number]['metric'], readonly (keyof AccountLimitsV1)[]>;
+
+export function readAccountPlanMonthlyQuotaLimit(
+  limits: AccountLimitsV1, metric: keyof typeof ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS,
+): number | null | undefined {
+  for (const key of ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS[metric]) {
+    const value = limits[key];
+    if (value !== undefined) return value;
+  }
+}
+
 /** The sandbox ledger's unit: one standard sandbox hour is this many integer millicredits. */
 export const SANDBOX_MILLICREDITS_PER_STANDARD_HOUR = 1000;
 
