@@ -54,9 +54,8 @@ describe('W75 UI new-session composer cost contracts', () => {
             { initialProps: { binding: makeBinding(1), path: '/work/app', enabled: true } },
         );
 
-        await act(async () => {
-            await Promise.resolve();
-        });
+        // The probe runs after the composer's first paint, so wait for its result.
+        await vi.waitFor(() => expect(hook.getCurrent()).toEqual({ ready: true, code: null }));
         expect(rpcMock).toHaveBeenCalledTimes(1);
         const settledRef = hook.getCurrent();
         expect(settledRef).toEqual({ ready: true, code: null });
@@ -78,10 +77,7 @@ describe('W75 UI new-session composer cost contracts', () => {
 
         // Changing revision genuinely re-probes once.
         await hook.rerender({ binding: makeBinding(2), path: '/work/app', enabled: true });
-        await act(async () => {
-            await Promise.resolve();
-        });
-        expect(rpcMock).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(rpcMock).toHaveBeenCalledTimes(2));
         await hook.unmount();
     });
 

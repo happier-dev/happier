@@ -182,7 +182,8 @@ describe("W79 UI new-session & sandbox picker cost contracts", () => {
             { initialProps: { profile: makeProfile(), accountScope: makeScope() } },
         );
         await flushHookEffects();
-        expect(mocks.listArtifacts).toHaveBeenCalledTimes(1);
+        // The read is scheduled after the composer's first paint, so wait for it.
+        await vi.waitFor(() => expect(mocks.listArtifacts).toHaveBeenCalledTimes(1));
 
         for (let i = 0; i < 10; i += 1) {
             await hook.rerender({ profile: makeProfile(), accountScope: makeScope() });
@@ -212,19 +213,20 @@ describe("W79 UI new-session & sandbox picker cost contracts", () => {
         await flushHookEffects();
 
         // Real useFocusEffect runs on mount; must NOT fire a 2nd duplicate RPC on mount.
-        expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(1);
+        // The read is scheduled after the composer's first paint, so wait for it.
+        await vi.waitFor(() => expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(1));
 
         // Changing path must fire exactly 1 new RPC, not 2.
         await hook.rerender({ path: "/repo-b" });
         await flushHookEffects();
-        expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(2));
 
         // Genuine screen refocus later still refreshes (+1).
         await act(async () => {
             mocks.focusEffectHandlers.at(-1)?.();
         });
         await flushHookEffects();
-        expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(3);
+        await vi.waitFor(() => expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(3));
 
         await hook.unmount();
     });

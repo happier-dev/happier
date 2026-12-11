@@ -12,6 +12,7 @@ import { SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ, SessionDraf
     SessionDraftMutateResponseV2Schema, SessionDraftReadResponseV2Schema,
     SessionDraftRecordV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { SESSION_DRAFT_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
@@ -139,8 +140,15 @@ vi.mock('@/components/sessions/new/hooks/useNewSessionScreenModel', () => ({
     useNewSessionScreenModel: (input: Readonly<{
         composerTopContent?: React.ReactNode;
         draftId: string;
-        renderStatusTrailingActions?: (state: Readonly<{ isCreating: boolean }>) => React.ReactNode;
-    }>) => ({
+        renderStatusTrailingActions?: (state: Readonly<{
+            isCreating: boolean;
+            draftAction: Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
+        }>) => React.ReactNode;
+    }>) => {
+        // The real screen model gives the status actions its draft's mounted Action execution.
+        const { serverId, accountId } = { serverId: mockState.localSearchParams.draftServerId, accountId: mockState.localSearchParams.draftAccountId };
+        const authoringExecution = useMountedActionExecution(serverId && accountId ? { serverId, accountId } : mockState.serverId);
+        return {
         variant: 'wizard',
         popoverBoundaryRef: { current: null },
         wizardProps: {
@@ -152,10 +160,12 @@ vi.mock('@/components/sessions/new/hooks/useNewSessionScreenModel', () => ({
             machine: null,
             footer: {
                 composerTopContent: input.composerTopContent,
-                statusTrailingActions: input.renderStatusTrailingActions?.({ isCreating: mockState.isCreating }),
+                statusTrailingActions: input.renderStatusTrailingActions?.({ isCreating: mockState.isCreating,
+                    draftAction: { execute: authoringExecution.execute, isCurrent: authoringExecution.isCurrent } }),
             },
         },
-    }),
+        };
+    },
 }));
 
 vi.mock('@/components/sessions/new/components/NewSessionSimplePanel', () => ({

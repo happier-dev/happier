@@ -671,6 +671,7 @@ describe('useNewSessionPreflightModelsState (refresh)', () => {
         });
         expect(hook.getCurrent().preflightModels).toEqual({
             availableModels: [{ id: 'gpt-5.5', name: 'GPT 5.5' }],
+            source: 'dynamic',
             supportsFreeform: false,
         });
         expect(hook.getCurrent().modelOptions.some((option) => option.value === 'default')).toBe(true);

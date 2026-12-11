@@ -57,6 +57,9 @@ export async function installNewSessionPreflightHarness(respond: PreflightCapabi
         configure();
     };
     const sync = await loadSyncSingletonForTests();
+    // The probes load the front-door Action executor on first use. Collect it here so a
+    // cold import never lands inside a case's wait.
+    await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     return {
         serverId: home.id,
         network,

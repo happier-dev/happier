@@ -47,12 +47,10 @@ describe('useNewSessionPreflightSessionModesState (installed Agent)', () => {
 
         let root!: renderer.ReactTestRenderer;
         root = (await renderScreen(React.createElement(Harness))).tree;
-        await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            root.unmount();
-        });
+        // The probe loads the Action executor on first use, so wait for the call.
+        await vi.waitFor(() => expect(capabilityRpc).toHaveBeenCalledTimes(1));
+        await act(async () => { root.unmount(); });
 
-        expect(capabilityRpc).toHaveBeenCalledTimes(1);
         const firstCall = capabilityRpc.mock.calls[0] as unknown as [unknown, unknown] | undefined;
         expect(firstCall?.[1]).toMatchObject({
             id: 'cli.acme.review',
