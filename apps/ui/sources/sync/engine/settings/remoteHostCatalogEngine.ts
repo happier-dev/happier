@@ -22,7 +22,7 @@ const loader = createScopedSnapshotLoader<Target>({
     shouldLoadOnObserve: ({ scope }) => !getRemoteHostCatalogSnapshot(scope) || getRemoteHostCatalogSnapshot(scope)!.stale,
     invalidateServer: invalidateRemoteHostCatalogsForServer,
     invalidateTarget: ({ scope }) => invalidateRemoteHostCatalog(scope),
-    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event, ['remoteHostsV1'])
+    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
         || event.entityIds.includes(REMOTE_HOST_ACCOUNT_KV_KEY_V1),
     prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, REMOTE_HOST_ACCOUNT_KV_KEY_V1,
         getRemoteHostCatalogSnapshot(scope)?.revision),

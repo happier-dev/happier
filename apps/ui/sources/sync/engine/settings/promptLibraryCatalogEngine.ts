@@ -1,5 +1,5 @@
 import { buildPromptLibraryPhysicalKeyV1, parsePromptLibraryPhysicalKeyV1, type PromptLibraryCatalogKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { PROMPT_LIBRARY_RETAINED_ROOTS_V1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readPromptLibraryCatalogProjection, readPromptLibraryCatalogRowsProjection,
     type PromptLibraryAccountContext } from '@/sync/api/account/apiPromptLibraryCatalog';
@@ -19,9 +19,6 @@ const rowTargetFor = (scope: ServerAccountScope, row: PromptLibraryCatalogKeyV1)
     const target = targetFor(scope);
     return { ...target, key: `${target.key}:${row}`, row };
 };
-const PROMPT_LIBRARY_LEGACY_SETTINGS_KEYS: readonly string[] = [
-    ...new Set(Object.values(PROMPT_LIBRARY_RETAINED_ROOTS_V1).filter(root => root !== null)),
-];
 const publicationGuards = new Map<string, () => void>();
 // Demand pending on the existing single-flight loader, consumed by its next pass.
 // null requires a full catalog read; numeric hints permit skipping a received revision.
@@ -103,7 +100,7 @@ const loader = createScopedSnapshotLoader<Target>({
     // Exact focused-Home wakes identify catalog rows or their retained Settings source.
     // Content-free wakes still revalidate through the existing lifecycle owner.
     matchesWake: event => event.entityIds === undefined ? homeAccountChangeAffectsPrivateAccountRows(event)
-        : accountCatalogSettingsSourceChanged(event, PROMPT_LIBRARY_LEGACY_SETTINGS_KEYS) || event.entityIds.some(id => parsePromptLibraryPhysicalKeyV1(id) !== null),
+        : accountCatalogSettingsSourceChanged(event) || event.entityIds.some(id => parsePromptLibraryPhysicalKeyV1(id) !== null),
     prepareWake: (event, { key, scope, row }) => {
         if (homeAccountChangeRowsAlreadyHeld(event,
             id => row ? id === buildPromptLibraryPhysicalKeyV1(row) : parsePromptLibraryPhysicalKeyV1(id) !== null,
@@ -115,16 +112,15 @@ const loader = createScopedSnapshotLoader<Target>({
         let keys: readonly PromptLibraryCatalogKeyV1[];
         if (row) {
             if (event.entityIds === undefined || !event.entityIds.includes(buildPromptLibraryPhysicalKeyV1(row))) {
-                const rowLegacyRoot = PROMPT_LIBRARY_RETAINED_ROOTS_V1[row];
                 const hasUnversionedDemand = event.entityIds === undefined ? event.source !== 'catch-up-pending'
-                    : accountCatalogSettingsSourceChanged(event, rowLegacyRoot ? [rowLegacyRoot] : []) && typeof getAcknowledgedPromptLibraryCatalogValue(scope, row).revision !== 'number';
+                    : accountCatalogSettingsSourceChanged(event) && typeof getAcknowledgedPromptLibraryCatalogValue(scope, row).revision !== 'number';
                 if (hasUnversionedDemand) pendingRows.set(key, null);
                 return hasUnversionedDemand;
             }
             keys = [row];
         } else {
             const catalog = getPromptLibraryCatalogSnapshot(scope)?.catalog;
-            if ((catalog?.status !== 'ready' && catalog?.status !== 'partial') || accountCatalogSettingsSourceChanged(event, PROMPT_LIBRARY_LEGACY_SETTINGS_KEYS)
+            if ((catalog?.status !== 'ready' && catalog?.status !== 'partial') || accountCatalogSettingsSourceChanged(event)
                 || (event.entityIds === undefined && event.source !== 'catch-up-pending')) {
                 pendingRows.set(key, null);
                 return true;

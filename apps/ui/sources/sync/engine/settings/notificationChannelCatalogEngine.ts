@@ -27,7 +27,7 @@ const loader = createScopedSnapshotLoader<Target>({
     shouldLoadOnObserve: ({ scope }) => getNotificationChannelCatalogSnapshot(scope)?.catalog.status !== 'ready',
     invalidateServer: invalidateNotificationChannelCatalogsForServer,
     invalidateTarget: ({ scope }) => beginNotificationChannelCatalogLoad(scope),
-    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event, ['notificationChannelsV1'])
+    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
         || event.entityIds.includes(NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1),
     prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1,
         getNotificationChannelCatalogValue(scope).revision),

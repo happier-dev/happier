@@ -1,4 +1,4 @@
-import { CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, parseConnectedAccountCatalogPhysicalKeyV1, type ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { parseConnectedAccountCatalogPhysicalKeyV1, type ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readConnectedAccountCatalog, type ConnectedAccountCatalogSourceAdmission } from '@/sync/api/account/apiConnectedAccountCatalog';
@@ -15,9 +15,6 @@ const targetFor = (scope: ServerAccountScope, catalogKey: ConnectedAccountCatalo
 const publicationGuards = new Map<string, () => void>();
 /** Targets whose last completed read left source or history cleanup pending. */
 const sourceCleanupPending = new Set<string>();
-const CONNECTED_ACCOUNT_LEGACY_SETTINGS_KEYS: readonly string[] = [
-    ...new Set(Object.values(CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1).flat()),
-];
 const loader = createScopedSnapshotLoader<Target>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     load: async ({ key, scope, catalogKey, sourceMachineId }, context) => {
@@ -42,11 +39,9 @@ const loader = createScopedSnapshotLoader<Target>({
     // Advisory wakes schedule a read without withdrawing the admitted snapshot.
     invalidateServer: () => undefined,
     invalidateTarget: ({ scope, catalogKey }, reason) => beginConnectedAccountCatalogLoad(scope, catalogKey, reason !== 'reload'),
-    matchesWake: event => event.entityIds === undefined
-        || accountCatalogSettingsSourceChanged(event, CONNECTED_ACCOUNT_LEGACY_SETTINGS_KEYS)
+    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
         || event.entityIds.some(id => parseConnectedAccountCatalogPhysicalKeyV1(id) !== null),
-    prepareWake: (event, { scope, catalogKey }) => (event.entityIds === undefined
-        || accountCatalogSettingsSourceChanged(event, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[catalogKey])
+    prepareWake: (event, { scope, catalogKey }) => (event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
         || event.entityIds.some(id => parseConnectedAccountCatalogPhysicalKeyV1(id) === catalogKey))
         // This client's own write echoes back; its acknowledged receipt already holds that revision.
         && !homeAccountChangeRowsAlreadyHeld(event, id => parseConnectedAccountCatalogPhysicalKeyV1(id) === catalogKey,

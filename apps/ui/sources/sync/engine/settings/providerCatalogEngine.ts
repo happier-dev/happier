@@ -38,7 +38,7 @@ const loader = createScopedSnapshotLoader<Target>({
     // Advisory wakes schedule a read without withdrawing the admitted snapshot.
     invalidateServer: () => undefined,
     invalidateTarget: ({ scope }, reason) => beginProviderCatalogLoad(scope, reason !== 'reload'),
-    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event, ['providerSettingsV1'])
+    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
         || event.entityIds.includes(PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1),
     // This client's own write echoes back; its acknowledged receipt already holds that revision.
     prepareWake: (event, { scope }) => !homeAccountChangeRowsAlreadyHeld(event,

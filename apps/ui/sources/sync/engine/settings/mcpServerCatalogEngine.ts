@@ -27,7 +27,7 @@ const loader = createScopedSnapshotLoader<Target>({
     },
     shouldLoadOnObserve: ({ scope }) => getMcpServerCatalogSnapshot(scope).status !== 'ready',
     matchesWake: event => !event.entityIds || event.entityIds.includes(MCP_SERVER_CATALOG_ACCOUNT_KEY_V1)
-        || accountCatalogSettingsSourceChanged(event, ['mcpServersSettingsV1']),
+        || accountCatalogSettingsSourceChanged(event),
     invalidateServer: invalidateMcpServerCatalogsForServer,
     invalidateTarget: ({ scope }) => beginMcpServerCatalogLoad(scope),
     prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, MCP_SERVER_CATALOG_ACCOUNT_KEY_V1,
