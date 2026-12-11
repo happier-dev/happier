@@ -45,9 +45,12 @@ describe('stationary Account-change transport cost', () => {
         expect(h.requests('/v2/changes')).toHaveLength(1);
         // Session/Machine presence has no durable replay and keeps its own
         // lost-ephemeral recovery. Unchanged Account content needs no census.
-        const accountInventories = ['/v1/artifacts', '/v2/account/settings', '/v1/account/profile',
+        const accountInventories = ['/v1/artifacts', '/v1/account/profile',
             '/v1/friends', '/v1/feed', '/v1/automations', '/v1/kv'];
         expect(h.httpRequests.filter(({ url }) => accountInventories.includes(url.pathname))).toEqual([]);
+        // Owner ruling (UI SYSTEM ORCH 12-11): a reconnect after a long offline period is the natural
+        // boundary to refresh possibly stale settings, so exactly one baseline read is intended.
+        expect(h.requests('/v2/account/settings')).toHaveLength(1);
         h.httpRequests.length = 0;
         revision = 1;
         await sync.resumeSync('changes-catch-up');
@@ -62,6 +65,7 @@ describe('stationary Account-change transport cost', () => {
         expect(h.storage.getState().syncError).toMatchObject({ retryable: true });
         expect((sync as unknown as { changesCursor: string | null }).changesCursor).toBe(cursorBeforeFailure);
         expect(h.httpRequests.filter(({ url }) => accountInventories.includes(url.pathname))).toEqual([]);
+        expect(h.requests('/v2/account/settings')).toEqual([]);
         h.httpRequests.length = 0;
         unavailable = false;
         revision = 2;
