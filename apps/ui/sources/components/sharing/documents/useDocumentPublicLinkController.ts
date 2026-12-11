@@ -29,20 +29,25 @@ type State = Readonly<{ publication: StoredContentPublicShareV1 | null; loaded: 
 
 /** Work links point at the owner's frozen previews. Other Artifacts serve as their own subject. */
 export type DocumentPublicLinkSubject = Readonly<{
+    key?: string;
     list(isCurrent: () => boolean): Promise<readonly string[]>;
     prepare(request: (actionId: 'artifact.get', input: unknown) => Promise<unknown | null>, isCurrent: () => boolean): Promise<string | null>;
 }>;
 
+type DocumentPublicLinkSource =
+    | Readonly<{ artifactId: string; subject?: DocumentPublicLinkSubject }>
+    | Readonly<{ artifactId?: never; subject: DocumentPublicLinkSubject & Readonly<{ key: string }> }>;
+
 /** One document's local bearer custody. Publication authority stays with the Action/server owner. */
 export function useDocumentPublicLinkController(input: Readonly<{
-    artifactId: string; scope: ServerAccountScope; enabled: boolean; canManage: boolean;
+    scope: ServerAccountScope; enabled: boolean; canManage: boolean;
     kind?: string | null;
     audience?: 'anonymous' | 'signed_in';
-    subject?: DocumentPublicLinkSubject;
-}>) {
-    const { artifactId, scope, enabled, canManage, subject } = input;
+}> & DocumentPublicLinkSource) {
+    const { scope, enabled, canManage, subject } = input;
+    const artifactId = input.artifactId ?? null;
     const audience = input.audience ?? 'anonymous';
-    const scopeKey = JSON.stringify([scope.serverId, scope.accountId, artifactId, audience]);
+    const scopeKey = JSON.stringify([scope.serverId, scope.accountId, subject?.key ?? artifactId, audience]);
     const router = useDestinationRouter();
     const mounted = React.useRef(true);
     const targetArtifactId = React.useRef<string | null>(subject ? null : artifactId);
@@ -57,7 +62,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
     // The link this sheet showed was found turned off or replaced elsewhere; it outlives the row's remount and ends with a new link.
     const [gone, setGone] = React.useState(false);
     const [networkPolicy, setNetworkPolicy] = React.useState<ReturnType<typeof readArtifactPublicNetworkPolicyV1> | null>(null);
-    const visual = input.kind === 'html' || input.kind === 'widget-definition.v1';
+    const visual = artifactId !== null && (input.kind === 'html' || input.kind === 'widget-definition.v1');
     const [execute] = React.useState(() => createFrontDoorActionExecute(undefined, {
         onPublicLinkIssued: (value) => { if (mounted.current && permitted.current) issued.current = value; },
         resolveReviewLinkMaterial: async ({ artifactId: requestedArtifactId, shareId }, signal) => {
@@ -125,7 +130,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         try {
             const current = () => isReadCurrent() && reading === revision.current;
             async function readPublication(): Promise<StoredContentPublicShareV1 | null | undefined> {
-                const candidates = subject ? await subject.list(current) : [artifactId];
+                const candidates = subject ? await subject.list(current) : artifactId ? [artifactId] : [];
                 for (const candidate of candidates) {
                     if (!current()) return undefined;
                     // The public-link Action owns the audience and access for each frozen Artifact.

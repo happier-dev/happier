@@ -9,6 +9,7 @@ import { useBoardLiveSummary } from '@/components/boards/model/useBoardContent';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
 import { DocumentShareSheet, type DocumentShareSheetProps } from './DocumentShareSheet';
+import type { DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -51,6 +52,15 @@ export function showDocumentShareSheet(params: Omit<DocumentShareSheetProps, 'on
         : [kindLabel, subtitle?.trim()].filter(Boolean).join(' · ');
     presentShareSheet({ component: DocumentShareModal, props: sheet, testID: 'document-share-modal',
         title: t('shareSheet.documents.shareTitle', { name }), subtitle: identity, ...(anchor ? { anchor } : {}) });
+}
+
+function RepoDocumentShareModal(props: CustomModalInjectedProps & Readonly<{ scope: ServerAccountScope; repo: DesignRepoShareIntent }>) {
+    return <DocumentShareSheet scope={props.scope} repo={props.repo} />;
+}
+
+export function showDesignRepoShareSheet(scope: ServerAccountScope, repo: DesignRepoShareIntent): void {
+    presentShareSheet({ component: RepoDocumentShareModal, props: { scope, repo }, testID: 'document-share-modal',
+        title: t('shareSheet.documents.shareTitle', { name: repo.name }) });
 }
 
 type IssuedDocumentLink = Readonly<{ shareUrl: string; scope: ServerAccountScope; audience: 'anonymous' | 'signed_in' }>;

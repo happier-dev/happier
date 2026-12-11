@@ -375,10 +375,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
       copies.push(value);
       return { ref: { serverId: 'home', artifactId: 'draft-copy' } };
     }
-    if (id === DESIGN_ACTION_IDS.previewPublish) {
-      expect(value).toEqual({ ref: REPO, repoSaveBasis: head.repoSaveBasis });
-      return { ref: { serverId: 'home', artifactId: 'frozen-snapshot' } };
-    }
+    if (id === DESIGN_ACTION_IDS.previewPublish) return { ref: { serverId: 'home', artifactId: 'frozen-snapshot' } };
     if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
     writes.push(value);
     if (writes.length === 1) await first.promise;
@@ -438,8 +435,10 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
     .find(candidate => candidate.textContent?.includes('Publish frozen preview'))!.click());
   expect(studio.openResource).toHaveBeenCalledWith(
-    { kind: 'artifact', artifactId: 'frozen-snapshot', presentation: 'share' }, expect.anything(),
+    { kind: 'design_repo_work', presentation: 'share', ref: REPO,
+      name: expect.any(String), repoSaveBasis: head.repoSaveBasis }, expect.anything(),
   );
+  expect(studio.executeAction.mock.calls.map(([id]) => id)).not.toContain(DESIGN_ACTION_IDS.previewPublish);
   await act(async () => button(studio.root, 'Commit…').click());
   expect(studio.openResource).toHaveBeenCalledWith(
     { kind: 'workspace_source_control', workspaceId: REPO.workspaceId, machineId: REPO.machineId }, expect.anything(),

@@ -326,7 +326,7 @@ export async function mountDesignPage(context: RenderContext) {
             detachEditor = mountWorkEditor({
                 element: selected,
                 opened,
-                openShare: artifactId => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options),
+                openRepoShare: source => hostApi.openResource({ kind: 'design_repo_work', presentation: 'share', ...source }, options),
                 openSourceControl: () => hostApi.openResource({
                     kind: 'workspace_source_control', workspaceId: ref.workspaceId, machineId: ref.machineId,
                 }, options),
@@ -444,9 +444,6 @@ export async function mountDesignPage(context: RenderContext) {
                     reopen,
                     openWork: (id: string) => open(id, { followLocation: true }),
                     onCreatedWork: (id: string) => open(id, { followLocation: true }),
-                    ...(basis.artifact.access === 'owner' ? {
-                        openShare: (id: string) => hostApi.openResource({ kind: 'artifact', artifactId: id, presentation: 'share' }, options),
-                    } : {}),
                     ...(['owner', 'admin'].includes(basis.artifact.access) ? {
                         openWorkShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource }, options),
                     } : {}),

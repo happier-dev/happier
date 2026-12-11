@@ -91,6 +91,15 @@ export function createPluginSurfaceLocalHostHandlers(
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
             const resource = parsed.data;
+            if (resource.kind === 'design_repo_work') {
+                const scope = input.deviceScope;
+                if (!scope) return unavailable('plugin_surface_resource_open_unavailable');
+                const { showDesignRepoShareSheet } = await import('@/components/sharing/documents/showDocumentShareSheet');
+                const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                if (retired) return retired;
+                showDesignRepoShareSheet(scope, resource);
+                return null;
+            }
             if (resource.kind === 'artifact' && 'presentation' in resource) {
                 const scope = input.deviceScope;
                 if (!scope || !input.executeAction) return unavailable('plugin_surface_resource_open_unavailable');

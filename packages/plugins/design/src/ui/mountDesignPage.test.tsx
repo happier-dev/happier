@@ -72,6 +72,25 @@ it.each(['work', 'preview', 'signed-in link'] as const)('mounts a full-height ph
     }
 });
 
+it('opens live Design Work sharing without offering a separate preview publication', async () => {
+    const { root, artifact, context, discussions } = studioFixture(1440);
+    const openResource = vi.fn(async () => {});
+    const executeAction = vi.fn(async (id: string) => {
+        if (id === 'artifact.get') return { artifact };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        throw new Error(id);
+    });
+    await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction, openResource } }));
+    const share = [...root.querySelectorAll('button')].find(button =>
+        (button.getAttribute('aria-label') ?? button.textContent?.trim()) === 'Share');
+    expect(share).toBeDefined();
+    await act(async () => share!.click());
+    expect(root.textContent).not.toContain('Publish frozen preview');
+    expect(openResource).toHaveBeenCalledExactlyOnceWith({ kind: 'artifact', artifactId: 'work', presentation: 'share' }, expect.anything());
+    expect(executeAction.mock.calls.map(([id]) => id)).not.toContain(DESIGN_ACTION_IDS.previewPublish);
+});
+
 it('keeps the mounted canvas usable when background comments fail, and clears the alert after Retry', async () => {
     const { root, artifact, context, discussions, retry } = studioFixture(1440);
     let fail = true;

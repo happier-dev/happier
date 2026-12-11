@@ -148,7 +148,7 @@ export async function requestOpenResourceOutcome(resource: PluginUiOpenResourceI
     const opened = await (context?.openExternal ?? requestOpenExternalUrl)(resource.url);
     return { status: opened ? 'external' : 'unavailable' };
   }
-  if (resource.kind === 'artifact' && 'presentation' in resource) return { status: 'unavailable' };
+  if (resource.kind === 'design_repo_work' || (resource.kind === 'artifact' && 'presentation' in resource)) return { status: 'unavailable' };
   if (resource.kind === 'workspace_source_control') {
     const scope = context?.accountScope;
     if (!scope) return { status: 'unavailable' };

@@ -12,7 +12,7 @@ import type { ShareSheetActions, ShareSheetModel, ShareSheetPresentation } from 
 import { createDocumentShareAdapter, type DocumentShareKind } from './documentShareAdapter';
 import { useDocumentShareController } from './useDocumentShareController';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
-import { designWorkPreviewShareSubject, updateDesignPreviewLink } from './designPreviewShareSubject';
+import { designRepoPreviewShareSubject, designWorkPreviewShareSubject, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
 import { DocumentSharedFolderSection } from './DocumentSharedFolderSection';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
@@ -20,6 +20,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ReviewedDocumentShareSheet, type ReviewedDocumentShareSelection } from './ReviewedDocumentShareSheet';
 import { useLinkedWorkflowShareOffer } from './useLinkedWorkflowShareOffer';
 import { Modal } from '@/modal';
+import { Text } from '@/components/ui/text/Text';
 import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -195,11 +196,21 @@ const UNSCOPED_MODEL: ShareSheetModel = {
     revision: 0, editable: false, stale: false, owner: null, grants: [], directory: { query: '', sections: [] },
 };
 
-/**
- * Share any ordinary Account Artifact (a document, prompt, board, workflow, role or launch profile): the one share sheet with the documents adapter over
- * the Artifact grant Actions. Hosts mount it from their own share slot (see `showDocumentShareSheet`).
- */
-export function DocumentShareSheet(props: DocumentShareSheetProps): React.ReactElement {
+type RepoDocumentShareSheetProps = Readonly<{ scope: ServerAccountScope; repo: DesignRepoShareIntent }>;
+
+function RepoDocumentLink({ scope, repo }: RepoDocumentShareSheetProps): React.ReactElement {
+    const enabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: scope.serverId });
+    const subject = React.useMemo(() => designRepoPreviewShareSubject(scope, repo), [scope, repo]);
+    const kind = DESIGN_PREVIEW_ARTIFACT_KIND_V1;
+    const link = useDocumentPublicLinkController({ scope, kind, subject, enabled, canManage: enabled });
+    const previewId = link.publication?.subject.id;
+    const updatePreview = previewId ? (isCurrent: () => boolean) => updateDesignPreviewLink(scope, previewId, isCurrent) : undefined;
+    if (!enabled) return <Text>{t('shareSheet.documents.errors.unavailable')}</Text>;
+    return <DocumentPublicLinkSection key={`${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
+        link={link} kind={kind} idPrefix="" updatePreview={updatePreview} />;
+}
+
+function ArtifactDocumentShareSheet(props: DocumentShareSheetProps): React.ReactElement {
     const activeScope = useActiveServerAccountScope();
     const scope = props.scope ?? activeScope;
     if (scope && props.reviewedSelection) return <ReviewedDocumentShareSheet key={`${scope.serverId}:${scope.accountId}:${props.artifactId}`}
@@ -212,4 +223,9 @@ export function DocumentShareSheet(props: DocumentShareSheetProps): React.ReactE
     });
     return <ShareSheet host={SHARE_SHEET_HOST} model={UNSCOPED_MODEL} actions={UNSCOPED_ACTIONS} adapter={adapter}
         presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose} testID={props.testID ?? DEFAULT_TEST_ID} />;
+}
+
+/** Mount the exact Work or Artifact share surface. A checkout Work grants access through its repository. */
+export function DocumentShareSheet(props: DocumentShareSheetProps | RepoDocumentShareSheetProps): React.ReactElement {
+    return 'repo' in props ? <RepoDocumentLink {...props} /> : <ArtifactDocumentShareSheet {...props} />;
 }

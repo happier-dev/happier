@@ -801,32 +801,6 @@ describe('hosted Design editor mounted observation', () => {
         expect((calls.at(-1)![1].viewports as Array<{ width: number }>).map(viewport => viewport.width)).toEqual([1440, 390, 768]);
     });
 
-    it('publishes the pinned Work and opens the share sheet for the frozen copy', async () => {
-        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-        const host = document.createElement('div');
-        const signal = new AbortController().signal;
-        const openShare = vi.fn(async () => undefined);
-        let detach: (() => void) | undefined;
-        onTestFinished(async () => {
-            await act(async () => detach?.());
-            vi.unstubAllGlobals();
-        });
-        const input = {
-            element: host, executeAction: vi.fn(async (id: string) => id === DESIGN_ACTION_IDS.previewPublish
-                ? { ref: { serverId: 'home', artifactId: 'immutable-preview' }, revision: { headerVersion: 1, bodyVersion: 1 } }
-                : emptyDiscussions),
-            signal, serverId: 'home', chrome: 'studio' as const, openShare, onStatus() {},
-            opened: { artifactId: 'design-artifact', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work: createPricingWork() },
-        };
-        await act(async () => { detach = mountDesignEditor(input); });
-        const share = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Share');
-        expect(share).toBeDefined();
-        await act(async () => share!.click());
-        expect(input.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.previewPublish, { ref: { serverId: 'home', artifactId: 'design-artifact' },
-            expectedRevision: { headerVersion: 1, bodyVersion: 2 } }, expect.anything());
-        expect(openShare).toHaveBeenCalledExactlyOnceWith('immutable-preview');
-    });
-
     it('uses the editor’s opened image and font bytes for mounted styles, and refuses an incomplete Work', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         vi.stubGlobal('CSS', { supports: () => true });
@@ -1232,25 +1206,6 @@ describe('Studio tools on a brand-new Work', () => {
         const tool = () => host.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
         return { host, calls, executeAction, settle, button, pressCanvas, tool, head: () => head };
     }
-
-    it('Share opens a styled menu with Share Work and Publish frozen preview, and no native dialog exists', async () => {
-        const openWorkShare = vi.fn(async () => undefined);
-        const openShare = vi.fn(async () => undefined);
-        const studio = await mountBlank({ openWorkShare, openShare });
-        studio.executeAction.mockImplementation(async (id: string) => id === DESIGN_ACTION_IDS.previewPublish
-            ? { ref: { serverId: 'home', artifactId: 'frozen' }, revision: { headerVersion: 1, bodyVersion: 1 } } : emptyDiscussions);
-        await act(async () => studio.button('Share').click());
-        expect(document.querySelectorAll('dialog')).toHaveLength(0);
-        const menu = studio.host.querySelector('[role=menu][aria-label=Share]')!;
-        expect([...menu.querySelectorAll('[role=menuitem] b')].map(item => item.textContent)).toEqual(['Share Work', 'Publish frozen preview']);
-        await act(async () => [...menu.querySelectorAll<HTMLButtonElement>('[role=menuitem]')][0]!.click());
-        expect(openWorkShare).toHaveBeenCalledOnce();
-        await act(async () => studio.button('Share').click());
-        await act(async () => [...studio.host.querySelectorAll<HTMLButtonElement>('[role=menu][aria-label=Share] [role=menuitem]')][1]!.click());
-        await studio.settle();
-        expect(openShare).toHaveBeenCalledExactlyOnceWith('frozen');
-        expect(document.querySelectorAll('dialog')).toHaveLength(0);
-    });
 
     it('the Work menu duplicates the Work once and opens the copy', async () => {
         const openWork = vi.fn(async () => undefined);

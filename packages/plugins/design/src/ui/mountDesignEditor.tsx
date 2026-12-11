@@ -143,7 +143,7 @@ export type DesignEditorMountInput = Readonly<{
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
   onStatus: (message: string) => void;
   presentFailure?(error: PluginError, signal: AbortSignal): Promise<string | undefined>;
-  openShare?(artifactId: string): Promise<void>;
+  openRepoShare?(source: { ref: DesignRepoRef; name: string; repoSaveBasis: DesignRepoEditorOpened['repoSaveBasis'] }): Promise<void>;
   /** Open another Work in this Studio (the copy Duplicate Work made). */
   openWork?(artifactId: string): Promise<void>;
   openWorkShare?(): Promise<void>;
@@ -720,15 +720,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  async function publishPreview() {
+  async function openRepoShare() {
     await pending;
-    if (repo?.failure || !root || input.signal.aborted) return;
-    const result = await input.executeAction(DESIGN_ACTION_IDS.previewPublish,
-      repo ? { ref: repo.ref, repoSaveBasis: repo.basis } : mutationBasis(), options);
-    if (isPluginActionApprovalRequestCreated(result)) return;
-    if (!isRecord(result) || !isRecord(result.ref) || result.ref.serverId !== input.serverId || typeof result.ref.artifactId !== 'string'
-      || result.ref.artifactId === artifact?.ref.artifactId) throw new Error('The frozen Design preview could not be published.');
-    if (root && !input.signal.aborted) await input.openShare?.(result.ref.artifactId);
+    if (!repo || repo.failure || !root || input.signal.aborted) return;
+    await input.openRepoShare?.({ ref: repo.ref, name: title, repoSaveBasis: repo.basis });
   }
 
   async function commitCheckout() {
@@ -793,8 +788,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const shareChoices: DesignShareChoice[] = [
     ...(input.openWorkShare ? [{ id: 'work', label: 'Share Work', icon: 'users' as const,
       description: 'Invite people to view or edit this live Work.', onSelect: reportOperation(input.openWorkShare) }] : []),
-    ...(input.openShare ? [{ id: 'preview', label: 'Publish frozen preview', icon: 'link' as const,
-      description: 'A read-only link pinned to this version.', onSelect: reportOperation(publishPreview) }] : []),
+    ...(input.openRepoShare ? [{ id: 'preview', label: 'Publish frozen preview', icon: 'link' as const,
+      description: 'A read-only link pinned to this version.', onSelect: reportOperation(openRepoShare) }] : []),
     ...(repo ? [{ id: 'copy-home', label: 'Copy to Happier Home', icon: 'copy' as const,
       description: 'Create a separate Work in your Home.', onSelect: reportOperation(copyRepoToHome) }] : []),
     ...(input.copyToRepo ? [{ id: 'copy-repo', label: 'Save copy to repo', icon: 'copy' as const,

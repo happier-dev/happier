@@ -1525,6 +1525,40 @@ describe('DocumentShareSheet', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('opens the checkout Work in the document link controls without writing an Artifact or grant', async () => {
+        const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
+        const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
+        const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/render-actions');
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const surfaceContext = {
+            pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-studio', surfaceId: 'checkout-work',
+            placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const,
+            resourceScope: [], diagnostics: [],
+        };
+        const built = createPluginSurfaceHostApi({ surfaceContext,
+            handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext, deviceScope: scope }) });
+        const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        const repo = { kind: 'design_repo_work', presentation: 'share', name: 'Checkout pricing',
+            ref: { kind: 'repo', workspaceId: 'pricing', machineId: 'desktop', path: '.happier/designs/pricing/work.json' },
+            repoSaveBasis: { files: {}, manifestHash: 'a'.repeat(64) } } as const;
+        try {
+            await act(async () => {
+                await expect(built.handleRequest({ version: 1, requestId: 'share-checkout', method: 'openResource',
+                    payload: repo, surface: surfaceContext })).resolves.toBeNull();
+            });
+            expect(screen.findByTestId('document-share-public-link-controls')).not.toBeNull();
+            expect(renderedModalHost.show).toHaveBeenCalledWith(expect.objectContaining({
+                chrome: expect.objectContaining({ title: t('shareSheet.documents.shareTitle', { name: repo.name }) }),
+            }));
+            expect(host.requests).toEqual([]);
+            expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
+            expect(host.artifactRequests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toEqual([]);
+        } finally {
+            built.dispose?.();
+            await screen.unmount();
+        }
+    });
+
     it('lists a workflow\'s grants with the document labels and the Team-run rule', async () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();

@@ -45,6 +45,12 @@ function sameSource(left: DesignWorkRefV1, right: DesignWorkRefV1): boolean {
         : left.serverId === right.serverId && left.artifactId === right.artifactId;
 }
 
+function associatedWork({ repo, workArtifactId }: Readonly<{ repo?: unknown; workArtifactId?: string }>, serverId: string): DesignWorkRefV1 | undefined {
+    if (repo && workArtifactId) return undefined;
+    if (repo) return designRepoWorkRef.parse(repo);
+    if (workArtifactId) return { serverId, artifactId: workArtifactId };
+}
+
 const previewPage = z.object({
     items: z.array(z.object({ artifactId: z.string().min(1), updatedAt: z.number() })),
     nextCursor: z.string().min(1).optional(),
@@ -52,9 +58,10 @@ const previewPage = z.object({
 
 export const designPreviewActions = {
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
-    [ids.previewList]: defineDesignAccountAction(ids.previewList, 'List Design previews', z.strictObject({ ref: designArtifactRef }), false,
+    [ids.previewList]: defineDesignAccountAction(ids.previewList, 'List Design previews', z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
         async ({ ref }, context) => {
-            if (ref.serverId !== context.accountScope?.serverId) unavailableSource();
+            const serverId = context.accountScope?.serverId;
+            if (!serverId || ('serverId' in ref && ref.serverId !== serverId)) unavailableSource();
             const { signal } = context;
             const sources = requireAccountStorage(context, {
                 code: 'design_preview_source_unavailable', message: 'Preview sources need Account storage.',
@@ -69,7 +76,8 @@ export const designPreviewActions = {
                     ...(sourceCursor ? { cursor: sourceCursor } : {}),
                 }, { signal });
                 for (const row of page.rows) {
-                    if (row.value.workArtifactId === ref.artifactId) matchingIds.add(row.value.id);
+                    const source = associatedWork(row.value, serverId);
+                    if (source && sameSource(ref, source)) matchingIds.add(row.value.id);
                 }
                 sourceCursor = page.nextCursor;
             } while (sourceCursor);
@@ -102,9 +110,7 @@ export const designPreviewActions = {
                 if (existingPreviewRef.serverId !== serverId) unavailableSource();
                 const association = await sources.get(existingPreviewRef.artifactId, { signal });
                 if (!association) unavailableSource();
-                const { repo, workArtifactId } = association.value;
-                if (repo && workArtifactId) unavailableSource();
-                const associatedRef = repo ? designRepoWorkRef.parse(repo) : workArtifactId ? { serverId, artifactId: workArtifactId } : undefined;
+                const associatedRef = associatedWork(association.value, serverId);
                 if (!associatedRef || (sourceRef && !sameSource(sourceRef, associatedRef))) unavailableSource();
                 sourceRef = associatedRef;
                 preview = await openDesignArtifact(context, existingPreviewRef.artifactId);

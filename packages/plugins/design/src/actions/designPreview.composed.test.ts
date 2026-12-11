@@ -499,3 +499,21 @@ it('lists previews via bounded collection query without N+1 per-item sources.get
         expect(counts().artifactListCalls).toBe(0);
     } finally { await kit.dispose(); }
 });
+
+it('lists a checkout Work’s frozen previews by exact Machine, checkout and manifest', async () => {
+    const { kit, created, associations } = await setup({ repo: true, packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis }, caller) as { ref: { artifactId: string } };
+        const other = { ...repoRef, machineId: 'other-machine' };
+        created.set('other-preview', { header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Other' }, body: '{}', revision: previewRevision });
+        associations.set('other-preview', { id: 'other-preview', repo: other });
+
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref: repoRef }, caller)).resolves.toEqual({
+            previews: [{ artifactId: published.ref.artifactId }],
+        });
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref: other }, caller)).resolves.toEqual({
+            previews: [{ artifactId: 'other-preview' }],
+        });
+    } finally { await kit.dispose(); }
+});

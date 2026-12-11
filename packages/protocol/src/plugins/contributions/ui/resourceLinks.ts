@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SAVED_SECRET_REF_MAX_LENGTH_V1 } from '../../../account/settings/savedSecretReferenceV1.js';
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
+import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
 
 const ResourceKindProtocolSchema = defineProtocolUnion([
   defineProtocolLiteral('pullRequest'), defineProtocolLiteral('issue'),
@@ -27,6 +27,14 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }),
     presentation: defineProtocolLiteral('share'), projectSourceId: defineProtocolString({ minLength: 1 }).optional(),
+  }, { policy: 'closed' }),
+  defineProtocolObject({
+    kind: defineProtocolLiteral('design_repo_work'), presentation: defineProtocolLiteral('share'),
+    ref: defineProtocolObject({
+      kind: defineProtocolLiteral('repo'), workspaceId: defineProtocolString({ minLength: 1 }),
+      machineId: defineProtocolString({ minLength: 1 }), path: defineProtocolString({ minLength: 1 }),
+    }, { policy: 'closed' }),
+    name: defineProtocolString({ minLength: 1 }), repoSaveBasis: defineProtocolJsonValue(),
   }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('automation'), automationId: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' }),
   defineProtocolObject({
