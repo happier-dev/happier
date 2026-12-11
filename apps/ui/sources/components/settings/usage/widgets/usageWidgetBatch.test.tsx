@@ -2120,3 +2120,72 @@ it('requests calendar activity for Plan Fit and pending reset work only for Rese
     expect(planFit?.includeActivity).toBe(true);
     expect(Number(planFit?.activityResolution !== 'calendar')).toBe(0);
 });
+
+it('uses Home Plan Fit prices without downloading tariffs until private pricing needs them', async () => {
+  const { settingsParse } = await import('@/sync/domains/settings/settings');
+  const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+  const priceCatalog = {
+    ...bundledUsageModelPriceCatalog,
+    models: { ...bundledUsageModelPriceCatalog.models, 'home-only-model': { inputUsdPerMillion: 3, outputUsdPerMillion: 0 },
+      'home-only-target': { inputUsdPerMillion: 8, outputUsdPerMillion: 0 } },
+    provenance: { ...bundledUsageModelPriceCatalog.provenance, origin: 'cached' as const, revision: 'home-current-tariffs' },
+  };
+  const tokens = { ...accounting.totals.tokens, input: 1_000_000, output: 0, total: 1_000_000 };
+  const event = { ...accounting, totals: { ...accounting.totals, tokens }, contributions: [{
+    id: 'plan-event', agentId: 'codex', observedAtMs: 500, sessionId: null, turnId: null, modelId: 'home-only-model',
+    machineId: null, projectKey: null, workspaceId: null, source: 'codex-native-accounting', tokens, cost: accounting.totals.cost,
+  }] } satisfies UsageAnalyticsQueryResponse;
+  const deliveries: UsageAnalyticsQueryBatchResponse[] = [];
+  const features = createRootLayoutFeaturesResponse();
+  home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://plan-fit-prices.test', accountId: 'account-a' }], route: request => {
+    if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
+    if (request.path !== '/v2/usage/query-batch') return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+    const input = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+    const delivery = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery({ v: 1,
+      ...(input.queries.some(query => query.includePriceCatalog) ? { priceCatalog } : {}),
+      results: input.queries.map(query => ({ query, value: repriceUsageAnalyticsResponse(event, priceCatalog, {}, query.costMode) })),
+    }, input, false));
+    deliveries.push(delivery);
+    return Response.json(delivery);
+  } });
+  const server = home.homes.a!;
+  publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+  const accountScope = { serverId: server.id, accountId: 'account-a' };
+  storage.setState({ profileScope: accountScope, profile: AccountProfileSchema.parse({ id: 'account-a' }) });
+  let version = 0;
+  const setPrices = (usageModelPriceOverridesV1: ReturnType<typeof settingsParse>['usageModelPriceOverridesV1']) => {
+    const settings = settingsParse({ usageModelPriceOverridesV1 });
+    home!.replaceAccountSettings('a', { settings, version: ++version });
+    saveAccountSettings(accountScope, settings, version);
+    storage.setState({ settingsScope: accountScope, settings, settingsVersion: version });
+  };
+  setPrices({});
+  let plan: UsageWidgetBodyModel | undefined;
+  function PlanFit() {
+    plan = useUsageWidgetModel({ ...scope, period: { startMs: 0, endMs: 1000 }, costBasis: 'api_equivalent' }, 'usage_plan_fit').model;
+    return null;
+  }
+  await renderScreen(<InjectedAuthProvider credentials={credentials}><UsageWidgetBatchProvider clauses={clauses}>
+    <PlanFit />
+  </UsageWidgetBatchProvider></InjectedAuthProvider>);
+  const deliveredTariffBytes = () => deliveries.reduce((bytes, delivery) => bytes + (delivery.priceCatalog
+    ? new TextEncoder().encode(JSON.stringify(delivery.priceCatalog)).byteLength : 0), 0);
+  const apiSpend = () => plan?.slice?.costFactTotals?.find(fact => fact.kind === 'api_equivalent')?.amountUsd;
+  await expect.poll(apiSpend).toBe(3);
+  expect(deliveries).toHaveLength(1);
+  expect(deliveredTariffBytes()).toBe(0);
+  await act(async () => setPrices({ 'home-only-model': { kind: 'map', modelId: 'home-only-target' } }));
+  await expect.poll(apiSpend).toBe(8);
+  expect(deliveries.filter(delivery => delivery.priceCatalog)).toHaveLength(1);
+  const requested = deliveries.length;
+  await act(async () => setPrices({ 'home-only-model': { kind: 'rates', inputUsdPerMillion: 5, outputUsdPerMillion: 0 } }));
+  await expect.poll(apiSpend).toBe(5);
+  expect(deliveries).toHaveLength(requested);
+  await act(async () => setPrices({}));
+  await expect.poll(apiSpend).toBe(3);
+  expect(deliveries.filter(delivery => delivery.priceCatalog)).toHaveLength(1);
+  expect(home.httpRequests.filter(request => request.path === '/v2/usage/query-batch').every(request =>
+    !JSON.stringify(request.body).includes('home-only-target'))).toBe(true);
+});

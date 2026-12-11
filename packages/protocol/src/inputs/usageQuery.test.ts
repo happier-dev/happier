@@ -350,3 +350,10 @@ it('declares the tariff demand for shared UI, CLI and agent accounting reads wit
   expect(request.includePriceCatalog).toBe(true);
   expect(usageAnalyticsRequestToQuery(request)).toEqual(query);
 });
+
+it('omits tariff bytes from every scope-inventory request and keeps tariff demand for accounting', () => {
+  const accounting = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 } });
+  const inventory = usageQuery.buildUsageScopeInventoryQuery(accounting);
+  const requests = [inventory, inventory, accounting].map(query => usageQueryToAnalyticsRequest(query, 1000));
+  expect(requests.filter(request => request.includePriceCatalog)).toEqual([requests[2]]);
+});

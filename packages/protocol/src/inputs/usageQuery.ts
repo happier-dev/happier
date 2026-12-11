@@ -130,6 +130,7 @@ export function buildUsageScopeInventoryQuery(input: Readonly<Record<string, unk
     agents: [], machines: [], projects: [], sources: [],
     metric: 'tokens', breakdown: [], scopeKeyDimensions: Object.values(usageScopeFilterDimensions), includeAccounting: true,
     includeContributions: false, includeSeries: false, includeInsights: false, includeActivity: false,
+    includePriceCatalog: false,
     includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
     includeComparison: false, includeQuotaHistory: false, includeQuotaExactHistory: false, includeQuota: false,
     includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false,
@@ -201,8 +202,8 @@ export function usageQueryToAnalyticsRequest(value: UsageQuery, nowMs = Date.now
     deferUnconvertedTranscripts: _deferTranscripts, includeWorkEvidence: _workEvidence, workProjection: _workProjection, breakdown,
     modelIds, workspaceIds, backendModes, population, ...clauses } = query;
   const selected = (values: string[]) => values.length ? values : undefined;
-  // UsageQuery consumers reprice locally and expose the captured price basis.
-  return UsageAnalyticsQueryRequestSchema.parse({ ...clauses, includePriceCatalog: true,
+  // Accounting consumers reprice locally. Scope inventory only reads distinct keys.
+  return UsageAnalyticsQueryRequestSchema.parse({ ...clauses, includePriceCatalog: clauses.includePriceCatalog === false ? undefined : true,
     ...(population === 'public_eligible_personal' ? { population } : {}),
     dateRange: resolveUsageQueryPeriod(query, nowMs), costMode: costBasis, breakdowns: breakdown,
     filters: { agentIds: selected(agents), machineIds: selected(machines),

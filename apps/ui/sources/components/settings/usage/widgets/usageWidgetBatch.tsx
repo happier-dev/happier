@@ -24,7 +24,9 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { decodeUsageQueryResource } from '@/sync/api/account/usageQueryResource';
 import { resolveAvailableCostModes } from '@/sync/api/account/usageAnalytics';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
+import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
+import type { StorageState } from '@/sync/store/types';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import {
   UsageWidgetQueryDemandHostContext,
@@ -351,12 +353,23 @@ export function usesUsageModelFlow(breakdown: JsonValue | undefined): boolean {
   return Array.isArray(breakdown) && breakdown.includes('model');
 }
 
+const PLAN_FIT_PRICE_SETTINGS = { profileScope: true, settingsScope: true, settings: ['usageModelPriceOverridesV1'] } as const;
+const noPlanFitPriceOverrides = () => false;
+function hasPlanFitPriceOverrides({ profileScope, settingsScope, settings }: StorageState): boolean {
+  if (!profileScope) return false;
+  const { usageModelPriceOverridesV1 } = readAccountSettingsForScope({
+    scope: profileScope, focusedScope: settingsScope, focusedSettings: settings,
+  });
+  return Object.keys(usageModelPriceOverridesV1).length > 0;
+}
+
 export function resolveUsageWidgetQuery(
   clauses: UsageWidgetBatchClauses,
   input: Readonly<Record<string, JsonValue>>,
   widgetId: UsageQueryWidgetId,
   includeQuotaExactHistory: boolean,
   coachGlance = false,
+  planFitNeedsPriceCatalog = false,
 ): BoundRegistration | null {
   try {
     const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: widgetId })!;
@@ -392,6 +405,7 @@ export function resolveUsageWidgetQuery(
       includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false, includeQuotaHistory: false, includeQuotaExactHistory, includeComparison: false,
       includeTranscriptEvidence: false, deferUnconvertedTranscripts: undefined, includeCoach: false, includeQuota: false,
       ...USAGE_WIDGET_DEMAND[widgetId],
+      ...(widgetId === 'usage_plan_fit' ? { includePriceCatalog: planFitNeedsPriceCatalog } : {}),
       includeQuotaPendingWork: widgetId !== 'usage_resets' && 'includeQuota' in USAGE_WIDGET_DEMAND[widgetId] ? false : undefined,
       ...(widgetId === 'usage_coach' && coachGlance ? { includeTranscriptEvidence: false, deferUnconvertedTranscripts: true } : {}),
       ...(typeof queryInput.includeQuotaHistory === 'boolean' ? { includeQuotaHistory: queryInput.includeQuotaHistory } : {}),
@@ -454,9 +468,12 @@ export function useUsageWidgetDemand(
   const includeQuotaExactHistory = exactReaders > 0;
   const presentation = useWidgetPresentation();
   const coachGlance = widgetId === 'usage_coach' && isUsageCoachGlance(presentation);
+  const isPlanFit = widgetId === 'usage_plan_fit';
+  const planFitNeedsPriceCatalog = useStorage(isPlanFit ? hasPlanFitPriceOverrides : noPlanFitPriceOverrides,
+    isPlanFit ? PLAN_FIT_PRICE_SETTINGS : undefined);
   const registration = React.useMemo(
-    () => resolveUsageWidgetQuery(clauses, input, widgetId, includeQuotaExactHistory, coachGlance),
-    [clauses, inputKey, widgetId, includeQuotaExactHistory, coachGlance],
+    () => resolveUsageWidgetQuery(clauses, input, widgetId, includeQuotaExactHistory, coachGlance, planFitNeedsPriceCatalog),
+    [clauses, inputKey, widgetId, includeQuotaExactHistory, coachGlance, planFitNeedsPriceCatalog],
   );
   const register = batch?.register;
   React.useLayoutEffect(

@@ -308,8 +308,16 @@ export function projectUsageAccountingSnapshotPrices(snapshot: UsageAccountingSo
   if (snapshot.query.population === 'public_eligible_personal') return snapshot.priceProjection
     ? { ...snapshot, priceProjection: undefined } : snapshot;
   if (!value) return snapshot.priceProjection ? { ...snapshot, priceProjection: undefined } : snapshot;
-  if (!value.priceCatalog && overrides === undefined) {
-    const admitted = retainAccountingReferences(value, previous);
+  // Keep the Home's computed prices even if another demand in the batch
+  // consumes a tariff or a private edit is replacing this tariff-free demand.
+  const serverPricesOnly = snapshot.query.includePriceCatalog === false && value.costFacts !== undefined;
+  if (serverPricesOnly || !value.priceCatalog && overrides === undefined) {
+    let serverPrices = value;
+    if (serverPricesOnly && value.priceCatalog) {
+      const { priceCatalog: _catalog, ...facts } = value;
+      serverPrices = facts;
+    }
+    const admitted = retainAccountingReferences(serverPrices, previous);
     return admitted === value && !snapshot.priceProjection ? snapshot : { ...snapshot, value: admitted, priceProjection: undefined };
   }
   const retained = snapshot.priceProjection;

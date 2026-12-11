@@ -25,7 +25,7 @@ function reader(transport: CapturedServerReadTransport) {
         request: async () => { throw new Error('Unexpected scalar read'); } }, new AbortController().signal);
 }
 
-it('reuses an acknowledged catalog and accepts its replacement and older Homes', async () => {
+it('omits bundled catalog bytes on the first read and accepts a replacement and older Homes', async () => {
     const ask = { ...query, includePriceCatalog: true };
     const catalog = bundledUsageModelPriceCatalog;
     const digest = computeSha256HexDigest(createCanonicalJsonSigningInput(catalog));
@@ -36,9 +36,9 @@ it('reuses an acknowledged catalog and accepts its replacement and older Homes',
         request: async path => {
             sent++;
             const version = new URL(path, 'https://home.test').searchParams.get('priceCatalogVersion');
-            const retained = sent === 2 && version === digest;
+            const retained = sent === 1 && version === digest;
             const response = { v: 1, results: [{ query: ask, value }],
-                ...(retained ? {} : { priceCatalog: sent >= 3 ? replacement : catalog }) };
+                ...(retained ? {} : { priceCatalog: sent === 2 ? replacement : catalog }) };
             const body = JSON.stringify(response);
             deliveries.push(new TextEncoder().encode(body).length);
             return new Response(body, { headers: { 'Content-Type': retained
@@ -46,9 +46,9 @@ it('reuses an acknowledged catalog and accepts its replacement and older Homes',
         },
     }, new AbortController().signal);
     expect((await accounting.read(ask, undefined, false)).priceCatalog).toEqual(catalog);
-    expect((await accounting.read(ask, undefined, false)).priceCatalog).toEqual(catalog);
-    expect(deliveries[0]! - deliveries[1]!).toBeGreaterThan(50_000);
     expect((await accounting.read(ask, undefined, false)).priceCatalog).toEqual(replacement);
+    expect((await accounting.read(ask, undefined, false)).priceCatalog).toEqual(catalog);
+    expect(deliveries[2]! - deliveries[0]!).toBe(new TextEncoder().encode(`,${JSON.stringify({ priceCatalog: catalog }).slice(1, -1)}`).length);
 });
 
 it.each([true, false])('keeps invocation authority while selecting aggregate delivery, compact=%s', async compact => {

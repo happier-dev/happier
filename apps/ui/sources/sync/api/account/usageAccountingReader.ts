@@ -11,6 +11,7 @@ import { queryUsageAnalyticsBatch } from './apiUsageBatch';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { admitUsageAnalyticsServerPrices } from '@happier-dev/protocol/usage/usageCostFacts';
 import { getUsageModelPriceCatalogVersion, retainUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usagePricingReuse';
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 
 type AccountingRead = UsageAnalyticsQueryResponse | { error: 'not_found' | 'usage_query_failed' };
 
@@ -78,7 +79,7 @@ export function createUsageAccountingReader(context: Readonly<{
                 const pages = new Map<string, { value: UsageAnalyticsQueryResponse;
                     rows: NonNullable<UsageAnalyticsQueryResponse['contributions']>; totalCount?: number }>();
                 const wantsCatalog = queries.some(query => query.includePriceCatalog);
-                const offeredCatalog = wantsCatalog ? knownCatalog : undefined;
+                const offeredCatalog = wantsCatalog ? knownCatalog ?? bundledUsageModelPriceCatalog : undefined;
                 let priceCatalog: UsageAnalyticsQueryResponse['priceCatalog'];
                 const invalid = (code: string, path: string[]) => new PluginError({
                     code: 'usage_query_result_invalid', message: 'Invalid accounting batch membership or page',
