@@ -27,7 +27,7 @@ async function countVisible(page: InitialAppUiPage): Promise<number> {
         + (await page.getByTestId('restore-open-manual').count())
         + (await page.getByTestId('onboarding-wizard-relay-diagram').count())
         // Use stable shell test ids for authenticated readiness so copy/localization changes do not affect e2e.
-        + (await page.getByTestId('sidebar-start-new-session').count())
+        + (await page.getByTestId('session-list-new-session:header').count())
         + (await page.getByTestId('tabbar-start-new-session').count())
         + (await page.getByTestId('home-header-start-new-session').count())
         + (await page.getByTestId('sidebar-expand-button').count())

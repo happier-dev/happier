@@ -4,7 +4,7 @@ import { visibleNewSessionComposer } from '../uiE2e/createSessionFromNewSessionC
 
 const newSessionEntryIds = [
     'home-header-start-new-session',
-    'sidebar-start-new-session',
+    'session-list-new-session:header',
     'tabbar-start-new-session',
     'session-getting-started-start-new-session',
 ];

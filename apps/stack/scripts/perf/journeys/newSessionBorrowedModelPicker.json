@@ -4,11 +4,11 @@
   "prepare": [
     { "op": "open", "path": "/?happier_hmr=0" },
     { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
-    { "op": "browser", "args": ["wait", "[data-testid=\"sidebar-start-new-session\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"session-list-new-session:header\"]"] },
     { "op": "browser", "args": ["eval", "if (['REPLACE_WITH_MACHINE_ID','REPLACE_WITH_AGENT_TARGET_KEY','REPLACE_WITH_TEAM_ID','REPLACE_WITH_RESOURCE_ID','REPLACE_WITH_RESOURCE_REVISION'].some(value => value.startsWith('REPLACE_' + 'WITH_')) || !Number.isSafeInteger(Number('REPLACE_WITH_RESOURCE_REVISION'))) throw new Error('Bind the owned Team model offer and its revision'); true"] }
   ],
   "steps": [
-    { "op": "browser", "args": ["click", "[data-testid=\"sidebar-start-new-session\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"session-list-new-session:header\"]"] },
     { "op": "browser", "args": ["wait", "[data-testid=\"new-session-composer-band\"] [data-testid=\"new-session-composer-input\"]"] },
     { "op": "browser", "args": ["click", "[data-testid=\"new-session-composer-band\"] [data-testid=\"agent-input-machine-chip\"]"] },
     { "op": "browser", "args": ["wait", "[data-testid=\"new-session-machine-option:REPLACE_WITH_MACHINE_ID\"]:not([aria-disabled=\"true\"])"] },

@@ -162,11 +162,10 @@ function FocusReturnPage(props: Readonly<{ fallback: 'composer' | 'list' | null 
 }
 
 it.each([
-    { width: 390, placement: 'tabBar', fallback: null, target: 'tabbar-start-new-session' },
-    { width: 1440, placement: 'sidebar', fallback: null, target: 'sidebar-start-new-session' },
-    { width: 390, placement: 'tabBar', fallback: 'composer', target: 'page-composer' },
-    { width: 390, placement: 'tabBar', fallback: 'list', target: 'first-session' },
-] as const)('returns focus to $target when the RN Web dock closes at $width px', async ({ width, placement, fallback, target }) => {
+    { width: 390, fallback: null, target: 'tabbar-start-new-session' },
+    { width: 390, fallback: 'composer', target: 'page-composer' },
+    { width: 390, fallback: 'list', target: 'first-session' },
+] as const)('returns focus to $target when the RN Web dock closes at $width px', async ({ width, fallback, target }) => {
     viewport.width = width;
     await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
     const host = document.createElement('div');
@@ -182,7 +181,7 @@ it.each([
                         <SessionCockpitChromeRegistryProvider>
                             <NewSessionDockedHost>
                                 <FocusReturnPage fallback={fallback} />
-                                {showOpener ? <TabBarNewSessionButton placement={placement} /> : null}
+                                {showOpener ? <TabBarNewSessionButton /> : null}
                             </NewSessionDockedHost>
                         </SessionCockpitChromeRegistryProvider>
                     </NewSessionShellHostProvider>
@@ -192,7 +191,7 @@ it.each([
     ));
     try {
         await render(true);
-        const opener = byId(placement === 'tabBar' ? 'tabbar-start-new-session' : 'sidebar-start-new-session')!;
+        const opener = byId('tabbar-start-new-session')!;
         expect(document.activeElement).toBe(document.body);
         await React.act(async () => opener.click());
         await vi.waitFor(() => expect(byId('new-session-composer-input')?.contains(document.activeElement)).toBe(true));

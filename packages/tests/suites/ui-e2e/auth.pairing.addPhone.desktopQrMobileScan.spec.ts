@@ -570,7 +570,7 @@ async function runWelcomeEntryScenario(params: Readonly<{
         for (const testId of [
           'tabbar-start-new-session',
           'home-header-start-new-session',
-          'sidebar-start-new-session',
+          'session-list-new-session:header',
         ] as const) {
           if (await joiningPage.getByTestId(testId).first().isVisible().catch(() => false)) return true;
         }

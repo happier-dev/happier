@@ -19,7 +19,7 @@ const run = createRunDirs({ runLabel: 'ui-e2e' });
 const startNewSessionTestIds = [
     'tabbar-start-new-session',
     'home-header-start-new-session',
-    'sidebar-start-new-session',
+    'session-list-new-session:header',
     'session-getting-started-start-new-session',
 ] as const;
 
