@@ -71,6 +71,7 @@ export function useNewSessionPreflightConfigOptionsState(params: Readonly<{
     const modelConfigOptionIdRef = React.useRef<string | undefined>(undefined);
     const refreshedAtRef = React.useRef<number | null>(null);
     const lastCacheKeyRef = React.useRef<string | null>(null);
+    const lastScopeKeyRef = React.useRef<string | null>(null);
 
     React.useEffect(() => {
         configOptionsRef.current = configOptions;
@@ -126,6 +127,11 @@ export function useNewSessionPreflightConfigOptionsState(params: Readonly<{
         cwd: params.cwd ?? null,
         extraKeySuffixParts: probeContextCacheKeySuffixParts,
     }), [params.capabilityServerId, params.cwd, params.selectedMachineId, probeContextCacheKeySuffixParts, probeKey]);
+    // The folder is part of the cache key but not of the scope: changing it refreshes in place and keeps what is shown.
+    const probeScopeKey = React.useMemo(() => JSON.stringify([
+        'dynamicConfigOptionsProbeScope', params.capabilityServerId ?? null, params.selectedMachineId ?? null, probeKey,
+        ...(probeContextCacheKeySuffixParts ?? []),
+    ]), [params.capabilityServerId, params.selectedMachineId, probeContextCacheKeySuffixParts, probeKey]);
 
     React.useEffect(() => {
         if (params.enabled === false) {
@@ -139,6 +145,7 @@ export function useNewSessionPreflightConfigOptionsState(params: Readonly<{
             setRefreshedAt(null);
             refreshedAtRef.current = null;
             lastCacheKeyRef.current = cacheKey;
+            lastScopeKeyRef.current = probeScopeKey;
             return;
         }
         if (!cacheKey || !agentType) {
@@ -151,6 +158,7 @@ export function useNewSessionPreflightConfigOptionsState(params: Readonly<{
             setRefreshedAt(null);
             refreshedAtRef.current = null;
             lastCacheKeyRef.current = cacheKey;
+            lastScopeKeyRef.current = probeScopeKey;
             return;
         }
 
@@ -164,7 +172,8 @@ export function useNewSessionPreflightConfigOptionsState(params: Readonly<{
         setFailure({ reason: cacheEntry?.reason, errorCode: cacheEntry?.errorCode, retryable: cacheEntry?.retryable,
             requestDisposition: cacheEntry?.requestDisposition, failureCause: cacheEntry?.failureCause });
         const cached = cacheEntry?.kind === 'success' ? cacheEntry.value : null;
-        const scopeStable = lastCacheKeyRef.current !== null && lastCacheKeyRef.current === cacheKey;
+        const scopeStable = lastScopeKeyRef.current !== null && lastScopeKeyRef.current === probeScopeKey;
+        lastScopeKeyRef.current = probeScopeKey;
         lastCacheKeyRef.current = cacheKey;
         if (cached) {
             setConfigOptions(cached);
