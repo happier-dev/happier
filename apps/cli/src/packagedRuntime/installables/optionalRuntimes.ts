@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { BUILT_IN_INSTALLABLES_REGISTRY } from '@happier-dev/protocol/installables';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
-import type { InstallableDependencyDescriptor } from '@happier-dev/protocol';
+import type { CliAcquisitionProgress, InstallableDependencyDescriptor } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -101,7 +101,12 @@ type OptionalRuntimeInstallOutcome = RuntimeInstallableInstallResult & Readonly<
 
 // The same explicit install and first-use callers share the existing installable operation.
 // Scope includes the home and CLI version because independent runtimes can coexist.
-const installs = new Map<string, Promise<OptionalRuntimeInstallOutcome>>();
+type RuntimeInstallProgress = (progress: CliAcquisitionProgress) => void;
+
+const installs = new Map<string, Readonly<{
+  promise: Promise<OptionalRuntimeInstallOutcome>;
+  listeners: Set<RuntimeInstallProgress>;
+}>>();
 const installSuccessListeners = new Set<(key: OptionalRuntimeKey) => void>();
 
 export function subscribeOptionalRuntimeInstallSuccess(
@@ -131,11 +136,16 @@ export function isOptionalRuntimeInstalling(key: OptionalRuntimeKey): boolean {
 
 function installOptionalRuntimeInternal(
   key: OptionalRuntimeKey,
-  options?: Readonly<{ skipPrecheck?: boolean }>,
+  options?: Readonly<{ skipPrecheck?: boolean; onProgress?: RuntimeInstallProgress }>,
 ): Promise<OptionalRuntimeInstallOutcome> {
   const identity = operationKey(key);
   const existing = installs.get(identity);
-  if (existing) return existing;
+  if (existing) {
+    if (options?.onProgress) existing.listeners.add(options.onProgress);
+    return existing.promise;
+  }
+  const listeners = new Set<RuntimeInstallProgress>();
+  if (options?.onProgress) listeners.add(options.onProgress);
   const promise = (async (): Promise<OptionalRuntimeInstallOutcome> => {
     const logPath = installLogPath(key);
     try {
@@ -146,6 +156,15 @@ function installOptionalRuntimeInternal(
         await ensureInstalledFirstPartyComponent({
           ...installParameters(key),
           exactVersion: true,
+          onProgress: (progress) => {
+            for (const listener of listeners) {
+              try {
+                listener(progress);
+              } catch {
+                logger.warn(`[optional-runtime] ${key} install progress listener failed`);
+              }
+            }
+          },
           validatePayload: async (root) => {
             await access(resolveEntryPath(key, root), key === INSTALLABLE_KEYS.DIFFTASTIC && process.platform !== 'win32' ? constants.X_OK : constants.F_OK);
           },
@@ -165,9 +184,9 @@ function installOptionalRuntimeInternal(
       return { ok: false, errorMessage, logPath };
     }
   })().finally(() => {
-    if (installs.get(identity) === promise) installs.delete(identity);
+    if (installs.get(identity)?.promise === promise) installs.delete(identity);
   });
-  installs.set(identity, promise);
+  installs.set(identity, { promise, listeners });
   return promise;
 }
 
@@ -254,7 +273,7 @@ export async function ensureOptionalRuntime(
   key: OptionalRuntimeKey,
   requester?: OptionalRuntimeInvocationRequester,
   signal?: AbortSignal,
-  options?: Readonly<{ onNeedsInstall?: () => void }>,
+  options?: Readonly<{ onNeedsInstall?: () => void; onProgress?: RuntimeInstallProgress }>,
 ): Promise<string> {
   signal?.throwIfAborted();
   const existing = await resolveInstalledOptionalRuntime(key);
@@ -281,7 +300,11 @@ export async function ensureOptionalRuntime(
       canBackgroundAutoUpdate: false,
     }),
     installOrUpgrade: async () => {
-      const outcome = await installOptionalRuntimeInternal(key, { skipPrecheck: true });
+      const onProgress = options?.onProgress;
+      const outcome = await installOptionalRuntimeInternal(key, {
+        skipPrecheck: true,
+        ...(onProgress ? { onProgress: (progress) => { if (!signal?.aborted) onProgress(progress); } } : {}),
+      });
       if (outcome.ok && outcome.binPath) installedBinPath = outcome.binPath;
       return outcome;
     },

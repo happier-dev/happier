@@ -1,5 +1,6 @@
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
+import type { FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
 import type { FirstPartyComponentId } from './componentCatalog.js';
 import { installVersionedPayload } from './installVersionedPayload.js';
 import { resolveFirstPartyVersionInstallPath } from './installLayout.js';
@@ -29,6 +30,7 @@ export async function ensureInstalledFirstPartyComponent<Validation>(params: Rea
   versionId: string;
   exactVersion?: boolean;
   processEnv?: NodeJS.ProcessEnv;
+  onProgress?: FirstPartyAcquisitionOptions['onProgress'];
   validatePayload(payloadRoot: string): Validation;
 }>, overrides: Partial<EnsureInstalledFirstPartyComponentDependencies> = {}): Promise<InstalledFirstPartyComponentPaths & Readonly<{
   validatedPayload: Readonly<{ root: string; result: Awaited<Validation> }>;
@@ -73,6 +75,7 @@ export async function ensureInstalledFirstPartyComponent<Validation>(params: Rea
       const prepared = await deps.preparePayload({
         componentId: params.componentId,
         channel: params.channel,
+        onProgress: params.onProgress,
         ...(params.exactVersion ? { versionId: params.versionId } : {}),
         ...(params.componentId === 'mutagen-engine' ? { engineVersion: params.versionId } : {}),
       });

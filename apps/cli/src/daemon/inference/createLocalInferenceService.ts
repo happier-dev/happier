@@ -12,14 +12,19 @@ import { BIREFNET_LITE_MODEL_PACK_ID, getModelPackCatalogEntry } from '@happier-
 import { ensureOptionalRuntime, resolveInstalledOptionalRuntime, type OptionalRuntimeInvocationRequester } from '@/packagedRuntime/installables/optionalRuntimes';
 import { logger } from '@/ui/logger';
 
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
 import { readVoiceInferenceErrorCode } from '../voiceInference/voiceInferenceWorker.shared';
 
-function readFailureCause(error: unknown): ActionFailureCauseV1 | undefined {
-    if (!error || typeof error !== 'object' || !('failureCause' in error)) return undefined;
-    const candidate = (error as { failureCause?: unknown }).failureCause;
-    return candidate && typeof candidate === 'object' ? candidate as ActionFailureCauseV1 : undefined;
+function readFailureCause(error: unknown) {
+    return error && typeof error === 'object' && 'failureCause' in error
+        ? readActionFailureCauseV1(error.failureCause)
+        : undefined;
+}
+
+function localInferenceUnavailable(message: string, error?: unknown) {
+    const failureCause = readFailureCause(error);
+    return new PluginError({ code: 'local_inference_unavailable', message, ...(failureCause ? { failureCause } : {}) });
 }
 
 export type DaemonLocalInferenceService = Readonly<{
@@ -64,7 +69,11 @@ export function createLocalInferenceService(
             const signal = options?.signal ?? new AbortController().signal;
             const cancelled = () => new PluginError({ code: 'plugin_operation_aborted', message: 'Background removal was cancelled.' });
             if (signal.aborted) throw cancelled();
-            const result = await readModel(request).catch(() => null);
+            const result = await readModel(request).catch((error: unknown) => {
+                if (signal.aborted || readVoiceInferenceErrorCode(error) === 'cancelled') throw cancelled();
+                if (isPluginError(error)) throw error;
+                throw localInferenceUnavailable('This model is unavailable on the selected Machine.', error);
+            });
             if (signal.aborted) throw cancelled();
             if (result?.status.licenseReview?.accepted === false) {
                 throw new PluginError({
@@ -74,7 +83,7 @@ export function createLocalInferenceService(
                 });
             }
             if (!result?.status.runtimeSupported) {
-                throw new PluginError({ code: 'local_inference_unavailable', message: 'This model is unavailable on the selected Machine.' });
+                throw localInferenceUnavailable('This model is unavailable on the selected Machine.');
             }
             const { model: { packId }, worker } = result;
             try {
@@ -84,18 +93,18 @@ export function createLocalInferenceService(
                             signal.throwIfAborted();
                             options?.onProgress?.({ phase: 'needs_runtime' });
                         },
+                        ...(options?.onProgress ? { onProgress: ({ phase, receivedBytes, totalBytes }) => {
+                            if (phase === 'downloading' && receivedBytes !== undefined) {
+                                options.onProgress?.({ phase: 'needs_runtime', current: receivedBytes, total: totalBytes });
+                            }
+                        } } : {}),
                     }),
                     signal,
                 );
             } catch (error) {
                 if (signal.aborted) throw cancelled();
                 if (isPluginError(error)) throw error;
-                const failureCause = readFailureCause(error);
-                throw new PluginError({
-                    code: 'local_inference_unavailable',
-                    message: 'The local ML runtime is unavailable on the selected Machine.',
-                    ...(failureCause ? { failureCause } : {}),
-                });
+                throw localInferenceUnavailable('The local ML runtime is unavailable on the selected Machine.', error);
             }
 
             let directory: ReturnType<typeof createHappierTempDir> | undefined;
@@ -122,15 +131,11 @@ export function createLocalInferenceService(
             } catch (error) {
                 const code = readVoiceInferenceErrorCode(error);
                 if (signal.aborted || code === 'cancelled') throw cancelled();
+                if (code === 'local_inference_unavailable' || code === 'runtime_unavailable' || code === 'worker_stopped') {
+                    throw localInferenceUnavailable('The local ML runtime is unavailable on the selected Machine.', error);
+                }
                 const failureCause = readFailureCause(error);
                 if (code === 'local_inference_license_required') throw new PluginError({ code, ...(failureCause ? { failureCause } : {}) });
-                if (code === 'local_inference_unavailable' || code === 'runtime_unavailable' || code === 'worker_stopped') {
-                    throw new PluginError({
-                        code: 'local_inference_unavailable',
-                        message: 'The local ML runtime is unavailable on the selected Machine.',
-                        ...(failureCause ? { failureCause } : {}),
-                    });
-                }
                 throw new PluginError({
                     code: 'local_inference_failed',
                     message: code === 'local_inference_failed' && error instanceof Error ? error.message : 'Local background removal failed.',

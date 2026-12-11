@@ -28,13 +28,36 @@ describe('createLocalInferenceService failure cause forwarding (DESIGN-R6)', () 
         };
     }
 
+    it('preserves the deferred Machine startup refusal when admitting background removal', async () => {
+        const failureCause = {
+            phase: 'voice.inference.runtime',
+            errorClass: 'Error',
+            errorCode: 'ort_load_failed',
+            httpStatus: null,
+        };
+        const worker = makeWorker();
+        worker.getModelsStatus.mockRejectedValueOnce(Object.assign(new Error('voice_inference_runtime_unavailable'), {
+            code: 'runtime_unavailable',
+            failureCause,
+        }));
+        const service = createLocalInferenceService(() => worker as never);
+
+        await expect(service.run({
+            task: 'background-removal',
+            input: { image: { mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]) } },
+        })).rejects.toMatchObject({
+            code: 'local_inference_unavailable',
+            data: { failureCause },
+        });
+        expect(worker.installModel).not.toHaveBeenCalled();
+    });
+
     it('forwards worker runtime_unavailable failureCause through PluginError', async () => {
         const failureCause = {
-            version: 1 as const,
-            source: 'voice.inference.runtime',
-            category: 'runtime_unavailable',
-            code: 'ort_load_failed',
-            message: 'Shared library libonnxruntime.so could not be loaded',
+            phase: 'voice.inference.runtime',
+            errorClass: 'Error',
+            errorCode: 'ort_load_failed',
+            httpStatus: null,
         };
         const worker = makeWorker({
             runBackgroundRemoval: async () => {
@@ -64,11 +87,10 @@ describe('createLocalInferenceService failure cause forwarding (DESIGN-R6)', () 
 
     it('forwards worker execution failureCause on local_inference_failed', async () => {
         const failureCause = {
-            version: 1 as const,
-            source: 'voice.inference.worker',
-            category: 'execution_failed',
-            code: 'checksum_mismatch',
-            message: 'Model pack checksum verification failed',
+            phase: 'voice.inference.worker',
+            errorClass: 'Error',
+            errorCode: 'checksum_mismatch',
+            httpStatus: null,
         };
         const worker = makeWorker({
             installState: 'not_installed',

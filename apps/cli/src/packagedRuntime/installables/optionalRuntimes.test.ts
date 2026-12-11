@@ -432,13 +432,21 @@ describe('optional runtime installation through capabilities', () => {
 
       boundary.releaseWait = release.promise;
       const cancel = new AbortController();
-      const first = run(input, { signal: cancel.signal }, authority).catch((error: unknown) => error);
-      const peer = run(input, undefined, authority).catch((error: unknown) => error);
+      const firstBytes = vi.fn<(bytes: number) => void>();
+      const peerBytes = vi.fn<(bytes: number) => void>();
+      const first = run(input, { signal: cancel.signal, onProgress: ({ current }) => {
+        if (current !== undefined) firstBytes(current);
+      } }, authority).catch((error: unknown) => error);
+      const peer = run(input, { onProgress: ({ current }) => {
+        if (current !== undefined) peerBytes(current);
+      } }, authority).catch((error: unknown) => error);
       await vi.waitFor(() => expect(boundary.requests).toHaveLength(1));
       cancel.abort();
       expect(await first).toMatchObject({ code: 'plugin_operation_aborted' });
       release.resolve();
       await expect(peer).resolves.toMatchObject({ image: { mimeType: 'image/png', bytes: Buffer.from('cutout') } });
+      expect(firstBytes).not.toHaveBeenCalled();
+      expect(peerBytes).toHaveBeenCalledWith(expect.any(Number));
       expect(await resolveInstalledOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS)).toBeTruthy();
       expect(boundary.requests).toHaveLength(1);
     } finally {
@@ -447,7 +455,7 @@ describe('optional runtime installation through capabilities', () => {
     }
   });
 
-  it('avoids redundant within-run optional-runtime probes on cold local inference acquisition while emitting needs_runtime', async () => {
+  it('avoids redundant within-run optional-runtime probes on cold local inference acquisition and reports signed archive bytes', async () => {
     const { createLocalInferenceService } = await import('@/daemon/inference/createLocalInferenceService');
     const { createVoiceInferenceWorkerLifecycle } = await import('@/daemon/voiceInference/voiceInferenceWorker.lifecycle');
     const { resolveVoiceInferencePaths } = await import('@/daemon/voiceInference/voiceInferencePaths');
@@ -464,26 +472,31 @@ describe('optional runtime installation through capabilities', () => {
       async synthesizeTts() { throw new Error('unexpected speech request'); },
       async transcribeAudio() { throw new Error('unexpected speech request'); },
     } });
-    const phases: string[] = [];
+    const archiveUrl = boundary.release.assets.find(({ name }) => name.endsWith('.tar.gz'))!.browser_download_url;
+    const archiveBytes = Buffer.from(archiveUrl.split(',')[1]!, 'base64').length;
+    const progress: Array<{ phase: string; current?: number; total?: number }> = [];
     try {
       const service = createLocalInferenceService(() => worker);
       boundary.runtimeProbes = 0;
       const result = await service.run(
         { task: 'background-removal', input: { image: { mimeType: 'image/png', bytes: new Uint8Array() } } },
-        { onProgress: (progress) => phases.push(progress.phase) },
+        { onProgress: (sample) => progress.push(sample) },
       );
       expect(result).toMatchObject({ image: { mimeType: 'image/png', bytes: Buffer.from('cutout') } });
-      expect(phases).toContain('needs_runtime');
+      expect(progress).toEqual([
+        { phase: 'needs_runtime' },
+        { phase: 'needs_runtime', current: archiveBytes, total: archiveBytes },
+      ]);
       // 1 pre-install probe + 1 post-install verification probe (no redundant probes within the same cold acquisition).
       expect(boundary.runtimeProbes).toBeLessThanOrEqual(2);
       // Warm run probes fresh (no global cache): 1 probe and no needs_runtime phase.
-      phases.length = 0;
+      progress.length = 0;
       boundary.runtimeProbes = 0;
       await service.run(
         { task: 'background-removal', input: { image: { mimeType: 'image/png', bytes: new Uint8Array() } } },
-        { onProgress: (progress) => phases.push(progress.phase) },
+        { onProgress: (sample) => progress.push(sample) },
       );
-      expect(phases).not.toContain('needs_runtime');
+      expect(progress).toEqual([]);
       expect(boundary.runtimeProbes).toBe(1);
     } finally {
       await worker.stop();
