@@ -1,8 +1,9 @@
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import * as React from 'react';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
@@ -11,6 +12,7 @@ import type { ShareSheetActions, ShareSheetModel, ShareSheetPresentation } from 
 import { createDocumentShareAdapter, type DocumentShareKind } from './documentShareAdapter';
 import { useDocumentShareController } from './useDocumentShareController';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
+import { designWorkPreviewShareSubject, updateDesignPreviewLink } from './designPreviewShareSubject';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
 import { DocumentSharedFolderSection } from './DocumentSharedFolderSection';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
@@ -25,6 +27,7 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 export type DocumentShareSheetProps = Readonly<{
     artifactId: string;
     kind: DocumentShareKind;
+    revision?: ArtifactRevisionV1;
     description?: string;
     /** A saved-copy handoff stays bound to the Account that acknowledged it. */
     scope?: ServerAccountScope;
@@ -94,33 +97,34 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                 }
             },
         } : undefined;
-    const audience = sharingPolicy.signedInLinkAllowed ? 'signed_in' : 'anonymous';
-    const publicLinkAllowed = sharingPolicy.signedInLinkAllowed || publicLinkEnabled && sharingPolicy.publicLinkAllowed;
-    const canManagePublicLink = publicLinkAllowed && controller.model.owner !== null
-        && controller.model.editable && !controller.loading && !controller.issue && !controller.model.stale;
-    const publicLink = useDocumentPublicLinkController({ artifactId: props.artifactId, scope: props.scope,
-        enabled: publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink, kind: props.kind, audience });
-    const updatePreview = props.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink ? async (isCurrent: () => boolean) => {
-        const [design, dispatcher, credential, frontDoor] = await Promise.all([
-            import('@happier-dev/plugins-design'), import('@/components/plugins/surfaces/launchPluginSurfaceAction'),
-            import('@/sync/domains/scope/serverCredentialAccountScope'), import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
-        ]);
-        const resolution = await credential.resolveServerCredentialAccountScope(props.scope.serverId);
-        if (resolution.kind !== 'bound' || resolution.scope.accountId !== props.scope.accountId) {
-            return { ok: false as const, code: 'action_account_scope_changed', reason: 'action_account_scope_changed' };
-        }
-        const actionAccountLifetime = credential.captureServerCredentialAccountScopeLifetime(resolution);
-        const { outcome } = await dispatcher.launchPluginSurfaceAction({
-            action: { pluginId: design.DESIGN_PLUGIN_ID, localId: design.DESIGN_ACTION_IDS.previewPublish },
-            input: { existingPreviewRef: { serverId: props.scope.serverId, artifactId: props.artifactId } },
-            actionAccountLifetime,
-            hostAction: { execute: frontDoor.createFrontDoorActionExecute(), context: { surface: 'ui', authority: 'present_user',
-                serverId: props.scope.serverId, expectedAccountId: props.scope.accountId } },
-            clientAction: {},
-            isCurrent: () => isCurrent() && actionAccountLifetime.isCurrent(),
-        });
-        return outcome;
-    } : undefined;
+    const workPreview = props.kind === DESIGN_WORK_ARTIFACT_KIND_V1;
+    const linkKind = workPreview ? DESIGN_PREVIEW_ARTIFACT_KIND_V1 : props.kind;
+    const audience = !workPreview && sharingPolicy.signedInLinkAllowed ? 'signed_in' : 'anonymous';
+    const publicLinkAllowed = audience === 'signed_in' || publicLinkEnabled && getArtifactKindPolicyV1(linkKind).publicLinkAllowed;
+    const canManageLinks = controller.model.owner !== null && controller.model.editable
+        && !controller.loading && !controller.issue && !controller.model.stale;
+    const canManagePublicLink = publicLinkAllowed && canManageLinks;
+    const signedInWorkAllowed = workPreview && sharingPolicy.signedInLinkAllowed;
+    const { artifactId, scope, revision } = props;
+    const workSubject = React.useMemo(() => workPreview ? designWorkPreviewShareSubject(scope, artifactId, revision) : undefined,
+        [workPreview, scope.serverId, scope.accountId, artifactId, revision]);
+    const publicLink = useDocumentPublicLinkController({ artifactId, scope, subject: workSubject,
+        enabled: publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink, kind: linkKind, audience });
+    const signedInWork = useDocumentPublicLinkController({ artifactId, scope, kind: props.kind, audience: 'signed_in',
+        enabled: signedInWorkAllowed && controller.canLoadPublicLink, canManage: signedInWorkAllowed && canManageLinks });
+    const previewId = publicLink.publication?.subject.id;
+    const updatePreview = linkKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && previewId
+        ? (isCurrent: () => boolean) => updateDesignPreviewLink(scope, previewId, isCurrent) : undefined;
+    const renderSignedInLink = (link: typeof publicLink, idPrefix: string) => link.error
+        ? <SurfaceStateCard kind="error" title={t('session.collaboration.pane.linkLoadFailed')}
+            reason={link.issue?.message} diagnosticCode={link.issue?.code} diagnosticDetail={link.issue?.diagnosticDetail}
+            action={{ label: t('common.retry'), onPress: link.reload }} />
+        : link.pendingApproval ? <SurfaceStateCard kind="empty" title={t('approvals.title')}
+            action={{ label: t('common.open'), onPress: link.openPendingApproval }} />
+        : <DocumentSignedInLinkSection value={link.publication !== null} shareUrl={link.shareUrl}
+            scope={props.scope} idPrefix={idPrefix} presentFailure={link.presentFailure} disabled={!link.loaded || link.loading || link.readOnly}
+            onChange={async enabled => { if (enabled) await link.create(); else await link.remove(); }}
+            onReplace={async () => { await link.create(); }} />;
     const publicLinkState = publicLink.error ? t('common.error')
         : !publicLink.loaded ? t('common.loading') : t(publicLink.publication ? 'common.on' : 'common.off');
     const baseAdapter = createDocumentShareAdapter({
@@ -160,18 +164,10 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             ...(audience === 'signed_in' ? { label: t('botTemplates.signedInLink') } : {}),
             stateLabel: publicLinkState,
             renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => audience === 'signed_in'
-                ? publicLink.error ? <SurfaceStateCard kind="error" title={t('session.collaboration.pane.linkLoadFailed')}
-                    reason={publicLink.issue?.message} diagnosticCode={publicLink.issue?.code} diagnosticDetail={publicLink.issue?.diagnosticDetail}
-                    action={{ label: t('common.retry'), onPress: publicLink.reload }} />
-                : publicLink.pendingApproval ? <SurfaceStateCard kind="empty" title={t('approvals.title')}
-                    action={{ label: t('common.open'), onPress: publicLink.openPendingApproval }} />
-                : <DocumentSignedInLinkSection value={publicLink.publication !== null} shareUrl={publicLink.shareUrl}
-                    scope={props.scope} idPrefix={context.idPrefix} presentFailure={publicLink.presentFailure} disabled={!publicLink.loaded || publicLink.loading || publicLink.readOnly}
-                    onChange={async enabled => { if (enabled) await publicLink.create(); else await publicLink.remove(); }}
-                    onReplace={async () => { await publicLink.create(); }} />
+                ? renderSignedInLink(publicLink, context.idPrefix)
                 : <DocumentPublicLinkSection
                     key={`${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}
-                    link={publicLink} idPrefix={context.idPrefix} kind={props.kind} updatePreview={updatePreview} />,
+                    link={publicLink} idPrefix={context.idPrefix} kind={linkKind} updatePreview={updatePreview} />,
         } } : {}),
     };
     return <>
@@ -179,13 +175,14 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}
             presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose} testID={props.testID ?? DEFAULT_TEST_ID}
             // The folder it lives in is part of who can open it: it sits with the people, above the footer.
-            peopleSection={!controller.loading && !controller.issue ? (
+            peopleSection={!controller.loading && !controller.issue ? (<>
+                {signedInWorkAllowed && canManageLinks ? renderSignedInLink(signedInWork, '') : null}
                 <DocumentSharedFolderSection
                     scope={props.scope}
                     artifactId={props.artifactId}
                     editable={controller.model.editable}
                 />
-            ) : null} />
+            </>) : null} />
     </>;
 }
 

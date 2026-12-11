@@ -1504,6 +1504,27 @@ describe('DocumentShareSheet', () => {
         expect(screen.getTextContent()).toContain('/share/artifact/');
     });
 
+    it('keeps Design Work signed-in access in People and offers a distinct frozen guest link', async () => {
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_work.v1" />);
+        try {
+            await settle();
+            expect(screen.findByTestId('document-share-pane:link')).toBeNull();
+            const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link'
+                && typeof node.props.onValueChange === 'function');
+            await act(async () => { await toggle.props.onValueChange(true); });
+            await settle();
+            expect(host.publicRequests.filter(request => request.method === 'POST')).toMatchObject([
+                { body: { artifactId: 'wf-1', lookupId: expect.any(String) } },
+            ]);
+            expect(host.publicShare?.audience).toBe('signed_in');
+            expect(screen.findByTestId('document-share-pane:link')).toBeNull();
+            await screen.pressByTestIdAsync('document-share-public-link');
+            expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
+            expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
     it('lists a workflow\'s grants with the document labels and the Team-run rule', async () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();

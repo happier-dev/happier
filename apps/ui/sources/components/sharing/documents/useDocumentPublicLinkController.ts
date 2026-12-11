@@ -27,19 +27,25 @@ function isPublicLinkGone(error: unknown): boolean {
 
 type State = Readonly<{ publication: StoredContentPublicShareV1 | null; loaded: boolean; loading: boolean; error: boolean; failure?: unknown }>;
 
+/** Work links point at the owner's frozen previews. Other Artifacts serve as their own subject. */
+export type DocumentPublicLinkSubject = Readonly<{
+    list(isCurrent: () => boolean): Promise<readonly string[]>;
+    prepare(request: (actionId: 'artifact.get', input: unknown) => Promise<unknown | null>, isCurrent: () => boolean): Promise<string | null>;
+}>;
+
 /** One document's local bearer custody. Publication authority stays with the Action/server owner. */
 export function useDocumentPublicLinkController(input: Readonly<{
     artifactId: string; scope: ServerAccountScope; enabled: boolean; canManage: boolean;
     kind?: string | null;
     audience?: 'anonymous' | 'signed_in';
+    subject?: DocumentPublicLinkSubject;
 }>) {
-    const { artifactId, scope, enabled, canManage } = input;
+    const { artifactId, scope, enabled, canManage, subject } = input;
     const audience = input.audience ?? 'anonymous';
     const scopeKey = JSON.stringify([scope.serverId, scope.accountId, artifactId, audience]);
     const router = useDestinationRouter();
     const mounted = React.useRef(true);
-    const artifactIdRef = React.useRef(artifactId);
-    artifactIdRef.current = artifactId;
+    const targetArtifactId = React.useRef<string | null>(subject ? null : artifactId);
     const permitted = React.useRef(canManage);
     permitted.current = canManage;
     const readable = React.useRef(enabled);
@@ -54,11 +60,11 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const visual = input.kind === 'html' || input.kind === 'widget-definition.v1';
     const [execute] = React.useState(() => createFrontDoorActionExecute(undefined, {
         onPublicLinkIssued: (value) => { if (mounted.current && permitted.current) issued.current = value; },
-        resolveReviewLinkMaterial: async ({ artifactId: targetArtifactId, shareId }, signal) => {
+        resolveReviewLinkMaterial: async ({ artifactId: requestedArtifactId, shareId }, signal) => {
             signal?.throwIfAborted();
             const current = issued.current;
             if (!mounted.current || !permitted.current || !current) return null;
-            if (current.audience !== 'anonymous' || targetArtifactId !== artifactIdRef.current || current.shareId !== shareId) {
+            if (current.audience !== 'anonymous' || requestedArtifactId !== targetArtifactId.current || current.shareId !== shareId) {
                 return null;
             }
             return { lookupId: current.lookupId, secret: current.secret };
@@ -72,7 +78,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         return () => { mounted.current = false; issued.current = null; publication.current = null; };
     }, []);
     React.useEffect(() => { if (!canManage) issued.current = null; }, [canManage]);
-    React.useEffect(() => { issued.current = null; }, [scopeKey]);
+    React.useEffect(() => { issued.current = null; targetArtifactId.current = subject ? null : artifactId; }, [scopeKey, subject, artifactId]);
 
     const apply = React.useCallback((value: StoredContentPublicShareV1 | null) => {
         if (!isReadCurrent()) return;
@@ -117,13 +123,26 @@ export function useDocumentPublicLinkController(input: Readonly<{
         const reading = ++revision.current;
         setState(previous => ({ ...previous, loading: true, error: false, failure: undefined }));
         try {
-            const [value, content] = await Promise.all([
-                // The public-link Action reads scoped access and refuses non-owners before listing links.
-                request('artifact.public_link.list', { artifactId, ...(audience === 'signed_in' ? { audience } : {}) }, { readOnly: true }),
+            const current = () => isReadCurrent() && reading === revision.current;
+            async function readPublication(): Promise<StoredContentPublicShareV1 | null | undefined> {
+                const candidates = subject ? await subject.list(current) : [artifactId];
+                for (const candidate of candidates) {
+                    if (!current()) return undefined;
+                    // The public-link Action owns the audience and access for each frozen Artifact.
+                    const value = await request('artifact.public_link.list', { artifactId: candidate,
+                        ...(audience === 'signed_in' ? { audience } : {}) }, { readOnly: true });
+                    if (value === null || !current()) return undefined;
+                    const response = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(value);
+                    const active = response.publicShares.find(row => row.subject.kind === 'artifact' && row.subject.id === candidate);
+                    if (active) return active;
+                }
+                return null;
+            }
+            const [active, content] = await Promise.all([
+                readPublication(),
                 visual ? request('artifact.get', { artifactId }, { readOnly: true }) : Promise.resolve(null),
             ]);
-            if (!isReadCurrent() || reading !== revision.current || value === null) return;
-            const response = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(value);
+            if (!current() || active === undefined) return;
             if (visual) {
                 const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(content).artifact;
                 if (!opened) throw new HappyError(t('session.collaboration.pane.linkLoadFailed'), false);
@@ -131,16 +150,21 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 if (!isReadCurrent() || reading !== revision.current) return;
                 setNetworkPolicy(resource.policy);
             }
-            apply(response.publicShares.find(row => row.subject.kind === 'artifact' && row.subject.id === artifactId) ?? null);
+            targetArtifactId.current = active?.subject.id ?? (subject ? null : artifactId);
+            apply(active);
         } catch (failure) {
             if (isReadCurrent() && reading === revision.current) setState(previous => ({ ...previous, loading: false, error: true, failure }));
         }
-    }, [apply, artifactId, audience, enabled, isReadCurrent, request, visual, openNetworkResource]);
+    }, [apply, artifactId, audience, enabled, isReadCurrent, request, subject, visual, openNetworkResource]);
     refreshRef.current = reload;
     React.useEffect(() => { void reload(); }, [reload]);
 
     const create = React.useCallback(async (options: SessionPublicLinkCreateOptions = { isConsentRequired: false }) => {
-        ++revision.current;
+        const writing = ++revision.current;
+        const current = () => isCurrent() && writing === revision.current;
+        const target = targetArtifactId.current ?? (subject ? await subject.prepare(request, current) : artifactId);
+        if (!target || !current()) return null;
+        targetArtifactId.current = target;
         if (visual) {
             const content = await request('artifact.get', { artifactId });
             if (content === null || !isCurrent()) return null;
@@ -153,7 +177,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 throw new HappyError(t('approvals.staleFailure'), true, { code: 'approval_stale' });
             }
         }
-        const value = await request('artifact.public_link.create', audience === 'signed_in' ? { artifactId, audience } : { artifactId,
+        const value = await request('artifact.public_link.create', audience === 'signed_in' ? { artifactId: target, audience } : { artifactId: target,
             ...(options.expiresInDays ? { expiresAt: Date.now() + options.expiresInDays * 24 * 60 * 60 * 1000 } : {}),
             ...(options.maxUses ? { maxUses: options.maxUses } : {}), isConsentRequired: options.isConsentRequired,
             ...(options.networkOff ? { networkOff: true } : {}) }, { confirmed: true });
@@ -164,14 +188,14 @@ export function useDocumentPublicLinkController(input: Readonly<{
         setGone(false);
         apply(result.publicShare);
         return result.publicShare;
-    }, [apply, artifactId, audience, isCurrent, request, visual, openNetworkResource, networkPolicy]);
+    }, [apply, artifactId, audience, isCurrent, request, subject, visual, openNetworkResource, networkPolicy]);
     const remove = React.useCallback(async () => {
         const current = publication.current;
         if (!current) return;
         ++revision.current;
         let value: unknown;
         try {
-            value = await request('artifact.public_link.revoke', { artifactId, shareId: current.id, ...(audience === 'signed_in' ? { audience } : {}) });
+            value = await request('artifact.public_link.revoke', { artifactId: current.subject.id, shareId: current.id, ...(audience === 'signed_in' ? { audience } : {}) });
         } catch (error) {
             // Already off: what the person asked for holds, so show what is current instead of an error.
             if (!isPublicLinkGone(error)) throw error;
@@ -181,14 +205,15 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         if (value === null || !isCurrent()) return;
         ArtifactActionOutputSchemasV1['artifact.public_link.revoke'].parse(value);
+        if (subject) targetArtifactId.current = null;
         apply(null);
-    }, [apply, artifactId, audience, isCurrent, request]);
+    }, [apply, audience, isCurrent, request, subject]);
     /** Guest comment settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
     const updateComments = React.useCallback(async (settings: PublicShareCommentSettingsV1) => {
         const current = publication.current;
         if (!current) return;
         ++revision.current;
-        const value = await request('artifact.public_link.update', { artifactId, shareId: current.id, ...settings }).catch(async (error: unknown) => {
+        const value = await request('artifact.public_link.update', { artifactId: current.subject.id, shareId: current.id, ...settings }).catch(async (error: unknown) => {
             if (isPublicLinkGone(error)) {
                 setGone(true);
                 await refreshRef.current();
@@ -199,11 +224,11 @@ export function useDocumentPublicLinkController(input: Readonly<{
         const result = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value);
         publication.current = result.publicShare;
         apply(result.publicShare);
-    }, [apply, artifactId, isCurrent, request]);
+    }, [apply, isCurrent, request]);
     const listAccessLog = React.useCallback(async () => {
         const current = publication.current;
         if (!current || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
-        const result = await request('artifact.public_link.audit', { artifactId, shareId: current.id }).catch(async (error: unknown) => {
+        const result = await request('artifact.public_link.audit', { artifactId: current.subject.id, shareId: current.id }).catch(async (error: unknown) => {
             if (isPublicLinkGone(error)) {
                 setGone(true);
                 await refreshRef.current();
@@ -212,7 +237,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         });
         if (result === null || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
         return ArtifactActionOutputSchemasV1['artifact.public_link.audit'].parse(result);
-    }, [artifactId, isCurrent, request]);
+    }, [isCurrent, request]);
     const presentFailure = React.useCallback((error: unknown,
         detailsAudience: FailurePresentationOptions['detailsAudience'] = 'recipient',
     ): ReturnType<typeof presentSessionAccessFailure> & Readonly<{ diagnosticDetail?: string }> => {
