@@ -68,6 +68,10 @@ const durableObservationWhere = {
     observationStartsAt: { not: null },
 };
 
+function isManagedPreviewWebhookEndpoint(endpoint: CurrentPluginWebhookEndpointTargetV1): boolean {
+    return endpoint.managedRepositoryHook === true;
+}
+
 function isCanonicalUnsignedRevision(value: unknown): value is string {
     return typeof value === "string" && /^(?:0|[1-9][0-9]*)$/u.test(value);
 }
@@ -234,7 +238,7 @@ export async function isActiveAutomationEventWatcherDefinitionTx(params: Readonl
         webhookEndpointId: trigger.webhookEndpointId,
         purpose: "observation",
     });
-    return endpoint !== null && (params.previewEnvironmentId === undefined || endpoint.managedRepositoryHook === true);
+    return endpoint !== null && (params.previewEnvironmentId === undefined || isManagedPreviewWebhookEndpoint(endpoint));
 }
 
 /**
@@ -552,7 +556,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 ? [row.webhookEndpointId]
                 : []))];
             if (endpointIds.length > 0) {
-                durablePushEndpoints = (await listCallerEndpoints(endpointIds)).filter((endpoint) => endpoint.managedRepositoryHook);
+                durablePushEndpoints = (await listCallerEndpoints(endpointIds)).filter(isManagedPreviewWebhookEndpoint);
             }
         }
         const durablePushEndpointsById = new Map(
