@@ -17,7 +17,7 @@ import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { db } from "@/storage/db";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 import {
@@ -62,10 +62,10 @@ const VALID_CIMD_DOCUMENT = {
 };
 
 describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-remote-mcp-oauth-",
             initAuth: true,
             initEncrypt: true,
@@ -81,6 +81,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         vi.restoreAllMocks();
         harness.resetEnv();
         await harness.resetDbTables([
+            () => db.artifact.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.accountApiToken.deleteMany(),
             () => db.accountSignIn.deleteMany(),
