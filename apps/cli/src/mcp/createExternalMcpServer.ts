@@ -31,7 +31,7 @@ import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, rea
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
-import { createDaemonPluginActionExecutor, type PluginActionExecutionRequestOwner } from '@/session/actions/createDaemonPluginActionExecutor';
+import { createDaemonPluginActionExecutor, readsDaemonNotificationCatalog, type PluginActionExecutionRequestOwner } from '@/session/actions/createDaemonPluginActionExecutor';
 import { executeAccountPluginAction } from '@/session/actions/executeAccountPluginAction';
 import {
   requestDaemonPluginActionExecution,
@@ -239,7 +239,9 @@ export function createExternalMcpServer(params: Readonly<{
         const signedAccountId = readAccountIdFromToken(params.credentials.token);
         const requestPluginActionExecution: PluginActionExecutionRequestOwner = async (request, options, invocation) => {
           const action = invocation ? parseQualifiedPluginActionId(invocation.actionId) : null;
-          if (!request.requiredDangerLevel && (action || request.actionId === ACTION_INVOKE_ACTION_ID_V1)) {
+          const usesSignedRoot = !request.requiredDangerLevel && (action || request.actionId === ACTION_INVOKE_ACTION_ID_V1);
+          const notificationOptions = await readsDaemonNotificationCatalog(request.actionId, request.input);
+          if (usesSignedRoot || notificationOptions) {
             const target = daemonControlTarget === undefined ? await readDaemonState() : daemonControlTarget;
             if (!target?.httpPort) return { matched: true, result: daemonRelayUnavailable(invocation?.actionId ?? request.actionId, 'target_absent') };
             // The local root belongs to this signed Account and the exact published Machine.
@@ -247,6 +249,7 @@ export function createExternalMcpServer(params: Readonly<{
               || !target.machineId || target.machineId !== params.machineId) {
               return { matched: true, result: { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' } };
             }
+            if (notificationOptions) return await requestDaemonPluginActionExecution(request, { ...options, target });
             const context = invocation?.context;
             const sessionId = request.defaultSessionId === 'cli-global' ? null : request.defaultSessionId;
             const actionTarget = context?.externalActionTarget ?? (sessionId

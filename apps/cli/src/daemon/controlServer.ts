@@ -1649,9 +1649,15 @@ export function createDaemonControlApp({
       service: pluginChangeService,
       requireAuth,
       executeAction: async (request, signal) => {
+        const notificationOptions = request.actionId === 'action.options.resolve'
+          && await (await import('@/session/actions/createDaemonPluginActionExecutor'))
+            .readsDaemonNotificationCatalog(request.actionId, request.input);
         const daemonAccountId = externalActionApi?.currentAccountId;
         let runtimeAccountId: string | undefined;
-        if (daemonAccountId && request.defaultSessionId) {
+        if (notificationOptions && (request.surface === 'mcp' || (request.surface === 'cli' && request.defaultSessionId === 'cli-global'))) {
+          // External MCP authenticates the Account even when a Session is its focus.
+          runtimeAccountId = daemonAccountId;
+        } else if (daemonAccountId && request.defaultSessionId) {
           const tracked = findTrackedSessionByHappySessionId(
             trackedSessionsByKey?.values() ?? getChildren(), request.defaultSessionId,
           );
@@ -1666,7 +1672,11 @@ export function createDaemonControlApp({
         if (externalActionApi
           && (request.actionId === 'action.spec.search'
             || request.actionId === 'action.spec.get'
+            || (request.actionId === 'action.options.resolve' && notificationOptions)
             || request.actionId === 'action.invoke')) {
+          if (notificationOptions && !runtimeAccountId) return { matched: true, result: {
+            ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+          } };
           const execution = await externalActionApi.executor.execute(
             request.actionId,
             request.input,

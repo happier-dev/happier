@@ -47,14 +47,18 @@ function readActionMetadataId(actionId: string, input: unknown): unknown {
     : actionId === 'action.options.resolve' && 'actionId' in input ? input.actionId : null;
 }
 
-async function readsDaemonNotificationCatalog(actionId: string, input: unknown, nativeId: ActionId): Promise<boolean> {
-  if (actionId !== 'action.options.resolve' || typeof input !== 'object' || input === null
-    || !('fieldPath' in input) || typeof input.fieldPath !== 'string') return false;
+export async function readsDaemonNotificationCatalog(actionId: string, input: unknown): Promise<boolean> {
+  if (actionId !== 'action.options.resolve' || typeof input !== 'object' || input === null) return false;
+  if (!('actionId' in input)) {
+    return 'optionsSourceId' in input && input.optionsSourceId === 'notifications.channels.available';
+  }
+  const nativeId = ActionIdSchema.safeParse(input.actionId);
+  if (!nativeId.success || !('fieldPath' in input) || typeof input.fieldPath !== 'string') return false;
   const [{ getActionSpec }, { findActionInputFieldHint }] = await Promise.all([
     import('@happier-dev/protocol/actions/actionSpecs'),
     import('@happier-dev/protocol/actions/actionCatalog'),
   ]);
-  const field = findActionInputFieldHint(getActionSpec(nativeId), input.fieldPath);
+  const field = findActionInputFieldHint(getActionSpec(nativeId.data), input.fieldPath);
   return field?.optionsSourceId === 'notifications.channels.available';
 }
 
@@ -228,7 +232,7 @@ export function createPluginActionExecutor(params: Readonly<{
       // The daemon serves notification source reads. Preserve the native field
       // address so the serving executor still checks the consuming Action.
       if (native.success && (!params.requestPluginActionExecution || context?.surface === 'plugin'
-        || !await readsDaemonNotificationCatalog(normalizedActionId, input, native.data))) {
+        || !await readsDaemonNotificationCatalog(normalizedActionId, input))) {
         return await params.base.execute(actionId, input, context);
       }
       if (isPluginActionExecutionDispatchId(normalizedActionId)) {

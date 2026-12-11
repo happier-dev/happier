@@ -16,6 +16,7 @@ import type { ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDef
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createDaemonPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
 
 type ExternalActionApi = Readonly<{
   currentServerId: string;
@@ -188,6 +189,44 @@ describe('createDaemonControlApp external Action ingress', () => {
       expect(narrowed.json()).toMatchObject({ ok: false, errorCode: 'present_user_required' });
     } finally { await app.close(); }
   });
+  it('serves both notification option addresses for external MCP through the daemon', async () => {
+    const accountId = 'notification-catalog-account';
+    const channel = { value: 'happier.channel.email/alerts', label: 'Email' };
+    const executor = createActionExecutor({
+      notificationChannelsList: async context => ({
+        items: context.runtimeAccountId === accountId ? [channel] : [],
+      }),
+    });
+    const app = createApp({
+      currentServerId: 'server-local',
+      currentAccountId: accountId,
+      verifyPat: vi.fn(),
+      executor,
+      resolveTarget: vi.fn(),
+    }, { enablePluginActionRoute: true });
+
+    try {
+      const requester = createDaemonPluginActionExecutor({
+        base: createActionExecutor({ notificationChannelsList: async () => ({ items: [] }) }),
+        requestPluginActionExecution: async request => {
+          const response = await app.inject({
+            method: 'POST', url: '/plugins/actions/execute',
+            headers: { 'x-happier-daemon-token': 'private-control-token' }, payload: request,
+          });
+          expect(response.statusCode).toBe(200);
+          return response.json();
+        },
+      });
+      for (const surface of ['mcp', 'cli'] as const) {
+        for (const input of [{ optionsSourceId: 'notifications.channels.available' },
+          { actionId: 'notifications.notify_me', fieldPath: 'channels' }]) {
+          await expect(requester.execute('action.options.resolve', input, { surface, defaultSessionId: 'cli-global' }))
+            .resolves.toMatchObject({ ok: true, result: { options: [channel] } });
+        }
+      }
+    } finally { await app.close(); }
+  });
+
   it('preserves the admitted request ID when a Session tool reaches the daemon-owned contributed Action', async () => {
     const actionRequestId = 'native-session-contributed-action';
     const execute: ExternalActionExecutor['execute'] = async (_actionId, _input, context) => ({
