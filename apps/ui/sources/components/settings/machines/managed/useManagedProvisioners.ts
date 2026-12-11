@@ -174,11 +174,15 @@ function useManagedProvisionerCatalog(source: ReturnType<typeof useManagedProvis
     const [accountAvailabilityRetryRevision, bumpAccountAvailabilityRetry] = React.useReducer(value => value + 1, 0);
     React.useEffect(() => {
         if (!awaitingAccountAvailabilityRef.current || !accountReader) return;
-        const candidateCheck = accountReader.readCurrentAccountExecutionCandidatePluginIds?.({ family: 'machineProvisioners' });
-        if (candidateCheck?.kind === 'unavailable' && candidateCheck.code === 'account_availability_not_loaded') return;
+        // Exact single-plugin readers publish `namedInventoryOnly: true`, so broad
+        // family candidate reads stay pending even after the selected plugin is ready.
+        const readinessCheck = contribution
+            ? accountReader.readCurrentAccountExecution(contribution.pluginId)
+            : accountReader.readCurrentAccountExecutionCandidatePluginIds?.({ family: 'machineProvisioners' });
+        if (readinessCheck?.kind === 'unavailable' && readinessCheck.code === 'account_availability_not_loaded') return;
         awaitingAccountAvailabilityRef.current = false;
         bumpAccountAvailabilityRetry();
-    }, [accountReader]);
+    }, [accountReader, contribution]);
     // Async callers (a returned Connect sheet, a finished repair) call refresh after a bearer refresh may have
     // replaced the binding and its reads; refresh always demands the mounted catalog's current read.
     const refreshTarget = React.useRef({ binding, homeId, contribution, controller, includeAccount, reads });
