@@ -1,4 +1,8 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -43,9 +47,11 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { reloadConfiguration } from '@/configuration';
+import { updateSettings } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import type { StoredCredentials } from '@/persistence';
@@ -61,6 +67,29 @@ vi.mock('undici', async importOriginal => {
 });
 
 afterEach(() => { vi.mocked(undici.fetch).mockReset(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
+
+async function createEncryptedDeploymentAccount(homeId: string, accountId: string) {
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const encryption = { type: 'dataKey' as const, machineKey, publicKey, contentRoot: deriveAccountContentRootV2(recoverySecret) };
+    const xWingPublicKey = await readOwnAccountXWingPublicKey({ encryption });
+    if (!xWingPublicKey) throw new Error('Expected the fixture Account X-Wing recipient');
+    const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const binding = {
+        v: 1 as const, homeId, accountId, predecessorInstallations: [],
+        ed25519Pk: encodeBase64(incumbent.publicKey, 'base64url'),
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+        xWingDraft11Pk: encodeBase64(xWingPublicKey, 'base64url'),
+    };
+    const signedXWingRecipient = {
+        binding,
+        incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey), 'base64url'),
+        possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, tweetnacl.randomBytes), 'base64url'),
+    };
+    return { encryption, signedXWingRecipient };
+}
 
 // Own-UI review and CLI durable approval share the real factory, Account runtime
 // and purpose owner. Only Home/provider HTTP and temporary OS custody vary.
@@ -78,7 +107,7 @@ it.each(['native compact intent', 'compact repository', 'compact repository buil
     };
     onTestFailed(() => console.info({ scenario, accountRolePhases: phases }));
     const home = await mkdtemp(join(tmpdir(), 'deployment-role-account-'));
-    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
     const app = fastify();
     app.addHook('onResponse', async (request, reply) => {
         if (request.method === 'POST' && request.routeOptions.url === '/v1/artifacts' && reply.statusCode < 300) artifactWrites++;
@@ -87,17 +116,17 @@ it.each(['native compact intent', 'compact repository', 'compact repository buil
     let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
     note('fixture-start');
     try {
-        env.patch({ HAPPIER_HOME_DIR: home });
+        const encryptionMode = scenario === 'encrypted' ? 'e2ee' : 'plain';
+        const serverId = encryptionMode === 'e2ee' ? 'srv_encrypted_deployment_role' : 'home';
+        env.patch({ HAPPIER_HOME_DIR: home, ...(encryptionMode === 'e2ee' ? { HAPPIER_ACTIVE_SERVER_ID: serverId } : {}) });
         reloadConfiguration();
         const identity = await readOrCreateInstallationIdentity();
         const accountId = 'deployment-role-owner';
-        const serverId = 'home';
         const machineId = 'machine-a';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-        const encryptionMode = scenario === 'encrypted' ? 'e2ee' : 'plain';
-        const accountKeys = encryptionMode === 'e2ee' ? tweetnacl.box.keyPair() : null;
-        const credentials: StoredCredentials = { token, encryption: accountKeys ? { type: 'dataKey',
-            machineKey: accountKeys.secretKey, publicKey: accountKeys.publicKey } : null, credentialProvenance: 'stored_session' };
+        const encryptedAccount = encryptionMode === 'e2ee' ? await createEncryptedDeploymentAccount(serverId, accountId) : null;
+        const credentials: StoredCredentials = { token, encryption: encryptedAccount?.encryption ?? null,
+            credentialProvenance: 'stored_session' };
         const authored = await registerAuthoredAccountActionRelease(app, accountId, { encryptionMode, primary: {
             manifest, projectRoot: resolve(import.meta.dirname, '../../..'),
             entryPath: resolve(import.meta.dirname, '../../plugins/runtime/deploymentRoleAccount.test-support.ts'),
@@ -122,6 +151,7 @@ it.each(['native compact intent', 'compact repository', 'compact repository buil
             return opened.body;
         });
         const environment = createDeploymentEnvironmentDetailV1();
+        environment.environment.serverId = serverId;
         environment.environment.contentArtifactId = randomUUID();
         environment.environment.owner = { kind: 'account', accountId };
         environment.environment.createdByAccountId = accountId;
@@ -165,7 +195,10 @@ it.each(['native compact intent', 'compact repository', 'compact repository buil
         }
         app.get('/v1/account/encryption', async () => ({ mode: encryptionMode, updatedAt: 1 }));
         app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: encryptionMode,
-            version: 1, updatedAt: 1, contentKeyFingerprint: accountKeys ? computeContentPublicKeyFingerprint(accountKeys.publicKey) : null }));
+            version: 1, updatedAt: 1, ...(encryptedAccount ? {
+                contentKeyFingerprint: computeContentPublicKeyFingerprint(encryptedAccount.encryption.publicKey),
+                signedXWingRecipient: encryptedAccount.signedXWingRecipient,
+            } : {}) }));
         app.get('/v1/account/profile', async () => ({ id: accountId }));
         app.get('/v2/account/settings', async () => ({ content: settingsContent, version: 1 }));
         const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'recorded-linker' }, status: 'connected',
@@ -232,6 +265,16 @@ it.each(['native compact intent', 'compact repository', 'compact repository buil
                 deploymentId: receipt.id, revision: environment.environment.revision, deploymentRevision: receipt.revision, state: receipt.state });
         });
         serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+        if (encryptedAccount) {
+            await updateSettings(settings => ({
+                ...settings, activeServerId: serverId, servers: { ...settings.servers, [serverId]: {
+                    id: serverId, name: 'Deployment fixture Home', serverUrl: serverHttpBaseUrl, webappUrl: serverHttpBaseUrl,
+                    createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
+                    homeConnectionDescriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: serverHttpBaseUrl,
+                        revision: 1, endpoints: [{ kind: 'https', url: serverHttpBaseUrl }] },
+                } },
+            }));
+        }
         await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => authored.publishArtifacts(credentials));
         await put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
         await put(link.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, link.content);
