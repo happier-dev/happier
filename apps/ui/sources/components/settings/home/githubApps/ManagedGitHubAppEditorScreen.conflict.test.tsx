@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 
-import { ManagedGitHubAppsListOutputV1Schema } from '@happier-dev/protocol/identity/githubApps';
+import { MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1, ManagedGitHubAppsListOutputV1Schema } from '@happier-dev/protocol/identity/githubApps';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 const replaceMock = vi.hoisted(() => vi.fn());
 
@@ -29,6 +29,8 @@ installHomeGovernanceBoundaries(harness);
 const { ManagedGitHubAppEditorContent } = await import('./ManagedGitHubAppEditorScreen');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const listPath = '/v1/identity/github-apps/list';
+/** The editor reads its one registration through the list route's exact-registration query. */
+const registrationReadPath = `${listPath}?${MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1}=registration-1`;
 const updatePath = '/v1/identity/github-apps/update';
 
 function readyState(revision: number, githubClientId: string) {
@@ -63,7 +65,8 @@ async function renderEditor() {
         manifestReturn={{ kind: 'home', serverId: surface.scope.serverId }}
         registrationId="registration-1"
     />);
-    await waitForHomeGovernance(() => expect(screen.findByTestId('github-app-client-id')).not.toBeNull());
+    // The editor adopts its registration in an effect after the ready render; typing earlier would be overwritten.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('github-app-client-id')?.props.value).toBe('Iv1.original'));
     return screen;
 }
 
@@ -107,11 +110,11 @@ describe('ManagedGitHubAppEditorContent revision and secret continuity', () => {
 
         await screen.pressByTestIdAsync('github-app-save');
 
-        await waitForHomeGovernance(() => expect(harness.requestsFor(listPath)).toHaveLength(2));
+        await waitForHomeGovernance(() => expect(harness.requestsFor(registrationReadPath)).toHaveLength(2));
         expect(screen.findByTestId('github-app-save')?.props.disabled).toBe(true);
         expect(screen.findByTestId('github-app-reload-conflict')).toBeNull();
         await screen.pressByTestIdAsync('github-app-refresh-conflict');
-        await waitForHomeGovernance(() => expect(harness.requestsFor(listPath)).toHaveLength(3));
+        await waitForHomeGovernance(() => expect(harness.requestsFor(registrationReadPath)).toHaveLength(3));
 
         harness.answer(surface.scope.serverId, listPath, { body: readyState(3, 'Iv1.remote-edit') });
         await act(async () => publishHomeAccountChange(surface.scope.serverId));

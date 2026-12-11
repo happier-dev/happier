@@ -146,18 +146,13 @@ describe('AgentModelsScreen provider settings safety', () => {
     const { installProviderConnectionsCatalogHttpBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
     const stored = installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId, catalog });
     const { AgentModelsScreen } = await import('./AgentModelsScreen');
-    const catalogEngine = await import('@/sync/engine/settings/providerCatalogEngine');
-    const observe = vi.spyOn(catalogEngine, 'observeProviderCatalog');
-    const screen = await (async () => {
-      try {
-        const rendered = await renderScreen(<AgentModelsScreen agentTargetKey={agentTargetKey} runtimeAgentId={kind === 'gateway' ? null : 'codex'} />);
-        await waitForHomeGovernance(() => expect(rendered.findByTestId('agent-models-source-visibility:pc_a')).not.toBeNull());
-        expect(observe).toHaveBeenCalledTimes(1);
-        return rendered;
-      } finally {
-        observe.mockRestore();
-      }
-    })();
+    // Several mounted readers observe the one Account catalog; together they read it once.
+    const catalogReads = () => account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
+      .filter(request => request.method === 'GET').length;
+    const readsBeforeOpen = catalogReads();
+    const screen = await renderScreen(<AgentModelsScreen agentTargetKey={agentTargetKey} runtimeAgentId={kind === 'gateway' ? null : 'codex'} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('agent-models-source-visibility:pc_a')).not.toBeNull());
+    expect(catalogReads() - readsBeforeOpen).toBe(1);
     expect(screen.getTextContent()).not.toContain('Off source model');
     expect(screen.getTextContent()).not.toContain('Hidden favorite model');
     const toggle = screen.findAllByTestId('agent-models-source-visibility:pc_a').find(node => typeof node.props.onValueChange === 'function');

@@ -5,6 +5,7 @@ import { MachineAgentInventoryItemSchema} from '@happier-dev/protocol/capabiliti
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 
@@ -17,6 +18,7 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 const network = await installSessionOpsNetworkBoundary();
 const { createMachineAdministrationTargetSelectionMock } = await import('@/dev/testkit/mocks/machineAdministrationTargetSelection');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { refreshMachineAgents } = await import('@/agents/machineAgents/useMachineAgents');
 const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
 const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
@@ -38,9 +40,10 @@ afterAll(() => network.dispose());
 it('offers retry after a cold inventory projection failure and recovers to the detected agent', async () => {
     const home = await network.addHome('https://agent-detail-cold-failure.example.test', 'cold-account');
     const scope = { serverId: home.id, accountId: 'cold-account' };
-    const machine = createMachineFixture({ id: 'cold-machine', activeAt: Date.now() });
-    const emptyMachine = createMachineFixture({ id: 'empty-machine', activeAt: Date.now() });
+    const machine = createHydratedPlainMachineFixture({ id: 'cold-machine', accountId: scope.accountId, machine: { activeAt: Date.now() } });
+    const emptyMachine = createHydratedPlainMachineFixture({ id: 'empty-machine', accountId: scope.accountId, machine: { activeAt: Date.now() } });
     storage.setState({ machineListByServerId: { [home.id]: [machine, emptyMachine] }, profileScope: scope });
+    publishMachineActivityForTest([machine, emptyMachine]);
     let failed = true;
     const projection = PluginProjectionV2Schema.parse({
         v: 2, generation: 1, installedPackagesById: {},
@@ -92,9 +95,10 @@ it('offers retry after a cold inventory projection failure and recovers to the d
 it('says a failed check once for several machines: one Try again in the section, none on the rows, and it asks them all again', async () => {
     const home = await network.addHome('https://agent-detail-many-failures.example.test', 'many-account');
     const scope = { serverId: home.id, accountId: 'many-account' };
-    const first = createMachineFixture({ id: 'first-machine', activeAt: Date.now() });
-    const second = createMachineFixture({ id: 'second-machine', activeAt: Date.now() });
+    const first = createHydratedPlainMachineFixture({ id: 'first-machine', accountId: scope.accountId, machine: { activeAt: Date.now() } });
+    const second = createHydratedPlainMachineFixture({ id: 'second-machine', accountId: scope.accountId, machine: { activeAt: Date.now() } });
     storage.setState({ machineListByServerId: { [home.id]: [first, second] }, profileScope: scope });
+    publishMachineActivityForTest([first, second]);
     let failed = true;
     const projection = PluginProjectionV2Schema.parse({
         v: 2, generation: 1, installedPackagesById: {},
@@ -147,10 +151,13 @@ it('says a failed check once for several machines: one Try again in the section,
 it('shows each machine’s Install, Update, Remove and Sign in and opens that machine’s setup form', async () => {
     const home = await network.addHome('https://agent-detail-sections.example.test', 'detail-account');
     const scope = { serverId: home.id, accountId: 'detail-account' };
-    const machines = ['install', 'update', 'signin'].map(id => createMachineFixture({
-        id, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, displayName: `Machine ${id}`, host: id },
-    }));
+    // Install, Update and Remove are Manage actions: the person's own hydrated Machines carry that role.
+    const machines = ['install', 'update', 'signin'].map(id => createHydratedPlainMachineFixture({ id, accountId: scope.accountId, machine: {
+        activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, displayName: `Machine ${id}`, host: id },
+    } }));
     storage.setState({ machineListByServerId: { [home.id]: machines }, profileScope: scope });
+    // A direct snapshot carries rows only; the Machine ingress also answers their presence.
+    publishMachineActivityForTest(machines);
     const projection = PluginProjectionV2Schema.parse({
         v: 2, generation: 1, installedPackagesById: {},
         agentsById: { review: { id: 'review', title: 'Review', capabilities: {
