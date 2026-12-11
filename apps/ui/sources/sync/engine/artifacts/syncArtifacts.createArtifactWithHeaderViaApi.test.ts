@@ -302,13 +302,20 @@ describe('createArtifactWithHeaderViaApi', () => {
     ['plain', DESIGN_WORK_ARTIFACT_KIND_V1, 'application/vnd.happier.design-package.v1'],
     ['e2ee', DESIGN_WORK_ARTIFACT_KIND_V1, 'application/vnd.happier.design-package.v1'],
   ] as const)('opens %s %s binary previews without disclosing a mismatched or substituted payload', async (mode, kind, mime) => {
-    const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(9)) : null;
+    const seed = new Uint8Array(32).fill(9);
+    const encryption = mode === 'e2ee' ? await Encryption.create(seed) : null;
+    const accountId = 'owner';
+    const homeId = 'srv_binary_artifact_owner_test';
+    const recipient = encryption ? await makeSignedAccountResourceRecipient({ accountId, homeId, recoverySecret: seed }) : null;
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
     const added: DecryptedArtifact[] = [];
     let saved: ArtifactCreateRequest | null = null;
     let blob: ArtifactBlobStoredContentV1 | null = null;
     let beforeBlobRead: (() => Promise<void>) | undefined;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/v1/account/encryption/currentness' && recipient) {
+        return Response.json({ mode, version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, ...recipient.projection });
+      }
       if (path === '/v1/account/encryption') return new Response(JSON.stringify({ mode, updatedAt: 0 }));
       if (path === ARTIFACT_UPLOAD_PATH_V1) {
         const body = init?.body;
@@ -342,6 +349,7 @@ describe('createArtifactWithHeaderViaApi', () => {
     const { createArtifactWithHeaderViaApi, fetchArtifactForViewFromApi, fetchArtifactBinaryFromApi } = await import('./syncArtifacts');
     const bytes = new Uint8Array([0, 255, 128, 13, 10]);
     const artifactId = await createArtifactWithHeaderViaApi({ credentials: { token: 't' }, header: { kind, title: 'Preview' },
+      accountId, homeId, isCurrent: () => true,
       body: { bytes, mime }, encryption, artifactDataKeys, request, addArtifact: artifact => added.push(artifact) });
     if (!saved || !blob) throw new Error('Missing uploaded bytes');
     const wire: ArtifactCreateRequest = saved;
