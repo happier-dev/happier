@@ -44,6 +44,7 @@ import { createNativeCaddyStartFirstRoutes } from '@/machines/reachability/nativ
 import type { OwnServerDeploymentTargetHostInput, OwnServerDeploymentRuntime } from './ownServerDeploymentTarget';
 import { readEnvironmentDomainSecretLaunchAdmissionForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
+import { notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureObservation';
 import { createCloudflareConnectorSetupSteps, createCloudflareConnectorRemovalSteps,
     ensureNativeCloudflareConnector, observeNativeCloudflareConnector, removeNativeCloudflareConnector,
     type MachineSetupApplyResultV1 } from '@happier-dev/cli-common/machineSetup';
@@ -553,6 +554,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                 };
                 if (remove) {
                     const removed = await removeNativeCloudflareConnector(connector, { run: acquired.run, signal });
+                    notifyInstalledInfrastructureDeclarationChanged(host.machineId);
                     if (removed.status !== 'removed') return refuse(removed.reason, 'details' in removed ? removed.details : undefined);
                 }
                 let applied: MachineSetupApplyResultV1 | undefined;
@@ -573,6 +575,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                 if (!applied) return refuse('outcome_unknown');
                 if (!remove) {
                     const ready = await ensureNativeCloudflareConnector(connector, { run: acquired.run, signal, setupResult: applied });
+                    notifyInstalledInfrastructureDeclarationChanged(host.machineId);
                     if (ready.status !== 'ready') return refuse('reason' in ready ? ready.reason : 'native_effect_failed',
                         'details' in ready ? ready.details : undefined);
                 }

@@ -1,6 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceHandle } from '@happier-dev/plugin-sdk/managed-services';
 import { MachineInfrastructureServiceIdentityV1Schema, type MachineInfrastructureServiceIdentityV1 } from '@happier-dev/protocol/local/services/serviceIdentityV1';
+import type { ManagedServiceUnavailableReasonV1 } from '@happier-dev/protocol/local/services/nativeLogsV1';
 import type { MachineServiceNativeRuntimeFactsV1 } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { MANAGED_SERVICE_NUMERIC_CONTRACT } from './managedServiceSpecNormalization';
@@ -17,6 +18,7 @@ export type InfrastructureServiceDeclaration = Readonly<{
     name: string;
     signal: AbortSignal;
     lifecycle: Pick<ProjectBuiltinNativeLifecycle, 'inspect'> & Required<Pick<ProjectBuiltinNativeLifecycle, 'observe'>>;
+    readUnavailableReason?: () => ManagedServiceUnavailableReasonV1 | undefined;
 }>;
 
 export type InfrastructureManagedServiceHandle = ManagedServiceHandle & InfrastructureServiceTarget & Readonly<{
@@ -33,6 +35,7 @@ export type InfrastructureManagedServiceHandle = ManagedServiceHandle & Infrastr
     retirementSignal: AbortSignal;
     readHealthSnapshot(): ManagedServiceProcessHealthSnapshot;
     readNativeRuntimeFacts(): MachineServiceNativeRuntimeFactsV1;
+    readUnavailableReason?: () => ManagedServiceUnavailableReasonV1 | undefined;
     readLogs?: never;
     watchLogs?: never;
     readAccounting?: never;
@@ -73,6 +76,10 @@ export function createInfrastructureManagedServices(input: Omit<MachineOwnerPort
         const native = declaration.lifecycle;
         let facts: MachineServiceNativeRuntimeFactsV1 = { configuration: null, observedAt: null, freshness: 'unavailable' };
         const retain = (observation: Awaited<ReturnType<typeof native.inspect>>) => {
+            if (declaration.readUnavailableReason?.()) {
+                facts = { configuration: null, observedAt: null, freshness: 'unavailable' };
+                return { phase: 'unknown' as const, readiness: 'not_reported' as const, endpoint: null };
+            }
             facts = observation.phase === 'unknown'
                 ? { configuration: null, observedAt: null, freshness: 'unavailable' }
                 : { configuration: null, observedAt: Date.now(), freshness: 'current',
@@ -115,6 +122,7 @@ export function createInfrastructureManagedServices(input: Omit<MachineOwnerPort
                 kind: 'infrastructure', lifecyclePurpose: 'infrastructure', endpointKind: 'native',
                 name: declaration.name, serviceId: identity.serviceId, instanceId: process.snapshot().instanceId,
                 isCurrent, retirementSignal: lifetime.signal, readHealthSnapshot: () => process.snapshot(), readNativeRuntimeFacts: () => facts,
+                ...(declaration.readUnavailableReason ? { readUnavailableReason: declaration.readUnavailableReason } : {}),
                 capabilities: { exec: false, start: false, stop: false, restart: false, logs: false, accounting: false },
                 async stop() { return unavailable(); },
                 async dispose() { lifetime.abort('Infrastructure observation detached'); await wrapped.dispose(); },

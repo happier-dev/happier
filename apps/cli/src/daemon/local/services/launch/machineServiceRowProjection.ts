@@ -74,26 +74,28 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                     && handle.instance.adapter.localId === 'compose');
             const displayName = compose && snapshot.nativeDisplayName !== undefined
                 && isHappierComposeName(snapshot.nativeDisplayName) ? name : snapshot.nativeDisplayName;
+            const unavailableReason = handle.kind === 'infrastructure' ? handle.readUnavailableReason?.() : undefined;
             const native = snapshot.mode === 'native'
-                ? { phase: snapshot.nativePhase ?? 'unknown', readiness: snapshot.readiness ?? 'not_reported',
+                ? { phase: unavailableReason ? 'unknown' as const : (snapshot.nativePhase ?? 'unknown'),
+                    readiness: unavailableReason ? 'not_reported' as const : (snapshot.readiness ?? 'not_reported'),
                     ...(displayName !== undefined ? { displayName } : {}),
                     ...(handle.kind === 'adopted' && snapshot.nativeComposeServices !== undefined
                         ? { composeServices: snapshot.nativeComposeServices } : {}) } as const
                 : undefined;
             const facts = handle.readNativeRuntimeFacts?.();
-            const freshness = facts?.freshness === 'current' ? 'current' : 'unavailable';
-            const status = freshness !== 'current' || snapshot.nativePhase === 'unknown' ? 'unknown'
+            const freshness = unavailableReason || facts?.freshness !== 'current' ? 'unavailable' : 'current';
+            const status = unavailableReason || freshness !== 'current' || snapshot.nativePhase === 'unknown' ? 'unknown'
                 : snapshot.state === 'unhealthy' || snapshot.state === 'stopped' || snapshot.nativePhase === 'stopped'
                     || snapshot.readiness === 'not_ready' ? 'down'
                     : snapshot.state === 'healthy' ? 'up' : 'unknown';
-            const reason = freshness !== 'current' ? 'coverage_unavailable'
+            const reason = unavailableReason ?? (freshness !== 'current' ? 'coverage_unavailable'
                 : snapshot.nativePhase === 'stopped' ? 'stopped'
                     : snapshot.readiness === 'not_ready' ? 'not_ready'
                         : status === 'unknown' && snapshot.nativePhase === 'running' && snapshot.readiness === 'not_reported'
-                            ? DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 : undefined;
+                            ? DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 : undefined);
             const nativeHealth: NonNullable<MachineServiceRowV1['health']> = {
-                status, observedAtMs: facts?.observedAt ?? null, freshness,
-                ...(facts?.healthSince === undefined ? {} : { since: facts.healthSince }),
+                status, observedAtMs: unavailableReason ? null : (facts?.observedAt ?? null), freshness,
+                ...(unavailableReason || facts?.healthSince === undefined ? {} : { since: facts.healthSince }),
                 ...(reason ? { reason } : {}),
                 ...(handle.readHealthSnapshot?.().expectedDown ? { expectedDown: 'stop' } : {}),
             };
@@ -104,7 +106,7 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                 if (!checkResult || statusRank[result.result.status] > statusRank[checkResult.result.status]) checkResult = result;
             }
             const dependencyFailure = handle.kind === 'environment' || handle.kind === 'workspace' ? handle.readDependencyFailure?.() : undefined;
-            const health: NonNullable<MachineServiceRowV1['health']> = nativeHealth.status === 'down' ? nativeHealth : dependencyFailure
+            const health: NonNullable<MachineServiceRowV1['health']> = unavailableReason || nativeHealth.status === 'down' ? nativeHealth : dependencyFailure
                 ? { ...nativeHealth, status: 'down', reason: dependencyFailure.errorCode }
                 : checkResult
                 ? { status: checkResult.result.status, observedAtMs: checkResult.result.observedAt, freshness: 'current',
@@ -127,7 +129,9 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                 serviceId: handle.serviceId,
                 ...projectMachineServiceName({ name, ...(handle.kind === 'adopted' ? { adapter: handle.instance.adapter } : {}) }, { name, identity }),
                 authority: handle.kind === 'adopted' ? 'machine' : handle.kind === 'infrastructure' ? 'infrastructure' : 'project',
-                lifecyclePurpose: handle.lifecyclePurpose, generation: handle.instanceId, state: snapshot.state,
+                lifecyclePurpose: handle.lifecyclePurpose, generation: handle.instanceId,
+                state: unavailableReason || (handle.kind === 'infrastructure' && snapshot.nativePhase === 'unknown') ? 'unknown' : snapshot.state,
+                ...(unavailableReason ? { unavailableReason } : {}),
                 baseUrl: endpoint.ok ? endpoint.endpoint.baseUrl : null,
                 port: endpoint.ok ? endpoint.endpoint.port : null,
                 ...(native ? { native: sameStrictJsonValue(previous?.native, native) ? previous!.native : Object.freeze(native) } : {}),

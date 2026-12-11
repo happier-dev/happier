@@ -31,6 +31,11 @@ type NativeOptions = Readonly<{
 }>;
 const ownerLabel = 'dev.happier.machine-setup.recipe';
 const ownerValue = 'cloudflare-connector@1';
+export const nativeCloudflareConnectorProfile = {
+    id: 'cloudflared',
+    revision: 1,
+    recipeId: ownerValue,
+} as const;
 const tokenStepId = 'cloudflare-connector-token';
 // The vendor's documented first metrics port, fixed only inside this private
 // connector namespace. No host publish, host listener, allocator or poller.
@@ -85,6 +90,105 @@ export function createCloudflareConnectorRemovalSteps(input: Pick<NativeCloudfla
         content: { kind: 'secretGrant', grantRef: input.grantRef } }];
 }
 function escapeDockerName(name: string): string { return name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+type OwnedConnectorDeclaration = Readonly<{
+    status: 'observed';
+    containerId: string;
+    containerName: string;
+    tunnelId: string;
+    replicaIndex: number;
+    running: boolean;
+}>;
+
+function parseOwnedCloudflareConnectorContainer(raw: unknown): OwnedConnectorDeclaration | Readonly<{
+    status: 'unavailable'; reason: 'required_fact_unavailable' | 'foreign_effect_conflict';
+}> {
+    const row = object(raw);
+    const config = object(row?.Config), host = object(row?.HostConfig), state = object(row?.State);
+    const networks = object(object(row?.NetworkSettings)?.Networks);
+    if (!row || typeof row.Id !== 'string' || !/^[a-f0-9]{64}$/u.test(row.Id)
+        || typeof row.Name !== 'string' || !row.Name.startsWith('/') || row.Name.length === 1
+        || typeof state?.Running !== 'boolean' || !config || !host || !networks) {
+        return { status: 'unavailable', reason: 'required_fact_unavailable' };
+    }
+    const mounts = Array.isArray(host.Mounts) ? host.Mounts : [];
+    const mount = mounts.length === 1 ? object(mounts[0]) : undefined;
+    const ports = host.PortBindings === null ? {} : object(host.PortBindings);
+    const capAdd = host.CapAdd === null ? [] : host.CapAdd;
+    const tokenMatch = typeof mount?.Target === 'string'
+        ? /^\/etc\/cloudflared\/happier-([^/]+)\.token$/u.exec(mount.Target)
+        : null;
+    if (!tokenMatch) return { status: 'unavailable', reason: 'foreign_effect_conflict' };
+    let tunnelId: string;
+    try { tunnelId = decodeURIComponent(tokenMatch[1]!); } catch { return { status: 'unavailable', reason: 'foreign_effect_conflict' }; }
+    if (!tunnelId || tokenPath(tunnelId) !== mount?.Target) return { status: 'unavailable', reason: 'foreign_effect_conflict' };
+    const name = row.Name.slice(1);
+    const primary = containerName(tunnelId);
+    let replicaIndex = 1;
+    if (name !== primary) {
+        if (!name.startsWith(`${primary}-`)) return { status: 'unavailable', reason: 'foreign_effect_conflict' };
+        const parsedIndex = Number(name.slice(primary.length + 1));
+        if (!Number.isInteger(parsedIndex) || parsedIndex < 2 || parsedIndex > CLOUDFLARE_TUNNEL_CONNECTOR_LIMIT
+            || name !== containerName(tunnelId, parsedIndex)) {
+            return { status: 'unavailable', reason: 'foreign_effect_conflict' };
+        }
+        replicaIndex = parsedIndex;
+    }
+    const expectedCmd = ['tunnel', '--no-autoupdate', '--metrics', metricsAddress, 'run', '--token=', '--token-file', tokenPath(tunnelId)];
+    if (object(config.Labels)?.[ownerLabel] !== ownerValue
+        || config.User !== '0:0'
+        || JSON.stringify(config.Entrypoint) !== JSON.stringify(['cloudflared'])
+        || JSON.stringify(config.Cmd) !== JSON.stringify(expectedCmd)
+        || object(host.RestartPolicy)?.Name !== 'unless-stopped'
+        || typeof host.NetworkMode !== 'string' || !host.NetworkMode
+        || Object.keys(networks).length !== 1 || !Object.hasOwn(networks, host.NetworkMode)
+        || host.Privileged !== false || host.ReadonlyRootfs !== true || host.PublishAllPorts !== false
+        || !ports || Object.keys(ports).length !== 0 || Array.isArray(host.Binds) && host.Binds.length > 0
+        || !Array.isArray(capAdd) || capAdd.length !== 0
+        || !Array.isArray(host.CapDrop) || !host.CapDrop.includes('ALL')
+        || !Array.isArray(host.SecurityOpt) || !host.SecurityOpt.includes('no-new-privileges')
+        || mount?.Type !== 'bind' || mount.Source !== tokenPath(tunnelId)
+        || mount.Target !== tokenPath(tunnelId) || mount.ReadOnly !== true) {
+        return { status: 'unavailable', reason: 'foreign_effect_conflict' };
+    }
+    return { status: 'observed', containerId: row.Id, containerName: name, tunnelId, replicaIndex, running: state.Running };
+}
+
+/** Recover positively recipe-owned cloudflared containers without launching or querying edge readiness. */
+export async function readNativeCloudflareConnectorDeclarations(options: NativeOptions): Promise<
+    | Readonly<{ status: 'declared'; recipeId: string; connectors: readonly Omit<OwnedConnectorDeclaration, 'status'>[] }>
+    | Readonly<{ status: 'needs_setup' }>
+    | Readonly<{ status: 'unavailable'; reason: 'required_fact_unavailable' }>
+> {
+    const listed = await runDocker(options, ['container', 'ls', '--all', '--no-trunc', '--filter',
+        `label=${ownerLabel}=${ownerValue}`, '--format', '{{json .ID}}']);
+    if (listed.code !== 0) return { status: 'unavailable', reason: 'required_fact_unavailable' };
+    let ids: unknown[];
+    try { ids = listed.stdout.trim() ? listed.stdout.trim().split('\n').map(line => JSON.parse(line)) : []; }
+    catch { return { status: 'unavailable', reason: 'required_fact_unavailable' }; }
+    const containerIds = ids.filter((id): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/u.test(id));
+    if (containerIds.length === 0) return { status: 'needs_setup' };
+    const inspected = await runDocker(options, ['container', 'inspect', '--', ...containerIds]);
+    if (inspected.code !== 0) return { status: 'unavailable', reason: 'required_fact_unavailable' };
+    let rows: unknown;
+    try { rows = JSON.parse(inspected.stdout); } catch { return { status: 'unavailable', reason: 'required_fact_unavailable' }; }
+    if (!Array.isArray(rows)) return { status: 'unavailable', reason: 'required_fact_unavailable' };
+    const connectors: Omit<OwnedConnectorDeclaration, 'status'>[] = [];
+    for (const raw of rows) {
+        const parsed = parseOwnedCloudflareConnectorContainer(raw);
+        if (parsed.status === 'observed') {
+            const { status: _status, ...connector } = parsed;
+            connectors.push(connector);
+        }
+    }
+    if (connectors.length === 0) return { status: 'needs_setup' };
+    connectors.sort((a, b) => a.containerId.localeCompare(b.containerId));
+    return { status: 'declared', recipeId: ownerValue, connectors };
+}
+
+export function nativeCloudflareConnectorContainerMatchesDeclaration(raw: unknown): boolean {
+    return parseOwnedCloudflareConnectorContainer(raw).status === 'observed';
+}
 
 type OwnedContainer = Readonly<{ status: 'observed'; containerId: string; running: boolean; restarts: number }>;
 async function inspect(input: ContainerInput, options: NativeOptions, name: string): Promise<OwnedContainer

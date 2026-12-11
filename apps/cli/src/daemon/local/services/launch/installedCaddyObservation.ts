@@ -5,20 +5,22 @@ import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo
 import type { InfrastructureServiceDeclaration } from '@/plugins/runtime/invocation/services/infrastructureManagedServices';
 import { readNativeComposeEngine } from './nativeComposeEngine';
 import { observeDockerEngine, openDockerEngineEvents } from './dockerEngineObservation';
+import {
+    notifyInstalledInfrastructureDeclarationChanged,
+    observeInstalledInfrastructureDeclarationChanges,
+} from './installedInfrastructureObservation';
 
 const unknown: ManagedServiceNativeObservationV1 = { phase: 'unknown', readiness: 'not_reported', endpoint: null };
 const stopped: ManagedServiceNativeObservationV1 = { phase: 'stopped', readiness: 'not_ready', endpoint: null };
 const running: ManagedServiceNativeObservationV1 = { phase: 'running', readiness: 'not_reported', endpoint: null };
-const declarationListeners = new Set<(machineId: string) => void>();
 
 /** Wakes on the recipe's settled native install/replace, after its effect. */
 export function notifyInstalledCaddyDeclarationChanged(machineId: string): void {
-    for (const listener of declarationListeners) listener(machineId);
+    notifyInstalledInfrastructureDeclarationChanged(machineId);
 }
 
 export function observeInstalledCaddyDeclarationChanges(listener: (machineId: string) => void): () => void {
-    declarationListeners.add(listener);
-    return () => { declarationListeners.delete(listener); };
+    return observeInstalledInfrastructureDeclarationChanges(listener);
 }
 
 /** Inventory and events use the installed daemon's exact Docker profile. This

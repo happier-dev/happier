@@ -1,6 +1,5 @@
 import type { ApiMachineClient } from '../apiMachine';
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol';
-import { nativeCaddyProfile } from '@happier-dev/cli-common/machineSetup';
 import { createMachineServicesRuntime } from '@/daemon/local/services/launch/machineServices';
 import { machineServiceAdmissionFailure } from '@/daemon/local/services/launch/machineServiceFailure';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -8,7 +7,10 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { MachineServiceActionDirectTargetInvocation } from '@/session/actions/createCliActionDeps';
 import type { MachineMetadataChange } from './machineMetadataPublication';
 import { logger } from '@/ui/logger';
-import { observeInstalledCaddyDeclarationChanges, readInstalledCaddyService } from '@/daemon/local/services/launch/installedCaddyObservation';
+import {
+    observeInstalledInfrastructureDeclarationChanges,
+    readInstalledInfrastructureServices,
+} from '@/daemon/local/services/launch/installedInfrastructureObservation';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { attachInfrastructureServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 
@@ -28,7 +30,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
     let started = false;
     let releaseConnection: (() => void) | undefined;
     let unsubscribe: (() => void) | null = null;
-    let unsubscribeCaddy: (() => void) | undefined;
+    let unsubscribeInfrastructure: (() => void) | undefined;
     const lifetime = new AbortController();
     let infrastructureNoticeOwner: Parameters<typeof attachInfrastructureServiceHealthNotices>[0]['owner'] | undefined;
     let infrastructureNoticeSubscription: ReturnType<typeof attachInfrastructureServiceHealthNotices> | undefined;
@@ -77,9 +79,16 @@ export function createApiMachineServicesBinding(input: Readonly<{
                     infrastructureNoticeSubscription = attachInfrastructureServiceHealthNotices({ owner, target, signal: lifetime.signal,
                         readInstalledRuntime: input.readInstalledRuntime });
                 }
-                const caddy = await readInstalledCaddyService(input.machineId, lifetime.signal);
-                if (lifetime.signal.aborted || caddy.status === 'unavailable') return;
-                await owner.reconcileInfrastructureServices({ ...target, sourceId: nativeCaddyProfile.id }, caddy.status === 'ready' ? [caddy.declaration] : []);
+                const sources = await readInstalledInfrastructureServices(input.machineId, lifetime.signal);
+                if (lifetime.signal.aborted) return;
+                for (const source of sources) {
+                    if (lifetime.signal.aborted) return;
+                    if (source.status === 'unavailable') continue;
+                    await owner.reconcileInfrastructureServices(
+                        { ...target, sourceId: source.sourceId },
+                        source.status === 'ready' ? source.declarations : [],
+                    );
+                }
             } finally { await lease.release(); }
         });
         void infrastructurePending.catch(() => {
@@ -90,7 +99,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
         if (disposed || started) return;
         started = true;
         unsubscribe = pluginReloadController.subscribe(() => { wake(); wakeInfrastructure(); });
-        unsubscribeCaddy = observeInstalledCaddyDeclarationChanges(machineId => {
+        unsubscribeInfrastructure = observeInstalledInfrastructureDeclarationChanges(machineId => {
             if (machineId === input.machineId) wakeInfrastructure();
         });
         releaseConnection = input.onConnectionStateChange?.(state => {
@@ -132,7 +141,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
             infrastructureNoticeSubscription?.dispose();
             releaseConnection?.();
             unsubscribe?.();
-            unsubscribeCaddy?.();
+            unsubscribeInfrastructure?.();
             unsubscribe = null;
             await infrastructurePending.catch(() => {});
             await (await initialization)?.dispose();

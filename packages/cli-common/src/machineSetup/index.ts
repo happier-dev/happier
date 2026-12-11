@@ -50,8 +50,9 @@ export { nativeCaddyProfile, createNativeCaddySetupInput, createCaddyContainerSe
     type NativeCaddyPublishedEndpoint, type NativeCaddyServerObservation,
     type NativeCaddySetupInput, type NativeCaddyFirewallExposure, type NativeCaddyContainerResult } from './nativeCaddy.js';
 
-export { createCloudflareConnectorSetupSteps, createCloudflareConnectorRemovalSteps,
-    observeNativeCloudflareConnector, ensureNativeCloudflareConnector, removeNativeCloudflareConnector,
+export { nativeCloudflareConnectorProfile, createCloudflareConnectorSetupSteps, createCloudflareConnectorRemovalSteps,
+    observeNativeCloudflareConnector, readNativeCloudflareConnectorDeclarations, nativeCloudflareConnectorContainerMatchesDeclaration,
+    ensureNativeCloudflareConnector, removeNativeCloudflareConnector,
     type NativeCloudflareConnectorSelection, type NativeCloudflareConnectorInput,
     type NativeCloudflareConnectorObservation, type NativeCloudflareConnectorResult,
     type NativeCloudflareConnectorRemovalResult } from './nativeCloudflare.js';

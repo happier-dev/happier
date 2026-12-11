@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, expect, it } from 'vitest';
 import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan, type MachineRecipeStepV1 } from './index.js';
 import { createMachineSetupNativeBackend, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from './nativeBackend.js';
-import { createCloudflareConnectorSetupSteps, ensureNativeCloudflareConnector, observeNativeCloudflareConnector, removeNativeCloudflareConnector,
+import { createCloudflareConnectorSetupSteps, ensureNativeCloudflareConnector, nativeCloudflareConnectorContainerMatchesDeclaration, observeNativeCloudflareConnector, readNativeCloudflareConnectorDeclarations, removeNativeCloudflareConnector,
     type NativeCloudflareConnectorInput } from './nativeCloudflare.js';
 
 const roots: string[] = [];
@@ -248,4 +248,61 @@ it('stops waiting for a connecting connector when the operation is cancelled', a
     const setupResult = await settled();
     await expect(ensureNativeCloudflareConnector(input, { run: f.run, signal: operation.signal, setupResult })).rejects.toThrow();
     expect(f.commands.filter(command => command.args.at(-1) === 'ready')).toHaveLength(1);
+});
+
+it('discovers positively recipe-owned cloudflared declarations and rejects foreign containers', async () => {
+    const ownedId = 'b'.repeat(64);
+    const foreignId = 'c'.repeat(64);
+    const ownedRow = {
+        Id: ownedId,
+        Name: `/happier-cloudflared-${input.tunnelId}`,
+        Config: {
+            Image: input.connector.imageRef,
+            User: '0:0',
+            Entrypoint: ['cloudflared'],
+            Cmd: ['tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:20241', 'run', '--token=', '--token-file', tokenPath],
+            Labels: { 'dev.happier.machine-setup.recipe': 'cloudflare-connector@1' },
+        },
+        HostConfig: {
+            RestartPolicy: { Name: 'unless-stopped' },
+            NetworkMode: input.networkName,
+            Privileged: false,
+            ReadonlyRootfs: true,
+            PublishAllPorts: false,
+            PortBindings: {},
+            Binds: null,
+            CapAdd: null,
+            CapDrop: ['ALL'],
+            SecurityOpt: ['no-new-privileges'],
+            Mounts: [{ Type: 'bind', Source: tokenPath, Target: tokenPath, ReadOnly: true }],
+        },
+        NetworkSettings: { Networks: { [input.networkName]: {} } },
+        State: { Running: true, Status: 'running', RestartCount: 0 },
+    };
+    const foreignRow = { ...ownedRow, Id: foreignId, Config: { ...ownedRow.Config, Labels: {} } };
+    expect(nativeCloudflareConnectorContainerMatchesDeclaration(ownedRow)).toBe(true);
+    expect(nativeCloudflareConnectorContainerMatchesDeclaration(foreignRow)).toBe(false);
+
+    const declared = await readNativeCloudflareConnectorDeclarations({
+        async run(command) {
+            if (command.args[0] === 'container' && command.args[1] === 'ls') {
+                return { code: 0, stdout: `${JSON.stringify(ownedId)}\n${JSON.stringify(foreignId)}\n`, stderr: '' };
+            }
+            if (command.args[0] === 'container' && command.args[1] === 'inspect') {
+                return { code: 0, stdout: JSON.stringify([ownedRow, foreignRow]), stderr: '' };
+            }
+            return { code: 1, stdout: '', stderr: '' };
+        },
+    });
+    expect(declared).toEqual({
+        status: 'declared',
+        recipeId: 'cloudflare-connector@1',
+        connectors: [{
+            containerId: ownedId,
+            containerName: `happier-cloudflared-${input.tunnelId}`,
+            tunnelId: input.tunnelId,
+            replicaIndex: 1,
+            running: true,
+        }],
+    });
 });
