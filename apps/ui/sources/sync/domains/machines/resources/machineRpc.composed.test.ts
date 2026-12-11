@@ -98,6 +98,12 @@ async function withMachineHome(run: (home: Readonly<{
         socket.on(SOCKET_RPC_EVENTS.CANCEL, (raw: { requestId: string }) => { cancellations.push(raw.requestId); });
         socket.on(SOCKET_RPC_EVENTS.CALL, async (raw: { method: string; params: unknown; requestId: string }, acknowledge: (reply: unknown) => void) => {
             const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, raw.params, raw.method);
+            if (raw.method.endsWith(`:${RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT}`)) {
+                // A daemon without the pushed Vitals stream refuses its source admission; live demand then uses the legacy watch.
+                acknowledge({ ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
+                    { protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } }, request.callId) });
+                return;
+            }
             const call: MachineCall = { method: raw.method.split(':').slice(1).join(':'), requestId: raw.requestId, params: request.params,
                 reply: async value => { acknowledge({ ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, value, request.callId) }); },
                 push: async value => {
