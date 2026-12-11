@@ -334,6 +334,22 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'terminal':
         case 'terminal/connect':
             return has('terminal-connect-surface-head') && has('terminal-connect-next');
+        case 'changelog':
+            return body.querySelector('[data-testid^="changelog-ask-happier-"]') !== null;
+        case 'settings/appearance/themes/export':
+            return has('settings-theme-profile-export-screen');
+        case 'settings/notifications/push':
+            return has('settings-notifications-push-troubleshooting');
+        case 'settings/plugins/development':
+            return has('settings.plugins.management.development.action.create');
+        case 'settings/profiles/new':
+            return has('profile-slim-name');
+        case 'settings/roles/new':
+            return has('settings.roles.draft.name');
+        case 'settings/skills/new':
+            return has('skill.draft.instructions');
+        case 'settings/connected-services':
+            return has('connected-services-first-run');
         case 'settings/desktop':
             return has('settings-desktop-unavailable');
         case 'settings/attachments':
