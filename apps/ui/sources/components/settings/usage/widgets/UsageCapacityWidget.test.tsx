@@ -90,9 +90,9 @@ it('loads exact PlanFit history only while existing plan details are expanded', 
           frames.push({ index, kind: 'source', value: resolution });
           if (query.includeCurrent) frames.push({ index, kind: 'record', value: { status: 'resolved', body: row } });
         }
-        if (query.includeCoverage) frames.push({ index, kind: 'summary', value: { status: 'resolved',
+        if ('includeCoverage' in query && query.includeCoverage) frames.push({ index, kind: 'summary', value: { status: 'resolved',
           summaries: [{ dayStartAtMs: today, content: { t: 'plain', v: summary }, coverage }], missingDays: [] } });
-        if (query.projection) {
+        if ('projection' in query && query.projection) {
           exactReads++;
           frames.push({ index, kind: 'projection', value: { status: 'resolved', etag: null, body: { projection: null, complete: false } } });
         }
@@ -187,8 +187,8 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
             frames.push({ index, kind: 'source', value: readResolution() });
             if (query.includeCurrent) frames.push({ index, kind: 'record', value: { status: 'resolved', body: readRecord() } });
           }
-          if (query.includeCoverage) frames.push({ index, kind: 'summary', value: { status: 'resolved', summaries: [], missingDays: [] } });
-          if (query.projection) frames.push({ index, kind: 'projection', value: { status: 'resolved', etag: null,
+          if ('includeCoverage' in query && query.includeCoverage) frames.push({ index, kind: 'summary', value: { status: 'resolved', summaries: [], missingDays: [] } });
+          if ('projection' in query && query.projection) frames.push({ index, kind: 'projection', value: { status: 'resolved', etag: null,
             body: { projection, complete: projection !== null } } });
           return frames;
         });

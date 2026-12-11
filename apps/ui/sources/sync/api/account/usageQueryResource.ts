@@ -336,7 +336,7 @@ function withoutUsageSharedQuota(slice: UsageQueryResultSlice): UsageQueryResult
     return { ...owned, sources, pending: owned.pending || aggregate.status === 'pending' };
 }
 
-function readRetainedSharedQuota(previous: UsageQueryBatchResult | undefined) {
+function readRetainedSharedQuota(previous: UsageQueryBatchResult | undefined): ReadonlyMap<string, readonly UsageSharedQuotaRead[]> {
     const shares = new Map<string, readonly UsageSharedQuotaRead[]>();
     for (const slice of previous?.results ?? []) {
         const reads = readSharedQuotaProjection(slice);
