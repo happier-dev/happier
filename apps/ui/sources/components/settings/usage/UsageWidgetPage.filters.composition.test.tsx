@@ -2736,8 +2736,8 @@ describe('mounted Usage page scope commands', () => {
             });
             expect.soft(frame(sessionValue)?.props.sourceHeld).toBe(false);
             expect.soft(frameSlot(sessionValue, 'source.held')).toBeNull();
-            // A phone keeps a short caption beside the title (lab d2top-P), so no line beneath is held for it.
-            expect(frameSlot(models, 'source.held')).toBeNull();
+            // The phone reserves a line for the wrapping caption. On desktop it fits beside the title.
+            expect(frameSlot(models, 'source.held') !== null).toBe(width === 390);
         } finally {
             read.resolve();
         }
@@ -2749,6 +2749,7 @@ describe('mounted Usage page scope commands', () => {
         });
         // The group also contains the Models source. Read each card's own slot by its full ID.
         expect(frameSlot(models, 'source')).not.toBeNull();
+        expect(frameSlot(models, 'source.held')).toBeNull();
         expect(frameSlot(sessionValue, 'source')).toBeNull();
         expect(frameSlot(sessionValue, 'source.held')).toBeNull();
     });
@@ -2842,16 +2843,23 @@ describe('mounted Usage page scope commands', () => {
         vi.spyOn(Date, 'now').mockReturnValue(nowMs);
         const releaseCoach = createDeferred<void>();
         const { session, facts, turns } = createOverviewEvidenceFixture('cold-overview-session', nowMs);
-        const accountingStarted = createDeferred<void>();
         const releaseAccounting = createDeferred<void>();
-        const quotaStarted = createDeferred<void>();
         const releaseQuota = createDeferred<void>();
+        let accountingStarted = false;
+        let quotaStarted = false;
         const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };
         const source = { bindingKind: 'account' as const, ref };
         const recordKey = { providerId: 'codex', accountSubjectId: ref.accountId, subjectKind: 'account', quotaScope: 'account' } as const;
         const record = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
             providerId: 'codex', accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: nowMs, fetchedAtMs: nowMs,
             staleAfterMs: 600_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_empty', meters: [] });
+        const resolveQuota = () => ({ source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: record.staleAfterMs });
+        const readQuota = async () => {
+            quotaStarted = true;
+            await releaseQuota.promise;
+            return { content: { t: 'plain' as const, v: record },
+                metadata: { fetchedAt: nowMs, staleAfterMs: record.staleAfterMs, status: 'ok' as const }, sources: [source] };
+        };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-cold-overview-evidence.test', accountId: 'account-a',
             profile: { connectedAccountsV4: connected ? [{ ref, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
@@ -2862,19 +2870,16 @@ describe('mounted Usage page scope commands', () => {
                 }));
                 if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
                 if (request.path === '/v2/usage/query') {
-                    accountingStarted.resolve();
+                    accountingStarted = true;
                     if (connected) await releaseAccounting.promise;
                     return Response.json(accounting);
                 }
                 if (request.path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || request.path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1)
                     return Response.json({ status: 'deleted', revision: 1 });
-                if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json({ source,
-                    recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 });
-                if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
-                    quotaStarted.resolve();
-                    await releaseQuota.promise;
-                    return Response.json({ content: { t: 'plain', v: record }, metadata: { fetchedAt: nowMs, staleAfterMs: 600_000, status: 'ok' }, sources: [source] });
-                }
+                const coverage = serveProviderUsageCoverage(request, { resolve: resolveQuota, readRecord: readQuota });
+                if (coverage) return coverage;
+                if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json(resolveQuota());
+                if (request.path === '/v4/connect/qualified/provider-account-usage/record') return Response.json(await readQuota());
                 if (request.path === '/v4/connect/qualified/provider-account-usage/history') return Response.json({ entries: [], nextCursor: null });
                 if (request.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
                     signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
@@ -2907,11 +2912,13 @@ describe('mounted Usage page scope commands', () => {
         const evidenceReads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
             .map(request => UsageSessionEvidenceRequestSchema.parse(request.body));
         try {
-            // With no plan connected, Projections leaves Overview beside the one Limits connect scene (82 follow-up).
+            // Reserve Projections while a connected allowance is still arriving.
             await waitForHomeGovernance(() => expect(screen.findAllByType(WidgetSurface)).toHaveLength(connected ? 7 : 6));
             if (connected) {
-                await accountingStarted.promise;
-                await quotaStarted.promise;
+                await waitForHomeGovernance(() => {
+                    expect(accountingStarted, 'accounting was admitted').toBe(true);
+                    expect(quotaStarted, 'the connected allowance was admitted').toBe(true);
+                });
                 releaseQuota.resolve();
                 await flushHookEffects({ cycles: 40 });
                 releaseAccounting.resolve();
@@ -2919,6 +2926,7 @@ describe('mounted Usage page scope commands', () => {
             await waitForHomeGovernance(() => {
                 expect(screen.findAllByType(UsagePeriodSummaryWidget)).toHaveLength(1);
                 expect(screen.findAllByType(UsageCoachWidget)).toHaveLength(1);
+                expect(screen.findAllByType(WidgetSurface), 'settled empty meters fold Projections').toHaveLength(6);
             });
             await waitForHomeGovernance(() => {
                 expect(evidenceReads()).toHaveLength(2);
