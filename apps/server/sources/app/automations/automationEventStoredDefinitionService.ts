@@ -5,6 +5,7 @@ import { AutomationEventStoredDefinitionProjectionV1Schema, AutomationEventStore
 import { PluginWebhookInvocationReferenceV1Schema, type PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
@@ -147,23 +148,41 @@ function assignedEventWatcherWhere(caller: AutomationEventStoredDefinitionsReadC
     };
 }
 
+function exactEventDefinitionWhere(definition: AutomationEventAdmitDefinitionSelectorV1) {
+    return { id: definition.triggerId, automationId: definition.automationId,
+        revision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId };
+}
+
 function eventDefinitionWhere(params: Readonly<{
     accountId: string;
     caller: AutomationEventStoredDefinitionsReadCallerV1;
-    input: Pick<AutomationEventSourcesListInputV1, "transport">;
+    input: Pick<AutomationEventSourcesListInputV1, "transport" | "definition">;
+    previewEnvironmentId?: string;
+    admittedPreviewCreate?: boolean;
     durablePushEndpointIds?: string[];
     lastTriggerId?: string;
 }>) {
+    const active = activeEventDefinitionWhere(params);
     const base = {
-        ...activeEventDefinitionWhere(params),
+        ...active,
+        ...(params.previewEnvironmentId === undefined ? {} : {
+            automation: { ...active.automation, deploymentEnvironmentId: params.previewEnvironmentId,
+                deploymentPreviewRole: 'preview_admission' as const },
+        }),
         ...(params.lastTriggerId === undefined ? {} : { id: { gt: params.lastTriggerId } }),
+        ...(params.input.definition === undefined ? {} : exactEventDefinitionWhere(params.input.definition)),
     };
     if (params.input.transport.kind === "checkpointedPull"
         || params.input.transport.kind === "socket") {
+        // A signed Create can read the requester's enrolled Source after its controller moves.
+        const watcher = params.previewEnvironmentId !== undefined && params.admittedPreviewCreate
+            ? { watcherPluginId: params.caller.pluginId, watcherMachineId: { not: null },
+                watcherMachineInstallationId: { not: null }, watcherMaterializationId: { not: null } }
+            : assignedEventWatcherWhere(params.caller);
         return {
             ...base,
             observationTransport: params.input.transport.kind,
-            ...assignedEventWatcherWhere(params.caller),
+            ...watcher,
         };
     }
     return {
@@ -182,14 +201,21 @@ export async function isActiveAutomationEventWatcherDefinitionTx(params: Readonl
     caller: AutomationEventStoredDefinitionsReadCallerV1;
     callerVersion: string;
     selector: AutomationEventAdmitDefinitionSelectorV1;
+    previewEnvironmentId?: string;
+    admittedPreviewCreate?: boolean;
 }>): Promise<boolean> {
+    if (params.previewEnvironmentId !== undefined) {
+        return await params.tx.automationTrigger.findFirst({
+            where: { ...eventDefinitionWhere({ ...params,
+                input: { transport: { kind: 'checkpointedPull' }, definition: params.selector } }),
+                eventLocalId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 },
+            select: { id: true },
+        }) !== null;
+    }
     const trigger = await params.tx.automationTrigger.findFirst({
         where: {
             ...activeEventDefinitionWhere(params),
-            id: params.selector.triggerId,
-            automationId: params.selector.automationId,
-            revision: params.selector.triggerRevision,
-            sourceSelectorId: params.selector.sourceSelectorId,
+            ...exactEventDefinitionWhere(params.selector),
             OR: [
                 { observationTransport: "checkpointedPull", ...assignedEventWatcherWhere(params.caller) },
                 { observationTransport: "durablePush", webhookEndpointId: { not: null }, observationStartsAt: { not: null } },
@@ -325,12 +351,14 @@ function exactCurrentDurableEndpointMatchesInvocation(
 /**
  * Canonical, caller-scoped private source-definition read. It never projects
  * plaintext to a plugin: it returns only the mode-tagged stored envelope for
- * the exact materialization and leaves unsealing to the Account crypto owner.
+ * the admitted Source and leaves unsealing to the Account crypto owner.
  */
 export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
     accountId: string;
     caller: AutomationEventStoredDefinitionsReadCallerV1;
     input: unknown;
+    previewEnvironmentId?: string;
+    admittedPreviewCreate?: boolean;
     webhookInvocationReference?: unknown;
 }>): Promise<AutomationEventStoredDefinitionsReadResultV1> {
     const input = AutomationEventSourcesListInputV1Schema.parse(params.input);
@@ -478,6 +506,10 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 accountId: params.accountId,
                 caller: params.caller,
                 input,
+                ...(params.previewEnvironmentId === undefined ? {} : {
+                    previewEnvironmentId: params.previewEnvironmentId,
+                    ...(params.admittedPreviewCreate ? { admittedPreviewCreate: true } : {}),
+                }),
                 ...(input.transport.kind === "durablePush"
                     ? { durablePushEndpointIds: durablePushEndpoints.map((endpoint) => endpoint.webhookEndpointId) }
                     : {}),
