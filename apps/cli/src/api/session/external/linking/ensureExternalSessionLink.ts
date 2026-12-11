@@ -1,13 +1,11 @@
 import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { resolveSessionIdPrefixScanMaxPages } from '@/session/query/sessionIdPrefixScanBudget';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { resolveExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData, RuntimeDescriptorV1, SessionOwnerMetadataV1, SessionSharedMetadataV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 
 import type { StoredCredentials } from '@/persistence';
 import {
-  fetchSessionsPage,
   getOrCreateSessionByTag,
   lookupSessionsByTags,
   type RawSessionListRow,
@@ -16,7 +14,6 @@ import {
 import {
   tryDecryptSessionMetadata,
   tryDecryptSessionOwnerMetadata,
-  tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
 import {
@@ -39,30 +36,65 @@ import {
   resolveHostedExternalSessionIdentityProof,
 } from './hostedExternalSessionIdentity';
 
-import { buildExternalSessionMetadata, refreshExistingExternalSessionMetadataIfNeeded, normalizeNullableString, assertExternalSessionLinkCommitPrecondition } from './linkedMetadata';
+import { buildExternalSessionMetadata, refreshExistingExternalSessionMetadataIfNeeded, assertExternalSessionLinkCommitPrecondition } from './linkedMetadata';
 import { publishLinkedSessionProject } from './projectPublication';
+import {
+  createExternalSessionAccountScanStats,
+  readExternalSessionAccountRows,
+  type ExternalSessionAccountScanRow,
+  type ExternalSessionAccountScanStats,
+} from './externalSessionAccountScan';
+import {
+  claimExternalSessionIdentity,
+  isExternalSessionIdentityBackfillComplete,
+  metadataProvesConnectedServiceGroup,
+  metadataProvesExternalHistoryImportIdentity,
+  metadataProvesExternalSessionGroupIdentity,
+  metadataProvesExternalSessionIdentity,
+} from './externalSessionIdentity';
+import { logger } from '@/utils/logger';
+import { resolveSessionIdPrefixScanMaxPages } from '@/session/query/sessionIdPrefixScanBudget';
 export { buildExternalSessionMetadata } from './linkedMetadata';
-
 
 function createExistingSessionTagLookup(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   signal?: AbortSignal;
+  /** Counts the Account pages this link operation fetched and decrypted. */
+  stats?: ExternalSessionAccountScanStats;
 }>) {
-  // Released-tag recovery examines the same Account inventory in priority
-  // order. Reuse each page and owner view only within this link operation;
-  // the selected live link is still re-read and identity-checked before refresh.
-  const pages = new Map<string, ReturnType<typeof fetchSessionsPage>>();
-  const metadataByRow = new WeakMap<RawSessionListRow, ReturnType<typeof tryDecryptSessionOwnerMetadataView>>();
+  // Only a Machine whose released rows are not indexed yet reaches this scan
+  // (see `isExternalSessionIdentityBackfillComplete`). It examines the bounded
+  // Account pages in priority order, reading each page once per link operation
+  // however many released tags it tries; the selected live link is still
+  // re-read and identity-checked before refresh.
+  let pages: AsyncGenerator<ExternalSessionAccountScanRow> | null = null;
+  const readRows: ExternalSessionAccountScanRow[] = [];
+  async function* rowsInPriorityOrder(): AsyncGenerator<ExternalSessionAccountScanRow> {
+    yield* readRows;
+    pages ??= readExternalSessionAccountRows({
+      credentials: params.credentials,
+      accountEncryptionMode: params.accountEncryptionMode,
+      maxPagesPerStorage: resolveSessionIdPrefixScanMaxPages(),
+      ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.stats ? { stats: params.stats } : {}),
+    });
+    for (;;) {
+      const next = await pages.next();
+      if (next.done) return;
+      readRows.push(next.value);
+      yield next.value;
+    }
+  }
   return async (lookup: Readonly<{
     tag: string;
     metadataMatches?: (
       metadata: Readonly<Record<string, unknown>>,
-      row: RawSessionListRow,
+      row: ExternalSessionAccountScanRow,
     ) => boolean;
     metadataIdentityMatches?: (
       metadata: Readonly<Record<string, unknown>>,
-      row: RawSessionListRow,
+      row: ExternalSessionAccountScanRow,
     ) => boolean;
   }>): Promise<Readonly<{
     sessionId: string;
@@ -71,74 +103,43 @@ function createExistingSessionTagLookup(params: Readonly<{
     currentStorageState: RawSessionListRow['currentStorageState'];
     currentStorageStateWasOmitted: boolean;
   }> | null> => {
-    const maxPages = resolveSessionIdPrefixScanMaxPages();
-    const scan = async (archivedOnly: boolean): Promise<Readonly<{
-      sessionId: string;
-      persistedTag: string;
-      metadata: Readonly<Record<string, unknown>>;
-      currentStorageState: RawSessionListRow['currentStorageState'];
-      currentStorageStateWasOmitted: boolean;
-    }> | null> => {
-      let cursor: string | undefined;
-      for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-        if (params.signal?.aborted) {
-          throw new ExternalSessionProviderFailureError({
-            code: 'cancelled', message: 'external_session_link_cancelled', operation: 'externalSession.lookupByTags',
-          });
-        }
-        const key = JSON.stringify([archivedOnly, cursor ?? null]);
-        let pending = pages.get(key);
-        if (!pending) {
-          pending = fetchSessionsPage({
-            token: params.credentials.token,
-            cursor,
-            limit: 200,
-            archivedOnly,
-            ...(params.signal ? { signal: params.signal } : {}),
-          });
-          pages.set(key, pending);
-        }
-        const page = await pending;
-        for (const row of page.sessions) {
-          if (!metadataByRow.has(row)) metadataByRow.set(row, tryDecryptSessionOwnerMetadataView({
-            credentials: params.credentials,
-            rawSession: row,
-            accountEncryptionMode: params.accountEncryptionMode,
-          }));
-          const meta = metadataByRow.get(row) ?? null;
-          const rowTagRaw = meta?.['tag'];
-          const rowTag = typeof rowTagRaw === 'string' ? rowTagRaw.trim() : '';
-          if (meta !== null && rowTag === lookup.tag) {
-            const linked = resolveLinkedExternalSessionMetadataV1(meta, 'stored');
-            if (!linked.ok && linked.error !== 'linked_session_not_found') {
-              throw new ExternalSessionProviderFailureError({
-                code: 'conflict',
-                message: linked.error,
-                operation: 'externalSession.lookupByTags',
-              });
-            }
-          }
-          if (meta !== null && (
-            (rowTag && rowTag === lookup.tag && (!lookup.metadataMatches || lookup.metadataMatches(meta, row)))
-            || lookup.metadataIdentityMatches?.(meta, row) === true
-          )) {
-            return {
-              sessionId: row.id,
-              persistedTag: rowTag || lookup.tag,
-              metadata: meta,
-              currentStorageState: row.currentStorageState,
-              currentStorageStateWasOmitted: !Object.prototype.hasOwnProperty.call(row, 'currentStorageState'),
-            };
+    try {
+      for await (const row of rowsInPriorityOrder()) {
+        const meta = row.metadata;
+        const rowTagRaw = meta?.['tag'];
+        const rowTag = typeof rowTagRaw === 'string' ? rowTagRaw.trim() : '';
+        if (meta !== null && rowTag === lookup.tag) {
+          const linked = resolveLinkedExternalSessionMetadataV1(meta, 'stored');
+          if (!linked.ok && linked.error !== 'linked_session_not_found') {
+            throw new ExternalSessionProviderFailureError({
+              code: 'conflict',
+              message: linked.error,
+              operation: 'externalSession.lookupByTags',
+            });
           }
         }
-        if (!page.hasNext || !page.nextCursor) break;
-        cursor = page.nextCursor;
+        if (meta !== null && (
+          (rowTag && rowTag === lookup.tag && (!lookup.metadataMatches || lookup.metadataMatches(meta, row)))
+          || lookup.metadataIdentityMatches?.(meta, row) === true
+        )) {
+          return {
+            sessionId: row.sessionId,
+            persistedTag: rowTag || lookup.tag,
+            metadata: meta,
+            currentStorageState: row.currentStorageState,
+            currentStorageStateWasOmitted: row.currentStorageStateWasOmitted,
+          };
+        }
       }
-      return null;
-    };
-    const activeHit = await scan(false);
-    if (activeHit) return activeHit;
-    return await scan(true);
+    } catch (error) {
+      if (params.signal?.aborted) {
+        throw new ExternalSessionProviderFailureError({
+          code: 'cancelled', message: 'external_session_link_cancelled', operation: 'externalSession.lookupByTags',
+        });
+      }
+      throw error;
+    }
+    return null;
   };
 }
 
@@ -157,6 +158,10 @@ export type ExistingExternalSessionLookup = Readonly<{
   currentStorageState: RawSessionListRow['currentStorageState'];
   currentStorageStateWasOmitted: boolean;
   kind: 'external_link' | 'history_import' | 'hosted_resume';
+  /** The row's immutable creation tag is one of the requested identity tags. */
+  serverTagMatched: boolean;
+  /** The identity the server records for the row, or null when none is recorded yet. */
+  externalIdentityTag: string | null;
 }>;
 
 export type IndexedExternalSessionLookupResult =
@@ -166,68 +171,6 @@ export type IndexedExternalSessionLookupResult =
       existing: ExistingExternalSessionLookup | null;
     }>
   | Readonly<{ state: 'conflict' | 'unavailable' }>;
-
-function metadataProvesExternalHistoryImportIdentity(
-  metadata: Readonly<Record<string, unknown>>,
-  expected: Readonly<{
-    machineId: string;
-    agentId: ExternalSessionsAgentId;
-    remoteSessionId: string;
-    source: ExternalSessionsSource;
-    resolveSourceKey(source: ExternalSessionsSource): string | null;
-  }>,
-): boolean {
-  const resolution = resolveExternalHistoryImportV1FromMetadata(metadata, 'stored');
-  if (resolution.state === 'invalid') {
-    throw new ExternalSessionProviderFailureError({
-      code: 'conflict',
-      message: resolution.error,
-      operation: 'externalSession.lookupByTags',
-    });
-  }
-  if (resolution.state === 'absent') return false;
-  const imported = resolution.historyImport;
-  return metadata.machineId === expected.machineId
-    && imported.agentId === expected.agentId
-    && imported.remoteSessionId === expected.remoteSessionId
-    && expected.resolveSourceKey(imported.source) === expected.resolveSourceKey(expected.source);
-}
-
-function metadataProvesConnectedServiceGroup(metadata: Readonly<Record<string, unknown>>, expectedGroupId: string): boolean {
-  const linkedSession = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
-  return linkedSession?.source.kind === 'codexHome'
-    && linkedSession.source.home === 'connectedService'
-    && normalizeNullableString(linkedSession.source.connectedServiceGroupId) === expectedGroupId;
-}
-
-function metadataProvesExternalSessionIdentity(
-  metadata: Readonly<Record<string, unknown>>,
-  expected: Readonly<{
-    machineId: string;
-    agentId: ExternalSessionsAgentId;
-    remoteSessionId: string;
-    source: ExternalSessionsSource;
-    resolveSourceKey(source: ExternalSessionsSource): string | null;
-  }>,
-): boolean {
-  const linkedSession = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
-  return linkedSession?.machineId === expected.machineId
-    && linkedSession.agentId === expected.agentId
-    && linkedSession.remoteSessionId === expected.remoteSessionId
-    && expected.resolveSourceKey(linkedSession.source) === expected.resolveSourceKey(expected.source);
-}
-
-function metadataProvesExternalSessionGroupIdentity(
-  metadata: Readonly<Record<string, unknown>>,
-  expected: Readonly<{ machineId: string; remoteSessionId: string; groupId: string }>,
-): boolean {
-  const linkedSession = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
-  return linkedSession?.machineId === expected.machineId
-    && linkedSession.remoteSessionId === expected.remoteSessionId
-    && linkedSession.source.kind === 'codexHome'
-    && linkedSession.source.home === 'connectedService'
-    && normalizeNullableString(linkedSession.source.connectedServiceGroupId) === expected.groupId;
-}
 
 function sameStringSet(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length
@@ -254,6 +197,7 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
   const lookup = params.proof ?? await lookupSessionsByTags({
     token: params.credentials.token,
     tags: requestedTags,
+    matchExternalIdentity: true,
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.deadlineAtMs !== undefined
       ? { deadlineAtMs: params.deadlineAtMs }
@@ -276,6 +220,10 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
   if (lookup.sessions.length !== 1) return { state: 'conflict' };
 
   const row = lookup.sessions[0]!;
+  // A proof from a tag-only lookup carries no identity projection: its row was
+  // matched by creation tag and records nothing yet as far as it can tell.
+  const rowIdentity = lookup.externalIdentities?.[0]
+    ?? { sessionId: row.id, externalIdentityTag: null, tagMatched: true };
   const sharedOrLegacyMetadata = tryDecryptSessionMetadata({
     credentials: params.credentials,
     rawSession: row,
@@ -318,7 +266,10 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
   const storedTag = typeof metadata?.tag === 'string'
     ? metadata.tag.trim()
     : '';
-  const candidate = storedTag
+  const identityCandidate = rowIdentity.externalIdentityTag === null
+    ? undefined
+    : params.tagCandidates.find((value) => value.tag === rowIdentity.externalIdentityTag);
+  const candidate = identityCandidate ?? (storedTag
     ? params.tagCandidates.find((value) => value.tag === storedTag)
     : params.tagCandidates.find((value) => (
       value.kind === 'connected-service-group-predecessor'
@@ -334,7 +285,7 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
             source: value.expectedSource,
             resolveSourceKey: params.resolveSourceKey,
           })
-    ));
+    )));
   const persistedTag = storedTag || candidate?.tag || '';
   if (!metadata || !persistedTag || !candidate) {
     return { state: 'conflict' };
@@ -401,10 +352,39 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
       currentStorageStateWasOmitted:
         !Object.prototype.hasOwnProperty.call(row, 'currentStorageState'),
       kind,
+      serverTagMatched: rowIdentity.tagMatched,
+      externalIdentityTag: rowIdentity.externalIdentityTag,
     },
   };
 }
 
+type ExternalSessionLinkEnsureSpan = {
+  phasesMs: Record<string, number>;
+  scan: ExternalSessionAccountScanStats;
+  mark(phase: string): void;
+};
+
+function createExternalSessionLinkEnsureSpan(nowMs: () => number): ExternalSessionLinkEnsureSpan {
+  let last = nowMs();
+  const span: ExternalSessionLinkEnsureSpan = {
+    phasesMs: {},
+    scan: createExternalSessionAccountScanStats(),
+    mark(phase) {
+      const now = nowMs();
+      span.phasesMs[phase] = (span.phasesMs[phase] ?? 0) + (now - last);
+      last = now;
+    },
+  };
+  return span;
+}
+
+/**
+ * One debug line per link operation names where its time went: the provider
+ * surface and Account currentness, identity resolution, the indexed identity
+ * lookup, the pre-backfill Account scan (pages fetched, rows decrypted; zero
+ * once this Machine's backfill is complete), and the commit. Content-free:
+ * phase names, durations and counts only.
+ */
 export async function ensureExternalSessionLink(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
@@ -440,6 +420,68 @@ export async function ensureExternalSessionLink(params: Readonly<{
     resolvePersistedSourceKeys(candidate: ExternalSessionsSource): readonly [string, ...string[]] | null;
   }> | null>;
 }>): Promise<{ sessionId: string; created: boolean; tag: string }> {
+  const span = createExternalSessionLinkEnsureSpan(() => performance.now());
+  let outcome = 'failed';
+  try {
+    const result = await ensureExternalSessionLinkMeasured(params, deps, span);
+    outcome = result.created ? 'created' : 'existing';
+    return result;
+  } finally {
+    span.mark('commit');
+    logger.debug('[externalSessions.link.ensure] finished', {
+      agentId: params.agentId,
+      outcome,
+      phasesMs: Object.fromEntries(Object.entries(span.phasesMs).map(([phase, ms]) => [phase, Math.round(ms)])),
+      scanPages: span.scan.pages,
+      scanRows: span.scan.rows,
+      ...(span.scan.pages > 0 || span.scan.rows > 0
+        ? {
+            scanMs: {
+              list: Math.round(span.scan.listMs),
+              readBatch: Math.round(span.scan.readBatchMs),
+              decrypt: Math.round(span.scan.decryptMs),
+            },
+            scanBytes: { list: span.scan.listBytes, readBatch: span.scan.readBatchBytes },
+          }
+        : {}),
+    });
+  }
+}
+
+async function ensureExternalSessionLinkMeasured(params: Readonly<{
+  credentials: StoredCredentials;
+  machineId: string;
+  agentId: ExternalSessionsAgentId;
+  remoteSessionId: string;
+  source: ExternalSessionsSource;
+  linkData?: PluginAgentExternalSessionLinkData;
+  sourceDates?: ExternalSessionSourceDatesV1;
+  runtimeDescriptor?: RuntimeDescriptorV1 | null;
+  titleHint?: string | null;
+  directoryHint?: string | null;
+  expectedSourceKey?: string;
+  shouldCommit?: () => boolean;
+  indexedTagLookupProof?: ExternalSessionIndexedTagLookupProof;
+  requireIndexedTagLookup?: boolean;
+  signal?: AbortSignal;
+  deadlineAtMs?: number;
+  nowMs?: () => number;
+}>, deps: Readonly<{
+  resolveExternalSessionProviderOps: (
+    agentId: ExternalSessionsAgentId,
+  ) => Promise<ExternalSessionExecutionSurface | null>;
+  resolveCurrentAgent: (
+    agentId: ExternalSessionsAgentId,
+  ) => Promise<CurrentExternalSessionAgentIdentity | null>;
+  resolveSourceKeyOwner: (
+    agentId: ExternalSessionsAgentId,
+    source: ExternalSessionsSource,
+  ) => Promise<Readonly<{
+    sourceKey: string;
+    resolveSourceKey(candidate: ExternalSessionsSource): string | null;
+    resolvePersistedSourceKeys(candidate: ExternalSessionsSource): readonly [string, ...string[]] | null;
+  }> | null>;
+}>, span: ExternalSessionLinkEnsureSpan): Promise<{ sessionId: string; created: boolean; tag: string }> {
   const nowMs = params.nowMs ?? (() => Date.now());
   const [externalSessionProviderOps, accountEncryptionCurrentness] = await Promise.all([
     deps.resolveExternalSessionProviderOps(params.agentId),
@@ -448,6 +490,7 @@ export async function ensureExternalSessionLink(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}),
     }),
   ]);
+  span.mark('surfaceAndCurrentness');
   const linkIdentity = await resolveExternalSessionLinkIdentityFromSurface(
     {
       agentId: params.agentId,
@@ -514,6 +557,7 @@ export async function ensureExternalSessionLink(params: Readonly<{
     releasedSourceKeys,
   });
   const tag = lookupTags[0].tag;
+  span.mark('identity');
   const connectedServiceRuntimeSnapshot = await resolveConnectedServiceRuntimeSnapshotForExternalSession({
     agentId: params.agentId,
     remoteSessionId,
@@ -535,6 +579,7 @@ export async function ensureExternalSessionLink(params: Readonly<{
       ? { deadlineAtMs: params.deadlineAtMs }
       : {}),
   });
+  span.mark('indexedTagLookup');
   if (indexedLookup.state === 'conflict') {
     throw new ExternalSessionProviderFailureError({
       code: 'conflict',
@@ -554,13 +599,31 @@ export async function ensureExternalSessionLink(params: Readonly<{
   const indexedLookupProvedNoServerTagMatch =
     indexedLookup.state === 'available'
     && indexedExistingSession === null;
+  // Once this Machine's released rows are indexed, every identity it can link
+  // is recorded on the server, so an indexed absence is authoritative.
+  const identityIndexComplete = indexedLookupProvedNoServerTagMatch
+    && indexedLookup.proof.externalIdentities !== undefined
+    && await isExternalSessionIdentityBackfillComplete({
+      credentials: params.credentials,
+      machineId: params.machineId,
+      ...(params.signal ? { signal: params.signal } : {}),
+    }).catch((error: unknown) => {
+      if (params.signal?.aborted) throw error;
+      logger.debug('[externalSessions.link.ensure] identity backfill state unavailable; using the Account scan', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    });
+  span.mark('identityIndexState');
   const indexedAbsenceNeedsCodexGroupRecovery =
     indexedLookupProvedNoServerTagMatch
+    && !identityIndexComplete
     && lookupTags.some(
       (lookup) => lookup.kind === 'connected-service-group-predecessor',
     );
   const indexedAbsenceNeedsLegacyMetadataRecovery =
     indexedLookupProvedNoServerTagMatch
+    && !identityIndexComplete
     && params.requireIndexedTagLookup !== true
     && !indexedAbsenceNeedsCodexGroupRecovery;
   if (
@@ -574,13 +637,15 @@ export async function ensureExternalSessionLink(params: Readonly<{
     });
   }
 
-  // A current indexed absence cannot represent historical metadata-only identities.
-  // Recover those retained rows, but never substitute a scan for a missing operation.
+  // Before this Machine's backfill finishes, an indexed absence cannot represent
+  // historical metadata-only identities. Recover those retained rows, but never
+  // substitute a scan for a missing operation.
   const shouldScanLegacyMetadata = indexedAbsenceNeedsLegacyMetadataRecovery;
   const findExistingSessionIdByTag = createExistingSessionTagLookup({
     credentials: params.credentials,
     accountEncryptionMode: accountEncryptionCurrentness.mode,
     ...(params.signal ? { signal: params.signal } : {}),
+    stats: span.scan,
   });
   let existingSession = shouldScanLegacyMetadata
     ? await findExistingSessionIdByTag({
@@ -610,8 +675,7 @@ export async function ensureExternalSessionLink(params: Readonly<{
           const hostedIdentityProof = resolveHostedExternalSessionIdentityProof({
             metadata,
             currentStorageState: row.currentStorageState,
-            currentStorageStateWasOmitted:
-              !Object.prototype.hasOwnProperty.call(row, 'currentStorageState'),
+            currentStorageStateWasOmitted: row.currentStorageStateWasOmitted,
             expected: {
               machineId: params.machineId,
               agentId: params.agentId,
@@ -678,6 +742,27 @@ export async function ensureExternalSessionLink(params: Readonly<{
     }
   }
 
+  span.mark('accountScan');
+  // Records this conversation's identity on the row that owns it, when the
+  // server does not hold it yet (a row found by the pre-backfill scan, a row
+  // whose create-then-claim was interrupted, or a row this call creates).
+  const recordIdentity = async (sessionId: string, needed: boolean): Promise<void> => {
+    if (!needed) return;
+    await claimExternalSessionIdentity({
+      credentials: params.credentials,
+      sessionId,
+      externalIdentityTag: tag,
+      writer: 'link',
+      ...(params.signal ? { signal: params.signal } : {}),
+    }).catch((error: unknown) => {
+      logger.debug('[externalSessions.link.ensure] identity claim failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  };
+  const existingIdentityNeedsRecording = existingSession !== null && (
+    !('externalIdentityTag' in existingSession) || existingSession.externalIdentityTag === null
+  );
   if (
     existingSession
     && lookupTags.some((lookup) => metadataProvesExternalHistoryImportIdentity(
@@ -694,6 +779,7 @@ export async function ensureExternalSessionLink(params: Readonly<{
     // A persisted takeover deliberately replaces the live-link owner with this
     // tombstone. Reopening must preserve that conversion and route to the
     // existing session without refreshing link metadata or storage state.
+    await recordIdentity(existingSession.sessionId, existingIdentityNeedsRecording);
     return { sessionId: existingSession.sessionId, created: false, tag };
   }
 
@@ -720,6 +806,7 @@ export async function ensureExternalSessionLink(params: Readonly<{
       // Hosted sessions already own both the Happier session and native Agent
       // transcript. Linking must reuse that owner without changing storage or
       // writing a second external-session identity over it.
+      await recordIdentity(existingSession.sessionId, existingIdentityNeedsRecording);
       return { sessionId: existingSession.sessionId, created: false, tag };
     }
   }
@@ -776,11 +863,12 @@ export async function ensureExternalSessionLink(params: Readonly<{
         : {}),
       nowMs: nowMs(),
     });
-    if (indexedLookupProvedNoServerTagMatch) {
-      // The bounded fallback found a legacy row whose identity tag exists only
-      // inside encrypted metadata. Calling the tag-indexed create-or-load route
-      // would create a second row because the server already proved that no
-      // row has this clear tag.
+    await recordIdentity(existingSession.sessionId, existingIdentityNeedsRecording);
+    if (!('serverTagMatched' in existingSession) || !existingSession.serverTagMatched) {
+      // The row's creation tag is not this identity (a legacy row the scan
+      // found, or a row found by its recorded identity). Calling the
+      // tag-indexed create-or-load route would create a second row because the
+      // server already proved that no row has this clear tag.
       assertExternalSessionLinkCommitPrecondition(params.shouldCommit);
       return { sessionId: existingSession.sessionId, created: false, tag };
     }
@@ -817,5 +905,6 @@ export async function ensureExternalSessionLink(params: Readonly<{
     credentials: params.credentials, accountEncryptionCurrentness, rawSession: session, metadata,
     signal: params.signal, assertCurrent: () => assertExternalSessionLinkCommitPrecondition(params.shouldCommit),
   });
+  await recordIdentity(session.id, true);
   return { sessionId: session.id, created: created !== false, tag };
 }

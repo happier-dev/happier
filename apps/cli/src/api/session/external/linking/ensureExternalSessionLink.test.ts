@@ -3,6 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { hostname } from 'node:os';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { externalSessionIdentityBackfillKvKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { evaluateVendorResumeEligibility } from '@happier-dev/agents';
 import { buildTestCodexRuntimeDescriptorV1 as buildCodexAgentRuntimeDescriptorV1 } from '@/testkit/runtimeDescriptorFixtures';
@@ -50,6 +51,21 @@ const tryDecryptSessionOwnerMetadataViewMock = vi.fn();
 const updateSessionMetadataWithRetryMock = vi.fn();
 const listSessionMarkersMock = vi.fn();
 const fetchAccountEncryptionCurrentnessMock = vi.fn();
+const claimSessionExternalIdentityMock = vi.fn();
+// Account KV boundary (HTTP `/v1/kv`): the per-Machine backfill marker.
+const accountKv = new Map<string, { value: unknown; version: number }>();
+
+vi.mock('@/api/client/accountKvJsonTransport', () => ({
+  createCliAccountKvJsonTransport: ({ key }: { key: string }) => ({
+    read: async () => accountKv.get(key) ?? { value: null, version: -1 },
+    compareAndSet: async (value: unknown, version: number) => {
+      const current = accountKv.get(key) ?? { value: null, version: -1 };
+      if (current.version !== version) return { success: false, value: current.value, version: current.version };
+      accountKv.set(key, { value, version: version + 1 });
+      return { success: true, version: version + 1 };
+    },
+  }),
+}));
 
 vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
   fetchAccountEncryptionCurrentness: (...args: unknown[]) =>
@@ -61,6 +77,7 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionsPage: (...args: unknown[]) => fetchSessionsPageMock(...args),
   lookupSessionsByTags: (...args: unknown[]) => lookupSessionsByTagsMock(...args),
   getOrCreateSessionByTag: (...args: unknown[]) => getOrCreateSessionByTagMock(...args),
+  claimSessionExternalIdentity: (...args: unknown[]) => claimSessionExternalIdentityMock(...args),
 }));
 
 vi.mock('@/session/transport/encryption/sessionEncryptionContext', () => ({
@@ -221,6 +238,8 @@ describe('ensureExternalSessionLink', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    accountKv.clear();
+    claimSessionExternalIdentityMock.mockResolvedValue({ status: 'claimed' });
     fetchAccountEncryptionCurrentnessMock.mockResolvedValue({
       mode: 'e2ee',
       version: 1,
@@ -2175,6 +2194,62 @@ describe('ensureExternalSessionLink', () => {
     }));
     expect(fetchSessionsPageMock.mock.calls.length).toBeGreaterThan(0);
     expect(getOrCreateSessionByTagMock).toHaveBeenCalledOnce();
+  });
+
+  it('proves a never-linked absence from the identity index alone once this Machine is backfilled, and records the new identity', async () => {
+    lookupSessionsByTagsMock.mockImplementation(async ({ tags, matchExternalIdentity }: {
+      tags: string[]; matchExternalIdentity?: true;
+    }) => ({
+      state: 'available', tags, sessions: [],
+      ...(matchExternalIdentity ? { externalIdentities: [] } : {}),
+    }));
+    fetchSessionsPageMock.mockImplementation(async () => ({
+      sessions: [{ id: 'sess_unrelated', metadata: { machineId: 'machine_2', flavor: 'codex', codexSessionId: 'other' } }],
+      hasNext: false,
+      nextCursor: null,
+    }));
+    tryDecryptSessionMetadataMock.mockImplementation(
+      ({ rawSession }: { rawSession: { metadata?: unknown } }) => rawSession.metadata,
+    );
+    getOrCreateSessionByTagMock.mockImplementation(async ({ tag }: { tag: string }) => ({
+      session: { id: `sess_created_${tag.slice(10, 18)}`, metadata: {} }, created: true, creationConfirmed: false,
+    }));
+    const open = async (remoteSessionId: string) => await ensureExternalSessionLink({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
+      machineId: 'machine_1',
+      agentId: 'codex',
+      remoteSessionId,
+      source: { kind: 'codexHome', home: 'user' },
+      nowMs: () => 123,
+    });
+
+    const beforeBackfill = await open('thread_never_linked_1');
+    const pagesBeforeBackfill = fetchSessionsPageMock.mock.calls.length;
+    accountKv.set(externalSessionIdentityBackfillKvKey('machine_1'), { value: { v: 1, completedAtMs: 1 }, version: 0 });
+    const afterBackfill = await open('thread_never_linked_2');
+    const pagesAfterBackfill = fetchSessionsPageMock.mock.calls.length - pagesBeforeBackfill;
+
+    expect({
+      created: [beforeBackfill.created, afterBackfill.created],
+      scannedBeforeBackfill: pagesBeforeBackfill > 0,
+      pagesAfterBackfill,
+      lookupMatchedIdentity: lookupSessionsByTagsMock.mock.calls.every(
+        ([request]) => (request as { matchExternalIdentity?: true }).matchExternalIdentity === true,
+      ),
+      claims: claimSessionExternalIdentityMock.mock.calls.map(([request]) => {
+        const claim = request as { sessionId: string; externalIdentityTag: string };
+        return [claim.sessionId, claim.externalIdentityTag];
+      }),
+    }).toEqual({
+      created: [true, true],
+      scannedBeforeBackfill: true,
+      pagesAfterBackfill: 0,
+      lookupMatchedIdentity: true,
+      claims: [
+        [beforeBackfill.sessionId, beforeBackfill.tag],
+        [afterBackfill.sessionId, afterBackfill.tag],
+      ],
+    });
   });
 
   it('fails closed on conflicting indexed rows without pagination or creation', async () => {
