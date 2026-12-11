@@ -1,7 +1,7 @@
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -18,7 +18,8 @@ import { readWorkspacePackages, resolveWorkspaceSource } from '../../../../../..
 
 const packaged = vi.hoisted(() => ({ bytes: new Uint8Array(), githubBytes: new Uint8Array(), githubAccountBytes: new Uint8Array(),
     channelsAccountBytes: new Uint8Array(), detailBytes: new Uint8Array(), pageBytes: new Uint8Array(), sessionEntriesBytes: new Uint8Array(), mountedBytes: new Uint8Array(),
-    machineRpc: vi.fn(), readTriageDeclarationBytes: vi.fn(async () => {}), investigationHostModules: [] as string[] }));
+    machineRpc: vi.fn(), readTriageDeclarationBytes: vi.fn(async () => {}), investigationHostModules: [] as string[],
+    nativeTaskSurfaceHostModules: [] as string[] }));
 
 // Only packaged-asset IO is substituted. Compile the current authored Account
 // entry with its production compiler; admission, activation and dispatch stay real.
@@ -88,6 +89,9 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
     });
     packaged.mountedBytes = mountedCompiled.bytes;
     packaged.investigationHostModules = [...new Set([...compiled.externalSpecifiers, ...mountedCompiled.externalSpecifiers])];
+    packaged.nativeTaskSurfaceHostModules = [...new Set([
+        ...packaged.investigationHostModules, ...detailCompiled.externalSpecifiers, ...pageCompiled.externalSpecifiers,
+    ])];
     const mountedPath = 'react-native/triage-mounted-ui-action-native/entry.cjs.bundle';
     const mountedArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: mountedCompiled.artifactId, tier: 'reactNative',
         entry: mountedPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: mountedPath, bytes: mountedCompiled.bytes }]),
@@ -268,6 +272,19 @@ const kvMutationsSchema = z.strictObject({ mutations: z.array(z.strictObject({
     key: z.string(), value: z.nullable(z.string()), version: z.number(),
 })) });
 
+async function bridgePackagedHostModules(specifiers: readonly string[]) {
+    // Load the real Vitest namespaces for the artifact's call-time Node requires.
+    const packages = await readWorkspacePackages(resolve(process.cwd(), '../..'));
+    const require = createRequire(import.meta.url);
+    await Promise.all(specifiers
+        .filter(specifier => /^@happier-dev\/(?:plugin-sdk|plugin-ui|protocol)(?:\/|$)/u.test(specifier))
+        .map(async specifier => {
+            const bridge = await loadVitestModuleForNodeRequire(pathToFileURL(require.resolve(specifier)),
+                () => import(pathToFileURL(resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] })).href));
+            onTestFinished(bridge.dispose);
+        }));
+}
+
 it('retries Triage Investigate on a retained failed Run after a cold declaration read fails', async () => {
     await account.restore({ machines: [], features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
         ui: { enabled: true, reactNativeBundles: { enabled: true } } } } }) });
@@ -294,14 +311,7 @@ it('retries Triage Investigate on a retained failed Run after a cold declaration
     const { WorkflowRunFailureAgentActions } = await import('@/components/workflows/run/WorkflowRunFailureAgentActions');
     const { AgentActionButton } = await import('@happier-dev/plugin-ui/components');
     const subject = { kind: 'workflowRun', serverId: scope.serverId, runId: '00000000-0000-4000-8000-000000000053' } as const;
-    // Metro's call-time require shares the real Vite namespace in this host
-    // fixture so React Native stays behind the test runtime's platform shim.
-    const packages = await readWorkspacePackages(resolve(process.cwd(), '../..'));
-    const require = createRequire(import.meta.url);
-    const bridges = await Promise.all(packaged.investigationHostModules
-        .filter(specifier => /^@happier-dev\/(?:plugin-sdk|plugin-ui|protocol)(?:\/|$)/u.test(specifier))
-        .map(specifier => loadVitestModuleForNodeRequire(pathToFileURL(require.resolve(specifier)),
-            () => import(pathToFileURL(resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] })).href))));
+    await bridgePackagedHostModules(packaged.investigationHostModules);
     packaged.readTriageDeclarationBytes.mockRejectedValueOnce(new Error('Bundled declaration fetch failed'));
     let screen: Awaited<ReturnType<typeof renderMountedCurrentUiContext>> | undefined;
     try {
@@ -326,7 +336,6 @@ it('retries Triage Investigate on a retained failed Run after a cold declaration
         expect(packaged.machineRpc).not.toHaveBeenCalled();
     } finally {
         await screen?.unmount();
-        for (const bridge of bridges) bridge.dispose();
     }
 });
 
@@ -359,12 +368,7 @@ it('reads the Account census when an already-bound Account notice dispatches Tri
     const { createAccountNoticeInvestigation } = await import('@/hooks/inbox/accountNoticeInvestigation');
     const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const subject = { kind: 'workflowRun', serverId: scope.serverId, runId: '00000000-0000-4000-8000-000000000055' } as const;
-    const packages = await readWorkspacePackages(resolve(process.cwd(), '../..'));
-    const require = createRequire(import.meta.url);
-    const bridges = await Promise.all(packaged.investigationHostModules
-        .filter(specifier => /^@happier-dev\/(?:plugin-sdk|plugin-ui|protocol)(?:\/|$)/u.test(specifier))
-        .map(specifier => loadVitestModuleForNodeRequire(pathToFileURL(require.resolve(specifier)),
-            () => import(pathToFileURL(resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] })).href))));
+    await bridgePackagedHostModules(packaged.investigationHostModules);
     let screen: Awaited<ReturnType<typeof renderMountedCurrentUiContext>> | undefined;
     try {
         screen = await renderMountedCurrentUiContext(<></>, { withAppShellActions: true });
@@ -381,7 +385,6 @@ it('reads the Account census when an already-bound Account notice dispatches Tri
         expect(packaged.machineRpc).not.toHaveBeenCalled();
     } finally {
         await screen?.unmount();
-        for (const bridge of bridges) bridge.dispose();
     }
 });
 
@@ -615,6 +618,9 @@ const TRIAGE_ACCOUNT_DISPATCH_SCENARIOS = ['client mounted E2EE', 'Account GitHu
 async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCOUNT_DISPATCH_SCENARIOS[number] | 'personal send picker' | 'personal host controls') {
     const hostControls = scenario === 'personal host controls';
     const personalDetail = scenario === 'personal detail' || scenario === 'personal send picker' || hostControls;
+    if (personalDetail || scenario === 'client mounted E2EE') {
+        await bridgePackagedHostModules(packaged.nativeTaskSurfaceHostModules);
+    }
     const availableMachine = scenario === 'available Machine sources' || scenario === 'available Machine linked Resource' || scenario === 'Home search';
     const sessionGithub = scenario === 'Account GitHub Session plain' || scenario === 'Account GitHub Session E2EE';
     const withMachine = scenario === 'unavailable optional Machine' || availableMachine || sessionGithub;
