@@ -60,11 +60,12 @@ export function Home() {
         spawnServerId?: string | string[];
         draftId?: string | string[];
     }>();
-    const { serverId, serverUrl, runtimeOrigin } = useActiveServerSnapshot();
+    const home = useActiveServerSnapshot();
+    const { serverId } = home;
     const scope = useActiveServerAccountScope(serverId);
     const pendingSetup = usePendingSetupIntent();
     const firstRun = useFirstRunPersonalHome();
-    const mcpConsentPending = useMcpOAuthHomeContinuation(focused && isAuthenticated && !firstRun, scope !== null, runtimeOrigin ?? serverUrl);
+    const mcpConsentPending = useMcpOAuthHomeContinuation(focused && isAuthenticated && !firstRun, scope?.accountId ?? null, home);
     const { start: startAskHappier, ready: askHappierReady } = useAskHappierStarter();
     const keepBootstrapShell = shouldKeepDesktopPersonalHomeShell({
         isAuthenticated,

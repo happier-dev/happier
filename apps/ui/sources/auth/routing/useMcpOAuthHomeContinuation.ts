@@ -3,31 +3,63 @@ import { Platform } from 'react-native';
 
 import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { serverFetch } from '@/sync/http/client';
+import { getActiveServerSnapshot, type ActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { isServerRuntimeTransportPublished, resolveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { t } from '@/text';
 
 import { MCP_OAUTH_AUTHORIZE_PATH, readMcpOAuthAuthorizeReturnUrl } from './mcpOAuthAuthorizeReturnUrl';
 
-export function useMcpOAuthHomeContinuation(enabled: boolean, accountReady: boolean, homeUrl: string): boolean {
+function readBrowserHomeOrigin(home: ActiveServerSnapshot): string | undefined {
+    if (!home.serverId || home.carrier === 'iroh' || !isServerRuntimeTransportPublished(home)) return;
+    const endpoint = resolveServerRuntimeOrigin(home);
+    try {
+        const url = new URL(endpoint);
+        return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === endpoint ? endpoint : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+export function useMcpOAuthHomeContinuation(enabled: boolean, accountId: string | null, home: ActiveServerSnapshot): boolean {
     const [failedUrl, setFailedUrl] = useState<string>();
     const destination = Platform.OS === 'web' && enabled ? readMcpOAuthAuthorizeReturnUrl() : null;
-    const href = destination?.origin === homeUrl ? destination.href : undefined;
+    const { serverId, serverUrl, generation } = home;
+    const origin = destination ? readBrowserHomeOrigin(home) : undefined;
+    // The return URL names the Home. Its approved browser transport owns both hops.
+    const href = destination && origin && (destination.origin === serverUrl || destination.origin === origin) ? destination.href : undefined;
     const pending = !!href && href !== failedUrl;
 
     useEffect(() => {
-        if (!pending || !href || !accountReady) return;
-        const home = getActiveServerSnapshot();
+        if (!pending || !href || !origin || !accountId) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime) return;
+        if (lifetime?.scope.accountId !== accountId) return;
+        const isCurrent = () => {
+            const current = getActiveServerSnapshot();
+            return current.serverId === serverId && current.serverUrl === serverUrl
+                && current.generation === generation && readBrowserHomeOrigin(current) === origin
+                && lifetime.isCurrent();
+        };
+        if (!isCurrent()) return;
         const controller = new AbortController();
-        const request = new URL(href);
+        const retirement = lifetime.onRetire(() => controller.abort());
+        const request = new URL(MCP_OAUTH_AUTHORIZE_PATH, origin);
+        request.search = new URL(href).search;
         request.searchParams.set('resume', '1');
+        const requestAtHome = createServerFetchAtEndpoint({
+            endpointUrl: serverUrl,
+            runtimeOrigin: origin,
+            serverId,
+            isCurrent,
+            signal: controller.signal,
+            superviseReachability: true,
+            recoverStoredCredentials: true,
+        });
         const continueToConsent = async () => {
-            const consentToken = await serverFetch(
-                `${request.pathname}${request.search}`,
-                { method: 'GET', headers: { accept: 'application/json' }, redirect: 'error', signal: controller.signal },
-                { expectedActiveServer: home, retry: 'none' },
+            const consentToken = await requestAtHome(
+                request.href,
+                { method: 'GET', headers: { accept: 'application/json' }, redirect: 'error' },
+                { retry: 'none' },
                 async response => {
                     if (!response.ok) throw new Error('Home refused the MCP consent continuation');
                     const body: { consentToken?: unknown } = await response.json();
@@ -37,10 +69,10 @@ export function useMcpOAuthHomeContinuation(enabled: boolean, accountReady: bool
                     return body.consentToken;
                 },
             );
-            if (controller.signal.aborted || !lifetime.isCurrent() || getActiveServerSnapshot().generation !== home.generation) return;
+            if (controller.signal.aborted || !isCurrent()) return;
             const form = document.createElement('form');
             form.method = 'post';
-            form.action = new URL(`${MCP_OAUTH_AUTHORIZE_PATH}/continue`, request.origin).href;
+            form.action = new URL(`${MCP_OAUTH_AUTHORIZE_PATH}/continue`, request).href;
             const token = document.createElement('input');
             token.type = 'hidden';
             token.name = 'consent_token';
@@ -54,12 +86,15 @@ export function useMcpOAuthHomeContinuation(enabled: boolean, accountReady: bool
             }
         };
         void continueToConsent().catch(() => {
-            if (controller.signal.aborted || !lifetime.isCurrent()) return;
+            if (controller.signal.aborted || !isCurrent()) return;
             setFailedUrl(href);
             Modal.alert(t('common.error'), t('errors.operationFailed'));
         });
-        return () => controller.abort();
-    }, [accountReady, href, pending]);
+        return () => {
+            retirement.dispose();
+            controller.abort();
+        };
+    }, [accountId, generation, href, origin, pending, serverId, serverUrl]);
 
     return pending;
 }

@@ -2,7 +2,7 @@ import React from 'react';
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -10,8 +10,11 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
+import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
+import { captureActiveServerRuntimeTarget, getActiveServerSnapshot, publishActiveServerRuntimeOrigin, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resolveWizardAuthReturnToRoute } from '@/components/onboarding/state/wizardResume';
 import { Home } from './index';
 
@@ -30,6 +33,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
+const homeOrigin = 'https://root-route-params.test';
+const savedAlias = 'https://saved-home-alias.test';
 afterEach(async () => {
     await standardCleanup();
     clearPendingSetupIntent();
@@ -38,37 +43,84 @@ afterEach(async () => {
     route.local = {}; route.global = {}; route.replace.mockReset();
 });
 
-async function renderRoot(handleMcpRequest?: (path: string, init?: RequestInit) => Response) {
-    const url = 'https://root-route-params.test';
+async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => Response, prepareHome?: () => Promise<void>) {
     const catalog = createPromptLibraryCatalogBoundary();
-    home = await createPlainArtifactHomeFixture(url, { handleRequest: async (path, init) => {
-        if (handleMcpRequest && path.startsWith('/oauth/mcp/authorize?')) return handleMcpRequest(path, init);
+    const handleHomeRequest = async (url: URL, init?: RequestInit) => {
+        if (handleMcpRequest && url.pathname === '/oauth/mcp/authorize' && url.search) return handleMcpRequest(url, init);
+        const path = `${url.pathname}${url.search}`;
         if (path === '/v1/kv/bulk' && init?.method === 'POST') return Response.json({ values: [] });
         return catalog.handle(path, init);
-    } });
+    };
+    home = await createPlainArtifactHomeFixture(homeOrigin, {
+        currentAccount: true,
+        handleRequest: (path, init) => handleHomeRequest(new URL(path, homeOrigin), init),
+        handleExternalRequest: async (url, init) => {
+            const target = new URL(url);
+            if (target.origin === savedAlias || target.pathname === '/oauth/mcp/authorize') return handleHomeRequest(target, init);
+            return null;
+        },
+    });
+    await prepareHome?.();
     await prepareSessionDraftPersistenceStorage();
     clearPendingSetupIntent();
-    const credentials = await TokenStorage.getCredentialsForServerUrl(url);
+    const credentials = await TokenStorage.getCredentialsForServerUrl(homeOrigin);
     if (!credentials) throw new Error('Expected fixture Home credentials');
     return renderScreen(<InjectedAuthProvider credentials={credentials}>
         <MainAppTabStateProvider><Home /></MainAppTabStateProvider>
     </InjectedAuthProvider>);
 }
 
-it('returns a signed-in browser to the authorizing Home with only the bound consent token', async () => {
-    const authorize = new URL('https://root-route-params.test/oauth/mcp/authorize?response_type=code&state=connector-state');
-    const browser = await installBrowserRuntimeForTests({ url: `https://root-route-params.test/?returnTo=${encodeURIComponent(authorize.href)}` });
-    const request = vi.fn(() => Response.json({ consentToken: 'consent-fixture' }));
+it.each([homeOrigin, savedAlias])('returns consent to the authorizing Home at %s with only the bound token', async origin => {
+    const authorize = new URL('/oauth/mcp/authorize?response_type=code&state=connector-state', homeOrigin);
+    const browser = await installBrowserRuntimeForTests({ url: `${homeOrigin}/?server=${encodeURIComponent(homeOrigin)}&returnTo=${encodeURIComponent(authorize.href)}` });
+    const request = vi.fn((_url: URL, _init?: RequestInit) => Response.json({ consentToken: 'consent-fixture' }));
     const submit = vi.spyOn(browser.window.HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
     try {
         expect(new URL(resolveWizardAuthReturnToRoute(), browser.window.location.href).searchParams.get('returnTo')).toBe(authorize.href);
-        await renderRoot(request);
+        await renderRoot(request, origin === savedAlias ? async () => {
+            const serverIdentityId = 'srv_mcp_oauth_saved_address';
+            const profile = await adoptHomeProfile({
+                descriptor: { serverUrl: homeOrigin, canonicalServerUrl: homeOrigin, homeServerIdentityId: serverIdentityId },
+                source: 'url',
+                addressSelection: { serverIdentityId, enteredUrl: savedAlias, canonicalServerUrl: homeOrigin, useCanonical: false },
+            });
+            await setActiveServer({ serverId: profile.id, scope: 'tab' });
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        } : undefined);
+        const active = getActiveServerSnapshot();
+        expect(active.runtimeOrigin ?? active.serverUrl).toBe(origin);
         await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
-        expect(request).toHaveBeenCalledWith(expect.stringContaining('state=connector-state&resume=1'), expect.anything());
+        expect(request).toHaveBeenCalledOnce();
+        const [requestUrl, requestInit] = request.mock.calls[0]!;
+        expect(requestUrl.origin).toBe(origin);
+        expect(requestUrl.searchParams.get('state')).toBe('connector-state');
+        expect(requestUrl.searchParams.get('resume')).toBe('1');
+        expect(new Headers(requestInit?.headers).get('authorization')).toMatch(/^Bearer /);
         const form = submit.mock.contexts[0] as HTMLFormElement;
-        expect(form.action).toBe('https://root-route-params.test/oauth/mcp/authorize/continue');
+        expect(form.action).toBe(`${origin}/oauth/mcp/authorize/continue`);
         expect(form.method).toBe('post');
         expect([...form.querySelectorAll('input')].map(input => [input.name, input.value])).toEqual([['consent_token', 'consent-fixture']]);
+    } finally {
+        await standardCleanup();
+        browser.restore();
+    }
+});
+
+it('drops the consent token when the Home retires its browser transport during the request', async () => {
+    const authorize = `${homeOrigin}/oauth/mcp/authorize?response_type=code`;
+    const browser = await installBrowserRuntimeForTests({ url: `${homeOrigin}/?returnTo=${encodeURIComponent(authorize)}` });
+    const request = vi.fn(() => {
+        const target = captureActiveServerRuntimeTarget();
+        expect(publishActiveServerRuntimeOrigin({ target, leaseId: 'native-carrier', runtimeOrigin: homeOrigin, carrier: 'iroh' })).toBe(true);
+        return Response.json({ consentToken: 'retired-transport-consent' });
+    });
+    const submit = vi.spyOn(browser.window.HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
+    try {
+        await renderRoot(request);
+        await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+        await flushHookEffects();
+        expect(getActiveServerSnapshot().carrier).toBe('iroh');
+        expect(submit).not.toHaveBeenCalled();
     } finally {
         await standardCleanup();
         browser.restore();
