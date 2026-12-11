@@ -45,6 +45,21 @@ export function indexMachineInventory(machines: readonly Machine[] | null | unde
     return byId;
 }
 
+/** One walk of a replaced list: its keyed rows, and whether it keeps the previous list's rows in the same order. */
+export function indexMachineInventoryAgainst(
+    machines: readonly Machine[],
+    previous: readonly Machine[] | null | undefined,
+): Readonly<{ byId: Record<string, Machine>; sameMembership: boolean }> {
+    const byId: Record<string, Machine> = {};
+    let sameMembership = previous?.length === machines.length;
+    for (let index = 0; index < machines.length; index++) {
+        const machine = machines[index]!;
+        byId[machine.id] = machine;
+        if (sameMembership && previous![index]!.id !== machine.id) sameMembership = false;
+    }
+    return { byId, sameMembership };
+}
+
 export function mergeMachineInventory(
     current: Machine[] | null | undefined,
     currentById: Record<string, Machine>,

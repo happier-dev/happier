@@ -87,6 +87,34 @@ export function readMachineInventoryListReplacement(next: readonly Machine[], pr
     return listReplacements.get(next)?.get(previous);
 }
 
+/**
+ * The one producer of an inventory publication's exact-row receipt. A same-membership replacement whose rows keep
+ * their selection visibility lets readers update only those rows; any other change leaves readers their full read.
+ */
+export function publishMachineInventoryReceipt(input: Readonly<{
+    serverId: string;
+    previousRecords: ScopedMachineRecords;
+    nextRecords: ScopedMachineRecords;
+    changedMachineIds: Iterable<string>;
+    previousList: readonly Machine[] | null | undefined;
+    nextList: readonly Machine[];
+    sameMembership: boolean;
+    rows: readonly Readonly<{ previous: Machine; current: Machine }>[];
+}>): void {
+    const machineIds = new Set(input.changedMachineIds);
+    const replacement = input.sameMembership && input.rows.every(({ previous, current }) =>
+        isMachineVisibleForSelection(previous) === isMachineVisibleForSelection(current)
+        && isMachineVisibleForLaunchSelection(previous) === isMachineVisibleForLaunchSelection(current)) ? {
+        serverId: input.serverId, machineIds, rows: input.rows,
+    } : undefined;
+    inventoryChanges.set(input.nextRecords, new WeakMap([[input.previousRecords, {
+        serverId: input.serverId, machineIds, replacement,
+    }]]));
+    if (input.previousList && replacement) {
+        listReplacements.set(input.nextList, new WeakMap([[input.previousList, replacement]]));
+    }
+}
+
 /** The receipt describes only the transition that published these indexed rows. */
 export function readMachineInventoryChange(next: ScopedMachineRecords, previous: ScopedMachineRecords) {
     return inventoryChanges.get(next)?.get(previous);
@@ -470,21 +498,12 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                 if (sourceServerId && nextInventory && machineRecordsByServerId !== state.machineRecordsByServerId
                     && state.machineRecordsByServerId[sourceServerId]
                     && state.machineListStatusByServerId[sourceServerId] !== undefined) {
-                    const machineIds = new Set(changedMachineIds);
-                    const replacement = nextInventory.sameMembership && changedMachines.every(machine => {
-                        const previous = currentMachineById[machine.id]!;
-                        return isMachineVisibleForSelection(previous) === isMachineVisibleForSelection(machine)
-                            && isMachineVisibleForLaunchSelection(previous) === isMachineVisibleForLaunchSelection(machine);
-                    }) ? {
-                        serverId: sourceServerId, machineIds,
+                    publishMachineInventoryReceipt({
+                        serverId: sourceServerId, previousRecords: state.machineRecordsByServerId, nextRecords: machineRecordsByServerId,
+                        changedMachineIds, previousList: currentScopedMachines, nextList: nextInventory.machines,
+                        sameMembership: nextInventory.sameMembership === true,
                         rows: changedMachines.map(current => ({ previous: currentMachineById[current.id]!, current })),
-                    } : undefined;
-                    inventoryChanges.set(machineRecordsByServerId, new WeakMap([[state.machineRecordsByServerId, {
-                        serverId: sourceServerId, machineIds, replacement,
-                    }]]));
-                    if (currentScopedMachines && replacement) {
-                        listReplacements.set(nextInventory.machines, new WeakMap([[currentScopedMachines, replacement]]));
-                    }
+                    });
                 }
                 // Socket/exact rows and warm hydration are not a completed list.
                 // Only the list reader settles it; incremental rows preserve a

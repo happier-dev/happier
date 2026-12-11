@@ -17,6 +17,17 @@ function countedFleet(count: number, host: (index: number) => string): Readonly<
 }
 
 describe('resolveMachineDisplayNameParts', () => {
+    it('names an id once from its first row, as the inventory selects it', () => {
+        const machines: Source[] = [
+            { id: 'aaaa-machine', name: 'Build', host: 'build.local' },
+            { id: 'bbbb-machine', name: 'Build', host: 'other.local' },
+            { id: 'aaaa-machine', name: 'Later duplicate', host: 'dup.local' },
+        ];
+        const names = resolveMachineDisplayNameParts(machines);
+        expect(names.get('aaaa-machine')).toEqual({ name: 'Build', hint: 'build.local' });
+        expect([...names.keys()]).toEqual(['aaaa-machine', 'bbbb-machine']);
+    });
+
     it('uses a distinct published owner name before an opaque id when Machine names and hosts collide', () => {
         const machines: Source[] = [
             { id: 'aaaa-machine', name: 'Build', host: 'build.local', ownerName: 'Alice' },

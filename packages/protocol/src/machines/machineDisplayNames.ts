@@ -51,7 +51,11 @@ type NamedMachine = Readonly<{ name: string; host: string; machine: MachineNameS
  */
 export function resolveMachineDisplayNameParts(machines: readonly MachineNameSource[]): ReadonlyMap<string, Readonly<{ name: string; hint: string | null }>> {
     const groups = new Map<string, NamedMachine[]>();
+    // An inventory selects its first row for an id; a later duplicate neither names it nor affects its peers.
+    const seen = new Set<string>();
     for (const machine of machines) {
+        if (seen.has(machine.id)) continue;
+        seen.add(machine.id);
         const name = machine.name;
         const entry: NamedMachine = { name, host: machine.host?.trim() ?? '', machine };
         const key = name.toLocaleLowerCase();

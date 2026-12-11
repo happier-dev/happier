@@ -5,7 +5,7 @@ import { createAuthoringMemoryDomain } from '../../store/domains/authoringMemory
 import { createAutomationsDomain } from '../../store/domains/automations';
 import { createFeedDomain } from '../../store/domains/feed';
 import { createFriendsDomain } from '../../store/domains/friends';
-import { createMachinesDomain, subscribeMachineUpdates } from '../../store/domains/machines';
+import { createMachinesDomain, publishMachineInventoryReceipt, subscribeMachineUpdates } from '../../store/domains/machines';
 import { createMachinePoolsDomain } from '../../store/domains/machinePools';
 import { createProjectAccountRowsDomain } from '../../store/domains/projectAccountRows';
 import { createMessagesDomain } from '../../store/domains/messages';
@@ -25,7 +25,7 @@ import { syncPerformanceTelemetry } from '../../runtime/syncPerformanceTelemetry
 import { observeStoragePerformance } from '../../store/storagePerformance';
 import { readStorageState, scopeStorageSubscriptions } from './scopedStorage';
 import { markChangedStorageKeys, type StorageSubscriptionScope } from './storageSubscriptions';
-import { indexMachineInventory } from '../../store/domains/machines/machineInventory';
+import { indexMachineInventoryAgainst } from '../../store/domains/machines/machineInventory';
 import { reconcileActiveSessionMachines } from '../../store/domains/activeSessionMachines';
 import { publishSessionRelations } from '../../store/domains/sessionRelations';
 import { projectSavedSecretReferenceSettings } from '../../store/domains/settingsSavedSecretReferences';
@@ -90,6 +90,7 @@ function reconcileMachineRecordsForDirectSnapshot(
     const previousRecords = state.machineRecordsByServerId;
     let nextRecords = incoming.machineRecordsByServerId;
     const changedServerIds: string[] = [];
+    let receipt: Omit<Parameters<typeof publishMachineInventoryReceipt>[0], 'previousRecords' | 'nextRecords'> | undefined;
     const serverIds = new Set([...Object.keys(previousLists), ...Object.keys(nextLists)]);
     for (const serverId of serverIds) {
         const prevList = previousLists[serverId];
@@ -109,7 +110,7 @@ function reconcileMachineRecordsForDirectSnapshot(
             }
             continue;
         }
-        const nextById = indexMachineInventory(nextList);
+        const { byId: nextById, sameMembership } = indexMachineInventoryAgainst(nextList, previousLists[serverId]);
         const changedMachineIds: string[] = [];
         for (const id of Object.keys(nextById)) {
             if (nextById[id] !== prevRecord?.[id]) changedMachineIds.push(id);
@@ -124,9 +125,17 @@ function reconcileMachineRecordsForDirectSnapshot(
         if (nextRecords === incoming.machineRecordsByServerId) nextRecords = { ...incoming.machineRecordsByServerId };
         nextRecords[serverId] = nextById;
         changedServerIds.push(serverId);
+        receipt = prevRecord && Array.isArray(prevList) && state.machineListStatusByServerId[serverId] !== undefined ? {
+            serverId, changedMachineIds, previousList: prevList, nextList, sameMembership,
+            rows: changedMachineIds.flatMap(id => nextById[id] && prevRecord[id] ? [{ previous: prevRecord[id]!, current: nextById[id]! }] : []),
+        } : undefined;
     }
     if (changedServerIds.length > 0 && nextRecords !== previousRecords) {
         markChangedStorageKeys(nextRecords, previousRecords, changedServerIds);
+        // A single Home's same-membership replacement carries the exact changed rows to its readers.
+        if (changedServerIds.length === 1 && receipt) {
+            publishMachineInventoryReceipt({ ...receipt, previousRecords, nextRecords });
+        }
     }
     return nextRecords;
 }
