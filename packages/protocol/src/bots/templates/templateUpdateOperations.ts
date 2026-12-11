@@ -320,10 +320,12 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
           }
           const { skippedVersion: _skipped, channelNeeds: _previousChannelNeeds,
             sourceWorkflowNeeds: _previousSourceWorkflowNeeds, ...previous } = review.instance;
-          const nextInstance: BotTemplateInstance = { ...previous, v: review.upstream.source.kind === 'registry' ? 2 : 1,
-            source: review.upstream.source, acceptedVersion: release.version,
+          const nextFields = { ...previous, acceptedVersion: release.version,
             ...projectBotTemplatePostBirthNeedsV1(release.content.needs, release.content.pausedWorkflows),
             acceptedBase: { serverId: input.sessionRef.serverId, artifactId: acceptedBaseId }, skillIds, mcpServerIds };
+          const nextInstance: BotTemplateInstance = review.upstream.source.kind === 'registry'
+            ? { ...nextFields, v: 2, source: review.upstream.source }
+            : { ...nextFields, v: 1, source: review.upstream.source };
           const recipient = port.recipient!; if (!recipient.updateInstance) return fail('unsupported_action');
           await recipient.updateInstance(input.sessionRef, nextInstance, review.instance, context);
           await bestEffortReportBotTemplateAcceptedVersionV1(recipient, { instance: nextInstance, copyId: input.sessionRef.sessionId }, context);

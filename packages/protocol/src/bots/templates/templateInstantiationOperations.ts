@@ -226,10 +226,14 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
               await port.artifacts.create({ artifactId: baseId, header: projectBotTemplateArtifactHeaderV1(envelope),
                 body: JSON.stringify(envelope), savedBy: null, signal: context.signal });
               resourceIds.push(baseId);
-              acceptedInstance = { v: resolved.source.kind === 'registry' ? 2 : 1, source: resolved.source, acceptedVersion: resolved.release.version,
+              const instanceFields = { acceptedVersion: resolved.release.version,
                 acceptedBase: { serverId, artifactId: baseId }, skillIds, mcpServerIds,
                 ...postBirthNeeds, follow: true };
-              await recipient.writeInstance(ref, acceptedInstance, context);
+              const instance: BotTemplateInstance = resolved.source.kind === 'registry'
+                ? { v: 2, source: resolved.source, ...instanceFields }
+                : { v: 1, source: resolved.source, ...instanceFields };
+              acceptedInstance = instance;
+              await recipient.writeInstance(ref, instance, context);
               } catch (error) {
                 // Ordinary creation may project callback rejection to its spawn result; retain the content failure for this parent.
                 contentFailure = { error };
