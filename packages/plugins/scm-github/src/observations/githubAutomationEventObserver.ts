@@ -17,6 +17,7 @@ import {
 import {
   PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1,
   PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+  requirePluginCollectionBatchWrites,
   type PluginCollectionRow,
 } from '@happier-dev/plugin-sdk/collections';
 import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
@@ -583,24 +584,14 @@ async function reconcileCheckpointRows(input: Readonly<{
           if (candidate === undefined) return Object.freeze({ complete: false });
           targets.push(candidate);
         }
-        let batchHandled = false;
         if (targets.length > 1 && typeof collection.batch === 'function') {
-          try {
-            await collection.batch(
-              targets.map((candidate) => ({
-                kind: 'delete' as const,
-                rowId: candidate.row.rowId,
-                expectedRevision: candidate.row.revision,
-              })),
-              { signal: input.context.signal },
-            );
-            batchHandled = true;
-          } catch (error) {
-            input.context.signal.throwIfAborted();
-            if (!isCollectionCurrentnessConflict(error)) throw error;
-          }
-        }
-        if (!batchHandled) {
+          const operations = targets.map(({ row }) => ({
+            kind: 'delete' as const, rowId: row.rowId, expectedRevision: row.revision,
+          }));
+          const result = await collection.batch(operations, { signal: input.context.signal });
+          input.context.signal.throwIfAborted();
+          requirePluginCollectionBatchWrites(result, operations.map(({ rowId }) => ({ rowId, deleted: true })));
+        } else {
           const deleteOutcomes = await Promise.allSettled(targets.map(async (candidate) => {
             input.context.signal.throwIfAborted();
             try {

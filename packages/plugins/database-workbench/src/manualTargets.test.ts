@@ -59,6 +59,36 @@ async function seedManualRecord(storage: Awaited<ReturnType<typeof fixture>>['st
 }
 
 describe('manual target associations in the persistent daemon KV boundary', () => {
+    it.each(['different', 'identical'] as const)('preserves the source until a batch with a %s existing destination is resolved', async (existing) => {
+        const seed = await fixture();
+        const state = await fixture(16);
+        const first = { scope: scope('owner'), savedSecretId: 'secret-01', label: 'Database 1', agentAccess: 'none' } as const;
+        const { collection } = createWorkbenchAccountCollectionFixture({
+            definition: databaseConnections, pluginId: 'happier.database',
+        });
+        await seedManualRecord(seed.storage, { ...first, label: existing === 'identical' ? first.label : 'An existing edit' });
+        await expect(migrateManualDatabaseTargets({ storage: seed.storage, collection, identity: identity('owner') }))
+            .resolves.toEqual({ migrated: 1 });
+        for (let index = 1; index <= 16; index += 1) {
+            await seedManualRecord(state.storage, {
+                ...first, savedSecretId: `secret-${String(index).padStart(2, '0')}`, label: `Database ${index}`,
+            });
+        }
+
+        const migrate = migrateManualDatabaseTargets({ storage: state.storage, collection, identity: identity('owner') });
+        if (existing === 'different') {
+            await expect(migrate).rejects.toMatchObject({ code: 'plugin_collection_conflict' });
+            expect(state.sqlite.prepare('SELECT key FROM kv').all()).toHaveLength(16);
+            expect((await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'asc' })).rows
+                .map(({ value }) => value.label)).toEqual(['An existing edit']);
+        } else {
+            await expect(migrate).resolves.toEqual({ migrated: 16 });
+            expect(state.sqlite.prepare('SELECT key FROM kv').all()).toHaveLength(0);
+            expect((await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'asc' })).rows
+                .map(({ value }) => value.label)).toEqual(expect.arrayContaining(Array.from({ length: 16 }, (_, index) => `Database ${index + 1}`)));
+        }
+    });
+
     it('copies the installed Account associations into the connection collection before removing their legacy records', async () => {
         const state = await fixture();
         const selected = scope('owner');

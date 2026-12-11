@@ -1715,6 +1715,7 @@
 | `./collections` | `defineAccountCollection` | value | daemon |
 | `./collections` | `projectPluginAccountCollectionContractRef` | value | any |
 | `./collections` | `projectPluginAccountCollectionDeclaration` | value | any |
+| `./collections` | `requirePluginCollectionBatchWrites` | value | any |
 | `./connected-accounts` | `ANTHROPIC_API_KEY_ENV` | value | any |
 | `./connected-accounts` | `ANTHROPIC_CONNECTED_ACCOUNT_SERVICE` | value | any |
 | `./connected-accounts` | `ANTIGRAVITY_OAUTH_PROFILE` | value | any |

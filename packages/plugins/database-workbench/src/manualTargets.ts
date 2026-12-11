@@ -2,7 +2,7 @@ import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createCanonicalJsonSigningInput, isRecord, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import type { PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
+import { requirePluginCollectionBatchWrites, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { StorageScopeService, StorageService } from '@happier-dev/plugin-sdk/storage';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
@@ -101,19 +101,27 @@ export async function migrateManualDatabaseTargets(options: Readonly<{
             });
         }
         if (eligible.length > 0) {
-            let batchCommitted = false;
             if (eligible.length > 1 && typeof collection.batch === 'function') {
-                try {
-                    await collection.batch(
-                        eligible.map(({ value }) => ({ kind: 'put' as const, value, expectedRevision: 'absent' as const })),
-                        { signal },
-                    );
-                    batchCommitted = true;
-                } catch (error) {
-                    if (!isPluginError(error) || error.code !== 'plugin_collection_conflict') throw error;
+                const batch = async (rows: typeof eligible) => await collection.batch(
+                    rows.map(({ value }) => ({ kind: 'put' as const, value, expectedRevision: 'absent' as const })),
+                    { signal },
+                );
+                const writes = (rows: typeof eligible) => rows.map(({ connectionId }) => ({ rowId: connectionId, deleted: false }));
+                const result = await batch(eligible);
+                if (result.status === 'conflict') {
+                    // A previous move may have committed the destination before removing its source.
+                    const sourcesById = new Map(eligible.map(({ connectionId, value }) => [connectionId, value]));
+                    const confirmed = await Promise.all(result.conflicts.map(async ({ rowId }) => {
+                        const retained = await collection.get(rowId, { signal });
+                        return isDeepStrictEqual(retained?.value, sourcesById.get(rowId)) && retained !== null;
+                    }));
+                    if (confirmed.includes(false)) requirePluginCollectionBatchWrites(result, writes(eligible));
+                    const existing = new Set(result.conflicts.map(({ rowId }) => rowId));
+                    const missing = eligible.filter(({ connectionId }) => !existing.has(connectionId));
+                    if (missing.length > 0) requirePluginCollectionBatchWrites(await batch(missing), writes(missing));
+                } else {
+                    requirePluginCollectionBatchWrites(result, writes(eligible));
                 }
-            }
-            if (batchCommitted) {
                 const deleteOutcomes = await Promise.allSettled(
                     eligible.map(({ key }) => storage.delete(key, { signal })),
                 );

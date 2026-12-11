@@ -19,10 +19,9 @@ import {
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe('SCM-GitHub checkpoint retirement batch & witness pagination cost contract (W88-P6 W9)', () => {
-  it('retires multiple stale checkpoints via a single collection.batch call instead of N collection.delete calls', async () => {
+  it.each([false, true])('retires checkpoints in one batch per attempt (concurrent revision: %s)', async (concurrentRevision) => {
     const { collection: raw } = createInMemoryAccountCollection({
       definition: GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION,
-  GITHUB_AUTOMATION_EVENT_CHECKPOINT_INDEX_ID,
       pluginId: GITHUB_PLUGIN_ID,
     });
     const localId = Object.values(GITHUB_AUTOMATION_EVENT_LOCAL_IDS)[0]!;
@@ -53,11 +52,23 @@ describe('SCM-GitHub checkpoint retirement batch & witness pagination cost contr
     const deleteSpy = vi.spyOn(raw, 'delete');
     const batchSpy = vi.spyOn(raw, 'batch');
 
+    let changeRevision = concurrentRevision;
+    const catalogStates: unknown[] = [];
+    const remaining = () => raw.query({ index: GITHUB_AUTOMATION_EVENT_CHECKPOINT_INDEX_ID.byAutomationEventSource, order: 'asc', limit: 20 });
     const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2_000 });
     const actions = {
       execute: vi.fn(async (actionId: string, input: Record<string, unknown>) => {
+        if (actionId === 'automation.event.source.status.report') {
+          if (input.kind === 'catalogReconciliation') catalogStates.push(input.state);
+          return {};
+        }
         if (actionId === 'automation.event.sources.list') {
           if (input.checkpointRetirementCandidates !== undefined) {
+            if (changeRevision) {
+              changeRevision = false;
+              const checkpoint = (await remaining()).rows[0]!;
+              await raw.put(checkpoint.value, { expectedRevision: checkpoint.revision });
+            }
             return {
               kind: 'unchanged',
               revision: '7',
@@ -70,10 +81,9 @@ describe('SCM-GitHub checkpoint retirement batch & witness pagination cost contr
       }),
     };
 
-    const controller = new AbortController();
     const context = {
       plugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' }, surface: 'background', materialization: { machineId: 'm1', materializationId: 'mat-1', pluginId: GITHUB_PLUGIN_ID },
-      signal: controller.signal,
+      signal: new AbortController().signal,
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       services: {
         actions,
@@ -94,8 +104,15 @@ describe('SCM-GitHub checkpoint retirement batch & witness pagination cost contr
 
     expect(batchSpy).toHaveBeenCalledTimes(1);
     expect(deleteSpy).toHaveBeenCalledTimes(0);
-    const remaining = await raw.query({ index: GITHUB_AUTOMATION_EVENT_CHECKPOINT_INDEX_ID.byAutomationEventSource, order: 'asc', limit: 20 });
-    expect(remaining.rows).toHaveLength(0);
+    if (concurrentRevision) {
+      expect((await remaining()).rows).toHaveLength(6);
+      expect(catalogStates).not.toContain('current');
+      await observer.runCycle(context as never);
+      expect(batchSpy).toHaveBeenCalledTimes(2);
+      expect(deleteSpy).toHaveBeenCalledTimes(0);
+    }
+    expect((await remaining()).rows).toHaveLength(0);
+    expect(catalogStates).toContain('current');
   });
 
   it('paginates check-runs and commit-status conditional witness follow-up pages concurrently', async () => {

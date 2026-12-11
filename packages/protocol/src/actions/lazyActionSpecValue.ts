@@ -10,10 +10,8 @@ export type ActionSpecArrayConcat<TArrays extends readonly (readonly unknown[])[
 /**
  * Preserve exported array identity and shape while spec modules finish loading.
  *
- * Contract: `create()` supplies a plain dense array (JSON- or schema-parsed or
- * literal array without custom own properties, accessors, symbols, or
- * non-writable/non-enumerable index descriptors; verified across all 175
- * non-test monorepo callers).
+ * Contract: `create()` supplies a plain dense array, including ordinary frozen
+ * arrays, without extra own properties, accessors, symbols, or custom per-index descriptor edits.
  */
 export function lazyActionSpecArray<const T extends readonly unknown[]>(create: () => T): T {
   return lazyActionSpecValue([] as unknown as T, create);
@@ -30,8 +28,7 @@ export function memoizeActionSpecValue<T extends object>(create: () => T): () =>
   return () => value ??= create();
 }
 
-// Contract: `lazyActionSpecArray` inputs are plain dense arrays (JSON-/schema-parsed or literal arrays
-// without custom own properties, accessors, symbols, or non-writable/non-enumerable index descriptors).
+// Inputs already follow the plain dense array contract above.
 function isPlainDenseArray(value: readonly unknown[]): boolean {
   if (Object.getPrototypeOf(value) !== Array.prototype) return false;
   for (let i = 0; i < value.length; i += 1) {

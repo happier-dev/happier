@@ -43,3 +43,4 @@ export {
 
 export { createInMemoryAccountCollection } from './inMemoryAccountCollection.js';
 export type { InMemoryAccountCollectionOptions, InMemoryAccountCollection } from './inMemoryAccountCollection.js';
+export { requirePluginCollectionBatchWrites } from './requireBatchWrites.js';
