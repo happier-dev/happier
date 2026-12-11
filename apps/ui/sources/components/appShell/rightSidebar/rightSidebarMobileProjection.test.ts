@@ -56,6 +56,7 @@ describe('rightSidebarMobileProjection', () => {
             { tabId: 'tabs', surface: 'tabs', owner: 'builtin' },
             { tabId: 'companion', surface: 'companion', owner: 'builtin' },
             { tabId: 'agents', surface: 'agents', owner: 'builtin' },
+            { tabId: 'connections', surface: 'connections', owner: 'builtin' },
             { tabId: 'navigation', surface: 'navigation', owner: 'builtin' },
             { tabId: 'skills', surface: 'skills', owner: 'builtin' },
             { tabId: 'browser', surface: 'browser', owner: 'builtin' },

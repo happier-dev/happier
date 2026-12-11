@@ -549,7 +549,7 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.getTextContent()).not.toContain('Home A private recipe');
         expect(screen.getTextContent()).not.toContain('home_a_cached_error');
         const { storage } = await import('@/sync/domains/state/storage');
-        expect(storage.getState().profileScope?.serverId).toBe(serverId);
+        expect(storage.getState().profileScope?.serverId).toBe(connection!.serverId);
     });
 
     it('refuses an unknown Home instead of opening the active Home Run', async () => {
@@ -612,7 +612,7 @@ describe('canonical Run page occurrence target', () => {
 
             expect(screen.findAllByProps({ testID: 'workflows-gate-disabled' })).toHaveLength(0);
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Home A private recipe'));
-            expect(storage.getState().profileScope?.serverId).toBe(serverId);
+            expect(storage.getState().profileScope?.serverId).toBe(connection!.serverId);
         } finally {
             await screen.unmount();
             vi.unstubAllGlobals();
