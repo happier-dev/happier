@@ -2,6 +2,8 @@ import type { ComposerOperationV1, ComposerSnapshotV1 } from '@happier-dev/proto
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { isComposerTokenBoundaryChar } from '@/components/autocomplete/composerSuggestionGrammar';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompleteTypes';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -19,24 +21,51 @@ export type RecentComposerReferenceInsertion = Readonly<{
     suggestion?: Pick<AutocompleteSuggestion, 'kind' | 'key' | 'label' | 'structuredInput' | 'description' | 'component' | 'icon'>;
     workspaceKey?: string;
 }>;
-const insertedByHome = new Map<string, readonly RecentComposerReferenceInsertion[]>();
+type InsertedByHomeEntry = Readonly<{
+    serverId: string;
+    items: readonly RecentComposerReferenceInsertion[];
+}>;
+const insertedByHome = new Map<string, InsertedByHomeEntry>();
+let unsubscribeCredentials: (() => void) | null = null;
+
+function teardownCredentialSubscriptionIfEmpty(): void {
+    if (insertedByHome.size === 0 && unsubscribeCredentials) {
+        unsubscribeCredentials();
+        unsubscribeCredentials = null;
+    }
+}
+
+function ensureCredentialSubscription(): void {
+    if (unsubscribeCredentials) return;
+    unsubscribeCredentials = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        for (const [entryKey, entry] of [...insertedByHome.entries()]) {
+            if (areServerProfileIdentifiersEquivalent(event.serverId, entry.serverId)) {
+                insertedByHome.delete(entryKey);
+            }
+        }
+        teardownCredentialSubscriptionIfEmpty();
+    });
+}
 
 /** Called after the document owner accepts an insertion; planning alone is not a mention. */
 export function recordComposerReferenceInsertion(scope: ServerAccountScope, reference: ComposerReferenceInsertion, suggestion?: AutocompleteSuggestion,
     workspace?: WorkspaceScopeBase | null): void {
     const key = serverAccountScopeKeySuffix(scope);
     const workspaceKey = reference.kind === MENTION_KIND_V1.file && workspace ? tryBuildWorkspaceCacheKey(workspace) : null;
-    insertedByHome.set(key, [{ reference, ...(workspaceKey ? { workspaceKey } : {}), ...(suggestion ? { suggestion: { kind: suggestion.kind, key: suggestion.key,
+    const items = [{ reference, ...(workspaceKey ? { workspaceKey } : {}), ...(suggestion ? { suggestion: { kind: suggestion.kind, key: suggestion.key,
         label: suggestion.label, structuredInput: suggestion.structuredInput,
         ...(suggestion.description ? { description: suggestion.description } : {}),
         ...(suggestion.component ? { component: suggestion.component } : {}),
         ...(suggestion.icon ? { icon: suggestion.icon } : {}) } } : {}) },
-        ...(insertedByHome.get(key) ?? []).filter(item => item.reference.ref !== reference.ref || item.workspaceKey !== (workspaceKey ?? undefined))]);
+        ...(insertedByHome.get(key)?.items ?? []).filter(item => item.reference.ref !== reference.ref || item.workspaceKey !== (workspaceKey ?? undefined))];
+    insertedByHome.set(key, { serverId: scope.serverId, items });
+    ensureCredentialSubscription();
 }
 
 export function readRecentComposerReferenceInsertions(scope: ServerAccountScope, workspace?: WorkspaceScopeBase | null): readonly RecentComposerReferenceInsertion[] {
     const workspaceKey = workspace ? tryBuildWorkspaceCacheKey(workspace) : null;
-    return (insertedByHome.get(serverAccountScopeKeySuffix(scope)) ?? []).filter(item => item.reference.kind !== MENTION_KIND_V1.file
+    return (insertedByHome.get(serverAccountScopeKeySuffix(scope))?.items ?? []).filter(item => item.reference.kind !== MENTION_KIND_V1.file
         || Boolean(workspaceKey && item.workspaceKey === workspaceKey));
 }
 

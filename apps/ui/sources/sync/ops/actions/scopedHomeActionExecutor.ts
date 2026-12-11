@@ -2,6 +2,8 @@ import {
     serverAccountScopeKeySuffix,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import type { createDefaultActionExecutor } from './defaultActionExecutor';
 import type { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
@@ -14,10 +16,33 @@ import type { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecu
  * admission, settings, approval, provenance, and output validation therefore
  * cannot be bypassed by one administration surface growing its own adapter.
  */
-const executorsByScope = new Map<
-    string,
-    ReturnType<typeof createFrontDoorActionExecute>
->();
+type CachedScopedHomeActionExecutor = Readonly<{
+    serverId: string;
+    execute: ReturnType<typeof createFrontDoorActionExecute>;
+}>;
+
+const executorsByScope = new Map<string, CachedScopedHomeActionExecutor>();
+let unsubscribeCredentials: (() => void) | null = null;
+
+function teardownCredentialSubscriptionIfEmpty(): void {
+    if (executorsByScope.size === 0 && unsubscribeCredentials) {
+        unsubscribeCredentials();
+        unsubscribeCredentials = null;
+    }
+}
+
+function ensureCredentialSubscription(): void {
+    if (unsubscribeCredentials) return;
+    unsubscribeCredentials = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        for (const [entryKey, entry] of [...executorsByScope.entries()]) {
+            if (areServerProfileIdentifiersEquivalent(event.serverId, entry.serverId)) {
+                executorsByScope.delete(entryKey);
+            }
+        }
+        teardownCredentialSubscriptionIfEmpty();
+    });
+}
 
 export function scopedHomeActionExecutor(
     scope: ServerAccountScope,
@@ -27,7 +52,7 @@ export function scopedHomeActionExecutor(
 ): ReturnType<typeof createFrontDoorActionExecute> {
     const key = serverAccountScopeKeySuffix(scope);
     const existing = executorsByScope.get(key);
-    if (existing && !options) return existing;
+    if (existing && !options) return existing.execute;
 
     type ScopedExecute = ReturnType<typeof createFrontDoorActionExecute>;
     let ordinaryPromise: Promise<ScopedExecute> | null = null;
@@ -68,10 +93,14 @@ export function scopedHomeActionExecutor(
             return target.prepare(args[0], args[1], forAccount(args[2]), args[3]);
         },
     });
-    if (!options) executorsByScope.set(key, execute);
+    if (!options) {
+        executorsByScope.set(key, { serverId: scope.serverId, execute });
+        ensureCredentialSubscription();
+    }
     return execute;
 }
 
 export function resetScopedHomeActionExecutorsForTests(): void {
     executorsByScope.clear();
+    teardownCredentialSubscriptionIfEmpty();
 }

@@ -259,7 +259,11 @@ export function createNativeAgentExecutionRunHostServices(params: Readonly<{
         agentId: params.agentId,
         signal: params.signal,
     });
+    const disposeOnAbort = () => {
+        void dispose().catch(() => undefined);
+    };
     const dispose = (): Promise<void> => {
+        params.signal.removeEventListener('abort', disposeOnAbort);
         disposePromise ??= (async () => {
             const results = await Promise.allSettled(
                 [...disposables].reverse().map(async (candidate) => {
@@ -273,9 +277,6 @@ export function createNativeAgentExecutionRunHostServices(params: Readonly<{
             if (failure) throw failure.reason;
         })();
         return disposePromise;
-    };
-    const disposeOnAbort = () => {
-        void dispose().catch(() => undefined);
     };
     if (params.signal.aborted) disposeOnAbort();
     else params.signal.addEventListener('abort', disposeOnAbort, { once: true });
@@ -517,13 +518,24 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
         agentId: params.identity.agentId,
         sessionId: params.sessionId,
     });
+    const accountUsageController = new AbortController();
+    if (params.signal.aborted) accountUsageController.abort();
+    addDisposable({
+        dispose: () => {
+            accountUsageController.abort();
+        },
+    });
     const accountUsage = createNativeAgentAccountUsageService({
         pluginId: params.identity.pluginId,
         sessionId: params.sessionId,
         session: params.hostSession.session,
-        signal: params.signal,
+        signal: accountUsageController.signal,
     });
+    const disposeOnAbort = () => {
+        void dispose().catch(() => undefined);
+    };
     const dispose = (): Promise<void> => {
+        params.signal.removeEventListener('abort', disposeOnAbort);
         disposePromise ??= (async () => {
             const results = await Promise.allSettled(
                 [...disposables].reverse().map(async (disposable) => {
@@ -537,9 +549,6 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
             if (failure) throw failure.reason;
         })();
         return disposePromise;
-    };
-    const disposeOnAbort = () => {
-        void dispose().catch(() => undefined);
     };
     if (params.signal.aborted) disposeOnAbort();
     else params.signal.addEventListener('abort', disposeOnAbort, { once: true });

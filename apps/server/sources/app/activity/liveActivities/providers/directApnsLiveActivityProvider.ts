@@ -191,6 +191,11 @@ function resolveCachedApnsLiveActivityJwt(
         return cached.token;
     }
 
+    for (const [existingKey, existingEntry] of apnsProviderJwtCache) {
+        if (params.issuedAtEpochSeconds - existingEntry.issuedAtEpochSeconds >= APNS_PROVIDER_JWT_ROTATION_SECONDS) {
+            apnsProviderJwtCache.delete(existingKey);
+        }
+    }
     const token = createApnsLiveActivityJwt(params);
     apnsProviderJwtCache.set(cacheKey, {
         issuedAtEpochSeconds: params.issuedAtEpochSeconds,

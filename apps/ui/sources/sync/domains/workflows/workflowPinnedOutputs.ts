@@ -14,6 +14,8 @@ import {
   serverAccountScopedStorageKey,
   type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
   readStorageScopeFromEnv,
   scopedStorageId,
@@ -37,8 +39,38 @@ function getStorage(): MMKV {
   return (storage ??= new MMKV({ id: storageId }));
 }
 const listeners = new Set<() => void>();
+type CachedPinsSnapshot = Readonly<{
+  serverId: string;
+  pins: readonly WorkflowPinnedOutput[];
+}>;
 /** Parsed pins per storage key, so unchanged reads keep their identity for subscribers. */
-const snapshots = new Map<string, readonly WorkflowPinnedOutput[]>();
+const snapshots = new Map<string, CachedPinsSnapshot>();
+let unsubscribeCredentials: (() => void) | null = null;
+
+function teardownCredentialSubscriptionIfEmpty(): void {
+  if (snapshots.size === 0 && unsubscribeCredentials) {
+    unsubscribeCredentials();
+    unsubscribeCredentials = null;
+  }
+}
+
+function ensureCredentialSubscription(): void {
+  if (unsubscribeCredentials) return;
+  unsubscribeCredentials = subscribeHomeCredentialChange((event, { accountLeft }) => {
+    if (!accountLeft) return;
+    let evicted = false;
+    for (const [entryKey, entry] of [...snapshots.entries()]) {
+      if (areServerProfileIdentifiersEquivalent(event.serverId, entry.serverId)) {
+        snapshots.delete(entryKey);
+        evicted = true;
+      }
+    }
+    teardownCredentialSubscriptionIfEmpty();
+    if (evicted) {
+      for (const listener of listeners) listener();
+    }
+  });
+}
 
 function storageKey(scope: ServerAccountScope, workflowId: string): string {
   return serverAccountScopedStorageKey(`pins:v1:${workflowId}`, scope);
@@ -75,9 +107,11 @@ export function readWorkflowPinnedOutputs(
 ): readonly WorkflowPinnedOutput[] {
   const key = storageKey(scope, workflowId);
   const cached = snapshots.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return cached.pins;
   const pins = parsePins(getStorage().getString(key));
-  snapshots.set(key, pins);
+  if (pins.length === 0) return EMPTY_PINS;
+  snapshots.set(key, { serverId: scope.serverId, pins });
+  ensureCredentialSubscription();
   return pins;
 }
 
@@ -90,11 +124,14 @@ function write(
   const storage = getStorage();
   if (pins.length === 0) {
     if (storage.getString(key) !== undefined) storage.delete(key);
+    snapshots.delete(key);
+    teardownCredentialSubscriptionIfEmpty();
   } else {
     const serialized = JSON.stringify(pins);
     if (storage.getString(key) !== serialized) storage.set(key, serialized);
+    snapshots.set(key, { serverId: scope.serverId, pins });
+    ensureCredentialSubscription();
   }
-  snapshots.set(key, pins.length === 0 ? EMPTY_PINS : pins);
   for (const listener of listeners) listener();
 }
 

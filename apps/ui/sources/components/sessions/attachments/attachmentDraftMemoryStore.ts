@@ -33,12 +33,25 @@ export function bindAttachmentDraftPersistence(key: string, scope: ServerAccount
     entry.loaded = false;
 }
 
-function releaseIdleProjection(entry: Entry): void {
-    if (!entry.scope || !entry.releaseWhenIdle || entry.consumers > 0
-        || entry.loading || entry.saving || !entry.loaded || entry.loadError) return;
+function releaseIdleProjection(key: string, entry: Entry, retired = false): void {
+    if (entry.consumers > 0 || entry.loading || entry.saving || entry.loadError) return;
+    if (!entry.scope) {
+        if (entry.drafts.length === 0) {
+            entry.retirement?.dispose();
+            entry.retirement = undefined;
+            if (attachmentDraftMemoryStore.get(key) === entry) {
+                attachmentDraftMemoryStore.delete(key);
+            }
+        }
+        return;
+    }
+    if (!entry.releaseWhenIdle || !entry.loaded) return;
+    const hasDrafts = entry.drafts.length > 0;
     // Keep receipt and editor state that the durable source record does not own.
     // The edit's original is still needed for Revert and may have no durable copy.
-    entry.parked = new Map(entry.drafts.map(({ id, source: _source, ...state }) => [id, state]));
+    entry.parked = !retired && hasDrafts
+        ? new Map(entry.drafts.map(({ id, source: _source, ...state }) => [id, state]))
+        : undefined;
     entry.drafts = EMPTY_DRAFTS;
     entry.loaded = false;
     entry.cleared = false;
@@ -47,6 +60,9 @@ function releaseIdleProjection(entry: Entry): void {
     entry.releaseRecordProjection = undefined;
     entry.retirement?.dispose();
     entry.retirement = undefined;
+    if ((retired || !hasDrafts) && attachmentDraftMemoryStore.get(key) === entry) {
+        attachmentDraftMemoryStore.delete(key);
+    }
 }
 
 function load(key: string, entry: Entry): Promise<void> {
@@ -59,7 +75,7 @@ function load(key: string, entry: Entry): Promise<void> {
             entry.retirement = lifetime.onRetire(() => {
                 entry.retirement = undefined;
                 entry.releaseWhenIdle = true;
-                releaseIdleProjection(entry);
+                releaseIdleProjection(key, entry, true);
             });
         }
     }
@@ -88,7 +104,7 @@ function load(key: string, entry: Entry): Promise<void> {
         Modal.alert(t('common.error'), failure.message);
     }).finally(() => {
         entry.loading = undefined;
-        releaseIdleProjection(entry);
+        releaseIdleProjection(key, entry);
     });
     return entry.loading;
 }
@@ -121,7 +137,7 @@ function observeSave(key: string, entry: Entry, saving: Promise<void>): void {
         if (entry.saving !== saving) return;
         entry.saving = undefined;
         entry.releaseWhenIdle = true;
-        releaseIdleProjection(entry);
+        releaseIdleProjection(key, entry);
     }, (error: unknown) => {
         if (entry.saving !== saving) return;
         entry.drafts = entry.drafts.map(draft => draft.errorCode === 'attachment_source_missing' ? draft : {
@@ -191,7 +207,7 @@ export function retainAttachmentDraftsForKey(key: string): () => void {
         active = false;
         entry.consumers -= 1;
         entry.releaseWhenIdle = true;
-        releaseIdleProjection(entry);
+        releaseIdleProjection(key, entry);
     };
 }
 
@@ -228,6 +244,7 @@ export function writeAttachmentDraftsForKey(key: string, drafts: readonly Attach
     if (drafts.length === 0) entry.cleared = true;
     if (previous.length !== drafts.length || drafts.some((draft, index) => draft.id !== previous[index]?.id || draft.source !== previous[index]?.source)) save(key, entry);
     notify(key, 'changed');
+    if (drafts.length === 0) releaseIdleProjection(key, entry);
 }
 
 export function settleAttachmentDraftsForKey(key: string, submitted: readonly AttachmentDraft[]): readonly AttachmentDraft[] {
@@ -243,11 +260,16 @@ export function patchAttachmentDraftForKey(key: string, id: string, patch: Parti
 }
 
 export function clearAttachmentDraftsForKey(key: string): void {
-    const entry = entryFor(key);
+    const entry = attachmentDraftMemoryStore.get(key);
+    if (!entry) {
+        notify(key, 'cleared');
+        return;
+    }
     entry.drafts = EMPTY_DRAFTS;
     entry.cleared = true;
     save(key, entry);
     notify(key, 'cleared');
+    releaseIdleProjection(key, entry);
 }
 
 export function clearAttachmentDraftsForKeyPrefix(prefix: string): void {

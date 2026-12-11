@@ -220,8 +220,30 @@ type StartIntent = {
  * or the captured Account's retirement; this is neither a Run cache nor reload custody.
  */
 const admissionsByAccount = new Map<string, ReturnType<typeof createAdmissionState>>();
+let unsubscribeAdmissionsCredentials: (() => void) | null = null;
 
-function createAdmissionState() {
+function teardownAdmissionsCredentialSubscriptionIfEmpty(): void {
+    if (admissionsByAccount.size === 0 && unsubscribeAdmissionsCredentials) {
+        unsubscribeAdmissionsCredentials();
+        unsubscribeAdmissionsCredentials = null;
+    }
+}
+
+function ensureAdmissionsCredentialSubscription(): void {
+    if (unsubscribeAdmissionsCredentials) return;
+    // Exact-Home bindings retire on unmount as well as credential changes.
+    // One shared credential observer retires Account-private request custody
+    // across all Homes and unsubscribes once no Account entries remain.
+    unsubscribeAdmissionsCredentials = subscribeHomeCredentialChange((event) => {
+        for (const accountState of [...admissionsByAccount.values()]) {
+            if (areServerProfileIdentifiersEquivalent(event.serverId, accountState.serverId)) {
+                accountState.clear();
+            }
+        }
+    });
+}
+
+function createAdmissionState(accountKey: string | null, serverId: string) {
     const byIntent = new Map<string, StartIntent>();
     const byRunId = new Map<string, PendingAdmission>();
     const refusals = new Map<string, WorkflowProblemPresentation>();
@@ -231,51 +253,79 @@ function createAdmissionState() {
         versions.set(key, (versions.get(key) ?? 0) + 1);
         for (const listener of listeners.get(key) ?? []) listener();
     };
-    return {
+    const state = {
+        serverId,
         byIntent, byRunId, refusals,
         activeLifetime: null as ActiveServerAccountScopeLifetime | null,
+        retireDisposable: null as (() => void) | null,
+        pruneIfIdle: () => {
+            if (
+                accountKey === null
+                || listeners.size > 0
+                || byIntent.size > 0
+                || byRunId.size > 0
+                || refusals.size > 0
+            ) {
+                return;
+            }
+            if (admissionsByAccount.get(accountKey) !== state) return;
+            state.retireDisposable?.();
+            state.retireDisposable = null;
+            state.activeLifetime = null;
+            admissionsByAccount.delete(accountKey);
+            teardownAdmissionsCredentialSubscriptionIfEmpty();
+        },
         subscribe: (key: string, listener: () => void) => {
             let current = listeners.get(key);
             if (!current) { current = new Set(); listeners.set(key, current); }
             current.add(listener);
             return () => {
                 current.delete(listener);
-                if (current.size === 0) listeners.delete(key);
+                if (current.size === 0) {
+                    listeners.delete(key);
+                    versions.delete(key);
+                    state.pruneIfIdle();
+                }
             };
         },
         snapshot: (key: string) => versions.get(key) ?? 0,
         publish,
         clear: () => {
             byIntent.clear(); byRunId.clear(); refusals.clear();
+            for (const versionKey of [...versions.keys()]) {
+                if (!listeners.has(versionKey)) versions.delete(versionKey);
+            }
             for (const key of listeners.keys()) publish(key);
+            state.pruneIfIdle();
         },
     };
+    return state;
 }
 
 function admissionStateFor(lifetime: ActiveServerAccountScopeLifetime) {
     const key = serverAccountScopeKeySuffix(lifetime.scope);
     let state = admissionsByAccount.get(key);
     if (!state) {
-        state = createAdmissionState();
+        state = createAdmissionState(key, lifetime.scope.serverId);
         admissionsByAccount.set(key, state);
-        const accountState = state;
-        const serverId = lifetime.scope.serverId;
-        // Exact-Home bindings retire on unmount as well as credential changes.
-        // The credential owner, not a route's presentation lifetime, retires
-        // Account-private request custody between mounts.
-        subscribeHomeCredentialChange((event) => {
-            if (areServerProfileIdentifiersEquivalent(event.serverId, serverId)) accountState.clear();
-        });
+        ensureAdmissionsCredentialSubscription();
     }
     const activeLifetime = captureActiveServerAccountScopeLifetime();
     if (activeLifetime && areServerAccountScopesEqual(activeLifetime.scope, lifetime.scope) && state.activeLifetime !== activeLifetime) {
+        state.retireDisposable?.();
         state.activeLifetime = activeLifetime;
-        activeLifetime.onRetire(state.clear);
+        const accountState = state;
+        const retirement = activeLifetime.onRetire(() => {
+            accountState.retireDisposable = null;
+            accountState.activeLifetime = null;
+            accountState.clear();
+        });
+        state.retireDisposable = () => retirement.dispose();
     }
     return state;
 }
 
-const EMPTY_ADMISSION_STATE = createAdmissionState();
+const EMPTY_ADMISSION_STATE = createAdmissionState(null, "");
 
 function parseWorkflowRunStartResult(value: unknown): WorkflowRunStartResultV1 {
     if (value && typeof value === 'object' && !Array.isArray(value)

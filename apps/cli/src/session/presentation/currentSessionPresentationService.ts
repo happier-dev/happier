@@ -201,9 +201,22 @@ function isLocalContractFailure(error: unknown): boolean {
   return error instanceof $ZodError;
 }
 
-function abortPromise(signal: AbortSignal): Promise<null> {
-  if (signal.aborted) return Promise.resolve(null);
-  return new Promise((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }));
+function createAbortWait(signal: AbortSignal): Readonly<{ promise: Promise<null>; dispose: () => void }> {
+  if (signal.aborted) return { promise: Promise.resolve(null), dispose: () => undefined };
+  let onAbort: (() => void) | null = null;
+  const promise = new Promise<null>((resolve) => {
+    onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return {
+    promise,
+    dispose: () => {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+      }
+    },
+  };
 }
 
 function samePresentationOrigin(
@@ -672,13 +685,18 @@ export function createCurrentSessionPresentationService(params: Readonly<{
       timer = setTimeout(() => resolve(null), ackTimeoutMs);
       timer.unref?.();
     });
+    const sessionAbort = createAbortWait(params.signal);
+    const requestAbort = options?.signal ? createAbortWait(options.signal) : null;
     const ack = await Promise.race([
       ackPromise,
       timeout,
-      abortPromise(params.signal),
-      ...(options?.signal ? [abortPromise(options.signal)] : []),
-    ]);
-    if (timer) clearTimeout(timer);
+      sessionAbort.promise,
+      ...(requestAbort ? [requestAbort.promise] : []),
+    ]).finally(() => {
+      sessionAbort.dispose();
+      requestAbort?.dispose();
+      if (timer) clearTimeout(timer);
+    });
     pendingCommands.delete(operationId);
     await clearCommand(operationId);
     if (!ack) {
@@ -737,13 +755,18 @@ export function createCurrentSessionPresentationService(params: Readonly<{
       timer = setTimeout(() => resolve(null), ackTimeoutMs);
       timer.unref?.();
     });
+    const sessionAbort = createAbortWait(params.signal);
+    const requestAbort = options?.signal ? createAbortWait(options.signal) : null;
     const ack = await Promise.race([
       ackPromise,
       timeout,
-      abortPromise(params.signal),
-      ...(options?.signal ? [abortPromise(options.signal)] : []),
-    ]);
-    if (timer) clearTimeout(timer);
+      sessionAbort.promise,
+      ...(requestAbort ? [requestAbort.promise] : []),
+    ]).finally(() => {
+      sessionAbort.dispose();
+      requestAbort?.dispose();
+      if (timer) clearTimeout(timer);
+    });
     pendingCommands.delete(operationId);
     await clearCommand(operationId);
     if (!ack) return outcomeUnknown('The command was published, but the client acknowledgement was not observed');

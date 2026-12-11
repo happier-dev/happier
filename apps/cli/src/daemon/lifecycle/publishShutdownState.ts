@@ -30,12 +30,18 @@ export async function publishShutdownStateBestEffort(params: Readonly<{
       settled = true;
     });
 
-  await Promise.race([
-    publishPromise,
-    new Promise<void>((resolve) => {
-      setTimeout(resolve, params.timeoutMs);
-    }),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      publishPromise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, params.timeoutMs);
+        (timer as unknown as { unref?: () => void } | null)?.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   if (!settled) {
     params.warn(`[DAEMON RUN] Shutdown daemon-state publish exceeded ${params.timeoutMs}ms; continuing teardown`);

@@ -26,6 +26,7 @@ type CanonicalMachinePoolLifecycleSnapshot = Readonly<{
 }>;
 
 const lifecycleByServerId = new Map<string, CanonicalMachinePoolLifecycleSnapshot>();
+const demandCountByServerId = new Map<string, number>();
 
 /** Reads the canonical store-owned Machine inventory for one Home so heterogeneous UI callers never drift. */
 export function readCanonicalMachinePoolMachines(serverId: string): readonly Machine[] {
@@ -116,9 +117,24 @@ function didPoolMemberActivityFlip(
 }
 
 function registerMachinePoolProjectionDemand(serverIds: readonly string[]): () => void {
+    for (const serverId of serverIds) {
+        demandCountByServerId.set(serverId, (demandCountByServerId.get(serverId) ?? 0) + 1);
+    }
     const releases = serverIds.map(observeMachinePoolProjection);
+    let active = true;
     return () => {
+        if (!active) return;
+        active = false;
         for (const release of releases) release();
+        for (const serverId of serverIds) {
+            const next = (demandCountByServerId.get(serverId) ?? 0) - 1;
+            if (next <= 0) {
+                demandCountByServerId.delete(serverId);
+                lifecycleByServerId.delete(serverId);
+            } else {
+                demandCountByServerId.set(serverId, next);
+            }
+        }
     };
 }
 
@@ -182,4 +198,5 @@ export function useMachinePoolProjectionSync(
 export function resetMachinePoolSyncRuntimeForTests(): void {
     resetMachinePoolProjectionForTests();
     lifecycleByServerId.clear();
+    demandCountByServerId.clear();
 }

@@ -61,19 +61,35 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let busy = false;
     let notice: string | null = null;
     const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
-    const on = <K extends keyof HTMLElementEventMap>(target: HTMLElement, type: K, listener: (event: HTMLElementEventMap[K]) => void) =>
-        target.addEventListener(type, listener, { signal });
+    let listRenderAbort: AbortController | null = null;
+    const disposePanel = () => {
+        listRenderAbort?.abort();
+        listRenderAbort = null;
+        pinListeners.clear();
+    };
+    if (signal.aborted) disposePanel();
+    else signal.addEventListener('abort', disposePanel, { once: true });
+    const on = <K extends keyof HTMLElementEventMap>(
+        target: HTMLElement,
+        type: K,
+        listener: (event: HTMLElementEventMap[K]) => void,
+        listenerSignal: AbortSignal = signal,
+    ) => target.addEventListener(type, listener, { signal: listenerSignal });
+    const onList = <K extends keyof HTMLElementEventMap>(target: HTMLElement, type: K, listener: (event: HTMLElementEventMap[K]) => void) =>
+        on(target, type, listener, listRenderAbort?.signal ?? signal);
     const element = <K extends keyof HTMLElementTagNameMap>(tag: K, attributes: Record<string, string> = {}, text?: string) => {
         const node = document.createElement(tag);
         for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
         if (text !== undefined) node.textContent = text;
         return node;
     };
-    const button = (label: string, action: () => void, attributes: Record<string, string> = {}) => {
+    const button = (label: string, action: () => void, attributes: Record<string, string> = {}, listenerSignal: AbortSignal = signal) => {
         const node = element('button', { type: 'button', ...attributes }, label);
-        on(node, 'click', event => { event.stopPropagation(); action(); });
+        on(node, 'click', event => { event.stopPropagation(); action(); }, listenerSignal);
         return node;
     };
+    const listButton = (label: string, action: () => void, attributes: Record<string, string> = {}) =>
+        button(label, action, attributes, listRenderAbort?.signal ?? signal);
 
     panel.setAttribute('data-public-share-comments', '');
     panel.setAttribute('aria-label', 'Comments');
@@ -195,7 +211,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const bar = element('div', { 'data-comment-reactions': '' });
         for (const pill of comment.reactions) {
             const glyph = pill.reaction.kind === 'unicode' ? pill.reaction.emoji : formatExpressionFallbackV1(pill.reaction);
-            const btn = button(`${glyph} ${pill.count}`, () => toggleReaction(comment, pill.reaction, pill), {
+            const btn = listButton(`${glyph} ${pill.count}`, () => toggleReaction(comment, pill.reaction, pill), {
                 'data-reaction-pill': pill.key,
                 'aria-pressed': String(pill.mine),
                 ...(canPost() ? {} : { disabled: '' }),
@@ -205,7 +221,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (canPost()) {
             for (const emoji of GUEST_QUICK_REACTIONS) {
                 if (comment.reactions.some(pill => pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji)) continue;
-                bar.append(button(emoji, () => toggleReaction(comment, { kind: 'unicode', emoji }), {
+                bar.append(listButton(emoji, () => toggleReaction(comment, { kind: 'unicode', emoji }), {
                     'data-reaction-add': emoji,
                     'aria-label': `React with ${emoji}`,
                 }));
@@ -225,8 +241,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (editing?.id === comment.id) {
             const area = element('textarea', { rows: '2', 'aria-label': 'Edit comment' });
             area.value = editing.text;
-            on(area, 'input', () => { editing = { id: comment.id, text: area.value }; });
-            const save = button('Save', () => {
+            onList(area, 'input', () => { editing = { id: comment.id, text: area.value }; });
+            const save = listButton('Save', () => {
                 const next = area.value.trim();
                 if (!next) return;
                 void act(async () => {
@@ -238,7 +254,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 });
             }, { 'data-primary': '' });
             const row = element('div', { 'data-comment-actions': '' });
-            row.append(save, button('Cancel', () => { editing = null; render(); }));
+            row.append(save, listButton('Cancel', () => { editing = null; render(); }));
             node.append(area, row);
             return node;
         }
@@ -251,7 +267,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (reactions) node.append(reactions);
         if (deleting === comment.id) {
             const row = element('div', { 'data-comment-actions': '' });
-            row.append(element('span', {}, 'Delete this comment?'), button('Delete', () => {
+            row.append(element('span', {}, 'Delete this comment?'), listButton('Delete', () => {
                 void act(async () => {
                     const result = await client.remove(comment.id);
                     if (!result.ok) { fail(result.failure); return false; }
@@ -259,20 +275,23 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     deleting = null;
                     return true;
                 });
-            }, { 'data-danger': '' }), button('Cancel', () => { deleting = null; render(); }));
+            }, { 'data-danger': '' }), listButton('Cancel', () => { deleting = null; render(); }));
             node.append(row);
         } else if (canPost() && (comment.mine && comment.opened || root)) {
             const row = element('div', { 'data-comment-actions': '' });
-            if (root) row.append(button('Reply', () => { replying = { id: comment.id, text: '' }; render(); }));
+            if (root) row.append(listButton('Reply', () => { replying = { id: comment.id, text: '' }; render(); }));
             if (comment.mine && comment.opened) {
-                row.append(button('Edit', () => { editing = { id: comment.id, text: comment.opened?.text ?? '' }; render(); }),
-                    button('Delete', () => { deleting = comment.id; render(); }));
+                row.append(listButton('Edit', () => { editing = { id: comment.id, text: comment.opened?.text ?? '' }; render(); }),
+                    listButton('Delete', () => { deleting = comment.id; render(); }));
             }
             node.append(row);
         }
         return node;
     }
     function render() {
+        listRenderAbort?.abort();
+        listRenderAbort = new AbortController();
+        if (signal.aborted) listRenderAbort.abort();
         const now = Date.now();
         const all = threads();
         count.textContent = String(all.length);
@@ -296,9 +315,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 if (replying?.id === root.id) {
                     const area = element('textarea', { rows: '2', 'aria-label': 'Reply', placeholder: 'Reply…' });
                     area.value = replying.text;
-                    on(area, 'input', () => { replying = { id: root.id, text: area.value }; });
+                    onList(area, 'input', () => { replying = { id: root.id, text: area.value }; });
                     const row = element('div', { 'data-comment-actions': '' });
-                    row.append(button('Reply', () => {
+                    row.append(listButton('Reply', () => {
                         const reply = area.value.trim();
                         if (!reply || !guestName()) { if (!guestName()) { notice = 'Add your name below to reply.'; render(); } return; }
                         rememberName();
@@ -309,15 +328,15 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                             replying = null;
                             return true;
                         });
-                    }, { 'data-primary': '' }), button('Cancel', () => { replying = null; render(); }));
+                    }, { 'data-primary': '' }), listButton('Cancel', () => { replying = null; render(); }));
                     item.append(area, row);
                     queueMicrotask(() => { if (area.isConnected && document.activeElement !== area) area.focus(); });
                 }
-                on(item, 'click', () => select(root));
-                on(item, 'keydown', event => { if (event.key === 'Enter' && event.target === item) select(root); });
+                onList(item, 'click', () => select(root));
+                onList(item, 'keydown', event => { if (event.key === 'Enter' && event.target === item) select(root); });
                 return item;
             })));
-        if (nextBeforeSeq !== null) list.append(button('Load earlier comments', () => { void load(nextBeforeSeq!); }, { 'data-comments-more': '' }));
+        if (nextBeforeSeq !== null) list.append(listButton('Load earlier comments', () => { void load(nextBeforeSeq!); }, { 'data-comments-more': '' }));
         if (!client.readable) footer.replaceChildren(element('p', { 'data-comments-note': '' }, 'Comments on this link can’t be opened with this key.'));
         else if (review.commentMode === 'open') {
             footer.replaceChildren(composer);

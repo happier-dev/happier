@@ -51,6 +51,7 @@ export function registerCurrentSessionUiBinding(params: Readonly<{
   });
   bindings.set(sessionId, binding);
   const dispose = () => {
+    params.signal.removeEventListener('abort', dispose);
     if (bindings.get(sessionId)?.token === token) bindings.delete(sessionId);
   };
   if (params.signal.aborted) dispose();
