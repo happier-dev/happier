@@ -9,7 +9,7 @@ import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/prompt
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { DeploymentPublishPrepareInputV1Schema, DeploymentPublishPrepareResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/registries';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -216,10 +216,8 @@ it.each((['failed', 'succeeded'] as const).flatMap(state =>
     if (!credentials) throw new Error('Expected Store Home credentials');
     const partial = { ...fixture.partial, errorCode: 'action_forbidden' };
     const receiptReads: string[] = [];
-    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
     const { apiSocket } = await import('@/sync/api/session/apiSocket');
     expect(fixture.account.accountLifetime.scope).toEqual({ serverId: fixture.account.serverIdentityId, accountId: 'owner' });
-    let publishedOperation: ActionOperationSnapshotV1 | undefined;
     let reconnect: () => void = () => { throw new Error('Expected connected install receipt socket'); };
     let homeSocketCaptured = false;
     let getAttempts = 0;
@@ -244,7 +242,6 @@ it.each((['failed', 'succeeded'] as const).flatMap(state =>
                     ? { error: { errorCode: partial.errorCode, error: partial.errorCode, effectAttempted: true, details: partial } }
                     : { result: { kind: 'applied', environmentId: partial.environmentId, revision: partial.revision,
                         targetLinkId: partial.targetLinkId, definition: partial.definition, savedSecrets: [] } }) };
-            publishedOperation = operation;
             receiptReads.push(String(payload.method));
             if (payload.method === `controller:${ACTION_OPERATION_RPC_METHODS_V2.list}`) {
                 expect(payload.params).toMatchObject({ requestIdentity: { actionId: operation.actionId, requestId } });
@@ -279,13 +276,21 @@ it.each((['failed', 'succeeded'] as const).flatMap(state =>
         expect(prepared).toMatchObject({ kind: 'prepared' });
         if (!('kind' in prepared) || prepared.kind !== 'prepared') throw new Error('Expected prepared new Project');
         const pending = ready.create(prepared, { name: 'Kuma', protection: 'nonProduction', deployerMode: 'managers' });
-        if (recovery !== 'immediate') {
-            await waitForHomeGovernance(() => expect(receiptReads).toHaveLength(recovery === 'publication' ? 1 : 2));
-            if (recovery === 'publication') {
-                if (!publishedOperation) throw new Error('Expected issued install operation');
-                actionOperationStore.mergeSnapshots({ serverId: fixture.account.accountLifetime.scope.serverId, snapshots: [publishedOperation] });
-            } else reconnect();
-            await waitForHomeGovernance(() => expect(receiptReads).toHaveLength(recovery === 'publication' ? 2 : 3));
+        if (recovery === 'publication') {
+            // The reply can be lost before any operation is published. The lookup is empty, which leaves recovery with the
+            // caller: the unconfirmed create is neither awaited nor replayed.
+            await waitForHomeGovernance(() => expect(receiptReads).toHaveLength(1));
+            const unconfirmed = await pending;
+            expect(unconfirmed).toMatchObject({ ok: false });
+            expect(isActionOutcomeUnknownErrorCodeV1('errorCode' in unconfirmed ? unconfirmed.errorCode : undefined)).toBe(true);
+            expect(fixture.creations).toHaveLength(1);
+            expect(receiptReads).toEqual([`controller:${ACTION_OPERATION_RPC_METHODS_V2.list}`]);
+            return;
+        }
+        if (recovery === 'reconnect') {
+            await waitForHomeGovernance(() => expect(receiptReads).toHaveLength(2));
+            reconnect();
+            await waitForHomeGovernance(() => expect(receiptReads).toHaveLength(3));
         }
         const outcome = await pending;
         expect(outcome).toMatchObject(state === 'failed'
@@ -417,9 +422,9 @@ it.each(['created', 'refused', 'approval', 'deployFailed'] as const)('creates on
             expect(href.searchParams.get('deploymentEnvironment')).toBe('environment/created');
             expect(href.searchParams.get('serverId')).toBe(fixture.account.accountLifetime.scope.serverId);
         } else if (outcome === 'refused') {
-            // The boundary supplied no optional failure requestId; preserve its authored failure exactly.
+            // The Action owner stamps its request identity on a refused result; the authored refusal passes through unchanged.
             expect(result).toEqual({ ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable',
-                details: { machineId: 'target' } });
+                details: { machineId: 'target' }, requestId: expect.any(String) });
         } else if (outcome === 'deployFailed') {
             expect(result).toMatchObject({ ok: false, errorCode: 'deployment_failed', progress: fixture.partial, recovery: 'deploy' });
         } else {
