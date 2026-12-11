@@ -3271,6 +3271,13 @@ describe('managed catalog original Account transport', () => {
         const response = await app.inject({ method: 'GET', url: url.pathname });
         return new Response(response.payload, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
       });
+      if (mode === 'e2ee') {
+        home.answer(uiServerId, 'GET /v1/account/encryption/currentness', { select: async (_input, request) => {
+          const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/currentness',
+            headers: Object.fromEntries(new Headers(request.init?.headers).entries()) });
+          return { status: response.statusCode, body: response.json() };
+        } });
+      }
       for (const path of ['/v1/machines/read-batch', '/v1/actions/action.invoke', '/v1/actions/action.invoke/execution-authorization']) {
         home.answer(uiServerId, `POST ${path}`, { select: async (value, request) => {
           const response = await app.inject({ method: 'POST', url: path,
