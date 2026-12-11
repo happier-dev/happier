@@ -45,7 +45,7 @@ export type CurrentUiContextLocalCommand = Readonly<{
 type ComposedCommands = NonNullable<CurrentUiContextMountedEnrichment['commands']>;
 type CommandComposition = Readonly<{
     authority: ServerAccountScopeLifetime | null;
-    execution: CurrentUiContextMountedCommandExecution;
+    readExecution(): CurrentUiContextMountedCommandExecution;
     /** The existing root composer still publishes while a page withdraws behind a modal. */
     modalOwner: CommandComposition | null;
     isCurrent(): boolean;
@@ -144,6 +144,9 @@ export function CurrentUiContextCommandsProvider(props: Readonly<{
     const modalOwner = parentComposition?.modalOwner ?? parentComposition;
     const { execute, executeForCaller, binding } = useMountedActionExecution(props.authority?.scope);
     const execution = React.useMemo(() => ({ execute, executeForCaller, binding }), [execute, executeForCaller, binding]);
+    // Retained modal bodies borrow the incumbent composer's committed execution for each new intent.
+    const committedExecution = React.useRef(execution);
+    React.useLayoutEffect(() => { committedExecution.current = execution; }, [execution]);
     const latest = React.useRef({ authority: props.authority, active: props.active });
     latest.current = { authority: props.authority, active: props.active };
     const mounted = React.useRef(true);
@@ -168,13 +171,13 @@ export function CurrentUiContextCommandsProvider(props: Readonly<{
     }, [register]);
     const composition = React.useMemo<CommandComposition>(() => ({
         authority: props.authority,
-        execution,
+        readExecution: () => committedExecution.current,
         modalOwner,
         isCurrent: () => mounted.current && latest.current.active !== false
             && latest.current.authority === props.authority && props.authority?.isCurrent() === true,
         register,
         focus,
-    }), [props.authority, execution, modalOwner, register, focus]);
+    }), [props.authority, modalOwner, register, focus]);
     React.useLayoutEffect(() => {
         committedAuthority.current = props.authority;
         const subscription = props.authority?.onRetire(registry.notify);
@@ -359,9 +362,10 @@ function createLocalCommandInvoker(binding: { current: LocalCommandInvocationSta
         if (!composition.isCurrent()) return false;
         const command = definitions.find(candidate => candidate.key === key)?.command;
         const origin = invocation ?? (callerContext ? bindCommandInvocation(callerContext) : undefined);
+        const execution = composition.readExecution();
         const execute: CurrentUiContextMountedCommandExecution['execute'] = (actionId, actionInput) => origin
-            ? origin.execute(composition.execution, actionId, actionInput)
-            : composition.execution.execute(actionId, actionInput);
+            ? origin.execute(execution, actionId, actionInput)
+            : execution.execute(actionId, actionInput);
         return (await executeMountedCurrentUiContextCommand({ reader, command, execute, input })).ok;
     };
 }

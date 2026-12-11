@@ -914,6 +914,53 @@ describe('mounted current-context descendant commands', () => {
         await act(async () => { Modal.hideAll(); });
         expect(reader!.readCurrentUiContext()!.commands.map(candidate => candidate.title)).toContain('background details');
     });
+    it('keeps an open modal command usable after a same-Account credential recheck', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://modal-command-renewal.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const authority = captureActiveServerAccountScopeLifetime();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        let open: (() => void) | undefined;
+        function Control() {
+            const commands = useCurrentUiContextLocalCommands([{
+                key: 'edit', title: 'Edit draft', invoke: () => { changes.push('changed'); },
+            }], { foregroundOverlay: true });
+            intents.set('retained-modal', commands.invoke);
+            return null;
+        }
+        function Opener() {
+            const commandBridge = useCurrentUiContextCommandBridge();
+            open = () => { Modal.show({ commandBridge, component: Control }); };
+            return null;
+        }
+        await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><ModalProvider><CurrentUiContextProvider>
+                <CurrentUiContextActionHost /><ObserveReader /><Opener />
+            </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        await act(async () => { open!(); });
+        const invoke = async () => {
+            let applied = false;
+            await act(async () => { applied = await intents.get('retained-modal')!('edit'); });
+            return applied;
+        };
+        expect(await invoke()).toBe(true);
+        expect(changes).toEqual(['changed']);
+
+        await act(async () => {
+            expect(await TokenStorage.setCredentialsForServerUrl(server.serverUrl, { serverId: server.id }, credentials)).toBe(true);
+        });
+        expect(captureActiveServerAccountScopeLifetime()).toBe(authority);
+        expect(await invoke()).toBe(true);
+        expect(changes).toEqual(['changed', 'changed']);
+
+        await act(async () => { retireActiveServerAccountScopeLifetime(); });
+        expect(await invoke()).toBe(false);
+        expect(changes).toEqual(['changed', 'changed']);
+        await act(async () => { Modal.hideAll(); });
+    });
     it('reads and patches the same mounted draft through UI and Agent commands, then retires its handles', async () => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://draft-command.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
