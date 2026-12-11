@@ -618,8 +618,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                                 blocks: [{ kind: "step", id: "check", name: "Check", document: { text: "Check", references: [], attachments: [] } }],
                             },
                             testStep: {
-                                fromOccurrencePath: [{ kind: "step", id: "check" }],
-                                mockOutputs: [{ occurrencePath: [{ kind: "step", id: "check" }], output: { status: "ok" } }],
+                                fromOccurrencePath: { blockId: "check", scope: [] },
+                                mockOutputs: [{ occurrencePath: { blockId: "check", scope: [] }, output: { status: "ok" } }],
                             },
                         },
                     },
@@ -652,8 +652,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 expect(response.headers["mcp-protocol-version"]).toBe(testCase.protocolVersion);
                 expect(response.json(), response.body).toHaveProperty("result.content");
                 const result = response.json().result;
-                expect(result.isError, testCase.toolName).toBeUndefined();
                 const parsed = JSON.parse(result.content[0].text);
+                expect(result.isError, `${testCase.toolName}: ${parsed.errorCode ?? "success"}`).toBeUndefined();
                 expect(parsed).toMatchObject({
                     dispatchedActionId: testCase.actionId,
                     echoedInput: testCase.args,
@@ -689,7 +689,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             });
 
             // 3. E2EE account calling daemon-dispatched tools via External Remote MCP returns e2ee_machine_required
-            for (const toolName of ["side_chat_list", "artifact_folders_list", "workflow_run_start", "reports_board_digest"] as const) {
+            for (const { toolName, args } of cases.filter(testCase => testCase.toolName !== "actions_policy_get")) {
                 const e2eeResponse = await app.inject({
                     method: "POST",
                     url: "/mcp",
@@ -701,7 +701,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                         jsonrpc: "2.0",
                         id: `e2ee-${toolName}`,
                         method: "tools/call",
-                        params: { name: toolName, arguments: {} },
+                        params: { name: toolName, arguments: args },
                     },
                 });
                 expect(e2eeResponse.statusCode).toBe(200);
