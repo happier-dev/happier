@@ -12422,7 +12422,7 @@ const machineDetailPageTranslations = { fr: translated({
                 onHelp: 'Activé. S’arrête sans avertissement.',
                 afterTitle: "Arrêter après",
                 afterHelp: "Compté depuis le dernier message, appel d’outil ou frappe au clavier.",
-                leadTitle: "M’avertir avant",
+                leadTitle: "M’avertir avant l’arrêt d’une session",
                 leadHelp: "L’avertissement arrive avec Laisser tourner, sur ton téléphone, ton ordinateur et dans la session.",
                 rightNow: ({ machine }) => `Sur ${machine} en ce moment`,
                 idleFor: ({ duration }) => `inactive depuis ${duration}`,

@@ -91,7 +91,7 @@ it('distinguishes unavailable transport from missing Guard operations across rea
         expect(await guardRpc.watchMachineGuardViaMachineRpc(input)).toMatchObject({ ok: false, reason });
         expect(await guardRpc.watchMachineGuardActivityViaMachineRpc({ ...input, range: '7d', filter: 'all' }))
             .toMatchObject({ ok: false, reason });
-        expect(await guardRpc.keepMachineGuardWorkRunningViaAction({ ...input, terminalKey: 'terminal' }))
+        expect(await guardRpc.keepMachineGuardWorkRunningViaAction({ ...input, terminalId: 'terminal' }))
             .toMatchObject({ ok: false, reason });
     }
     const failureCause = { phase: 'dispatch' as const, errorClass: 'RpcError' as const, errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: 403 };

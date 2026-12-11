@@ -12341,7 +12341,7 @@ const machineDetailPageTranslations = { ja: translated({
                 onHelp: 'オン。事前の通知なしで停止します。',
                 afterTitle: "停止するまでの時間",
                 afterHelp: "最後のメッセージ、ツール呼び出し、キー入力から数えます。",
-                leadTitle: "事前に警告",
+                leadTitle: "セッションを停止する前に警告",
                 leadHelp: "警告は「実行を続ける」付きで、スマートフォン、コンピュータ、セッション内に届きます。",
                 rightNow: ({ machine }) => `${machine} の現在の状況`,
                 idleFor: ({ duration }) => `${duration} 未使用`,

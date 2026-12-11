@@ -12387,7 +12387,7 @@ const machineDetailPageTranslations = { ca: translated({
                 onHelp: 'Activat. S’atura sense avisar.',
                 afterTitle: "Atura després de",
                 afterHelp: "Es compta des de l’últim missatge, crida a una eina o pulsació de tecla.",
-                leadTitle: "Avisa’m abans",
+                leadTitle: "Avisa’m abans d’aturar una sessió",
                 leadHelp: "L’avís arriba amb Mantén en execució, al telèfon, a l’ordinador i a la sessió.",
                 rightNow: ({ machine }) => `A ${machine} ara mateix`,
                 idleFor: ({ duration }) => `inactiva ${duration}`,

@@ -12282,7 +12282,7 @@ const machineDetailPageTranslations = { es: translated({
                 onHelp: 'Activado. Se detiene sin aviso.',
                 afterTitle: "Detener tras",
                 afterHelp: "Se cuenta desde el último mensaje, llamada a una herramienta o pulsación de tecla.",
-                leadTitle: "Avisarme antes",
+                leadTitle: "Avisarme antes de detener una sesión",
                 leadHelp: "El aviso llega con Mantener en ejecución, en tu teléfono, tu ordenador y en la sesión.",
                 rightNow: ({ machine }) => `En ${machine} ahora mismo`,
                 idleFor: ({ duration }) => `inactiva ${duration}`,

@@ -12394,7 +12394,7 @@ const machineDetailPageTranslations = { it: translated({
                 onHelp: 'Attivo. Si arresta senza avviso.',
                 afterTitle: "Ferma dopo",
                 afterHelp: "Conteggiato dall’ultimo messaggio, chiamata a uno strumento o tasto premuto.",
-                leadTitle: "Avvisami prima",
+                leadTitle: "Avvisami prima di arrestare una sessione",
                 leadHelp: "L’avviso arriva con Lascia in esecuzione, sul telefono, sul computer e nella sessione.",
                 rightNow: ({ machine }) => `Su ${machine} adesso`,
                 idleFor: ({ duration }) => `inattiva da ${duration}`,

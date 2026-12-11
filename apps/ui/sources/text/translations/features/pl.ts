@@ -12421,7 +12421,7 @@ const machineDetailPageTranslations = { pl: translated({
                 onHelp: 'Włączone. Zatrzymuje się bez ostrzeżenia.',
                 afterTitle: "Zatrzymaj po",
                 afterHelp: "Liczone od ostatniej wiadomości, wywołania narzędzia lub naciśnięcia klawisza.",
-                leadTitle: "Ostrzegaj mnie wcześniej",
+                leadTitle: "Ostrzegaj przed zatrzymaniem sesji",
                 leadHelp: "Ostrzeżenie przychodzi z opcją Pozostaw uruchomione, na telefonie, komputerze i w sesji.",
                 rightNow: ({ machine }) => `Na ${machine} teraz`,
                 idleFor: ({ duration }) => `bezczynna ${duration}`,

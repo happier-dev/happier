@@ -12398,7 +12398,7 @@ const machineDetailPageTranslations = { de: translated({
                 onHelp: 'An. Stoppt ohne Vorwarnung.',
                 afterTitle: "Beenden nach",
                 afterHelp: "Gezählt ab der letzten Nachricht, dem letzten Tool-Aufruf oder Tastendruck.",
-                leadTitle: "Vorher warnen",
+                leadTitle: "Vor dem Stoppen einer Sitzung warnen",
                 leadHelp: "Die Warnung kommt mit „Weiterlaufen lassen“ auf dein Handy, deinen Computer und in die Sitzung.",
                 rightNow: ({ machine }) => `Auf ${machine} gerade`,
                 idleFor: ({ duration }) => `${duration} inaktiv`,

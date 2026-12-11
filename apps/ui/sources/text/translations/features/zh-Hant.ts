@@ -12301,7 +12301,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 onHelp: '開。停止前不發出提醒。',
                 afterTitle: "多久後停止",
                 afterHelp: "從最後一條訊息、工具呼叫或按鍵開始計時。",
-                leadTitle: "提前警告",
+                leadTitle: "停止工作階段前提醒我",
                 leadHelp: "警告附帶「保持執行」，會傳送到你的手機、電腦和工作階段中。",
                 rightNow: ({ machine }) => `${machine} 上當前的情況`,
                 idleFor: ({ duration }) => `已閒置 ${duration}`,

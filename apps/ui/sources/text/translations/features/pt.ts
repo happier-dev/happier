@@ -12381,7 +12381,7 @@ const machineDetailPageTranslations = { pt: translated({
                 onHelp: 'Ativado. Para sem aviso.',
                 afterTitle: "Parar após",
                 afterHelp: "Contado a partir da última mensagem, chamada de ferramenta ou tecla pressionada.",
-                leadTitle: "Avisar antes",
+                leadTitle: "Avisar antes de parar uma sessão",
                 leadHelp: "O aviso vem com Manter em execução, no seu celular, no seu computador e na sessão.",
                 rightNow: ({ machine }) => `Em ${machine} agora`,
                 idleFor: ({ duration }) => `inativa há ${duration}`,

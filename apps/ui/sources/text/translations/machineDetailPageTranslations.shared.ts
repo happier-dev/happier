@@ -2064,7 +2064,7 @@ export const english = {
             onHelp: 'On. Stops quietly.',
             afterTitle: 'Stop after',
             afterHelp: 'Counted from the last message, tool call or keystroke.',
-            leadTitle: 'Warn me before',
+            leadTitle: 'Warn me before stopping a session',
             leadHelp: 'The warning comes with Keep running, on your phone, your computer and in the session.',
             rightNow: ({ machine }: { machine: string }) => `On ${machine} right now`,
             idleFor: ({ duration }: { duration: string }) => `idle ${duration}`,
