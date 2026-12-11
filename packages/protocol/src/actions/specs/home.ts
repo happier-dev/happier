@@ -80,8 +80,11 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { homeAccountApprovalReferenceForField, homeDomainActionRow, homeDomainApprovalField as approvalField } from './homeDomainRow.js';
 import { HomePublicProfileModerationInputV1Schema, HomePublicProfileModerationResultV1Schema } from '../../home/governance/publicProfiles.js';
 import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
+  HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1,
+  HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1,
   HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1 } from '../../home/governance/actionIdsV1.js';
 import { HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
+  HomeEconomicsAnalysisInputV1Schema, HomeEconomicsAnalysisV1Schema,
   HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
   HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema,
   HomeEconomicsFixedCostsReadInputV1Schema, HomeEconomicsFixedCostsV1Schema,
@@ -280,7 +283,15 @@ function createHomeGovernanceActionSpecs() {
     inputSchema: HomeEconomicsOverviewInputV1Schema, outputSchema: HomeEconomicsCsvV1Schema,
   }),
   homeDomainActionRow({
-    id: 'home.economics.period.read', approval: { result: 'required' },
+    id: HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, approval: { result: 'required' },
+    title: 'Read Home Economics analysis',
+    description: 'Read one period analysis as a Home owner: payer count, recorded plan, signup cohort, Account losses or alerts.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'economics', 'analysis', 'read'], path: '/v1/home/economics/analysis',
+    inputSchema: HomeEconomicsAnalysisInputV1Schema, outputSchema: HomeEconomicsAnalysisV1Schema,
+  }),
+  homeDomainActionRow({
+    id: HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Read Home Economics period',
     description: 'Read owner-only revenue and cost totals for a selected period and optional Account. The Home checks owner access.',
     safety: 'safe', sideEffectClass: 'read',
@@ -293,14 +304,14 @@ function createHomeGovernanceActionSpecs() {
     ] },
   }),
   homeDomainActionRow({
-    id: 'home.economics.rates.read', approval: { result: 'required' },
+    id: HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Read Home cost rates', description: 'Read the Home’s cost rate card and its previous versions.',
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'economics', 'rates', 'read'], path: '/v1/home/economics/rates/read',
     inputSchema: HomeEconomicsRatesReadInputV1Schema, outputSchema: HomeEconomicsRatesV1Schema,
   }),
   homeDomainActionRow({
-    id: 'home.economics.rates.apply', approval: { result: 'required' },
+    id: HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Save Home cost rates', description: 'Append a new cost rate card after checking its previous version.',
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'economics', 'rates', 'apply'], path: '/v1/home/economics/rates/apply',

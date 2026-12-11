@@ -1,11 +1,15 @@
 import {
-  HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, type HomeGovernanceActionIdV1,
+  HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
+  HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, type HomeGovernanceActionIdV1,
 } from '@happier-dev/protocol/home/governance';
 
 import {
   HomeEconomicsCsvV1Schema,
   HomeEconomicsPeriodV1Schema,
   HomeEconomicsOverviewV1Schema,
+  HomeEconomicsAnalysisV1Schema,
+  type HomeEconomicsAnalysisInputV1,
+  type HomeEconomicsAnalysisV1,
   type HomeEconomicsOverviewInputV1,
   type HomeEconomicsOverviewV1,
   type HomeEconomicsCsvV1,
@@ -39,7 +43,11 @@ export async function fetchHomeEconomicsOverview(params: EconomicsRequest<HomeEc
 }
 
 export async function fetchHomeEconomicsPeriod(params: EconomicsRequest<HomeEconomicsPeriodInputV1>): Promise<HomeEconomicsReadResult<HomeEconomicsPeriodV1>> {
-  return await fetchEconomics(params, 'home.economics.period.read', HomeEconomicsPeriodV1Schema);
+  return await fetchEconomics(params, HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, HomeEconomicsPeriodV1Schema);
+}
+
+export async function fetchHomeEconomicsAnalysis(params: EconomicsRequest<HomeEconomicsAnalysisInputV1>): Promise<HomeEconomicsReadResult<HomeEconomicsAnalysisV1>> {
+  return await fetchEconomics(params, HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, HomeEconomicsAnalysisV1Schema);
 }
 
 export async function fetchHomeEconomicsCsv(params: EconomicsRequest<HomeEconomicsOverviewInputV1>): Promise<HomeEconomicsReadResult<HomeEconomicsCsvV1>> {

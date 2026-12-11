@@ -175,6 +175,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "home_billing_people_get",
   "home_billing_people_list",
   "home_billing_queue_list",
+  "home_economics_analysis_read",
   "home_economics_csv_export",
   "home_economics_fixedCosts_read",
   "home_economics_overview_read",

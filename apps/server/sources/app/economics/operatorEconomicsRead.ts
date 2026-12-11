@@ -53,10 +53,10 @@ async function readPeriod(
     fromDay: string, toDay: string, accountId: string | null | undefined,
 ): Promise<OperatorEconomicsPeriod> {
     // Match Voice corrections to the same rollups used for the period base sums.
-    return await inReadSnapshot(tx => readPeriodInTx(tx, fromDay, toDay, accountId));
+    return await inReadSnapshot(tx => readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, accountId));
 }
 
-async function readPeriodInTx(
+export async function readOperatorEconomicsPeriodInTx(
     tx: Tx, fromDay: string, toDay: string, accountId: string | null | undefined,
 ): Promise<OperatorEconomicsPeriod> {
     const start = dayBounds(fromDay).start;

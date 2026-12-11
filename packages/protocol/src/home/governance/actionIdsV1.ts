@@ -12,7 +12,11 @@
  * registry can consume them without importing the Action spec module.
  */
 export const HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1 = 'home.economics.overview.read';
+export const HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1 = 'home.economics.analysis.read';
 export const HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1 = 'home.economics.csv.export';
+export const HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1 = 'home.economics.period.read';
+export const HOME_ECONOMICS_RATES_READ_ACTION_ID_V1 = 'home.economics.rates.read';
+export const HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1 = 'home.economics.rates.apply';
 export const HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1 = 'home.economics.fixedCosts.read';
 export const HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1 = 'home.economics.fixedCosts.apply';
 
@@ -21,9 +25,10 @@ export const HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_IDS_V1 = [
   'home.billing.people.get',
   'home.billing.queue.list',
   HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1,
+  HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1,
   HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
-  'home.economics.period.read',
-  'home.economics.rates.read',
+  HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1,
+  HOME_ECONOMICS_RATES_READ_ACTION_ID_V1,
   HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1,
   'home.plans.editor.read',
   'home.plans.editor.preview',
@@ -47,7 +52,7 @@ export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
   'home.billing.reset.token.issue',
   'home.billing.bulk.preview',
   'home.billing.bulk.apply',
-  'home.economics.rates.apply',
+  HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1,
   HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1,
   'home.plans.editor.apply',
   'home.accounts.search',

@@ -1,10 +1,15 @@
 import {
     HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1,
+    HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1,
     HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
+    HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1,
+    HOME_ECONOMICS_RATES_READ_ACTION_ID_V1,
+    HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1,
     HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1,
     HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1,
 } from '@happier-dev/protocol/home/governance';
 import { HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
+    HomeEconomicsAnalysisInputV1Schema, HomeEconomicsAnalysisV1Schema,
     HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
     HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema, HomeEconomicsFixedCostsReadInputV1Schema,
     HomeEconomicsFixedCostsV1Schema, HomeEconomicsFixedCostsApplyInputV1Schema,
@@ -20,6 +25,7 @@ import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeC
 import { inReadSnapshot } from '@/storage/inTx';
 
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
+import { readOperatorEconomicsAnalysis } from './operatorEconomicsAnalysis';
 import { applyOperatorCostRates, readOperatorCostRateHistory } from './operatorCosts';
 import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
 import { applyOperatorFixedCost, readOperatorFixedCosts } from './operatorFixedCosts';
@@ -39,7 +45,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (!isServerFeatureEnabledForRequest('plans.paid', effectiveEnv)) return { status: 404, error: 'not_found' } as const;
         return { status: 200 } as const;
     }
-    app.post(homeDomainActionPathForMethod('home.economics.period.read', 'POST'), {
+    app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsPeriodInputV1Schema,
             response: { 200: HomeEconomicsPeriodV1Schema, ...responses } },
@@ -66,6 +72,18 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
         return await reply.send(await readOperatorEconomicsOverview(request.body.fromDay, request.body.toDay));
     });
+    app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, 'POST'), {
+        preHandler: [app.authenticate], attachValidation: true,
+        schema: { body: HomeEconomicsAnalysisInputV1Schema, response: { 200: HomeEconomicsAnalysisV1Schema, ...responses } },
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
+    }, async (request, reply) => {
+        if (request.validationError || request.body.toDay <= request.body.fromDay) {
+            return await reply.code(400).send({ error: 'invalid_home_input' });
+        }
+        const access = await admitEconomicsRead(request);
+        if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
+        return await reply.send(await readOperatorEconomicsAnalysis(request.body));
+    });
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsOverviewInputV1Schema,
@@ -81,7 +99,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         const period = await readOperatorEconomicsPeriod(fromDay, toDay);
         return await reply.send({ fileName: `economics-${fromDay}-to-${toDay}.csv`, csv: buildOperatorEconomicsCsv(period) });
     });
-    app.post(homeDomainActionPathForMethod('home.economics.rates.read', 'POST'), {
+    app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsRatesReadInputV1Schema,
             response: { 200: HomeEconomicsRatesV1Schema, ...responses } },
@@ -92,7 +110,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
         return await reply.send(await readOperatorCostRateHistory());
     });
-    app.post(homeDomainActionPathForMethod('home.economics.rates.apply', 'POST'), {
+    app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsRatesApplyInputV1Schema,
             response: { 200: HomeEconomicsRatesV1Schema, ...responses, 409: errorSchema } }, config,

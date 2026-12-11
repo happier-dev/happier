@@ -52,6 +52,42 @@ export const HomeEconomicsOverviewV1Schema = z.strictObject({
     fixedCosts: z.array(fixedCost),
 });
 
+export const HomeEconomicsAnalysisInputV1Schema = z.strictObject({
+    ...periodDates,
+    view: z.enum(['overview', 'byPlan', 'cohorts', 'accounts', 'alerts']),
+});
+
+const count = z.number().check(z.int(), z.minimum(0));
+const economicsGroup = z.strictObject({
+    key: z.nullable(z.string()),
+    observedAccounts: count,
+    accountsWithPositiveRevenue: count,
+    revenue: z.array(z.strictObject(revenueTotals)),
+    recordedCostCents: z.nullable(cents),
+    costsPartial: z.boolean(),
+});
+const rankedAccount = z.strictObject({
+    accountId: z.string(),
+    costCents: cents,
+    netRevenueCents: cents,
+    lossCents: cents,
+    feeEstimated: z.boolean(),
+    measuredMask: costTotals.measuredMask,
+});
+
+/** Observed period facts. Costs and comparable Account losses are denominated in USD. */
+export const HomeEconomicsAnalysisV1Schema = z.discriminatedUnion('view', [
+    z.strictObject({ view: z.literal('overview'), accountsWithPositiveRevenue: count }),
+    z.strictObject({ view: z.literal('byPlan'), groups: z.array(economicsGroup) }),
+    z.strictObject({ view: z.literal('cohorts'), groups: z.array(economicsGroup) }),
+    z.strictObject({ view: z.literal('accounts'), accounts: z.array(rankedAccount), incomparableAccounts: count }),
+    z.strictObject({ view: z.literal('alerts'), accountsAboveRevenue: count, payingAccountsAboveRevenue: count,
+        incomparableAccounts: count, accountsWithPartialCosts: count, feesEstimated: z.boolean() }),
+]);
+
+export type HomeEconomicsAnalysisInputV1 = z.infer<typeof HomeEconomicsAnalysisInputV1Schema>;
+export type HomeEconomicsAnalysisV1 = z.infer<typeof HomeEconomicsAnalysisV1Schema>;
+
 export const HomeEconomicsCsvV1Schema = z.strictObject({ fileName: z.string(), csv: z.string() });
 
 const costMonth = z.string().check(z.regex(/^\d{4}-(0[1-9]|1[0-2])$/));

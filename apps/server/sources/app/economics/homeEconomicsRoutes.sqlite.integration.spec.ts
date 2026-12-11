@@ -4,7 +4,12 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { HomeEconomicsOverviewV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesV1Schema } from '@happier-dev/protocol/home/economics';
-import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
+import {
+    HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1,
+    HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1,
+    HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1,
+    HOME_ECONOMICS_RATES_READ_ACTION_ID_V1,
+} from '@happier-dev/protocol/home/governance';
 
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -21,6 +26,49 @@ describe('owner Economics period read on SQLite', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it('ranks unopened Accounts using recorded costs and comparable net revenue', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+        const account = await db.account.create({ data: {
+            publicKey: randomUUID(), plan: 'pro', createdAt: new Date('2027-01-03T00:00:00Z'),
+        } });
+        const foreign = await db.account.create({ data: { publicKey: randomUUID() } });
+        const day = '2027-07-14';
+        for (const [subject, currency] of [[account, 'usd'], [foreign, 'chf']] as const) {
+            await db.accountDailyCostRollup.create({ data: {
+                accountId: subject.id, dayKey: day, voiceCents: 150, totalCents: 150, measuredMask: 1,
+            } });
+            await db.billingRevenueEntry.create({ data: {
+                id: `polar:order:${subject.id}`, accountId: subject.id, provider: 'polar', kind: 'order', externalId: subject.id,
+                grossCents: 120, feeCents: 20, netCents: 100, currency, occurredAt: new Date(`${day}T12:00:00Z`),
+            } });
+        }
+        const app = createAuthenticatedTestApp();
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        const read = (accountId: string, view: string) => app.inject({
+            method: 'POST', url: '/v1/home/economics/analysis', headers: { 'x-test-user-id': accountId },
+            payload: { fromDay: day, toDay: '2027-07-15', view },
+        });
+        try {
+            const ranked = await read(owner.id, 'accounts');
+            expect(ranked.statusCode, ranked.body).toBe(200);
+            expect(ranked.json()).toMatchObject({ view: 'accounts', accounts: [{
+                accountId: account.id, costCents: 150, netRevenueCents: 100, lossCents: 50, measuredMask: 1,
+            }] });
+            expect((await read(account.id, 'accounts')).statusCode).toBe(403);
+            const alerts = await read(owner.id, 'alerts');
+            expect(alerts.statusCode, alerts.body).toBe(200);
+            expect(alerts.json()).toMatchObject({ view: 'alerts', accountsAboveRevenue: 1 });
+            for (const [view, key] of [['byPlan', 'pro'], ['cohorts', '2027-01']] as const) {
+                const grouped = await read(owner.id, view);
+                expect(grouped.statusCode, grouped.body).toBe(200);
+                expect(grouped.json().groups).toContainEqual({
+                    key, observedAccounts: 1, accountsWithPositiveRevenue: 1, recordedCostCents: 150, costsPartial: true,
+                    revenue: [{ currency: 'usd', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: true }],
+                });
+            }
+        } finally { await app.close(); }
+    });
+
     it('serves account-period and rate reads to an admitted Home owner through MCP', async () => {
         const owner = await db.account.create({ data: {
             publicKey: randomUUID(), encryptionMode: 'plain', homeRole: 'owner',
@@ -28,7 +76,8 @@ describe('owner Economics period read on SQLite', () => {
         const token = await auth.createApiToken({
             accountId: owner.id, tokenId: randomUUID(), label: plainPrivateLabel('Economics reads'),
             grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [
-                HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, 'home.economics.period.read', 'home.economics.rates.read',
+                HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1,
+                HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, HOME_ECONOMICS_RATES_READ_ACTION_ID_V1,
             ] } },
         });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -48,8 +97,11 @@ describe('owner Economics period read on SQLite', () => {
             const dates = { fromDay: '2026-02-01', toDay: '2026-02-02' };
             const overview = await mcp(HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, dates);
             expect(HomeEconomicsOverviewV1Schema.safeParse(overview).success, JSON.stringify(overview)).toBe(true);
-            const period = await mcp('home.economics.period.read', { ...dates, accountId: owner.id });
-            const rates = await mcp('home.economics.rates.read', {});
+            const period = await mcp(HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, { ...dates, accountId: owner.id });
+            const rates = await mcp(HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, {});
+            expect(await mcp(HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, { ...dates, view: 'accounts' })).toEqual({
+                view: 'accounts', accounts: [], incomparableAccounts: 0,
+            });
             expect([period, rates]).toEqual([
                 expect.objectContaining({ revenue: [], costs: [], fixedCosts: [] }),
                 expect.objectContaining({ versions: [] }),
