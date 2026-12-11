@@ -4,7 +4,6 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { ManagedMachinePresetGetResultV1Schema, PresetMutationResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1,
     readMachineProvisionerSelectionForLaunchV1, readMachineProvisionerActionRolesV1,
@@ -18,6 +17,7 @@ import { readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createManagedOpaquePresetReviewedChildPortV1, bindManagedMachineRoleCredentials,
     projectManagedMachineRolePurposeBindingsV1, composeManagedMachinePresetPreparationBuildInputV1,
+    openManagedMachinePresetForPreparation,
     settleManagedMachinePresetPreparationOperationV1, type ManagedMachinePresetPreparationRootV1 } from '@happier-dev/cli-common/machines/managed';
 import { captureManagedMachineRoleCredentialConfigurationsV1 } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
@@ -150,10 +150,10 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
     let acceptedOnce = false;
     const accept = () => { if (!acceptedOnce) { acceptedOnce = true; acceptance.accept(accepted); } };
     const run = async (custody: Parameters<typeof settleManagedMachinePresetPreparationOperationV1>[0]['custody']) => {
-        const opening = { presetId: preset.id, content: preset.content };
-        const content = custody.mode === 'plain' ? openManagedMachinePresetContentV1({ ...opening, mode: 'plain' })
-            : openManagedMachinePresetContentV1({ ...opening, ...custody, recipients: preset.recipients });
-        if (!content?.launch) throw new ManagedMachineControllerError('credential_unavailable');
+        const opened = await openManagedMachinePresetForPreparation(preset, custody);
+        if ('kind' in opened) throw new ManagedMachineControllerError(opened.code);
+        const { content } = opened;
+        if (!content.launch) throw new ManagedMachineControllerError('credential_unavailable');
         context.operationOwnerUpdate?.update({ subjectLabel: content.name });
         const credentialConfigurations = await captureManagedMachineRoleCredentialConfigurationsV1({
             authorizations: bindRole(qualify(content.launch), 'preparationBuild').selected,

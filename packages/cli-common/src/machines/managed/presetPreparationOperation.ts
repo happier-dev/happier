@@ -75,7 +75,8 @@ type OperationInput = ManagedMachinePresetPreparationOperationInputV1;
 type OperationResult = ManagedMachinePresetPreparationOperationResultV1;
 type SettledKind = Extract<OperationResult, { prepared: unknown }>['kind'];
 
-async function openPreset(preset: ManagedMachinePresetV1, custody: ManagedMachinePresetPreparationCustodyV1):
+/** Use the admitted Account's custody for preparation, reconciliation and archive. */
+export async function openManagedMachinePresetForPreparation(preset: ManagedMachinePresetV1, custody: ManagedMachinePresetPreparationCustodyV1):
   Promise<OpenPreset | Extract<OperationResult, { kind: 'refused' }>> {
   if (preset.contentEncryptionMode !== custody.mode) return { kind: 'refused', code: 'account_mode_mismatch' };
   const opening = { presetId: preset.id, content: preset.content };
@@ -90,7 +91,7 @@ async function openPreset(preset: ManagedMachinePresetV1, custody: ManagedMachin
 }
 
 async function readPreset(input: OperationInput) {
-  return openPreset(await input.storage.read(), input.custody);
+  return openManagedMachinePresetForPreparation(await input.storage.read(), input.custody);
 }
 
 /** Same-key private persistence; operational CAS writes consume the row's next revision. */
@@ -484,7 +485,7 @@ export async function archiveManagedMachinePreset<T>(input: Readonly<{
   const preset = await input.storage.read();
   if (preset.revision !== input.expectedRevision) return { kind: 'conflict', currentRevision: preset.revision };
   return await input.withCustody(preset, async custody => {
-    const opened = await openPreset(preset, custody);
+    const opened = await openManagedMachinePresetForPreparation(preset, custody);
     if ('kind' in opened) throw new ManagedMachineControllerError(opened.code);
     const prepared = opened.content.prepared;
     if (!prepared) return await input.archive(preset.revision);
