@@ -1,14 +1,20 @@
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { buildMachineContentRootUpgradePathV1, MachineContentRootUpgradeStateV1Schema } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../apps/cli/src/api/clientCompatibility/cliClientCompatibility';
+import { signPluginInstallationPublisherHeader } from '../../../../apps/cli/src/plugins/installations/publisherProof';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFromDaemon';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
@@ -151,14 +157,37 @@ test.describe('ui e2e: action approvals (composer card)', () => {
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/`, 120_000);
       await expect(page.getByTestId('session-getting-started-kind-start_daemon')).toHaveCount(0, { timeout: 120_000 });
 
+      const accessKey = await readCliAccessKey(cliHomeDir);
+      if (!accessKey) throw new Error('expected CLI access key after terminal connect');
+      const token = accessKey.token;
+      const machineId = await waitForDaemonMachineId({ cliHomeDir });
+      const identity = MachineInstallationIdentityV1Schema.parse(
+        JSON.parse(await readFile(join(cliHomeDir, 'installation-identity.json'), 'utf8')),
+      );
+      const path = buildMachineContentRootUpgradePathV1(machineId);
+      const readinessUrl = new URL(path, server.baseUrl);
+      // The getting-started banner tracks Machine presence. Session birth also
+      // needs the paired installation's Account content-root acknowledgement.
+      await expect.poll(async () => {
+        const response = await fetch(readinessUrl, {
+          headers: {
+            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+            Authorization: `Bearer ${token}`,
+            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signPluginInstallationPublisherHeader({
+              identity, machineId, path, body: null, method: 'GET',
+            }),
+          },
+        });
+        if (response.status !== 200) return `HTTP ${response.status}`;
+        const { slot } = MachineContentRootUpgradeStateV1Schema.parse(await response.json());
+        return slot?.phase ?? 'unacknowledged';
+      }, { timeout: 120_000, message: 'paired installation acknowledges the Account content root' }).toBe('ready');
+
       const sessionId = await spawnSessionFromDaemon({
         daemon,
         directory: repoRootDir(),
         agent: 'claude',
       });
-      const accessKey = await readCliAccessKey(cliHomeDir);
-      if (!accessKey) throw new Error('expected CLI access key after terminal connect');
-      const token = accessKey.token;
       const artifactId = await createSessionTitleApprovalArtifact({
         baseUrl: server.baseUrl,
         token,
