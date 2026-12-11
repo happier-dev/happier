@@ -1,5 +1,5 @@
+import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
-import { createInterface } from 'node:readline';
 import {
     nativeCaddyProfile,
     nativeCloudflareConnectorContainerMatchesDeclaration,
@@ -8,7 +8,6 @@ import {
 } from '@happier-dev/cli-common/machineSetup';
 import type { ManagedServiceNativeObservationV1 } from '@happier-dev/plugin-sdk/managed-services';
 import type { ManagedServiceUnavailableReasonV1 } from '@happier-dev/protocol/local/services/nativeLogsV1';
-import { spawnAuthorizedHostExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import type { InfrastructureServiceDeclaration } from '@/plugins/runtime/invocation/services/infrastructureManagedServices';
 import { readNativeComposeEngine } from './nativeComposeEngine';
@@ -80,7 +79,126 @@ function currentEnv(): Record<string, string> {
     return Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }
 
-function systemdUnitObjectPath(unit: string): string {
+function padAlign(offset: number, align: number): number {
+    return (align - (offset % align)) % align;
+}
+
+function encodeDbusString(value: string): Buffer {
+    const bytes = Buffer.from(value, 'utf8');
+    const out = Buffer.alloc(4 + bytes.length + 1);
+    out.writeUInt32LE(bytes.length, 0);
+    bytes.copy(out, 4);
+    return out;
+}
+
+function encodeDbusHeaderField(code: number, sig: 'o' | 's' | 'g', value: string): Buffer {
+    const sigBuf = Buffer.concat([Buffer.from([sig.length]), Buffer.from(sig, 'ascii'), Buffer.from([0])]);
+    const valBuf = sig === 'g'
+        ? Buffer.concat([Buffer.from([value.length]), Buffer.from(value, 'ascii'), Buffer.from([0])])
+        : encodeDbusString(value);
+    const align = sig === 'g' ? 1 : 4;
+    const pad = padAlign(1 + sigBuf.length, align);
+    return Buffer.concat([Buffer.from([code]), sigBuf, Buffer.alloc(pad), valBuf]);
+}
+
+function encodeDbusMethodCall(
+    serial: number,
+    destination: string,
+    objectPath: string,
+    iface: string,
+    member: string,
+    stringArg?: string,
+): Buffer {
+    const body = stringArg !== undefined ? encodeDbusString(stringArg) : Buffer.alloc(0);
+    const fields = [
+        encodeDbusHeaderField(1, 'o', objectPath),
+        encodeDbusHeaderField(2, 's', iface),
+        encodeDbusHeaderField(3, 's', member),
+        encodeDbusHeaderField(6, 's', destination),
+        ...(stringArg !== undefined ? [encodeDbusHeaderField(8, 'g', 's')] : []),
+    ];
+    const parts: Buffer[] = [];
+    let len = 0;
+    for (const field of fields) {
+        const pad = padAlign(len, 8);
+        if (pad) { parts.push(Buffer.alloc(pad)); len += pad; }
+        parts.push(field);
+        len += field.length;
+    }
+    const fieldsBuf = Buffer.concat(parts);
+    const hdr = Buffer.alloc(16);
+    hdr[0] = 0x6c; // little-endian 'l'
+    hdr[1] = 1;    // METHOD_CALL
+    hdr[2] = 0;    // flags
+    hdr[3] = 1;    // protocol version 1
+    hdr.writeUInt32LE(body.length, 4);
+    hdr.writeUInt32LE(serial, 8);
+    hdr.writeUInt32LE(fieldsBuf.length, 12);
+    return Buffer.concat([hdr, fieldsBuf, Buffer.alloc(padAlign(16 + fieldsBuf.length, 8)), body]);
+}
+
+function parseDbusHeaderFields(msg: Buffer, fieldsLen: number, le: boolean): Readonly<{
+    path?: string;
+    iface?: string;
+    member?: string;
+    errorName?: string;
+    replySerial?: number;
+}> {
+    const readU32 = (off: number) => le ? msg.readUInt32LE(off) : msg.readUInt32BE(off);
+    const end = 16 + fieldsLen;
+    let off = 16;
+    let path: string | undefined;
+    let iface: string | undefined;
+    let member: string | undefined;
+    let errorName: string | undefined;
+    let replySerial: number | undefined;
+    while (off < end) {
+        off += padAlign(off - 16, 8);
+        if (off + 4 > end) break;
+        const code = msg[off++]!;
+        const sigLen = msg[off++]!;
+        if (off + sigLen + 1 > end) break;
+        const sig = msg.subarray(off, off + sigLen).toString('ascii');
+        off += sigLen + 1;
+        if (sig === 's' || sig === 'o') {
+            off += padAlign(off, 4);
+            if (off + 4 > end) break;
+            const strLen = readU32(off);
+            off += 4;
+            if (off + strLen + 1 > end) break;
+            const val = msg.subarray(off, off + strLen).toString('utf8');
+            off += strLen + 1;
+            if (code === 1) path = val;
+            else if (code === 2) iface = val;
+            else if (code === 3) member = val;
+            else if (code === 4) errorName = val;
+        } else if (sig === 'u') {
+            off += padAlign(off, 4);
+            if (off + 4 > end) break;
+            const val = readU32(off);
+            off += 4;
+            if (code === 5) replySerial = val;
+        } else if (sig === 'g') {
+            if (off + 1 > end) break;
+            const gLen = msg[off++]!;
+            off += gLen + 1;
+        } else {
+            break;
+        }
+    }
+    return { path, iface, member, errorName, replySerial };
+}
+
+function resolveSystemDbusSocketPath(): string {
+    const address = process.env.DBUS_SYSTEM_BUS_ADDRESS;
+    if (address) {
+        const match = /^unix:path=([^,;]+)/u.exec(address.trim());
+        if (match?.[1]) return decodeURIComponent(match[1]);
+    }
+    return '/run/dbus/system_bus_socket';
+}
+
+export function systemdUnitObjectPath(unit: string): string {
     const escaped = Buffer.from(unit, 'utf8').reduce((acc, byte) => {
         const isAlphaNum = (byte >= 0x30 && byte <= 0x39)
             || (byte >= 0x41 && byte <= 0x5a)
@@ -90,49 +208,130 @@ function systemdUnitObjectPath(unit: string): string {
     return `/org/freedesktop/systemd1/unit/${escaped}`;
 }
 
-async function defaultOpenSystemdUnitMonitor(
+/** Unprivileged systemd unit observer over the system D-Bus Unix socket.
+ * Authenticates via AUTH EXTERNAL, calls Hello + AddMatch (unit PropertiesChanged)
+ * + org.freedesktop.systemd1.Manager.Subscribe on the same connection so systemd
+ * delivers push transitions with zero child processes and zero idle wakeups. */
+export async function openSystemdUnitDbusMonitor(
     unit: string,
     onEvent: (event: SystemdUnitMonitorEvent) => void,
     signal: AbortSignal,
+    socketPath = resolveSystemDbusSocketPath(),
 ): Promise<Readonly<{ dispose(): Promise<void> }>> {
     signal.throwIfAborted();
-    const match = `type='signal',sender='org.freedesktop.systemd1',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='${systemdUnitObjectPath(unit)}'`;
-    const spawned = spawnAuthorizedHostExecLaunchForHost({
-        command: 'busctl',
-        args: ['--system', '--json=short', `--match=${match}`, 'monitor'],
-        cwd: homedir(),
-        env: { ...currentEnv(), LC_ALL: 'C' },
-        maxStdoutBytes: 0,
-        maxStderrBytes: 4096,
-        release() {},
-    }, { signal });
-    let disposed = false;
-    const lines = createInterface({ input: spawned.child.stdout, crlfDelay: Infinity });
-    lines.on('line', line => {
-        if (!disposed && !signal.aborted && line.trim()) onEvent({ kind: 'changed' });
-    });
-    lines.on('error', error => {
-        if (!disposed && !signal.aborted) onEvent({ kind: 'error', error });
-    });
-    void spawned.handle.waitForExit().then(
-        result => {
-            if (disposed || signal.aborted) return;
-            const exitCode = result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : null;
-            const stderr = new TextDecoder().decode(result.stderr);
-            onEvent({ kind: 'closed', exitCode, stderr });
-        },
-        error => {
-            if (!disposed && !signal.aborted) onEvent({ kind: 'error', error });
-        },
-    );
-    return {
-        async dispose() {
+    const unitPath = systemdUnitObjectPath(unit);
+    const matchRule = `type='signal',sender='org.freedesktop.systemd1',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='${unitPath}'`;
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+    const uidHex = Buffer.from(String(uid), 'ascii').toString('hex');
+
+    return await new Promise((resolveReady, rejectReady) => {
+        const socket = createConnection(socketPath);
+        let ready = false;
+        let disposed = false;
+        let authDone = false;
+        let buf: Buffer = Buffer.alloc(0);
+        const pendingReplies = new Set([1, 2, 3]);
+
+        const cleanup = () => {
+            signal.removeEventListener('abort', onAbort);
+            socket.removeAllListeners();
+            socket.destroy();
+        };
+        const failReady = (error: Error) => {
+            if (ready || disposed) return;
+            disposed = true;
+            cleanup();
+            rejectReady(error);
+        };
+        const dispose = async () => {
             if (disposed) return;
             disposed = true;
-            lines.close();
-            await spawned.handle.dispose();
-        },
-    };
+            cleanup();
+        };
+        const onAbort = () => {
+            if (!ready) failReady(new Error('Aborted'));
+            else void dispose();
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+
+        socket.on('connect', () => {
+            if (disposed) return;
+            socket.write(`\0AUTH EXTERNAL ${uidHex}\r\n`);
+        });
+        socket.on('error', error => {
+            if (disposed) return;
+            if (!ready) failReady(error);
+            else {
+                disposed = true;
+                cleanup();
+                onEvent({ kind: 'error', error });
+            }
+        });
+        socket.on('close', () => {
+            if (disposed) return;
+            if (!ready) failReady(new Error('D-Bus system socket closed before subscribe completed'));
+            else {
+                disposed = true;
+                cleanup();
+                onEvent({ kind: 'closed', exitCode: null });
+            }
+        });
+        socket.on('data', chunk => {
+            if (disposed) return;
+            buf = Buffer.concat([buf, chunk]);
+            if (!authDone) {
+                const eol = buf.indexOf('\r\n');
+                if (eol < 0) return;
+                const line = buf.subarray(0, eol).toString('utf8');
+                buf = buf.subarray(eol + 2);
+                if (!line.startsWith('OK ')) {
+                    const denied = /rejected|denied|auth/iu.test(line);
+                    failReady(Object.assign(new Error(`D-Bus auth failed: ${line}`), denied ? { code: 'EACCES' } : {}));
+                    return;
+                }
+                authDone = true;
+                socket.write('BEGIN\r\n');
+                socket.write(encodeDbusMethodCall(1, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'Hello'));
+                socket.write(encodeDbusMethodCall(2, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'AddMatch', matchRule));
+                socket.write(encodeDbusMethodCall(3, 'org.freedesktop.systemd1', '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager', 'Subscribe'));
+            }
+            while (!disposed && buf.length >= 16) {
+                const le = buf[0] === 0x6c;
+                if (!le && buf[0] !== 0x42) {
+                    failReady(new Error('Invalid D-Bus endianness byte'));
+                    return;
+                }
+                const bodyLen = le ? buf.readUInt32LE(4) : buf.readUInt32BE(4);
+                const fieldsLen = le ? buf.readUInt32LE(12) : buf.readUInt32BE(12);
+                const total = 16 + fieldsLen + padAlign(16 + fieldsLen, 8) + bodyLen;
+                if (buf.length < total) break;
+                const msg = buf.subarray(0, total);
+                buf = buf.subarray(total);
+                const msgType = msg[1];
+                const fields = parseDbusHeaderFields(msg, fieldsLen, le);
+                if (!ready && fields.replySerial !== undefined && pendingReplies.has(fields.replySerial)) {
+                    if (msgType === 3) {
+                        const errName = fields.errorName ?? 'org.freedesktop.DBus.Error.Failed';
+                        const denied = /AccessDenied|PermissionDenied|AuthFailed/iu.test(errName);
+                        failReady(Object.assign(new Error(`D-Bus call rejected: ${errName}`), denied ? { code: 'EACCES' } : {}));
+                        return;
+                    }
+                    if (msgType === 2) {
+                        pendingReplies.delete(fields.replySerial);
+                        if (pendingReplies.size === 0) {
+                            ready = true;
+                            resolveReady({ dispose });
+                        }
+                    }
+                } else if (ready && msgType === 4
+                    && fields.iface === 'org.freedesktop.DBus.Properties'
+                    && fields.member === 'PropertiesChanged'
+                    && fields.path === unitPath) {
+                    onEvent({ kind: 'changed' });
+                }
+            }
+        });
+    });
 }
 
 function defaultIo(): InstalledInfrastructureIo {
@@ -152,7 +351,7 @@ function defaultIo(): InstalledInfrastructureIo {
                 throw error;
             }
         },
-        openSystemdUnitMonitor: defaultOpenSystemdUnitMonitor,
+        openSystemdUnitMonitor: (unit, onEvent, signal) => openSystemdUnitDbusMonitor(unit, onEvent, signal),
     };
 }
 
@@ -308,7 +507,8 @@ export async function readInstalledCloudflaredService(
 }
 
 /** Observes installed tailscaled.service through the same managed-services owner.
- * When systemctl or the system journal refuses access, the state reads `unknown`
+ * Uses unprivileged systemd D-Bus Manager.Subscribe + PropertiesChanged for push
+ * updates. When systemctl or systemd D-Bus refuses access, state reads `unknown`
  * with a visible `denied` refusal and is never shown as healthy. */
 export async function readInstalledTailscaledService(
     machineId: string,
@@ -322,13 +522,6 @@ export async function readInstalledTailscaledService(
     const runUnitShow = (nativeSignal: AbortSignal) => io.run({
         command: 'systemctl',
         args: ['--no-ask-password', 'show', '--no-pager', '--property=LoadState,ActiveState,SubState,ActiveEnterTimestamp', '--', nativeTailscaledProfile.unit],
-        cwd,
-        env,
-        signal: nativeSignal,
-    });
-    const runJournalHeader = (nativeSignal: AbortSignal) => io.run({
-        command: 'journalctl',
-        args: ['--system', `--unit=${nativeTailscaledProfile.unit}`, '--no-pager', '--header'],
         cwd,
         env,
         signal: nativeSignal,
@@ -359,23 +552,10 @@ export async function readInstalledTailscaledService(
         const properties = parseSystemdProperties(unitResult.stdout);
         if (properties.get('LoadState') === 'not-found') return { status: 'absent' };
         observation = mapSystemdObservation(properties);
-
-        let journalResult: InstalledInfrastructureRunResult;
-        try { journalResult = await runJournalHeader(signal); }
-        catch (error) {
-            signal.throwIfAborted();
-            journalResult = isPermissionError(error)
-                ? { exitCode: 1, stdout: '', stderr: error instanceof Error ? error.message : String(error), errorCode: 'EACCES' }
-                : { exitCode: 1, stdout: '', stderr: '' };
-        }
-        if (isPermissionDenied(journalResult)) {
-            unavailableReason = 'denied';
-            observation = unknown;
-        }
     }
 
     const declarationRevision = `${nativeTailscaledProfile.recipeId}/${nativeTailscaledProfile.unit}/${unavailableReason ?? 'accessible'}`;
-    const openSystemdUnitMonitor = io.openSystemdUnitMonitor ?? defaultOpenSystemdUnitMonitor;
+    const openSystemdUnitMonitor = io.openSystemdUnitMonitor ?? ((unit, onEvent, nativeSignal) => openSystemdUnitDbusMonitor(unit, onEvent, nativeSignal));
 
     return {
         status: 'ready',
@@ -427,8 +607,7 @@ export async function readInstalledTailscaledService(
                                 return;
                             }
                             if (nextResult.exitCode !== 0) {
-                                observation = unknown;
-                                listener(unknown);
+                                markUnavailable('unavailable');
                                 continue;
                             }
                             const nextProps = parseSystemdProperties(nextResult.stdout);
@@ -436,6 +615,7 @@ export async function readInstalledTailscaledService(
                                 notifyInstalledInfrastructureDeclarationChanged(machineId);
                                 return;
                             }
+                            unavailableReason = undefined;
                             observation = mapSystemdObservation(nextProps);
                             listener(observation);
                         }

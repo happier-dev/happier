@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MachineServiceRowV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -10,9 +14,11 @@ import { createMachineServicesRuntime } from './machineServices';
 import { selectVisibleMachineProjectServices } from './machineServiceDisclosure';
 import {
     observeInstalledInfrastructureDeclarationChanges,
+    openSystemdUnitDbusMonitor,
     readInstalledCloudflaredService,
     readInstalledInfrastructureServices,
     readInstalledTailscaledService,
+    systemdUnitObjectPath,
     type InstalledInfrastructureIo,
     type SystemdUnitMonitorEvent,
 } from './installedInfrastructureObservation';
@@ -291,6 +297,36 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             });
             expect(systemctlCalls).toBe(2);
 
+            // Transient systemctl failure marks unavailable, then a later successful refresh clears unavailableReason (F2)
+            let failOnce = true;
+            const origRun = io.run;
+            (io as { run: InstalledInfrastructureIo['run'] }).run = async request => {
+                if (failOnce && request.command === 'systemctl') {
+                    failOnce = false;
+                    return { exitCode: 1, stdout: '', stderr: 'transient dbus timeout' };
+                }
+                return origRun(request);
+            };
+            emitMonitor?.({ kind: 'changed' });
+            await vi.waitFor(() => {
+                expect(owner.machineServiceRows.read(handle!)).toMatchObject({
+                    state: 'unknown',
+                    unavailableReason: 'unavailable',
+                    health: { status: 'unknown', freshness: 'unavailable', reason: 'unavailable' },
+                });
+            });
+            unitState = { load: 'loaded', active: 'active', sub: 'running' };
+            emitMonitor?.({ kind: 'changed' });
+            await vi.waitFor(() => {
+                const recovered = owner.machineServiceRows.read(handle!);
+                expect(recovered).toMatchObject({
+                    state: 'running',
+                    native: { phase: 'running', readiness: 'not_reported' },
+                });
+                expect(recovered.unavailableReason).toBeUndefined();
+                expect(recovered.health?.freshness).toBe('current');
+            });
+
             // Unexpected monitor disconnect degrades freshness to unavailable + state unknown (never frozen current)
             emitMonitor?.({ kind: 'closed', exitCode: 1, stderr: 'Connection reset by peer' });
             await vi.waitFor(() => {
@@ -362,32 +398,25 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
         }
     });
 
-    it('reports tailscaled state as unknown with visible denied refusal when the system journal refuses access, never healthy', async () => {
+    it('reports tailscaled state as unknown with visible denied refusal when systemd D-Bus refuses Subscribe/AddMatch, never healthy', async () => {
         const owner = createOwner();
         const target = { serverId: 'home', machineId: 'machine-ts-denied' };
         const lifetime = new AbortController();
-        const monitorSpy = vi.fn();
         const io: InstalledInfrastructureIo = {
             platform: 'linux',
             async run(request) {
                 if (request.command === 'systemctl') {
-                    // Even when systemctl reports active/running, system journal refusal MUST prevent showing healthy!
                     return {
                         exitCode: 0,
                         stdout: 'LoadState=loaded\nActiveState=active\nSubState=running\nActiveEnterTimestamp=Mon 2026-11-02 13:00:02 UTC\n',
                         stderr: '',
                     };
                 }
-                if (request.command === 'journalctl') {
-                    return {
-                        exitCode: 1,
-                        stdout: '',
-                        stderr: 'No journal files were opened due to insufficient permissions.\n',
-                    };
-                }
                 return { exitCode: 1, stdout: '', stderr: '' };
             },
-            openSystemdUnitMonitor: monitorSpy,
+            async openSystemdUnitMonitor() {
+                throw Object.assign(new Error('D-Bus call rejected: org.freedesktop.DBus.Error.AccessDenied'), { code: 'EACCES' });
+            },
         };
 
         try {
@@ -396,7 +425,6 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             if (read.status !== 'ready') return;
 
             await owner.reconcileInfrastructureServices({ ...target, sourceId: 'tailscaled' }, [read.declaration]);
-            expect(monitorSpy).not.toHaveBeenCalled();
             const [handle] = owner.listInfrastructureServices();
             expect(handle).toBeDefined();
             const row = MachineServiceRowV1Schema.parse(owner.machineServiceRows.read(handle!));
@@ -415,6 +443,112 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
         } finally {
             lifetime.abort();
             await owner.dispose();
+        }
+    });
+
+    it.skipIf(process.platform !== 'linux')('authenticates unprivileged D-Bus Subscribe + AddMatch over Unix socket, ignores NameAcquired, and delivers unit PropertiesChanged', async () => {
+        const pad8 = (n: number) => (8 - (n % 8)) % 8;
+        const dbusStr = (s: string) => {
+            const b = Buffer.from(s, 'utf8');
+            const out = Buffer.alloc(4 + b.length + 1);
+            out.writeUInt32LE(b.length, 0);
+            b.copy(out, 4);
+            return out;
+        };
+        const u32Field = (code: number, value: number) => {
+            const out = Buffer.alloc(8);
+            out[0] = code; out[1] = 1; out[2] = 0x75; out[3] = 0; // sig 'u'
+            out.writeUInt32LE(value, 4);
+            return out;
+        };
+        const strField = (code: number, sig: 'o' | 's', value: string) => {
+            const hdr = Buffer.from([code, 1, sig.charCodeAt(0), 0]);
+            return Buffer.concat([hdr, dbusStr(value)]);
+        };
+        const buildMsg = (type: number, serial: number, fields: Buffer[]) => {
+            const parts: Buffer[] = [];
+            let len = 0;
+            for (const f of fields) {
+                const p = pad8(len);
+                if (p) { parts.push(Buffer.alloc(p)); len += p; }
+                parts.push(f); len += f.length;
+            }
+            const fBuf = Buffer.concat(parts);
+            const hdr = Buffer.alloc(16);
+            hdr[0] = 0x6c; hdr[1] = type; hdr[2] = 0; hdr[3] = 1;
+            hdr.writeUInt32LE(0, 4);
+            hdr.writeUInt32LE(serial, 8);
+            hdr.writeUInt32LE(fBuf.length, 12);
+            return Buffer.concat([hdr, fBuf, Buffer.alloc(pad8(16 + fBuf.length))]);
+        };
+
+        const dir = await mkdtemp(join(tmpdir(), 'happier-dbus-test-'));
+        const sockPath = join(dir, 'system_bus_socket');
+        let clientSocket: Socket | undefined;
+        let denySubscribe = false;
+        const server = createServer(socket => {
+            clientSocket = socket;
+            let auth = false;
+            let buf: Buffer = Buffer.alloc(0);
+            let outSerial = 1;
+            socket.on('data', chunk => {
+                buf = Buffer.concat([buf, chunk]);
+                if (!auth) {
+                    const idx = buf.indexOf('\r\n');
+                    if (idx < 0) return;
+                    buf = buf.subarray(idx + 2);
+                    auth = true;
+                    socket.write('OK 0123456789abcdef\r\n');
+                }
+                if (buf.subarray(0, 7).toString('utf8') === 'BEGIN\r\n') {
+                    buf = buf.subarray(7);
+                }
+                while (buf.length >= 16) {
+                    const bodyLen = buf.readUInt32LE(4);
+                    const reqSerial = buf.readUInt32LE(8);
+                    const fieldsLen = buf.readUInt32LE(12);
+                    const total = 16 + fieldsLen + pad8(16 + fieldsLen) + bodyLen;
+                    if (buf.length < total) break;
+                    buf = buf.subarray(total);
+                    if (reqSerial === 3 && denySubscribe) {
+                        socket.write(buildMsg(3, outSerial++, [u32Field(5, 3), strField(4, 's', 'org.freedesktop.DBus.Error.AccessDenied')]));
+                    } else {
+                        socket.write(buildMsg(2, outSerial++, [u32Field(5, reqSerial)]));
+                        if (reqSerial === 1) {
+                            // Emit unrelated NameAcquired signal right after Hello — must be ignored!
+                            socket.write(buildMsg(4, outSerial++, [
+                                strField(1, 'o', '/org/freedesktop/DBus'),
+                                strField(2, 's', 'org.freedesktop.DBus'),
+                                strField(3, 's', 'NameAcquired'),
+                            ]));
+                        }
+                    }
+                }
+            });
+        });
+        await new Promise<void>(resolve => server.listen(sockPath, resolve));
+        const events: SystemdUnitMonitorEvent[] = [];
+        const ac = new AbortController();
+        try {
+            const handle = await openSystemdUnitDbusMonitor('tailscaled.service', e => events.push(e), ac.signal, sockPath);
+            expect(events).toEqual([]);
+            // Push PropertiesChanged for tailscaled.service
+            clientSocket?.write(buildMsg(4, 99, [
+                strField(1, 'o', systemdUnitObjectPath('tailscaled.service')),
+                strField(2, 's', 'org.freedesktop.DBus.Properties'),
+                strField(3, 's', 'PropertiesChanged'),
+            ]));
+            await vi.waitFor(() => expect(events).toEqual([{ kind: 'changed' }]));
+            await handle.dispose();
+
+            // Verify AccessDenied rejects with EACCES
+            denySubscribe = true;
+            await expect(openSystemdUnitDbusMonitor('tailscaled.service', () => {}, ac.signal, sockPath))
+                .rejects.toMatchObject({ code: 'EACCES' });
+        } finally {
+            ac.abort();
+            await new Promise<void>(resolve => server.close(() => resolve()));
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
