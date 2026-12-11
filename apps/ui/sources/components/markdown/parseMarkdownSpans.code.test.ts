@@ -91,3 +91,11 @@ it('preserves fallback text through many backtick runs with unmatched openers', 
     expect(spans.filter((span) => span.styles.includes('code')).map((span) => span.text)).toEqual(Array(repeats).fill('a'));
     expect(spans.filter((span) => span.styles.length === 0).map((span) => span.text).join('')).toBe('`'.repeat(repeats + 2));
 });
+
+it('keeps large emphasized rows renderable when they contain many code spans', () => {
+    const snippets = 70000;
+    const spans = parseMarkdownSpans('**' + '``a`` '.repeat(snippets) + '**', false);
+    expect(spans).toHaveLength(snippets * 2);
+    expect(spans[0]).toEqual({ text: 'a', url: null, styles: ['bold', 'code'] });
+    expect(spans.at(-1)).toEqual({ text: ' ', url: null, styles: ['bold'] });
+});

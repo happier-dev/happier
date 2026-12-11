@@ -144,7 +144,9 @@ function parseInlineSpans(markdown: string, header: boolean, emphasis?: Markdown
         }
         if (bold || italic) {
             const savedLastIndex = pattern.lastIndex;
-            spans.push(...parseInlineSpans(bold || italic, header, header ? [] : [bold ? 'bold' : 'italic']));
+            for (const span of parseInlineSpans(bold || italic, header, header ? [] : [bold ? 'bold' : 'italic'])) {
+                spans.push(span);
+            }
             pattern.lastIndex = savedLastIndex;
         } else if (label && destination) {
             append({ styles, text: label, url: normalizeMarkdownLinkUrl(destination) });
