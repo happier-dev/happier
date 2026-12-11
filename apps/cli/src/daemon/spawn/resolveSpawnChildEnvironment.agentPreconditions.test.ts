@@ -45,6 +45,9 @@ import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
 import { resolveMemberAgentInstallCli } from '@/capabilities/installJobs/memberResolveEffect';
+import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
+import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from './spawnExplicitEnvKeysMarker';
 
 const memberProcess = vi.hoisted(() => ({ resolutions: 0, probes: [] as string[] }));
 
@@ -130,6 +133,51 @@ async function createPinnedSpawnAgentRegistry(): Promise<ResolvedExecutablePlugi
 }
 
 describe('daemon Agent preconditions', () => {
+  it.each([
+    { agentId: 'pi', pluginId: 'happier.agent.pi', executable: 'pi', overrideKey: 'HAPPIER_PI_PATH', version: '1.9.1' },
+    { agentId: 'ohMyPi', pluginId: 'happier.agent.ohmypi', executable: 'omp', overrideKey: 'HAPPIER_OHMYPI_PATH', version: '19.4.11' },
+  ] as const)('delivers the configured native $agentId home to its admitted runner', async ({ agentId, pluginId, executable, overrideKey, version }) => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [pluginId] } });
+    onTestFinished(async () => await fixture.dispose());
+    const nativeHome = join(fixture.happyHomeDir, 'configured-native-home');
+    await mkdir(nativeHome);
+    const cli = writeExecutableShimSync({ dir: fixture.happyHomeDir,
+      fileName: process.platform === 'win32' ? `${executable}.cmd` : executable,
+      contents: process.platform === 'win32' ? `@echo off\r\necho ${version}\r\n` : `#!/bin/sh\necho '${version}'\n`,
+    });
+    const processEnv = {
+      HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
+      PI_CODING_AGENT_DIR: nativeHome, OPENAI_API_KEY: 'synthetic-ambient-credential',
+      [overrideKey]: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath,
+    };
+    const params = {
+      happyHomeDir: fixture.happyHomeDir,
+      pluginRuntimeRegistry: fixture.registry,
+      options: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' } },
+      resolvedAgentId: agentId,
+      profileEnvironmentVariables: {},
+      daemonSpawnHooks: null,
+      processEnv,
+      nativeAccountSettings: {},
+      logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+    } satisfies Parameters<typeof resolveSpawnChildEnvironment>[0];
+
+    const admitted = await resolveSpawnChildEnvironment(params);
+    if (!admitted.ok) throw new Error(`${admitted.errorCode}: ${admitted.errorMessage}`);
+    const runnerEnvironment = buildSpawnChildProcessEnv({
+      processEnv, extraEnv: admitted.extraEnvForChild, unsetEnvKeys: admitted.unsetEnvKeys,
+    });
+    const explicit = resolveExplicitSpawnScopedEnvironmentFromProcessEnv(runnerEnvironment);
+    const nativeEnvironment = resolveNativeAgentLaunchEnvironment({
+      processEnv: runnerEnvironment, environmentVariables: explicit?.env, unsetEnvironmentVariables: explicit?.unsetEnvKeys,
+    });
+    expect(nativeEnvironment.values.PI_CODING_AGENT_DIR).toBe(nativeHome);
+    expect(nativeEnvironment.values.OPENAI_API_KEY).toBeUndefined();
+    await expect(resolveSpawnChildEnvironment({ ...params, allowNativeAccountCredentials: false })).resolves.toMatchObject({
+      ok: false, errorDetail: { code: 'requester_agent_credential_isolation_unavailable' },
+    });
+  });
+
   it.skipIf(process.platform !== 'linux')('checks the Provider minimum on the actual member Codex selected for launch', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
     try {
@@ -365,28 +413,21 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
       })).resolves.toMatchObject({ ok: true, extraEnvForChild: { CODEX_HOME: connectedHome } });
       const sessionId = 'session-requester-committed';
       const requesterCredentials = { token: 'fixture-requester-token', encryption: null } as const;
-      let createdSession: ReturnType<typeof createPlainSessionFixture> | null = null;
-      const network = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
-        if (String(url).includes('/v1/account/encryption/currentness')) return {
-          status: 200, data: createAccountEncryptionCurrentnessFixture(),
-        };
-        if (String(url).includes(`/v2/sessions/${sessionId}`) && createdSession) return { status: 200,
-          data: { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
-            metadata: JSON.stringify(createdSession.metadata), dataEncryptionKey: null }) } };
-        throw new Error(`Unexpected Home read: ${String(url)}`);
-      });
       const launchResourceScope = createProviderLaunchResourceScope();
       const providerDiagnosticRedactionLease = createProviderRedactionLease({ values: [] });
       try {
-        // Home creation/read transports are the boundary; the real committed
+        // Home creation is the boundary; the real committed
         // launch and child-environment owners carry the requester identity.
         const committed = await commitDaemonLaunchSession({
           api: { getOrCreateSession: async input => {
-            const session = { ...createPlainSessionFixture({ id: sessionId, metadata: createTestMetadata(input.metadata) }),
+            const metadata = createTestMetadata(input.metadata);
+            return { ...createPlainSessionFixture({ id: sessionId, metadata }),
               sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+              launchWitness: {
+                accountEncryptionMode: 'plain' as const,
+                rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify(metadata) }),
+              },
             };
-            createdSession = session;
-            return session;
           } },
           credentials: requesterCredentials, directory: home, options: params.options, accountSettings: {},
         });
@@ -404,7 +445,6 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
           HAPPIER_SESSION_REQUESTER_SESSION_ID: sessionId, CODEX_HOME: connectedHome,
         } });
       } finally {
-        network.mockRestore();
         await launchResourceScope.release();
         providerDiagnosticRedactionLease.close();
       }

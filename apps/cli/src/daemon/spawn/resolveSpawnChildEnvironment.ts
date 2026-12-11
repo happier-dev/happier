@@ -61,6 +61,7 @@ import { requiresAgentSessionCli } from '@/agent/catalog/runtimeEntry';
 import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
 import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 
 export type AdmittedProviderToolPrerequisites = (basis: Readonly<{
   agentId: string | null;
@@ -282,6 +283,7 @@ export async function resolveSpawnChildEnvironment(params: {
   providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
+  nativeAccountSettings?: Readonly<Record<string, unknown>>;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
   try {
     return await resolveSpawnChildEnvironmentImpl(params);
@@ -331,6 +333,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
+  nativeAccountSettings?: Readonly<Record<string, unknown>>;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
   const startedAt = performance.now();
   let phaseStartedAt = startedAt;
@@ -353,6 +356,15 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   const selectedAgent = resolvedAgentId
     ? params.pluginRuntimeRegistry?.contributes.agentDefinitionsById.get(resolvedAgentId)
     : undefined;
+  const registry = params.pluginRuntimeRegistry;
+  const acquireCatalogEntry = async () => {
+    if (!registry || !resolvedAgentId) return undefined;
+    return registry.acquireAgentCatalogEntry
+      ? await registry.acquireAgentCatalogEntry(resolvedAgentId)
+      : registry.contributes.catalogEntriesById[resolvedAgentId];
+  };
+  let catalogEntry: ReturnType<typeof acquireCatalogEntry> | undefined;
+  const readCatalogEntry = () => catalogEntry ??= acquireCatalogEntry();
   const selectedAgentCredentialEnvironmentVariables = selectedAgent?.cliMetadata?.auth.environmentVariables ?? [];
   const explicitResumeId = readNonBlankOpaqueIdentifier(params.options.resume);
   const runtimeDescriptorV1 = readCanonicalSpawnRuntimeSelection(params.options).runtimeDescriptorV1;
@@ -679,7 +691,19 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     };
   }
 
-  let extraEnvForChild = { ...extraEnv };
+  // The admitted runner has a data-only Agent declaration. Resolve its local
+  // native home here and carry it through the existing explicit launch scope.
+  const nativeHomeEnvironment = params.nativeAccountSettings && params.allowNativeAccountCredentials !== false
+    && !params.memberAgentCliLaunch && !params.providerBindingContext
+    ? stripSessionControlEnvOverrides(await resolveAgentNativeHomeLaunchEnvironment({
+        agent: await readCatalogEntry(),
+        settings: params.nativeAccountSettings,
+        environment: { ...params.processEnv, ...extraEnv },
+        directory: params.options.directory,
+      }))
+    : {};
+  explicitEnvKeysForChild.push(...Object.keys(nativeHomeEnvironment));
+  let extraEnvForChild = { ...nativeHomeEnvironment, ...extraEnv };
   const literalReplacementEnvironmentKeys = new Set<string>();
   delete extraEnvForChild.TMUX_SESSION_NAME;
   delete extraEnvForChild.TMUX_TMPDIR;
@@ -770,9 +794,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     root: string | null | undefined;
   }> | undefined;
   if (params.allowNativeAccountCredentials === false && resolvedAgentId) {
-    const entry = params.pluginRuntimeRegistry?.acquireAgentCatalogEntry
-      ? await params.pluginRuntimeRegistry.acquireAgentCatalogEntry(resolvedAgentId)
-      : params.pluginRuntimeRegistry?.contributes.catalogEntriesById[resolvedAgentId];
+    const entry = await readCatalogEntry();
     const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
     requesterNativeHome = {
       agentId: resolvedAgentId,
@@ -913,11 +935,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     const nativeAuthLaunch = params.providerBindingContext || hasConnectedAccountAuth || hasAcceptedTeamPinnedInference
       ? undefined
       : agentCliLaunchSpec;
-    const authCatalogEntry = nativeAuthLaunch && params.pluginRuntimeRegistry
-      ? await (params.pluginRuntimeRegistry.acquireAgentCatalogEntry
-        ? params.pluginRuntimeRegistry.acquireAgentCatalogEntry(resolvedAgentId)
-        : params.pluginRuntimeRegistry.contributes.catalogEntriesById[resolvedAgentId])
-      : undefined;
+    const authCatalogEntry = nativeAuthLaunch ? await readCatalogEntry() : undefined;
     const nativeHome = authCatalogEntry
       ? (await authCatalogEntry.getConnectedServiceStateSharingDescriptor?.())?.nativeHome
       : undefined;

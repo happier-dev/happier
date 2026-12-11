@@ -3,6 +3,7 @@ import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import { resolveModelProbeRuntimeTarget, type CloudModelProbeRuntimeTarget } from './resolveModelProbeRuntimeTarget';
 import { projectSessionRuntimeFailureCause, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
+import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import type { CreateAgentInvocationServices } from '@/plugins/runtime/invocation/services/types';
 import type { AgentProviderCatalogObservationService } from '@/providers/probe/agentCatalogObservation';
 import type { ResolveContributedProviderCatalogParsers } from '@/providers/probe/runtimeServices';
@@ -440,29 +441,16 @@ export async function invokeCliPreflightMethod(
     } catch (error) {
         return profileFailure(error);
     }
-    const nativeLaunchPreferences = method === 'probeCatalogs'
-        ? await dependencies.agentCatalogEntry?.resolveSessionRuntimePreferences?.({
-            isExplicitCliSubcommand: false,
-            parsed: { agentArgs: [] },
+    const nativeLaunchEnvironment = method === 'probeCatalogs'
+        ? await resolveAgentNativeHomeLaunchEnvironment({
+            agent: dependencies.agentCatalogEntry,
             settings: probeContext.accountSettings ?? {},
-            pluginSettings: probeContext.pluginSettings ?? {},
+            pluginSettings: probeContext.pluginSettings,
             environment: { ...processEnv, ...explicitEnvironment, ...(profileProbeEnvironment?.env ?? {}) },
-            startOrigin: 'daemon',
+            signal: requestContext.signal,
         })
-        : undefined;
-    requestContext.signal?.throwIfAborted();
-    const nativeHome = method === 'probeCatalogs'
-        ? (await dependencies.agentCatalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome
-        : null;
-    requestContext.signal?.throwIfAborted();
-    const nativeHomeValue = nativeHome
-        ? sanitizeEnvVarRecord(nativeLaunchPreferences?.environmentVariables)[nativeHome.environmentKey]
-        : undefined;
-    // Session preferences may carry the whole launch environment. Cold catalogs consume
-    // only the declared native-home destination; scoped credentials retain their own owners.
-    const nativeLaunchEnvironment = nativeHome && nativeHomeValue !== undefined
-        ? { [nativeHome.environmentKey]: nativeHomeValue }
         : {};
+    requestContext.signal?.throwIfAborted();
     const profileProcessEnv: NodeJS.ProcessEnv = {
         ...processEnv,
         ...nativeLaunchEnvironment,

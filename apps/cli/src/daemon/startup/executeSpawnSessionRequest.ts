@@ -1727,6 +1727,7 @@ export async function executeSpawnSessionRequest(
                 daemonSpawnHooks,
                 pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
                 processEnv: params.processEnv ?? process.env,
+                nativeAccountSettings: activeAccountSettingsSnapshot?.settings ?? {},
                 connectedServiceAuth,
                 connectedServiceMaterializationIdentity,
                 providerBindingAttempt,

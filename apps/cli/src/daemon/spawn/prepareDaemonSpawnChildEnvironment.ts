@@ -62,6 +62,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     daemonSpawnHooks: DaemonSpawnHooks | null;
     pluginRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry;
     processEnv: NodeJS.ProcessEnv;
+    nativeAccountSettings?: Readonly<Record<string, unknown>>;
     connectedServiceAuth: ConnectedServiceAuth;
     connectedServiceMaterializationIdentity: ConnectedServiceMaterializationIdentityV1 | null;
     providerBindingAttempt: ProviderSpawnAuthorizationAttempt | null;
@@ -123,6 +124,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         profileEnvironmentVariables: input.profileEnvironmentVariables,
         daemonSpawnHooks: input.daemonSpawnHooks,
         processEnv: input.processEnv,
+        nativeAccountSettings: input.nativeAccountSettings,
         logDebug: (message) => logger.debug(message),
         logInfo: (message) => logger.info(message),
         logWarn: (message) => logger.warn(message),
