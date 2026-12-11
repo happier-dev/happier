@@ -2,11 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
-    computePrivateBrokerDataViewSourceDigestV1, type PrivateBrokerDataViewArmV1,
+    computePrivateBrokerDataViewSourceDigestV1, createPrivateBrokerDataViewArmSigningInputV1,
+    type PrivateBrokerDataViewArmV1, type PrivateBrokerDataViewRequestV1,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 
 import { createBrokerTestAccount, createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -19,7 +22,12 @@ describe('broker admission for scheduled Data Views', () => {
             brokerId: 'private-broker', homeId: `srv_${'d'.repeat(32)}`, accountId: 'account-a',
             tenantId: 'account-a', projectId: 'project', resourceId: 'broker:database', resourceRevision: 1,
         };
-        const account = await createBrokerTestAccount({ homeId: binding.homeId, accountId: binding.accountId });
+        const signingSeed = randomBytes(32);
+        const dataViewSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
+        const signDataView = async (request: PrivateBrokerDataViewRequestV1) => ({
+            request, signature: encodeBase64(await signAccountMlDsa65(
+                createPrivateBrokerDataViewArmSigningInputV1(request), signingSeed, randomBytes), 'base64url'),
+        });
         const unrelated = await createBrokerTestAccount({ homeId: binding.homeId, accountId: 'account-b' });
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
         const key = { keyId: 'broker-test-key', publicKey, privateKey };
@@ -33,8 +41,7 @@ describe('broker admission for scheduled Data Views', () => {
             queryContentDigest: computeSavedDatabaseQueryContentDigestV1({ ...definition, sql: definition.statement.sql }) };
         try {
             await registerPrivateBrokerCredential(storage.url, {
-                binding, target, proofLifetimeMs, accountRecoveryPublicKey: account.enrollment.binding.ed25519Pk,
-                enrollment: account.enrollment,
+                binding, target, proofLifetimeMs, dataViewSigningPublicKey,
             });
             const broker = await createPrivateDeploymentBroker({
                 databaseUrl: storage.url, brokerId: binding.brokerId, submissionTokens: [
@@ -51,7 +58,7 @@ describe('broker admission for scheduled Data Views', () => {
                 };
                 // A sealed but unusable DSN makes acquisition observable without dialing a real database.
                 const envelope = await sealPrivateBrokerCredentialV1(key, binding, 'unusable-test-dsn', randomBytes);
-                const enrolled = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, await account.signDataView({
+                const enrolled = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, await signDataView({
                     ...binding, ...time(), operation: 'dataView.enroll', envelope,
                 }));
                 expect(enrolled.json()).toEqual({ ok: true });
@@ -64,7 +71,7 @@ describe('broker admission for scheduled Data Views', () => {
                     source: { kind: 'database_query', engine: target.engine, connectionRef, savedQuery,
                         contentDigest: computePrivateBrokerDataViewSourceDigestV1(definition) },
                 };
-                const signed = await account.signDataView(arm);
+                const signed = await signDataView(arm);
                 const forged = await unrelated.signDataView(arm);
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, forged)).json())
                     .toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
@@ -88,7 +95,7 @@ describe('broker admission for scheduled Data Views', () => {
                 expect((await run(definition)).json()).toEqual(result);
                 const { rows } = await storage.database.query('SELECT operation_id FROM broker_operation');
                 expect(rows).toHaveLength(1);
-                const disarm = await account.signDataView({ ...binding, ...scope, ...time(), operation: 'dataView.disarm' });
+                const disarm = await signDataView({ ...binding, ...scope, ...time(), operation: 'dataView.disarm' });
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, disarm)).json()).toEqual({ ok: true });
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, signed)).statusCode).toBe(409);
                 expect((await run(definition)).json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
@@ -96,6 +103,7 @@ describe('broker admission for scheduled Data Views', () => {
                 await broker.close();
             }
         } finally {
+            signingSeed.fill(0);
             await storage.close();
         }
     });

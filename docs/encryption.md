@@ -8610,6 +8610,12 @@ analytics Data Views.
    Account client through the trusted channel. Use the same package and broker
    pin for the proof lifetime. The worker checks issuance and expiry against
    its clock, so keep the worker and enrolled client clocks synchronized.
+   For a plaintext Account scheduling a Data View, verify the Account and
+   the installed app’s public key through that same operator channel. Set
+   `dataViewSigningPublicKey` in place of `accountRecoveryPublicKey` and
+   `enrollment`. The app keeps the signing seed in OS-protected storage,
+   scoped to the Home and Account. The key authorizes only the pinned Data
+   View target. A replacement device needs a new operator enrollment.
 5. Pin the exact Vercel Source, repository, provider project and Environment.
    For a SQL View, pin the qualified connection and verified saved query
    revision and content digest. For a native analytics View, pin its Environment

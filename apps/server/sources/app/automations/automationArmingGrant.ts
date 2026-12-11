@@ -115,14 +115,18 @@ export async function readCurrentPlainHostedDataViewDeliveryInTx(tx: Tx, input: 
     target: HostedDataViewPin;
     subject: HostedDataViewDeliverySubject;
 }>) {
-    const destination = ConversationNotificationDestinationV1Schema.safeParse(input.subject.destination);
-    if (!destination.success) return null;
     const binding = await readHostedDataViewDeliveryBindingInTx(tx, {
         accountId: input.accountId, dataViewId: input.target.dataViewId, dataViewRevision: input.target.revision,
     });
-    if (!binding || binding.intent !== input.subject.intent || !matchesHostedDeliveryDestination(destination.data, binding)
-        || !await readCurrentHostedChannelsConnectionPinInTx(tx, input.accountId, binding)) return null;
-    return { ...input.subject, destination: destination.data };
+    return binding && readPlainHostedDataViewDeliveryForBindingInTx(tx, input.accountId, input.subject, binding);
+}
+
+async function readPlainHostedDataViewDeliveryForBindingInTx(tx: Tx, accountId: string,
+    subject: HostedDataViewDeliverySubject, binding: NonNullable<ReturnType<typeof parseHostedDataViewDeliveryBinding>>) {
+    const destination = ConversationNotificationDestinationV1Schema.safeParse(subject.destination);
+    if (!destination.success || binding.intent !== subject.intent || !matchesHostedDeliveryDestination(destination.data, binding)
+        || !await readCurrentHostedChannelsConnectionPinInTx(tx, accountId, binding)) return null;
+    return { ...subject, destination: destination.data };
 }
 
 export async function assertPlainHostedDataViewDeliveryInTx(tx: Tx, input: Readonly<{
@@ -217,7 +221,7 @@ function readHostedDeliveryMaterial(plaintext: Uint8Array, pin: HostedDeliveryPi
     }
 }
 
-/** Re-read the consented revision and sealed subject for the active Cloud delivery attempt. */
+/** Read the View-scoped consent. Execution callers admit an active Cloud lease before opening it. */
 export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     accountId: string;
     automationId: string;
@@ -228,7 +232,7 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
 }>) {
     const { accountId, automationId, dataViewId, dataViewRevision, now } = input;
     const automation = await tx.automation.findFirst({
-        where: { id: automationId, accountId, enabled: true, deletedAt: null,
+        where: { id: automationId, accountId, deletedAt: null,
             cloudJobKind: 'data_view_run', cloudDataViewId: dataViewId, cloudDataViewRevision: dataViewRevision },
         select: { templateVersion: true, armedWorkflowGrant: true },
     });
@@ -236,7 +240,9 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     if (!automation || !parsed.success || parsed.data.issuerMode !== 'hosted_escrow') return null;
     const arm = parsed.data;
     const pin = arm.hostedDelivery;
-    if (!pin || arm.accountId !== accountId || arm.automationId !== automationId || arm.templateVersion !== automation.templateVersion
+    // The issuing version remains in the sealed envelope. A schedule-only write can carry
+    // this grant forward for the same View revision without replacing Channels custody.
+    if (!pin || arm.accountId !== accountId || arm.automationId !== automationId || arm.templateVersion > automation.templateVersion
         || pin.dataViewId !== dataViewId || pin.dataViewRevision !== dataViewRevision || pin.expiresAtMs <= now.getTime()) return null;
     const account = await readGrantAccountBindingInTx(tx, accountId, arm);
     if (!account || account.tokenEpoch !== arm.tokenEpoch) return null;
@@ -263,20 +269,30 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
 export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readonly<{
     accountId: string;
     automationId: string;
+    accountMode: AutomationAccountCurrentnessWitnessV1['mode'];
+    observation: AutomationObservationOnlyDefinitionV1;
     target: AutomationCloudDataViewTarget;
 }>): Promise<NonNullable<AutomationDefinitionDetail['hostedDataViewDeliveryReview']>> {
     const { accountId, automationId, target } = input;
     const view = await tx.dataView.findFirst({ where: { accountId, id: target.dataViewId },
-        select: { revision: true, sourceRef: true, invalidatedAt: true } });
+        select: { revision: true, sourceRef: true, invalidatedAt: true, consentedAt: true } });
     if (!view) return { kind: 'unavailable' };
-    if (!parseHostedDataViewDeliveryBinding(view.sourceRef)) return { kind: 'source_only' };
-    if (view.revision !== target.revision || view.invalidatedAt) return { kind: 'unavailable' };
-    const arm = await readCurrentHostedChannelsArmInTx(tx, {
-        accountId, automationId, dataViewId: target.dataViewId, dataViewRevision: target.revision, now: new Date(),
-    });
-    if (!arm?.custody) return { kind: 'unavailable' };
-    return { kind: 'delivery', target, series: arm.intent === 'alert'
-        ? { kind: 'alert', seasonality: arm.condition.seasonality }
+    const binding = parseHostedDataViewDeliveryBinding(view.sourceRef);
+    if (!binding) return { kind: 'source_only' };
+    if (view.revision !== target.revision || view.invalidatedAt || !view.consentedAt) return { kind: 'unavailable' };
+    const delivery = await (async () => {
+        if (input.accountMode === 'plain') {
+            const subject = readPlainHostedDataViewDeliverySubject(input.observation);
+            return subject && readPlainHostedDataViewDeliveryForBindingInTx(tx, accountId, subject, binding);
+        }
+        const arm = await readCurrentHostedChannelsArmInTx(tx, {
+            accountId, automationId, dataViewId: target.dataViewId, dataViewRevision: target.revision, now: new Date(),
+        });
+        return arm?.custody ? arm : null;
+    })();
+    if (!delivery) return { kind: 'unavailable' };
+    return { kind: 'delivery', target, series: delivery.intent === 'alert'
+        ? { kind: 'alert', seasonality: delivery.condition.seasonality }
         : { kind: 'digest' } };
 }
 

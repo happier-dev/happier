@@ -400,7 +400,7 @@ describe('canonical Run page occurrence target', () => {
     });
 
     it.each([{ kind: 'alert', seasonality: 'weekday' }, { kind: 'digest' }] as const)(
-        'preserves an existing $kind schedule and signs its reviewed series', async series => {
+        'advances the existing $kind arm revision while preserving its reviewed series and schedule', async series => {
         const { Platform } = await import('react-native');
         const { Modal } = await import('@/modal');
         const { Encryption } = await import('@/sync/encryption/encryption');
@@ -427,7 +427,7 @@ describe('canonical Run page occurrence target', () => {
             const enrollment = PrivateBrokerDataViewEnrollmentPackageV1Schema.parse({
                 v: 1, binding: { homeId: RUN_HOME_IDENTITY, accountId, brokerId: 'private-broker', tenantId: 'tenant', projectId: 'project',
                     resourceId: 'broker:analytics-environment', resourceRevision: 1 },
-                target: { kind: 'analytics_view', ownerAccountId: accountId, environmentId: 'analytics-environment' },
+                target: { kind: 'analytics_view', ownerAccountId: 'team-source-creator', environmentId: 'analytics-environment' },
                 accountSigningPublicKey: encodeBase64(signingKey, 'base64url'),
                 wrappingKey: { keyId: 'broker-key', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') }, proofLifetimeMs: 30_000,
             });
@@ -448,33 +448,65 @@ describe('canonical Run page occurrence target', () => {
                     secret: encodeBase64(secret, 'base64url') }, request: harness.request });
             const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
             const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 3, triggerId });
-            harness.answer(serverId, 'GET /v3/automations/a1', { body: { ...definition,
+            const paused = series.kind === 'digest';
+            const incumbent = { ...definition, enabled: !paused,
                 observationOnly: { kind: 'observationOnly', templateVersion: 3 }, hostedDataViewArtifactId: artifactId,
                 hostedDataViewDeliveryReview: { kind: 'delivery', target: { dataViewId: hostedDataViewId, revision: 1 }, series },
-                triggers: definition.triggers.map(trigger => ({ ...trigger, nextRunAt: 86_400_000 })),
+                triggers: definition.triggers.map(trigger => ({ ...trigger, enabled: !paused, nextRunAt: paused ? null : 86_400_000 })),
+            };
+            harness.answer(serverId, 'GET /v3/automations/a1', { body: incumbent });
+            const reconciliations: unknown[] = [];
+            harness.answer(serverId, 'PUT /v3/automations/a1', { select: input => {
+                reconciliations.push(input);
+                return { body: { ...incumbent, enabled: true, templateVersion: 4, observationOnly: { kind: 'observationOnly', templateVersion: 4 },
+                    triggers: incumbent.triggers.map(trigger => ({ ...trigger, enabled: true, revision: 2, nextRunAt: 86_400_000 })) } };
             } });
             const signedRequests: unknown[] = [];
             harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: input => {
                 signedRequests.push(input);
                 return { body: { ok: true } };
             } });
-            await harness.setActionPolicy(serverId, ['workflow.trigger.list', 'artifact.get'], 'ui', 'allowed');
+            await harness.setActionPolicy(serverId, ['workflow.trigger.list', 'workflow.trigger.update', 'artifact.get'], 'ui', 'allowed');
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected installed Account scope');
+            if (!paused && enrollment.target.kind === 'analytics_view') {
+                const { retainHostedDataViewBrokerEnrollment } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+                retainHostedDataViewBrokerEnrollment(accountLifetime, artifactId, { automationId: 'a1', triggerId, triggerRevision: 1 },
+                    { ...enrollment, binding: { ...enrollment.binding, resourceId: 'broker:old-analytics-environment' },
+                        target: { ...enrollment.target, ownerAccountId: accountId } });
+            }
             vi.mocked(Modal.prompt).mockResolvedValueOnce(JSON.stringify(enrollment));
             const screen = await open(row);
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
-            await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+            let reenabled: Promise<boolean> | undefined;
+            if (paused) {
+                const { newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
+                reenabled = renewHostedDataViewAutomation({ automationId: 'a1', artifactId, triggerId },
+                    newHostedDataViewAutomationDraft(artifactId), { accountLifetime, signal: new AbortController().signal }, true);
+                void reenabled.catch(() => {});
+            } else {
+                await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+            }
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy());
             expect(signedRequests).toEqual([]);
             await screen.pressByTestIdAsync('hosted-terms-accept');
             await screen.pressByTestIdAsync('hosted-terms-continue');
-            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renewed')).toBeTruthy());
+            if (reenabled) await expect(reenabled).resolves.toBe(true);
+            else await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renewed')).toBeTruthy());
+            expect(reconciliations).toEqual([expect.objectContaining({ enabled: true, expectedTemplateVersion: 3,
+                cloudDataView: { dataViewId: hostedDataViewId, revision: 1 },
+                triggers: [expect.objectContaining({ triggerId, ...(paused ? { enabled: true } : {}),
+                    trigger: expect.objectContaining({ advanceRevision: true }) })],
+            })]);
             const signed = SignedPrivateBrokerDataViewArmV1Schema.parse(signedRequests[0]);
-            expect(signed.request).toMatchObject({ operation: 'dataView.arm', automationId: 'a1', triggerId, triggerRevision: 1,
+            expect(signed.request).toMatchObject({ operation: 'dataView.arm', automationId: 'a1', triggerId, triggerRevision: 2,
                 dataViewId: hostedDataViewId, dataViewRevision: 1, series, source: { kind: 'analytics_view',
+                    ownerAccountId: 'team-source-creator',
                     definition: { operation: 'trend', input: { environmentId: 'analytics-environment' } } } });
             await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(signed.request),
                 decodeBase64(signed.signature, 'base64url'), signingKey)).resolves.toBe(true);
-            expect(harness.requests.some(request => request.method === 'PUT' && request.path === '/v3/automations/a1')).toBe(false);
+            expect(harness.requests.some(request => request.method === 'PUT' && request.path === '/v3/automations/a1')).toBe(true);
             expect(harness.requests.some(request => request.method !== 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toBe(false);
         } finally {
             Object.defineProperty(Platform, 'OS', originalPlatform);
@@ -515,7 +547,7 @@ describe('canonical Run page occurrence target', () => {
         })).toThrow('broker_scope_mismatch');
     });
 
-    it('sends an installed Account signature covering the concrete funnel, schedule and trigger revision', async () => {
+    it.each(['e2ee', 'plain'] as const)('sends an installed %s signature covering the concrete funnel, schedule and trigger revision', async mode => {
         const { Platform } = await import('react-native');
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -532,7 +564,7 @@ describe('canonical Run page occurrence target', () => {
         const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
         const secret = new Uint8Array(32).fill(37);
-        const signingKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret));
+        const signingKey = await deriveAccountMlDsa65PublicKey(mode === 'plain' ? secret : deriveAccountSigningSeedV2(secret));
         const wrappingKey = await createXWingDraft11Recipient(new Uint8Array(32).fill(49));
         const accountId = 'account-a';
         const partitionAccountId = 'team-source-creator';
@@ -555,15 +587,22 @@ describe('canonical Run page occurrence target', () => {
         await connection?.dispose();
         connection = null;
         try {
-            harness.answer(serverId, 'GET /v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 0 } });
-            harness.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+            if (mode === 'plain') {
+                const { digest } = await import('@/platform/digest');
+                const { writeDeviceLocalStorageString } = await import('@/auth/storage/deviceLocalStorage');
+                const scope = encodeBase64(await digest('SHA-256', new TextEncoder().encode(JSON.stringify([homeId, accountId]))), 'base64url');
+                await writeDeviceLocalStorageString(`private-data-view-signer-v1.${scope}`, encodeBase64(secret, 'base64url'));
+            }
+            harness.answer(serverId, 'GET /v1/account/encryption', { body: { mode, updatedAt: 0 } });
+            harness.answer(serverId, '/v1/account/encryption/currentness', { body: mode === 'plain'
+                ? createPlainAccountEncryptionCurrentnessFixture() : createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
             harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: input => {
                 signedBodies.push(input);
                 return { body: { ok: true } };
             } });
             connection = await restoreServerAccountForTest({ serverUrl: 'https://run-detail.test', serverIdentityId: homeId,
                 accountId, credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
-                    secret: encodeBase64(secret, 'base64url') }, request: harness.request });
+                    ...(mode === 'plain' ? {} : { secret: encodeBase64(secret, 'base64url') }) }, request: harness.request });
             const accountLifetime = captureActiveServerAccountScopeLifetime();
             if (!accountLifetime) throw new Error('Expected the installed Account scope');
             const schedule = { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } as const;

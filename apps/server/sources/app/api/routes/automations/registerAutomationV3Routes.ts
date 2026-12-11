@@ -1293,11 +1293,12 @@ export function registerAutomationV3Routes(
         try {
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(row, accountCurrentness);
             const { cloudDataViewId, cloudDataViewRevision } = row;
-            if (!request.query.dataViewReview || !detail.observationOnly || cloudDataViewId === null || cloudDataViewRevision === null) {
+            const { observationOnly } = detail;
+            if (!request.query.dataViewReview || !observationOnly || cloudDataViewId === null || cloudDataViewRevision === null) {
                 return reply.send(detail);
             }
             const hostedDataViewDeliveryReview = await inReadSnapshot(tx => readHostedDataViewDeliveryReviewInTx(tx, {
-                accountId: row.accountId, automationId: row.id,
+                accountId: row.accountId, automationId: row.id, accountMode: accountCurrentness.mode, observation: observationOnly,
                 target: { dataViewId: cloudDataViewId, revision: cloudDataViewRevision },
             }));
             return reply.send({ ...detail, hostedDataViewDeliveryReview });

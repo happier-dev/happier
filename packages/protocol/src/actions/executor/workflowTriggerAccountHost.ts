@@ -1063,7 +1063,7 @@ if (trigger.kind === 'sessionLifecycle') {
           && input.triggers.every(item => item.kind === 'existing' && item.enabled !== true
             && item.trigger === undefined && item.triggerDefinitionEnvelope === undefined);
         const enablingObservation = row.observationOnly !== undefined && !withdrawingObservation && (
-          (!row.enabled && input.enabled)
+          (!row.enabled && input.enabled && row.triggers.some(trigger => trigger.kind === 'pluginEvent'))
           || input.triggers.some(item => item.kind === 'existing' && item.enabled === true
             && row.triggers.some(trigger => trigger.id === item.triggerId && trigger.kind === 'pluginEvent' && !trigger.enabled))
         );

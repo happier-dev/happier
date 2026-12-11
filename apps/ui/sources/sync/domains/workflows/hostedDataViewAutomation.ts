@@ -31,10 +31,12 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { t } from '@/text';
+import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 
 import { callWorkflowAction } from './callWorkflowAction';
 import { assertHostedDataViewBrokerAccount, bindHostedDataViewBrokerSource, brokerRefusal, readHostedDataViewBrokerArm,
-    requireInstalledDataViewBrokerClient, retainHostedDataViewBrokerEnrollment, writeHostedDataViewBroker } from './hostedDataViewBroker';
+    requireInstalledDataViewBrokerClient, resolvePlainHostedDataViewBrokerPublicKey, retainHostedDataViewBrokerEnrollment,
+    writeHostedDataViewBroker } from './hostedDataViewBroker';
 import { addWorkflowTrigger, reviewHostedDataViewTriggerSet, updateWorkflowTrigger, type WorkflowTriggerWriteResult } from './workflowTriggerActions';
 
 type ViewOperation = Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal: AbortSignal }>;
@@ -137,14 +139,32 @@ export function newHostedDataViewAutomationDraft(artifactId: string) {
 type HostedDataViewAutomationDraft = ReturnType<typeof newHostedDataViewAutomationDraft>;
 
 async function requestViewEnrollment(draft: HostedDataViewAutomationDraft, view: SavedAnalyticsViewV1, automationId: string,
-    operation: ViewOperation): Promise<Enrollment | null> {
+    operation: ViewOperation, reviewReplacement = false): Promise<Enrollment | null> {
     let enrollment = draft.enrollment ?? readHostedDataViewBrokerArm(operation.accountLifetime, automationId)?.enrollment;
-    if (!enrollment) {
+    if (!enrollment || (reviewReplacement && !draft.enrollment)) {
+        const publicKey = await resolvePlainHostedDataViewBrokerPublicKey(operation);
+        if (publicKey && publicKey !== enrollment?.accountSigningPublicKey) {
+            const copyKey = await Modal.confirm(t('workflows.bi.hostedBrokerSigningKey'), t('workflows.bi.hostedBrokerSigningKeyBody'), {
+                confirmText: t('workflows.bi.hostedBrokerCopyPublicKey'),
+                cancelText: t('workflows.bi.hostedBrokerUsePackage'), signal: operation.signal,
+            });
+            requireInstalledDataViewBrokerClient(operation);
+            if (copyKey) {
+                if (!await setClipboardStringSafe(publicKey)) brokerRefusal('broker_signer_unavailable');
+                return null;
+            }
+        }
         const copy = 'projects.deployments.platformLink.brokerPilot';
-        const raw = await Modal.prompt(t(`${copy}.package`), t(`${copy}.packageBody`), {
+        const raw = await Modal.prompt(t(`${copy}.package`),
+            enrollment ? t('workflows.bi.hostedBrokerReplacePackage') : t(`${copy}.packageBody`), {
             inputType: 'secure-text', confirmText: t(`${copy}.usePackage`),
         });
         if (raw === null) return null;
+        if (!raw.trim() && enrollment) {
+            await assertHostedDataViewBrokerAccount(enrollment, operation);
+            draft.enrollment = enrollment;
+            return enrollment;
+        }
         try {
             enrollment = PrivateBrokerDataViewEnrollmentPackageV1Schema.parse(JSON.parse(raw));
         } catch {
@@ -165,6 +185,8 @@ async function requestViewEnrollment(draft: HostedDataViewAutomationDraft, view:
         } else {
             bindHostedDataViewBrokerSource(view, enrollment);
         }
+    } else {
+        await assertHostedDataViewBrokerAccount(enrollment, operation);
     }
     draft.enrollment = enrollment;
     return enrollment;
@@ -280,7 +302,7 @@ export async function renewHostedDataViewAutomation(
             brokerRefusal('data_view_rearm_required');
         }
         if (!await requestViewConsent(view, operation.signal, schedule, delivery.series)) return false;
-        const enrollment = await requestViewEnrollment(draft, view, target.automationId, operation);
+        const enrollment = await requestViewEnrollment(draft, view, target.automationId, operation, true);
         if (!enrollment) return false;
         const savedQuery = view.source.kind === 'database-query' ? await callWorkflowAction({
             actionId: ACTION_INVOKE_ACTION_ID_V1, ...operation, confirmed: true, parseResult: SavedDatabaseQueryReadResultV1Schema.parse,
@@ -290,9 +312,10 @@ export async function renewHostedDataViewAutomation(
         const { series, target: publicTarget } = delivery;
         const source = bindHostedDataViewBrokerSource(view, enrollment, { savedQuery, series });
         draft.publication = { target: publicTarget, source, series };
-        return writeHostedSchedule(draft, operation, identity, schedule, scheduleTrigger.revision, async () => definition);
+    } else if (!await prepareHostedDataViewPublication(draft, target.automationId, operation, schedule)) {
+        return false;
     }
-    if (!await prepareHostedDataViewPublication(draft, target.automationId, operation, schedule)) return false;
+    // The broker only replaces an incumbent with different signed inputs at a later revision.
     const trigger = { kind, schedule, overlapPolicy, preflightFilter, defaultApprovalProfileId, advanceRevision: true } as const;
     return writeHostedSchedule(draft, operation, identity,
         schedule, scheduleTrigger.revision + 1, async () => (await updateWorkflowTrigger({

@@ -3,6 +3,8 @@ import { bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDig
     type AnalyticsViewHostedConsentResultV1Schema, type SavedAnalyticsViewV1,
     type SavedDatabaseQueryReadResultV1 } from '@happier-dev/database-protocol/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -15,7 +17,9 @@ import {
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
+import { readDeviceLocalStorageString, writeDeviceLocalStorageString } from '@/auth/storage/deviceLocalStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { digest } from '@/platform/digest';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { serverAccountScopeKeySuffix, serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -23,6 +27,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { createPersistentUiState } from '@/sync/domains/state/persistentUiState';
 import { signInstalledPrivateBrokerProof } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 import { WorkflowActionError } from './workflowActionError';
 
@@ -139,25 +144,95 @@ async function prepareBrokerRequest(enrollment: Enrollment, intent: BrokerIntent
     return PrivateBrokerDataViewRequestV1Schema.parse({ ...scope, ...intent });
 }
 
-async function captureInstalledBrokerAccount(enrollment: Enrollment, operation: Operation) {
+const plainSignerEnrollment = createScopedResolutionSingleFlight<string>();
+
+async function plainSignerStorageKey(homeId: string, accountId: string): Promise<string> {
+    const scope = await digest('SHA-256', new TextEncoder().encode(JSON.stringify([homeId, accountId])));
+    return `private-data-view-signer-v1.${encodeBase64(scope, 'base64url')}`;
+}
+
+async function readPlainSignerSeed(key: string) {
+    const encoded = await readDeviceLocalStorageString(key);
+    if (encoded === null) return null;
+    return decodeCanonicalBase64UrlFixedLength(encoded, 32) ?? brokerRefusal('broker_signer_unavailable');
+}
+
+async function captureInstalledBrokerAccount(operation: Operation, binding?: Enrollment['binding']) {
     requireInstalledDataViewBrokerClient(operation);
     const { accountLifetime, signal } = operation;
     const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal, undefined, accountLifetime.scope);
     try {
-        if (account.serverIdentityId !== enrollment.binding.homeId || account.accountId !== enrollment.binding.accountId
-            || account.credentialAuthorityKind !== 'account' || await account.resolveAccountMode(signal) !== 'e2ee') {
+        const homeId = account.serverIdentityId;
+        if (!homeId || account.credentialAuthorityKind !== 'account'
+            || (binding && (homeId !== binding.homeId || account.accountId !== binding.accountId))) {
             brokerRefusal('broker_signer_unavailable');
         }
+        const mode = await account.resolveAccountMode(signal);
+        const plainSignerKey = mode === 'plain' ? await plainSignerStorageKey(homeId, account.accountId) : null;
         account.assertCurrent();
-        return account;
+        signal?.throwIfAborted();
+        return { account, plainSignerKey };
     } catch (error) {
         account.dispose();
         throw error;
     }
 }
 
+export async function resolvePlainHostedDataViewBrokerPublicKey(operation: Operation) {
+    const { account, plainSignerKey } = await captureInstalledBrokerAccount(operation);
+    try {
+        if (!plainSignerKey) return null;
+        const publicKey = await plainSignerEnrollment.run(plainSignerKey, async signal => {
+            const existing = await readPlainSignerSeed(plainSignerKey);
+            const seed = existing ?? getRandomBytes(32);
+            try {
+                if (!existing) {
+                    signal.throwIfAborted();
+                    await writeDeviceLocalStorageString(plainSignerKey, encodeBase64(seed, 'base64url'));
+                }
+                return encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+            } finally {
+                seed.fill(0);
+            }
+        }, { signal: operation.signal });
+        account.assertCurrent();
+        return publicKey;
+    } finally {
+        account.dispose();
+    }
+}
+
 export async function assertHostedDataViewBrokerAccount(enrollment: Enrollment, operation: Operation) {
-    (await captureInstalledBrokerAccount(enrollment, operation)).dispose();
+    const { account, plainSignerKey } = await captureInstalledBrokerAccount(operation, enrollment.binding);
+    try {
+        if (plainSignerKey) {
+            const seed = await readPlainSignerSeed(plainSignerKey);
+            if (!seed) brokerRefusal('broker_signer_unavailable');
+            try {
+                if (encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') !== enrollment.accountSigningPublicKey) {
+                    brokerRefusal('broker_signer_unavailable');
+                }
+            } finally {
+                seed.fill(0);
+            }
+            account.assertCurrent();
+            operation.signal?.throwIfAborted();
+        }
+    } finally {
+        account.dispose();
+    }
+}
+
+async function signPlainDataViewBrokerProof(key: string, publicKey: string, message: Uint8Array) {
+    const seed = await readPlainSignerSeed(key);
+    if (!seed) return null;
+    try {
+        const signature = await signAccountMlDsa65(message, seed, getRandomBytes);
+        return await verifyAccountMlDsa65(message, signature, decodeBase64(publicKey, 'base64url'))
+            ? encodeBase64(signature, 'base64url') : null;
+    } finally {
+        seed.fill(0);
+    }
 }
 
 /** The installed Account signs the exact authoring intent. Home only relays the request. */
@@ -166,7 +241,7 @@ export async function writeHostedDataViewBroker(
     pending?: { signed?: SignedPrivateBrokerDataViewArmV1 },
 ) {
     const { accountLifetime, signal } = operation;
-    const account = await captureInstalledBrokerAccount(enrollment, operation);
+    const { account, plainSignerKey } = await captureInstalledBrokerAccount(operation, enrollment.binding);
     try {
         let signed = pending?.signed;
         const replay = signed?.request;
@@ -175,11 +250,14 @@ export async function writeHostedDataViewBroker(
         }
         if (!signed || signed.request.expiresAt <= Date.now()) {
             const request = await prepareBrokerRequest(enrollment, intent);
-            const signature = await signInstalledPrivateBrokerProof({
+            const message = createPrivateBrokerDataViewArmSigningInputV1(request);
+            const signature = plainSignerKey ? await signPlainDataViewBrokerProof(plainSignerKey, enrollment.accountSigningPublicKey, message)
+                : await signInstalledPrivateBrokerProof({
                 homeId: enrollment.binding.homeId, accountId: account.accountId, credentials: account.credentials,
                 isCurrent: () => accountLifetime.isCurrent() && !signal?.aborted,
-            }, enrollment.accountSigningPublicKey, createPrivateBrokerDataViewArmSigningInputV1(request));
+            }, enrollment.accountSigningPublicKey, message);
             account.assertCurrent();
+            signal?.throwIfAborted();
             if (!signature) brokerRefusal('broker_signer_unavailable');
             signed = { request, signature };
             if (pending) pending.signed = signed;

@@ -5,6 +5,7 @@ import { z } from 'zod/mini';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { openPrivateBrokerCredentialV1, type PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -21,6 +22,7 @@ import {
     SignedPrivateBrokerEffectV1Schema, createBrokerEffectSigningInputV1, projectPrivateBrokerDeploymentReceiptStateV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
 import { prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
@@ -48,21 +50,41 @@ type WorkerBrokerSettings = Readonly<{
     databaseEnv?: NodeJS.ProcessEnv;
 }>;
 
-/** Operator-only enrollment. The locator comes from operator-verified recovery identity. */
-export async function registerPrivateBrokerCredential(databaseUrl: string, input: Readonly<{
-    binding: unknown; target: unknown; accountRecoveryPublicKey: string; enrollment: unknown; proofLifetimeMs: number;
-}>) {
-    const binding = PrivateBrokerCredentialBindingV1Schema.parse(input.binding);
-    const proofLifetimeMs = DeploymentRevisionV1Schema.parse(input.proofLifetimeMs);
-    const target = z.union([PrivateBrokerTargetPinV1Schema, PrivateBrokerDataViewPinV1Schema]).parse(input.target);
+const brokerPinFields = {
+    binding: PrivateBrokerCredentialBindingV1Schema,
+    proofLifetimeMs: DeploymentRevisionV1Schema,
+};
+
+const privateBrokerPinSchema = z.union([
+    z.strictObject({
+        ...brokerPinFields, target: z.union([PrivateBrokerTargetPinV1Schema, PrivateBrokerDataViewPinV1Schema]),
+        accountRecoveryPublicKey: z.string(), enrollment: z.unknown(),
+    }),
+    z.strictObject({
+        ...brokerPinFields, target: PrivateBrokerDataViewPinV1Schema, dataViewSigningPublicKey: z.string().check(z.refine(
+            key => decodeCanonicalBase64UrlFixedLength(key, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null,
+        )),
+    }),
+]);
+
+/** Operator-only enrollment, with a signing-only key option for Data Views. */
+export async function registerPrivateBrokerCredential(databaseUrl: string, raw: unknown, brokerId?: string) {
+    const input = privateBrokerPinSchema.parse(raw);
+    const { binding, proofLifetimeMs, target } = input;
+    if (brokerId !== undefined && binding.brokerId !== brokerId) throw new Error('Operator package targets another broker');
     const repository = 'repository' in target ? normalizeScmHostingRepositoryIdentity(target.repository) : null;
     if ('repository' in target && !repository) throw new Error('Invalid broker repository pin');
-    const proof = await verifyAccountPqCurrentBinding(input.enrollment, {
-        homeId: binding.homeId, accountId: binding.accountId, ed25519Pk: input.accountRecoveryPublicKey,
-    });
-    if (!proof) throw new Error('Invalid broker Account enrollment proof');
+    let accountSigningPublicKey: string;
+    if ('dataViewSigningPublicKey' in input) {
+        accountSigningPublicKey = input.dataViewSigningPublicKey;
+    } else {
+        const proof = await verifyAccountPqCurrentBinding(input.enrollment, {
+            homeId: binding.homeId, accountId: binding.accountId, ed25519Pk: input.accountRecoveryPublicKey,
+        });
+        if (!proof) throw new Error('Invalid broker Account enrollment proof');
+        accountSigningPublicKey = proof.binding.mlDsa65Pk;
+    }
     const targetPin = 'repository' in target && repository ? { ...target, repository } : target;
-    const accountSigningPublicKey = proof.binding.mlDsa65Pk;
     const store = await connectPrivateBrokerStore(databaseUrl);
     try {
         await store.pin(binding, targetPin, accountSigningPublicKey, proofLifetimeMs);

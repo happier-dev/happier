@@ -19,7 +19,7 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -27,7 +27,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectWorkflowMaterializationLaunchFacts, readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1, type AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionDetailSchema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1, type AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -42,6 +42,10 @@ import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDoma
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, createPrivateBrokerDataViewArmSigningInputV1,
+    type PrivateBrokerDataViewArmV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from '@/app/api/routes/automations/automationWorkerPublisher';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -397,15 +401,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(JSON.stringify(arm)).not.toContain(routingIdentityKey);
                 expect(armed.body).not.toContain(routingIdentityKey);
                 expect(await db.accountLegalAcceptance.count({ where: { accountId, context: 'hosted_secret_delegation' } })).toBe(0);
-                const review = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?dataViewReview=1`,
-                    headers: { 'x-test-user-id': accountId } });
-                expect(review.statusCode, review.body).toBe(200);
-                expect(review.json().hostedDataViewDeliveryReview).toEqual({
-                    kind: 'delivery', target: { dataViewId: view.id, revision: view.revision },
-                    series: { kind: 'alert', seasonality: condition.seasonality },
-                });
-                expect(review.body).not.toContain(routingIdentityKey);
-                expect(review.body).not.toContain('test-only-login');
             } else {
                 expect(observationOnly).toMatchObject({ hostedDataViewAlert: { condition, destination } });
             }
@@ -414,6 +409,42 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect((await db.automation.findUniqueOrThrow({ where: { id: automationId },
                 select: { armedWorkflowGrant: true },
             })).armedWorkflowGrant).toEqual(retainedDefinition.armedWorkflowGrant);
+            const headers = { 'x-test-user-id': accountId };
+            const reviewDelivery = async (enabled: boolean) => {
+                const review = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?dataViewReview=1`, headers });
+                expect(review.statusCode, review.body).toBe(200);
+                const detail = AutomationDefinitionDetailSchema.parse(review.json());
+                expect(detail.enabled).toBe(enabled);
+                expect(detail.hostedDataViewDeliveryReview).toEqual({
+                    kind: 'delivery', target: { dataViewId: view.id, revision: view.revision },
+                    series: { kind: 'alert', seasonality: condition.seasonality },
+                });
+                expect(review.body).not.toContain(routingIdentityKey);
+                expect(review.body).not.toContain('test-only-login');
+                return detail;
+            };
+            const active = await reviewDelivery(true);
+            const paused = await app.inject({ method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload: {
+                expectedTemplateVersion: active.templateVersion,
+                name: active.name, description: active.description, enabled: false,
+                assignments: [], removedTriggers: [],
+                triggers: [{ kind: 'existing', triggerId, expectedRevision: active.triggers[0].revision, enabled: false }],
+            } });
+            expect(paused.statusCode, paused.body).toBe(200);
+            const pausedDetail = await reviewDelivery(false);
+            const pausedTrigger = pausedDetail.triggers[0];
+            if (pausedTrigger?.kind !== 'schedule') throw new Error('Expected the retained schedule');
+            const resumed = await app.inject({ method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload: {
+                expectedTemplateVersion: pausedDetail.templateVersion,
+                name: pausedDetail.name, description: pausedDetail.description, enabled: true,
+                cloudDataView: { dataViewId: view.id, revision: view.revision },
+                assignments: [], removedTriggers: [],
+                triggers: [{ kind: 'existing', triggerId, expectedRevision: pausedTrigger.revision,
+                    enabled: true, trigger: { kind: 'schedule', advanceRevision: true, schedule: pausedTrigger.schedule } }],
+            } });
+            expect(resumed.statusCode, resumed.body).toBe(200);
+            const resumedDetail = await reviewDelivery(true);
+            expect(resumedDetail.triggers[0]).toMatchObject({ enabled: true, revision: pausedTrigger.revision + 1 });
             const sourceOnlyId = randomUUID();
             const sourceOnlyTriggerId = randomUUID();
             const sourceOnly = await app.inject({ method: 'POST', url: '/v3/automations',
@@ -535,12 +566,37 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 } });
                 const until = due;
                 const since = until - 2 * bucketMs;
+                const definition = { operation: 'trend' as const, measure: 'events' as const,
+                    input: { serverId: homeId, environmentId: environment.id, since, until, bucketMs } };
                 await db.dataView.update({ where: { id: view.id }, data: {
-                    hostedSourceCiphertext: encryptString(['storage', 'dataViews', accountId, view.id], JSON.stringify({
-                        operation: 'trend', measure: 'events', input: { serverId: homeId, environmentId: environment.id, since, until, bucketMs },
-                    })),
+                    hostedSourceCiphertext: encryptString(['storage', 'dataViews', accountId, view.id], JSON.stringify(definition)),
                 } });
                 vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', 'http://clickhouse.test:8123');
+                const brokerOrigin = 'https://private-broker.invalid';
+                const submissionToken = randomBytes(32).toString('base64url');
+                const brokerBinding = { brokerId: 'data-view-broker', homeId, accountId,
+                    tenantId: accountId, projectId: environment.projectSourceId, resourceId: 'broker:analytics', resourceRevision: 1 };
+                const signingSeed = randomBytes(32);
+                const proofLifetimeMs = 60_000;
+                const brokerStorage = await createBrokerTestDatabase();
+                let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
+                const enrollSchedule = async (id: string, dataViewId: string, series: PrivateBrokerDataViewArmV1['series']) => {
+                    if (!broker) throw new Error('Expected the private Data View broker');
+                    const trigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: id } });
+                    const issuedAt = Date.now();
+                    const request: PrivateBrokerDataViewArmV1 = { ...brokerBinding, operation: 'dataView.arm',
+                        issuedAt, expiresAt: issuedAt + proofLifetimeMs, automationId: id, triggerId: trigger.id,
+                        triggerRevision: trigger.revision, dataViewId, dataViewRevision: 1,
+                        schedule: { kind: 'once', scheduledAt: due }, startsAt: due, series,
+                        source: { kind: 'analytics_view', ownerAccountId: accountId, definition } };
+                    const signature = encodeBase64(await signAccountMlDsa65(
+                        createPrivateBrokerDataViewArmSigningInputV1(request), signingSeed, randomBytes), 'base64url');
+                    const reply = await broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
+                        headers: { authorization: `Bearer ${submissionToken}` }, payload: { request, signature } });
+                    expect(reply.json()).toEqual({ ok: true });
+                };
+                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', brokerOrigin);
+                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submissionToken);
                 vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1));
                 await db.account.update({ where: { id: accountId }, data: { plan: 'pro', planSource: 'manual' } });
                 const crawlOwner = await db.account.create({ data: {
@@ -568,6 +624,11 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 let analyticsReads = 0;
                 vi.stubGlobal('fetch', async (url: URL | RequestInfo, init?: RequestInit) => {
                     const address = new URL(String(url));
+                    if (address.origin === brokerOrigin && broker) {
+                        const reply = await broker.app.inject({ method: 'POST', url: address.pathname,
+                            headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
+                        return new Response(reply.body, { status: reply.statusCode });
+                    }
                     if (address.origin === 'https://api.telegram.org') return fetchTelegram(url, init);
                     expect(address.origin).toBe('http://clickhouse.test:8123');
                     const sql = String(address.searchParams.get('query') ?? init?.body).trim();
@@ -582,6 +643,13 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 });
                 const dispatch = startGrowthWorker({ env: { ...process.env, HAPPIER_GROWTH_WORKER_CONCURRENCY: '1' } });
                 try {
+                    const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+                    await registerPrivateBrokerCredential(brokerStorage.url, { binding: brokerBinding, proofLifetimeMs,
+                        target: { kind: 'analytics_view', ownerAccountId: accountId, environmentId: environment.id },
+                        dataViewSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url') });
+                    broker = await createPrivateDeploymentBroker({ databaseUrl: brokerStorage.url, brokerId: brokerBinding.brokerId,
+                        submissionTokens: [{ homeId, token: submissionToken }], key: { keyId: 'test-view-key', publicKey, privateKey },
+                        analyticsEnv: process.env });
                     await vi.waitFor(() => expect(crawlEntered).toBe(true));
                     // Use a fresh schedule so the earlier direct claim used for custody checks stays independent.
                     const dispatchedId = randomUUID();
@@ -594,6 +662,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                                 schedule: { kind: 'once', scheduledAt: due } } }],
                         } });
                     expect(scheduled.statusCode, scheduled.body).toBe(200);
+                    await enrollSchedule(dispatchedId, view.id, { kind: 'alert', seasonality: condition.seasonality });
                     expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
                     const run = await db.automationRun.findFirstOrThrow({ where: { automationId: dispatchedId } });
                     await new Promise(resolve => setTimeout(resolve, 100));
@@ -670,6 +739,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     const reportAutomationId = randomUUID();
                     const acceptedSchedule = await scheduleDigest(reportAutomationId, reportViewId);
                     expect(acceptedSchedule.statusCode, acceptedSchedule.body).toBe(200);
+                    await enrollSchedule(reportAutomationId, reportViewId, { kind: 'digest' });
                     await runAutomationScheduleWorkerPass({ now: new Date() });
                     const reportRun = await vi.waitFor(async () => {
                         const current = await db.automationRun.findFirstOrThrow({ where: { automationId: reportAutomationId } });
@@ -697,6 +767,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 } finally {
                     releaseCrawl();
                     await dispatch.stop();
+                    await broker?.close();
+                    await brokerStorage.close();
+                    signingSeed.fill(0);
                     crawlNetwork.mockRestore();
                     vi.unstubAllGlobals();
                     vi.unstubAllEnvs();
@@ -808,11 +881,11 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
                 const rearm = await app.inject({
                     method: 'PUT', url: `/v3/automations/${automationId}`, headers: { 'x-test-user-id': accountId },
-                    payload: { expectedTemplateVersion: 1, name: 'Fixture hosted analytics alert', description: null, enabled: true,
-                        observationOnly: { kind: 'observationOnly', templateVersion: 2 },
+                    payload: { expectedTemplateVersion: resumedDetail.templateVersion, name: 'Fixture hosted analytics alert', description: null, enabled: true,
+                        observationOnly: { kind: 'observationOnly', templateVersion: resumedDetail.templateVersion + 1 },
                         cloudDataView: { dataViewId: view.id, revision: view.revision },
                         assignments: [], triggers: [{ kind: 'existing', triggerId, expectedRevision: trigger.revision }],
-                        removedTriggers: [], restrictedArmingGrant: buildArm(2) },
+                        removedTriggers: [], restrictedArmingGrant: buildArm(resumedDetail.templateVersion + 1) },
                 });
                 expect(rearm.statusCode, rearm.body).toBe(200);
                 expect(await acquireHostedChannelsDelivery({ claim, workerId }, request)).toEqual(custodyRequired);

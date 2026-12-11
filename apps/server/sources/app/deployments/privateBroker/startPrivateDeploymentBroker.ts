@@ -4,9 +4,8 @@ import { z } from 'zod/mini';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
-import { DeploymentBrokerEnrollmentPackageV1Schema, PrivateBrokerCredentialBindingV1Schema,
-    PrivateBrokerTargetPinV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { PrivateBrokerDataViewEnrollmentPackageV1Schema, PrivateBrokerDataViewPinV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { DeploymentBrokerEnrollmentPackageV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { PrivateBrokerDataViewEnrollmentPackageV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
@@ -43,13 +42,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(seed);
         try {
             if (pinFile) {
-                const instructions = z.strictObject({ binding: PrivateBrokerCredentialBindingV1Schema,
-                    target: z.union([PrivateBrokerTargetPinV1Schema, PrivateBrokerDataViewPinV1Schema]),
-                    proofLifetimeMs: DeploymentBrokerEnrollmentPackageV1Schema.shape.proofLifetimeMs,
-                    accountRecoveryPublicKey: z.string(), enrollment: z.unknown(),
-                }).parse(JSON.parse(await readFile(pinFile, 'utf8')));
-                if (instructions.binding.brokerId !== brokerId) throw new Error('Operator package targets another broker');
-                const pinned = await registerPrivateBrokerCredential(databaseUrl, instructions);
+                const pinned = await registerPrivateBrokerCredential(databaseUrl, JSON.parse(await readFile(pinFile, 'utf8')), brokerId);
                 const schema = 'kind' in pinned.target ? PrivateBrokerDataViewEnrollmentPackageV1Schema : DeploymentBrokerEnrollmentPackageV1Schema;
                 const enrollment = schema.parse({
                     ...pinned, v: 1,

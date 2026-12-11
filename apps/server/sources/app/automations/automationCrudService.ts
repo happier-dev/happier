@@ -6500,6 +6500,11 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         if (!definitionChanged && !assignmentChange.changed && changedTriggerIds.size === 0 && params.input.removedTriggers.length === 0) return existing;
 
         const now = new Date();
+        // Channels consent belongs to the pinned View revision. Schedule edits (including
+        // pause and re-arm) keep its sealed material and delivery-row key identity.
+        const retainsDataViewDelivery = existing.cloudDataViewId !== null && !cloudGrowth && !currentDefinition?.changed
+            && (!cloudDataView || (cloudDataView.dataViewId === existing.cloudDataViewId
+                && cloudDataView.revision === existing.cloudDataViewRevision));
         const armedWorkflowGrant = params.input.restrictedArmingGrant
             ? await prepareArmedWorkflowGrantInTx(tx, {
                 accountId: params.accountId, automationId: existing.id, enabled: params.input.enabled,
@@ -6507,7 +6512,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 templateVersion: revisionUpdate.templateVersion, cloudDataView, grant: params.input.restrictedArmingGrant,
                 termsAcceptance: params.input.termsAcceptance,
             })
-            : prismaRuntime.DbNull;
+            : retainsDataViewDelivery ? undefined : prismaRuntime.DbNull;
         await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now });
         const definitionUpdated = await tx.automation.updateMany({
             where: {
@@ -6523,7 +6528,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 updatedAt: now,
                 ...dispatchUpdate,
                 ...revisionUpdate,
-                armedWorkflowGrant,
+                ...(armedWorkflowGrant === undefined ? {} : { armedWorkflowGrant }),
                 ...cloudTargetUpdate,
                 ...(params.input.workflowDefinitionId !== undefined ? { workflowDefinitionId: params.input.workflowDefinitionId } : {}),
                 ...(params.input.scopeSessionId !== undefined ? { scopeSessionId: params.input.scopeSessionId } : {}),
