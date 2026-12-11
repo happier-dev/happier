@@ -659,7 +659,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         root: resolved.definition,
         ...(source ? { sourceRef: formatWorkflowDefinitionRefV1(source) } : {}),
         readChild: ref => deps.resolveWorkflow(formatWorkflowDefinitionRefV1(ref)),
-        ingressContext: { triggerEvents },
       });
       if (refusal) refuse(refusal.code, refusal.code === 'source_unavailable' ? undefined : refusal);
     }
