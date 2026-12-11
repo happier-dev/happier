@@ -57,6 +57,22 @@ describe('local service lifecycle action helpers', () => {
             state: 'stopped', operation: { operationId: 'control' } })).toEqual({ kind: 'succeeded' });
     });
 
+    it('stops the Session-owned background identity without substituting a correlated listener', async () => {
+        const requests: Parameters<RuntimeActionExecute>[0][] = [];
+        const runtimeActionExecute: RuntimeActionExecute = async request => {
+            requests.push(request);
+            return { status: 'succeeded' };
+        };
+        const hook = await renderHook(() => useDetectedLocalServiceTerminateAction({ runtimeActionExecute,
+            machineId: 'machine-a', sessionId: 'session-a', serverId: 'home-a' }));
+        const stop = hook.getCurrent()!;
+        await Reflect.apply(stop, undefined, [{ kind: 'background_program', id: 'bg:foreign', sessionId: 'session-b' }]);
+        await Reflect.apply(stop, undefined, [{ kind: 'background_program', id: 'bg:session-a:term-a:7711', sessionId: 'session-a' }]);
+        expect(requests).toHaveLength(1);
+        expect(LocalServiceActionRequestV1Schema.parse(requests[0]!.input)).toMatchObject({ action: 'terminate_detected',
+            target: { kind: 'inventory_entry', inventoryEntryId: 'bg:session-a:term-a:7711', machineId: 'machine-a', sessionId: 'session-a' } });
+    });
+
     it('controls an Environment occurrence through the canonical service Action without Workspace review', async () => {
         const target: LocalServiceLaunchTarget = { id: 'instance/web', source: 'managed_service',
             sourceClass: { kind: 'managed_service', managedServiceId: 'native-generation' }, machineId: 'machine-a',

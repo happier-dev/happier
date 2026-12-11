@@ -277,17 +277,12 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         if (onStopBackgroundProgram) {
             return onStopBackgroundProgram(bg);
         }
-        const correlatedInventoryId = bg.ports?.find((p) => p.inventoryId)?.inventoryId;
         return entryActions.handlers.onTerminateDetectedService?.({
-            id: correlatedInventoryId ?? bg.id,
-            source: 'inventory_entry',
-            machineId,
-            sessionId,
-            state: 'available',
-            actions: ['terminate_detected'],
-            pid: bg.pid,
-        } as unknown as ServiceRow['target']);
-    }, [backgroundProgramsById, entryActions.handlers, machineId, onStopBackgroundProgram, rowsById, sessionId]);
+            kind: 'background_program',
+            id: bg.id,
+            sessionId: bg.sessionId,
+        });
+    }, [backgroundProgramsById, entryActions.handlers, onStopBackgroundProgram, rowsById]);
 
     const handleRestart = React.useCallback((program: SessionRunningProgramItem) => {
         const row = rowsById.get(program.id);

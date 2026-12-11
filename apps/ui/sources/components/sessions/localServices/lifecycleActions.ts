@@ -183,6 +183,8 @@ function readInventoryEntryIdFromTarget(target: LocalServiceLaunchTarget): strin
     return undefined;
 }
 
+type SessionBackgroundStopTarget = Readonly<{ kind: 'background_program'; id: string; sessionId: string }>;
+
 export type ManagedLocalServiceControlAction = (target: LocalServiceLaunchTarget,
     actionId: 'localServices.actions.stopManaged' | 'localServices.actions.restartManaged',
     options?: Pick<LocalServiceActionRequestV1, 'expectedEffectDigest' | 'choice'> & LocalServiceActionInvocationOptions) => Promise<unknown>;
@@ -251,7 +253,7 @@ export function useDetectedLocalServiceTerminateAction(
         workspaceId?: string | null;
         serverId?: string | null;
     }> & LocalServiceActionAdmission,
-): ((target: LocalServiceLaunchTarget, options?: LocalServiceActionInvocationOptions) => Promise<unknown>) | undefined {
+): ((target: LocalServiceLaunchTarget | SessionBackgroundStopTarget, options?: LocalServiceActionInvocationOptions) => Promise<unknown>) | undefined {
     const machineId = normalizeNonEmptyString(context.machineId);
     const sessionId = normalizeNonEmptyString(context.sessionId);
     const workspaceId = normalizeNonEmptyString(context.workspaceId);
@@ -262,11 +264,13 @@ export function useDetectedLocalServiceTerminateAction(
         if (!runtimeActionExecute || !machineId) {
             return undefined;
         }
-        return async (target: LocalServiceLaunchTarget, options?: LocalServiceActionInvocationOptions) => {
-            if (target.source !== 'inventory_entry' || !target.actions.includes('terminate_detected')) {
+        return async (target: LocalServiceLaunchTarget | SessionBackgroundStopTarget, options?: LocalServiceActionInvocationOptions) => {
+            const background = 'kind' in target;
+            if (background ? !sessionId || target.sessionId !== sessionId
+                : target.source !== 'inventory_entry' || !target.actions.includes('terminate_detected')) {
                 return undefined;
             }
-            const inventoryEntryId = readInventoryEntryIdFromTarget(target);
+            const inventoryEntryId = background ? target.id : readInventoryEntryIdFromTarget(target);
             if (!inventoryEntryId) {
                 return undefined;
             }
@@ -276,7 +280,7 @@ export function useDetectedLocalServiceTerminateAction(
                     inventoryEntryId,
                     machineId,
                     sessionId: sessionId ?? target.sessionId,
-                    workspaceId: workspaceId ?? target.workspaceId,
+                    workspaceId: workspaceId ?? (background ? undefined : target.workspaceId),
                 }),
                 context: {
                     ...(sessionId ? { defaultSessionId: sessionId } : {}),

@@ -158,7 +158,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(screen.getTextContent()).toContain(':5173');
     });
 
-    it('mounts entryActions.review, omits "PID 0" when pid is missing, and guards handleRestart against inventory_entry targets', async () => {
+    it('mounts entryActions.review, omits a missing PID, and hides Restart for healthy programs', async () => {
         const { View } = await import('react-native');
         mockReviewElement = React.createElement(View, { testID: 'local-service-review-marker' });
         hasRunningMock.mockReturnValue(true);
@@ -234,24 +234,11 @@ describe('SessionHeaderRunningProgramsPill', () => {
 
         expect(screen.getTextContent()).not.toContain('PID 0');
 
-        // Restart on inventory_entry detected service MUST NOT call onStartLauncherTarget
-        await act(async () => {
-            await screen.pressByTestIdAsync('session-program-restart-svc-detected');
-        });
+        expect(screen.findByTestId('session-program-restart-svc-detected')).toBeNull();
+        expect(screen.findByTestId('session-program-restart-svc-launcher')).toBeNull();
+        expect(screen.findByTestId('session-program-restart-svc-managed')).toBeNull();
         expect(onStartLauncherTargetMock).not.toHaveBeenCalled();
         expect(onRestartManagedServiceMock).not.toHaveBeenCalled();
-
-        // Restart on package_script launcher target calls onStartLauncherTarget
-        await act(async () => {
-            await screen.pressByTestIdAsync('session-program-restart-svc-launcher');
-        });
-        expect(onStartLauncherTargetMock).toHaveBeenCalledTimes(1);
-
-        // Restart on managed_service calls onRestartManagedService
-        await act(async () => {
-            await screen.pressByTestIdAsync('session-program-restart-svc-managed');
-        });
-        expect(onRestartManagedServiceMock).toHaveBeenCalledTimes(1);
     });
 
     it('invokes stop handlers in parallel when Stop all is pressed', async () => {
@@ -456,9 +443,8 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(onTerminateDetectedServiceMock).toHaveBeenCalledWith(
             expect.objectContaining({
                 id: 'bg:sess-1:term-1:8822',
-                source: 'inventory_entry',
+                kind: 'background_program',
                 sessionId: 'sess-1',
-                pid: 8822,
             }),
         );
     });
