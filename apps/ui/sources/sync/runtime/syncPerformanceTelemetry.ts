@@ -198,6 +198,7 @@ export class SyncPerformanceTelemetry {
     private readonly observedStartupPhases = new Set<AppPerformancePhase>();
     private storageObserved = false;
     private readonly storeNotificationListeners = new Set<(event: SyncPerformanceStoreNotification) => void>();
+    private readonly storageObservationDemandListeners = new Set<(active: boolean) => void>();
     private scopedRpcSetupObserved = false;
     private readonly scopedRpcSetupListeners = new Set<(event: SyncPerformanceScopedRpcSetup) => void>();
     private readonly scopedRpcConnections = new WeakMap<object, number>();
@@ -213,6 +214,7 @@ export class SyncPerformanceTelemetry {
     }
 
     configure(options: SyncPerformanceTelemetryOptions): void {
+        const wasDemanded = this.hasStorageObservationDemand();
         this.clearFlushTimer();
         this.enabled = resolveCaptureEnabled(options.enabled);
         this.slowThresholdMs = normalizePositiveNumber(options.slowThresholdMs, this.slowThresholdMs);
@@ -223,6 +225,10 @@ export class SyncPerformanceTelemetry {
             this.reset();
         } else if (this.appJsStartMs !== null) {
             this.recordAppPhase('js-start', this.appJsStartMs);
+        }
+        const isDemanded = this.hasStorageObservationDemand();
+        if (wasDemanded !== isDemanded) {
+            this.emitStorageObservationDemand(isDemanded);
         }
     }
 
@@ -303,10 +309,40 @@ export class SyncPerformanceTelemetry {
         return this.storageObserved;
     }
 
+    subscribeStorageObservationDemand(listener: (active: boolean) => void): () => void {
+        this.storageObservationDemandListeners.add(listener);
+        listener(this.hasStorageObservationDemand());
+        return () => {
+            this.storageObservationDemandListeners.delete(listener);
+        };
+    }
+
+    private hasStorageObservationDemand(): boolean {
+        return this.enabled || this.storeNotificationListeners.size > 0;
+    }
+
+    private emitStorageObservationDemand(active: boolean): void {
+        for (const listener of this.storageObservationDemandListeners) {
+            listener(active);
+        }
+    }
+
     subscribeStoreNotifications(listener: (event: SyncPerformanceStoreNotification) => void): () => void {
         if (!diagnosticsEnabled()) return () => {};
+        const wasDemanded = this.hasStorageObservationDemand();
         this.storeNotificationListeners.add(listener);
-        return () => { this.storeNotificationListeners.delete(listener); };
+        const isDemanded = this.hasStorageObservationDemand();
+        if (wasDemanded !== isDemanded) {
+            this.emitStorageObservationDemand(isDemanded);
+        }
+        return () => {
+            const before = this.hasStorageObservationDemand();
+            this.storeNotificationListeners.delete(listener);
+            const after = this.hasStorageObservationDemand();
+            if (before !== after) {
+                this.emitStorageObservationDemand(after);
+            }
+        };
     }
 
     recordStoreNotification<T>(state: T, previous: T): void {

@@ -11,19 +11,32 @@ export function observeStoragePerformance<T>(store: ObservedStore<T>, telemetry:
     const selectors = new WeakMap<(state: T) => unknown, (state: T) => unknown>();
     const identity = (state: T) => state;
 
-    // Observe actual Zustand notifications, including writes through the
-    // captured domain setter and the public setState API. Never retain values.
+    // Observe actual Zustand notifications on demand (only while telemetry is
+    // enabled or a diagnostic listener is attached) so idle production writes
+    // never pay for an unconditional root subscription. Never retain values.
     telemetry.registerStorageNotificationSource();
-    store.subscribe((state, previous) => {
-        telemetry.count('sync.store.storage.notify');
-        telemetry.recordStoreNotification(state, previous);
+    let stopStoreSubscription: (() => void) | null = null;
+    telemetry.subscribeStorageObservationDemand((active) => {
+        if (active) {
+            if (!stopStoreSubscription) {
+                stopStoreSubscription = store.subscribe((state, previous) => {
+                    telemetry.count('sync.store.storage.notify');
+                    telemetry.recordStoreNotification(state, previous);
+                });
+            }
+        } else if (stopStoreSubscription) {
+            stopStoreSubscription();
+            stopStoreSubscription = null;
+        }
     });
 
     function useObservedStore(): T;
     function useObservedStore<U>(selector: (state: T) => U, scope?: StorageSubscriptionScope, equal?: (a: U, b: U) => boolean): U;
     function useObservedStore<U>(selector?: (state: T) => U, scope?: StorageSubscriptionScope, equal?: (a: T | U, b: T | U) => boolean): T | U {
+        if (!telemetry.isEnabled()) {
+            return selector === undefined ? store() : store(selector, scope, equal);
+        }
         const select: (state: T) => T | U = selector ?? identity;
-        if (!telemetry.isEnabled()) return store(select, scope, equal);
         let observed = selectors.get(select);
         if (!observed) {
             // Weak keys preserve wrapper identity without retaining abandoned closures.

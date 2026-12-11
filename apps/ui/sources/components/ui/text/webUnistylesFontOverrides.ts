@@ -15,6 +15,10 @@ type UnistylesFontRule = Readonly<{
 }>;
 
 const FONT_METRIC_CSS_TEXT_RE = /font|line-height|letter-spacing/i;
+const PX_RE = /^\s*-?\d+(?:\.\d+)?px\s*$/;
+const PX_TRIMMED_RE = /^-?\d+(?:\.\d+)?px$/;
+const UNITLESS_TRIMMED_RE = /^-?\d+(?:\.\d+)?$/;
+const BASE_OVERRIDE_CSS = `[data-happier-ui-font-scaling="disabled"] { ${HAPPIER_UI_FONT_SCALE_CSS_VAR}: 1; }\n`;
 
 function isCssStyleRule(rule: CSSRule): rule is CSSStyleRule {
     return rule.type === 1;
@@ -25,25 +29,26 @@ function isCssGroupingRule(rule: CSSRule): rule is CSSGroupingRule {
 }
 
 function isPx(value: string): boolean {
-    return typeof value === 'string' && /^\s*-?\d+(\.\d+)?px\s*$/.test(value);
-}
-
-function isUnitlessNumber(value: string): boolean {
-    return typeof value === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(value);
+    return typeof value === 'string' && PX_RE.test(value);
 }
 
 function normalizeCssNumber(value: string): string | null {
-    const trimmed = String(value ?? '').trim();
+    if (!value) return null;
+    const trimmed = typeof value === 'string' ? value.trim() : String(value).trim();
     if (!trimmed) return null;
-    if (isPx(trimmed)) return trimmed.replace(/\s+/g, '');
-    if (isUnitlessNumber(trimmed)) return trimmed;
+    if (PX_TRIMMED_RE.test(trimmed)) return trimmed;
+    if (UNITLESS_TRIMMED_RE.test(trimmed)) return trimmed;
     return null;
 }
 
 function pickMetricFromRule(rule: CSSStyleRule): UnistylesFontMetric | null {
-    const fontSize = normalizeCssNumber(rule.style.fontSize || rule.style.getPropertyValue('font-size'));
-    const lineHeight = normalizeCssNumber(rule.style.lineHeight || rule.style.getPropertyValue('line-height'));
-    const letterSpacing = normalizeCssNumber(rule.style.letterSpacing || rule.style.getPropertyValue('letter-spacing'));
+    const style = rule.style;
+    const rawFontSize = style.fontSize !== undefined ? style.fontSize : style.getPropertyValue('font-size');
+    const rawLineHeight = style.lineHeight !== undefined ? style.lineHeight : style.getPropertyValue('line-height');
+    const rawLetterSpacing = style.letterSpacing !== undefined ? style.letterSpacing : style.getPropertyValue('letter-spacing');
+    const fontSize = normalizeCssNumber(rawFontSize);
+    const lineHeight = normalizeCssNumber(rawLineHeight);
+    const letterSpacing = normalizeCssNumber(rawLetterSpacing);
 
     if (!fontSize && !lineHeight && !letterSpacing) return null;
     return {
@@ -186,18 +191,25 @@ function buildOverrideRule({ selectorText, media, metric }: Omit<UnistylesFontRu
 function syncOverrideStyleElement(
     styleEl: HTMLStyleElement,
     cache: Map<string, UnistylesFontRule>,
+    lastPublished?: { css: string },
 ): number {
+    const parts: string[] = [BASE_OVERRIDE_CSS];
     let appended = 0;
-    let next = `[data-happier-ui-font-scaling="disabled"] { ${HAPPIER_UI_FONT_SCALE_CSS_VAR}: 1; }\n`;
 
     for (const fontRule of cache.values()) {
         const rule = fontRule.overrideCss;
         if (!rule) continue;
-        next += rule;
+        parts.push(rule);
         appended += 1;
     }
 
-    if (next !== styleEl.textContent) {
+    const next = parts.length === 1 ? parts[0]! : parts.join('');
+    if (lastPublished) {
+        if (next !== lastPublished.css) {
+            styleEl.textContent = next;
+            lastPublished.css = next;
+        }
+    } else if (next !== styleEl.textContent) {
         styleEl.textContent = next;
     }
 
@@ -223,6 +235,7 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
     if (!observation) {
         const cache = new Map<string, UnistylesFontRule>();
         const override = ensureOverrideStyleElement(document);
+        const lastPublished = { css: override.textContent ?? BASE_OVERRIDE_CSS };
         let active = true;
         let publicationPending = false;
         const publishBuffer: IncrementalPublishBuffer = {
@@ -233,7 +246,7 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
             if (publishBuffer.needsFullRebuild) {
                 publishBuffer.needsFullRebuild = false;
                 publishBuffer.pendingAppends.length = 0;
-                syncOverrideStyleElement(override, cache);
+                syncOverrideStyleElement(override, cache, lastPublished);
                 return;
             }
             const pendingCount = publishBuffer.pendingAppends.length;
@@ -243,8 +256,9 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
             if (!chunk) return;
             if (typeof override.appendChild === 'function' && typeof document.createTextNode === 'function') {
                 override.appendChild(document.createTextNode(chunk));
+                lastPublished.css += chunk;
             } else {
-                syncOverrideStyleElement(override, cache);
+                syncOverrideStyleElement(override, cache, lastPublished);
             }
         };
         const publishAdded = (added: number) => {
@@ -296,11 +310,17 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
                 if (current?.value === next.value && current?.set === next.set) Object.defineProperty(propertyOwner, key, descriptor);
             });
         };
+        let styleDeclarationProtoPatched = false;
         const wrapInsertRule = (descriptor: PropertyDescriptor): PropertyDescriptor => ({
             ...descriptor,
             value: function (this: CSSStyleSheet | CSSGroupingRule, rule: string, index = 0) {
                 const result = (descriptor.value as CSSStyleSheet['insertRule']).call(this, rule, index);
-                if (active) publishAdded(collectRuleFontMetrics(this.cssRules[result]!, cache, observeRule, publishBuffer));
+                if (!active) return result;
+                if (typeof rule === 'string' && !rule.includes('@')) {
+                    if (!rule.includes('unistyles_')) return result;
+                    if (styleDeclarationProtoPatched && !FONT_METRIC_CSS_TEXT_RE.test(rule)) return result;
+                }
+                publishAdded(collectRuleFontMetrics(this.cssRules[result]!, cache, observeRule, publishBuffer));
                 return result;
             },
         });
@@ -325,13 +345,16 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
                 if (proto && patchedCssTextProtos.has(proto)) return;
                 if (rule.selectorText.includes('unistyles_')) {
                     patchProperty(style, 'cssText', patchedCssTextProtos, wrapCssText);
+                    if (proto && patchedCssTextProtos.has(proto)) {
+                        styleDeclarationProtoPatched = true;
+                    }
                 }
             }
         };
         const sheetPrototype = document.defaultView?.CSSStyleSheet?.prototype;
         if (sheetPrototype) observeInsertions(sheetPrototype);
         scanDocumentForUnistylesFontMetrics(document, cache, observeRule);
-        syncOverrideStyleElement(override, cache);
+        syncOverrideStyleElement(override, cache, lastPublished);
 
         const Observer = document.defaultView?.MutationObserver;
         const observer = Observer ? new Observer(records => {

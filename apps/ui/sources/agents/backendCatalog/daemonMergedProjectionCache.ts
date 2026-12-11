@@ -6,7 +6,7 @@ import type {
 } from '@/sync/ops/machineContributionRegistryProjection';
 import {
     captureMachineContributionRegistryProjectionScope,
-    getMachineContributionRegistryProjectionRevision,
+    getMachineContributionRegistryProjectionRevisionByKey,
     machineContributionRegistryProjectionScopeKey,
     subscribeMachineContributionRegistryProjectionInvalidation,
 } from '@/sync/ops/machineContributionRegistryProjectionRevision';
@@ -216,10 +216,19 @@ export function readDaemonMergedProjectionSummary(params: Readonly<{
     machineId: string | null | undefined;
     serverId?: string | null;
 }>): DaemonMergedProjectionSummary {
-    const entry = readCachedDaemonMergedProjectionCacheEntry({ ...params, sections: ['agentsById'] });
-    return readProjectionSummary(entry, () => getMachineContributionRegistryProjectionRevision({
-        machineId: normalizeKeyPart(params.machineId), serverId: normalizeKeyPart(params.serverId) || null,
-    }));
+    if (PROJECTION_CACHE.size === 0) {
+        return EMPTY_PROJECTION_SUMMARY;
+    }
+    const machineId = normalizeKeyPart(params.machineId);
+    if (!machineId) {
+        return EMPTY_PROJECTION_SUMMARY;
+    }
+    const key = buildCacheKey(machineId, normalizeKeyPart(params.serverId) || null);
+    const entry = currentProjectionCacheEntry(key);
+    if (!entry || !daemonProjectionHasSections(entry, ['agentsById'])) {
+        return EMPTY_PROJECTION_SUMMARY;
+    }
+    return readProjectionSummary(entry, () => getMachineContributionRegistryProjectionRevisionByKey(key));
 }
 
 function readProjectionSummary(entry: ProjectionCacheEntry | null, readRevision: () => number): DaemonMergedProjectionSummary {
@@ -365,6 +374,9 @@ export function readCachedDaemonMergedProjectionCacheEntry(params: Readonly<{
     sections?: readonly string[];
     selection?: 'connectedAccountAdmission';
 }>): ProjectionCacheEntry | null {
+    if (PROJECTION_CACHE.size === 0) {
+        return null;
+    }
     const machineId = normalizeKeyPart(params.machineId);
     if (!machineId) {
         return null;

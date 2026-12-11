@@ -1,6 +1,7 @@
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createSessionProjectKeyResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { areSessionListIndexItemsEqual, buildSessionListIndexNodeId, buildSessionListIndexFromViewData, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
@@ -19,12 +20,24 @@ export function projectSessionListAcceptedProjects(input: Readonly<{
     previousIndex?: readonly SessionListIndexItem[] | null;
     /** The caller's retained resolver for these exact `workspaceRefs`, when it holds one. */
     sessionProjectKeyResolver?: ReturnType<typeof createSessionProjectKeyResolverV1>;
+    /** Optional bulk profile scope resolver already captured for this projection pass. */
+    resolveScopeId?: ProfileScopeResolver;
     resolveSessionRow(serverId: string | null | undefined, sessionId: string): SessionListRenderableSession | null;
 }>): readonly SessionListIndexItem[] {
     if (!input.workspaceRefs || !input.censusServerId) return input.source;
-    const inHome = (serverId: string | undefined) => Boolean(serverId && areServerProfileIdentifiersEquivalent(serverId, input.censusServerId));
+    const resolveScopeId = input.resolveScopeId ?? captureServerProfileScopeResolver();
+    const inHomeCache = new Map<string, boolean>();
+    const inHome = (serverId: string | undefined): boolean => {
+        if (!serverId) return false;
+        let matched = inHomeCache.get(serverId);
+        if (matched === undefined) {
+            matched = areProfileIdentifiersEquivalent(serverId, input.censusServerId, resolveScopeId);
+            inHomeCache.set(serverId, matched);
+        }
+        return matched;
+    };
     const resolveProject = input.sessionProjectKeyResolver
-        ?? createSessionProjectKeyResolverV1(input.workspaceRefs, workspaceRefResolutionContextV1());
+        ?? createSessionProjectKeyResolverV1(input.workspaceRefs, workspaceRefResolutionContextV1(resolveScopeId));
     const rows: Record<string, SessionListRenderableSession> = {};
     const executionWorkspaces = new Map<string, Extract<SessionListIndexItem, { type: 'session' }>['workspace']>();
     const machines: Record<string, MachineDisplayRenderable> = {};

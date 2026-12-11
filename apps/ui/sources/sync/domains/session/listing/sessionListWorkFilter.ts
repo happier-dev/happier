@@ -51,6 +51,8 @@ export type SessionListRowFilterFactsOptions = Readonly<{
     section?: QualifiedSessionSectionV1 | null;
     /** Exact folderIds proven by this row's admitted structural query page. */
     querySectionIds?: readonly string[];
+    /** Reusable workspace resolution context for bulk list filtering (avoids per-row profile captures). */
+    workspaceContext?: ReturnType<typeof workspaceRefResolutionContextV1>;
     /** List consumers avoid awareness work unless their selected facet demands it. */
     includeStatus?: boolean;
     includeAgent?: boolean;
@@ -117,7 +119,7 @@ export function buildSessionListRowFilterFacts(
         attentionRequired: options.attentionRequired ?? row?.viewer?.attention.needsAttention,
         scopeMatches, underSessionMatches: options.underSessionMatches,
         audiences: options.audiences, tagIds: options.tagIds,
-        workspaceRefs: projectCensus.workspaceRefs, workspaceContext: { ...workspaceRefResolutionContextV1(),
+        workspaceRefs: projectCensus.workspaceRefs, workspaceContext: { ...(options.workspaceContext ?? workspaceRefResolutionContextV1()),
             sessionProjectKeyResolver: projectCensus.sessionProjectKeyResolver },
     };
 }

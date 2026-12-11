@@ -1,5 +1,6 @@
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { captureServerProfileScopeResolver, resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
+import { encodeSessionPairKey } from '@/sync/domains/session/sessionAddress';
 
 /**
  * The one currentness revision for a machine's contribution-registry
@@ -40,14 +41,35 @@ function readProjectionRevision(key: string): number {
     return 0;
 }
 
+let activeScopeResolver: ProfileScopeResolver | null = null;
+
+/** Reuse one already-captured profile scope resolver for a synchronous bulk pass. */
+export function withMachineContributionRegistryScopeResolver<T>(
+    resolveScopeId: ProfileScopeResolver,
+    fn: () => T,
+): T {
+    const previous = activeScopeResolver;
+    activeScopeResolver = resolveScopeId;
+    try {
+        return fn();
+    } finally {
+        activeScopeResolver = previous;
+    }
+}
+
 export function machineContributionRegistryProjectionScopeKey(
     scope: MachineContributionRegistryProjectionScope,
-    resolveScopeId: ProfileScopeResolver = resolveServerProfileScopeIdForIdentifier,
+    resolveScopeId?: ProfileScopeResolver,
 ): string {
-    return JSON.stringify([
-        resolveScopeId(scope.serverId ?? getActiveServerSnapshot().serverId),
+    const resolve = resolveScopeId ?? activeScopeResolver ?? resolveServerProfileScopeIdForIdentifier;
+    return encodeSessionPairKey(
+        resolve(scope.serverId ?? getActiveServerSnapshot().serverId),
         scope.machineId,
-    ]);
+    );
+}
+
+export function getMachineContributionRegistryProjectionRevisionByKey(key: string): number {
+    return readProjectionRevision(key);
 }
 
 export function getMachineContributionRegistryProjectionRevision(

@@ -1,5 +1,5 @@
 import { randomUUID } from '@/platform/randomUUID';
-import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { isManagedWorkspaceRefV2, WorkspaceRefV1WriteSchema, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveWorkspaceRefV1, createWorkspaceRefResolverV1, enrichWorkspaceRefV1, resolveWorkspaceProjectKeyV1, projectWorkspaceRefV1, normalizeWorkspaceRootPathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveProjectAccountWorkspaceRefRemovalV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
@@ -34,11 +34,11 @@ export function createWorkspaceRefScopeFinder(
     };
 }
 
-export function workspaceRefResolutionContextV1() {
+export function workspaceRefResolutionContextV1(capturedScopeResolver?: ProfileScopeResolver) {
     // Capture only when normalization is demanded, then use the same profile
     // projection for every candidate in this operation. The next operation
     // captures afresh; this is never a retained routing/admission decision.
-    let resolveServerId: ReturnType<typeof captureServerProfileScopeResolver> | undefined;
+    let resolveServerId: ProfileScopeResolver | undefined = capturedScopeResolver;
     return {
         normalizeServerId: (id: string) => (resolveServerId ??= captureServerProfileScopeResolver())(id),
         normalizeRootPath: (path: string) => normalizeWorkspaceRootPathV1(path),

@@ -1,6 +1,13 @@
 import type { ActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/api/plugins/availability/pluginAvailabilityProjection';
+import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
 import type { PluginHostBundledUiDeclaration } from './bundledPluginUiArtifactInventory';
+import {
+    BundledPluginUiArtifactsLoadError,
+    isTransientBundledPluginUiArtifactsError,
+    markBundledPluginUiArtifactsTerminalError,
+    peekBundledPluginUiArtifactsTerminalError,
+} from './bundledPluginUiArtifactsLoader';
 import {
     applyPluginAccountAvailabilityProjectionRefresh,
     canMergePluginAccountAvailabilityRows,
@@ -23,11 +30,40 @@ function withBundledTargetSuppliers(
     return suppliers.length === 0 ? pluginIds : [...pluginIds, ...suppliers.map(bundle => bundle.pluginId)];
 }
 
+function classifyDeterministicRefreshError(error: unknown): Error | null {
+    if (error instanceof BundledPluginUiArtifactsLoadError) {
+        return error;
+    }
+    if (
+        isPluginAvailabilityResponseFailure(error)
+        || isTransientBundledPluginUiArtifactsError(error)
+        || isTransientConnectivityError(error)
+    ) {
+        return null;
+    }
+    if (error instanceof Error && error.message === 'Bundled Plugin UI declarations are not prepared') {
+        return markBundledPluginUiArtifactsTerminalError(error);
+    }
+    if (
+        error instanceof TypeError
+        || error instanceof ReferenceError
+        || error instanceof RangeError
+        || error instanceof SyntaxError
+    ) {
+        return markBundledPluginUiArtifactsTerminalError(error);
+    }
+    return null;
+}
+
 /** One Sync attempt publishes readiness and preserves the owner's retry classification. */
 export async function refreshPluginAccountAvailabilityProjection(
     hydrator: ActivePluginAccountAvailabilityProjectionHydrator,
     options: Readonly<{ onlyPending?: boolean; pluginIds?: readonly string[] }> = {},
 ): Promise<void> {
+    const terminalBundledError = peekBundledPluginUiArtifactsTerminalError();
+    if (terminalBundledError) {
+        throw terminalBundledError;
+    }
     try {
         const bundled = ensureBundledPluginUiDeclarationsLoaded();
         const pluginIds = options.pluginIds && withBundledTargetSuppliers(options.pluginIds, await bundled);
@@ -45,6 +81,10 @@ export async function refreshPluginAccountAvailabilityProjection(
     } catch (error) {
         if (isPluginAvailabilityResponseFailure(error)) {
             failPluginAccountAvailabilityProjection(error);
+        }
+        const deterministic = classifyDeterministicRefreshError(error);
+        if (deterministic) {
+            throw deterministic;
         }
         throw error;
     }

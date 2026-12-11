@@ -7,7 +7,8 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { compileSessionListRowLocalFilter, compileSessionListSpaceFilter, compileWorkflowRunSessionListFilter, type SessionListSpaceMembership } from './sessionListWorkFilter';
 import type { SessionListFilterMatchV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
+import { withMachineContributionRegistryScopeResolver } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { buildSessionListDateGroups } from './sessionListDateGroups';
 import { t } from '@/text';
@@ -75,6 +76,8 @@ export type { SessionListFolderSortModeV1, SessionListOrderingModeV1 } from './s
 export type ComputeVisibleSessionListIndexParams = Readonly<{
     source: ReadonlyArray<SessionListIndexItem> | null;
     resolveSessionRow: (serverId: string | null | undefined, sessionId: string) => SessionListRenderableSession | null;
+    /** Optional bulk profile scope resolver already captured for this projection pass. */
+    resolveServerScopeId?: ProfileScopeResolver;
     hideInactiveSessions: boolean;
     /**
      * Homes whose rows the corpus itself already narrowed by activity — the strict
@@ -294,6 +297,20 @@ class OverlayReadonlyMap<K, V> implements ReadonlyMap<K, V> {
     }
 }
 
+function createCachedScopeIdResolver(base?: ProfileScopeResolver): (serverId: string | null | undefined) => string {
+    const resolve = base ?? captureServerProfileScopeResolver();
+    const cache = new Map<string, string>();
+    return (serverId) => {
+        if (!serverId) return '';
+        let resolved = cache.get(serverId);
+        if (resolved === undefined) {
+            resolved = resolve(serverId) || serverId;
+            cache.set(serverId, resolved);
+        }
+        return resolved;
+    };
+}
+
 function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): SessionListWorkMembershipProjection {
     const nowMs = params.nowMs ?? Date.now();
     const previous = params.previousMembership;
@@ -314,8 +331,13 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         && previous?.workspaceRefsServerId === params.workspaceRefsServerId;
     const usesProjects = [filter, params.spaceMembership?.filter].some(value => Boolean(value?.projects && value.projects.include.length + value.projects.exclude.length));
     const usesStatus = [filter, params.spaceMembership?.filter].some(value => Boolean(value?.statuses?.include.length || value?.statuses?.exclude.length));
+    const resolveScopeId = createCachedScopeIdResolver(params.resolveServerScopeId);
+    const homeScopeIds = filter.homeServerIds.length > 0
+        ? new Set(filter.homeServerIds.map(home => resolveScopeId(home)))
+        : null;
+    const workspaceContext = workspaceRefResolutionContextV1(resolveScopeId);
     const sessionProjectKeyResolver = previous && sameProjects ? previous.projectKeyResolver
-        : createSessionProjectKeyResolverV1(params.workspaceRefs, workspaceRefResolutionContextV1());
+        : createSessionProjectKeyResolverV1(params.workspaceRefs, workspaceContext);
 
     const evaluateSessionEntry = (
         item: Extract<SessionListIndexItem, { type: 'session' }>,
@@ -324,10 +346,10 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         resolvePredicate: (serverId: string) => ReturnType<typeof compileSessionListRowLocalFilter>,
     ): SessionMembership | null => {
         const serverId = item.serverId ?? '';
-        if (!ordinary && !filter.homeServerIds.some(home => (resolveServerProfileScopeIdForIdentifier(home) || home)
-            === (resolveServerProfileScopeIdForIdentifier(serverId) || serverId))) return null;
+        const scopeId = resolveScopeId(serverId);
+        if (!ordinary && (!homeScopeIds || !homeScopeIds.has(scopeId))) return null;
         const row = params.resolveSessionRow(serverId, item.sessionId);
-        const viewerAccountId = params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(serverId) || serverId);
+        const viewerAccountId = params.viewerAccountIdByServerId?.get(scopeId);
         const sectionId = params.sessionFolderAssignmentsBySessionKey?.[key];
         const tagIds = params.sessionTagIdsBySessionKey?.[key];
         const predicate = resolvePredicate(serverId);
@@ -343,6 +365,7 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
             nowMs, workspaceRefs: params.workspaceRefs, storageKind: sourceKind ?? item.storageKind, viewerAccountId,
             workspaceRefsServerId: params.workspaceRefsServerId,
             sessionProjectKeyResolver,
+            workspaceContext,
             tagIds,
             section: sectionId === undefined ? undefined : sectionId === null ? null : { serverId, sectionId },
         });
@@ -355,7 +378,7 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
     };
 
     const buildPredicate = (serverId: string): ReturnType<typeof compileSessionListRowLocalFilter> => {
-        const scopeId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
+        const scopeId = resolveScopeId(serverId);
         const sectionProof = params.querySectionIdsByServerId?.get(scopeId);
         const previousProof = previous?.querySectionIdsByServerId?.get(scopeId);
         const sameProof = sectionProof === previousProof || Boolean(sectionProof && previousProof
@@ -479,7 +502,7 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
     for (const run of params.workflowRuns ?? []) {
         const key = encodeSessionPairKey(run.serverId, run.summary.id);
         if (runs.has(key)) continue;
-        const viewerAccountId = params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(run.serverId) || run.serverId);
+        const viewerAccountId = params.viewerAccountIdByServerId?.get(resolveScopeId(run.serverId));
         const old = previous?.runs.get(key);
         const unchanged = old && old.summary === run.summary && old.viewerAccountId === viewerAccountId
             && previous?.runPredicate === runPredicate && previous?.workflowRunUnderSessionId === params.workflowRunUnderSessionId;
@@ -1541,7 +1564,8 @@ function projectWorkflowRunRows(
     // Header titles also read these localized fallbacks; a language change re-projects every Run.
     const fallbackTitles = `${t('common.loading')}\u0000${t('workflows.title')}\u0000${describeWorkStatusBucket('needs_you')}`;
     const attentionPlacement = params.sessionListAttentionPlacementV1 !== 'inPlace' && params.attentionPlacement?.mode === 'global';
-    const viewerAccountIdFor = (serverId: string) => params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(serverId) || serverId);
+    const resolveScopeId = createCachedScopeIdResolver(params.resolveServerScopeId);
+    const viewerAccountIdFor = (serverId: string) => params.viewerAccountIdByServerId?.get(resolveScopeId(serverId));
     for (const { serverId, summary } of runs) {
         // A Run whose summary and Project inputs are unchanged keeps its row and group header.
         const retained = projectedRunRowBySummary.get(summary);
@@ -1565,7 +1589,7 @@ function projectWorkflowRunRows(
         const census = admitProjectWorkspaceCensusForSubject({
             subject: { kind: 'run', ownerAccountId: summary.ownerAccountId }, rowServerId: serverId,
             censusServerId: params.workspaceRefsServerId,
-            viewerAccountId: params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(serverId) || serverId),
+            viewerAccountId: viewerAccountIdFor(serverId),
             workspaceRefs: params.workspaceRefs, sessionProjectKeyResolver: resolveRunProject,
         });
         const resolved = census.sessionProjectKeyResolver?.(where ? {
@@ -1880,6 +1904,26 @@ export function keepVisibleSessionListProjectionForRowChanges(input: Readonly<{
     if (params.conditionValueCountRequest || !previous.items) return null;
     const nowMs = params.nowMs ?? Date.now();
     if (previous.membership.nowMs !== nowMs) return null;
+    const resolveScopeId = createCachedScopeIdResolver(params.resolveServerScopeId);
+    const scopedParams = params.resolveServerScopeId === resolveScopeId
+        ? params
+        : { ...params, resolveServerScopeId: resolveScopeId };
+    return withMachineContributionRegistryScopeResolver(resolveScopeId, () => keepVisibleSessionListProjectionForRowChangesScoped({
+        ...input,
+        params: scopedParams,
+    }, nowMs));
+}
+
+function keepVisibleSessionListProjectionForRowChangesScoped(
+    input: Readonly<{
+        params: ComputeVisibleSessionListIndexParams;
+        previous: Pick<VisibleSessionListProjection, 'items' | 'membership' | 'filterResult' | 'matchedEntityIds' | 'attentionSupplementEntityIds' | 'conditionValueCounts'>;
+        changedSessionIds: ReadonlySet<string>;
+        resolvePreviousSessionRow: ComputeVisibleSessionListIndexParams['resolveSessionRow'];
+    }>,
+    nowMs: number,
+): VisibleSessionListProjection | null {
+    const { params, previous, changedSessionIds } = input;
     const membership = projectWorkMembership({ ...params, previousMembership: previous.membership,
         rowOnlyChangeSinceMembership: changedSessionIds });
     const seen = new Set<string>();
@@ -1924,7 +1968,19 @@ export function keepVisibleSessionListProjectionForRowChanges(input: Readonly<{
 
 /** Membership and distinct result truth accompany the same existing arranged list projection. */
 export function computeVisibleSessionListProjection(inputParams: ComputeVisibleSessionListIndexParams): VisibleSessionListProjection {
-    let params: ComputeVisibleSessionListIndexParams = { ...inputParams, resolveSessionRow: resolveEachSessionRowOnce(inputParams.resolveSessionRow) };
+    const resolveScopeId = createCachedScopeIdResolver(inputParams.resolveServerScopeId);
+    return withMachineContributionRegistryScopeResolver(resolveScopeId, () => computeVisibleSessionListProjectionScoped(inputParams, resolveScopeId));
+}
+
+function computeVisibleSessionListProjectionScoped(
+    inputParams: ComputeVisibleSessionListIndexParams,
+    resolveScopeId: (serverId: string | null | undefined) => string,
+): VisibleSessionListProjection {
+    let params: ComputeVisibleSessionListIndexParams = {
+        ...inputParams,
+        resolveServerScopeId: resolveScopeId,
+        resolveSessionRow: resolveEachSessionRowOnce(inputParams.resolveSessionRow),
+    };
     const hidden = params.recordingHiddenSessionKeys;
     if (hidden?.size) {
         const excludeHidden = <T extends null | undefined>(items: readonly SessionListIndexItem[] | T): readonly SessionListIndexItem[] | T => items?.filter(item =>
@@ -1961,7 +2017,7 @@ export function computeVisibleSessionListProjection(inputParams: ComputeVisibleS
                 || !matchesSessionListStorageFilter(entry, membership.filter.source)) continue;
             // The structural query proves its fixed Team audience only for its
             // own corpus. Ordinary compact rows carry no admitted Team census.
-            const homeId = resolveServerProfileScopeIdForIdentifier(item.serverId) || item.serverId || '';
+            const homeId = resolveScopeId(item.serverId);
             if (params.fixedTeam && (!entry.ordinary || !params.fixedTeamQueryServerIds?.has(homeId))) {
                 attentionFactsUnavailable ||= needsYou;
                 continue;

@@ -6,7 +6,8 @@ import { canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type S
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { useWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
-import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { resolveWorkflowRunUnavailableHomes } from '@/sync/domains/session/listing/sessionListWorkFilter';
 
 import {
@@ -79,6 +80,8 @@ const EMPTY_ATTENTION_SOURCE: readonly SessionListIndexItem[] = Object.freeze([]
 const EMPTY_SOURCE_ITEMS: readonly SessionListIndexItem[] = Object.freeze([]);
 const EMPTY_WORKFLOW_RUNS: VisibleSessionListProjectionInputs['workflowRuns'] = Object.freeze([]);
 const EMPTY_COLLAPSED_GROUPS: Readonly<Record<string, boolean>> = Object.freeze({});
+const EMPTY_SECTION_QUERY_PROOFS: ReadonlyMap<string, readonly string[]> = new Map();
+const EMPTY_TEAM_QUERY_SERVER_IDS: ReadonlySet<string> = new Set();
 
 export type VisibleSessionListViewState = Readonly<{
     visibleSessionListIndex: ReadonlyArray<SessionListIndexItem> | null;
@@ -495,6 +498,8 @@ function buildVisibleSessionListIndex(params: Readonly<{
     storageFilter: SessionListStorageFilter;
     sessionSections: readonly SessionSection[];
     sessionFolderAssignmentsBySessionKey: Readonly<Record<string, string | null>>;
+    baseSectionSource?: ReturnType<typeof buildSectionSessionListIndex>;
+    resolveScopeId?: ProfileScopeResolver;
     retainWorkingSessionKeys: ReadonlyArray<string>;
     nowMs: number;
     /** Only these Sessions' rows changed since `previous` was projected; every other input is the same. */
@@ -504,7 +509,7 @@ function buildVisibleSessionListIndex(params: Readonly<{
         previous: Parameters<typeof keepVisibleSessionListProjectionForRowChanges>[0]['previous'];
     }>;
 }>): VisibleSessionListProjection {
-    const resolveScopeId = captureServerProfileScopeResolver();
+    const resolveScopeId = params.resolveScopeId ?? captureServerProfileScopeResolver();
     const resolveSessionRow = (
         serverId: string | null | undefined,
         sessionId: string,
@@ -517,6 +522,7 @@ function buildVisibleSessionListIndex(params: Readonly<{
     const projectSource = () => projectSessionListAcceptedProjects({
         source: params.source, workspaceRefs: params.workspaceRefs,
         censusServerId: params.selection.activeServerId ?? '', resolveSessionRow,
+        resolveScopeId,
         viewerAccountId: params.viewerAccountIdByServerId?.get(resolveScopeId(params.selection.activeServerId ?? '') || params.selection.activeServerId || ''),
         layoutV1: params.sessionListLayoutChoice, previousIndex: params.previousPresentedIndex,
         // The membership owner retains one resolver per `workspaceRefs`; reuse it rather than build another.
@@ -526,6 +532,7 @@ function buildVisibleSessionListIndex(params: Readonly<{
     });
     const computeParams = (source: ReadonlyArray<SessionListIndexItem>): Parameters<typeof computeVisibleSessionListProjection>[0] => ({
         source,
+        resolveServerScopeId: resolveScopeId,
         attentionSource: params.attentionSource,
         includeNeedsYouEverywhere: params.includeNeedsYouEverywhere,
         fixedTeam: params.fixedTeam,
@@ -589,7 +596,10 @@ function buildVisibleSessionListIndex(params: Readonly<{
         });
         if (kept) return kept;
     }
-    const sectionSource = buildSectionSessionListIndex({ ...params, source: projectSource() });
+    const projectedSource = projectSource();
+    const sectionSource = projectedSource === params.source && params.baseSectionSource
+        ? params.baseSectionSource
+        : buildSectionSessionListIndex({ ...params, source: projectedSource });
     return computeVisibleSessionListProjection(computeParams(sectionSource.items));
 }
 
@@ -626,11 +636,12 @@ export function useVisibleSessionListViewState(
         previousWorkFilterRef.current = next;
         return next;
     }, [options.botsRoster, options.workFilter, selection.activeServerId, selection.allowedServerIds]);
-    const hasVisibleKeylessRows = React.useMemo(
-        () => surfaceDataActive && Boolean(activeAccountScope && source?.some(item => item.type === 'session'
-            && !item.projectKey && areServerProfileIdentifiersEquivalent(item.serverId, activeAccountScope.serverId))),
-        [activeAccountScope, source, surfaceDataActive],
-    );
+    const hasVisibleKeylessRows = React.useMemo(() => {
+        if (!surfaceDataActive || !activeAccountScope || !source) return false;
+        const resolveScopeId = captureServerProfileScopeResolver();
+        return source.some(item => item.type === 'session'
+            && !item.projectKey && areProfileIdentifiersEquivalent(item.serverId, activeAccountScope.serverId, resolveScopeId));
+    }, [activeAccountScope, source, surfaceDataActive]);
     const workspaceRefs = useProjectAccountWorkspaceRefs(surfaceDataActive && (hasVisibleKeylessRows
         || [workFilter, options.spaceMembership?.filter].some(filter => Boolean(filter?.projects
             && filter.projects.include.length + filter.projects.exclude.length > 0))));
@@ -652,15 +663,22 @@ export function useVisibleSessionListViewState(
         previousViewerAccountIdsRef.current = accountIds;
         return accountIds;
     }, [surfaceDataActive, viewerBindings, workFilter.homeServerIds]);
-    const attentionSource = React.useMemo(() => options.includeNeedsYouEverywhere === true && surfaceDataActive
-        ? ordinarySourceIndex?.filter(item => item.type === 'session' && (() => {
-            const home = resolveServerProfileScopeIdForIdentifier(item.serverId) || item.serverId || '';
+    const attentionSource = React.useMemo(() => {
+        if (options.includeNeedsYouEverywhere !== true || !surfaceDataActive || !ordinarySourceIndex) {
+            return EMPTY_ATTENTION_SOURCE;
+        }
+        const resolveScopeId = captureServerProfileScopeResolver();
+        const filtered = ordinarySourceIndex.filter(item => item.type === 'session' && (() => {
+            const home = resolveScopeId(item.serverId) || item.serverId || '';
             // Captured Home → Account authority fences this already-held corpus before
             // the membership owner can classify it; query proof is never borrowed.
             return viewerBindings.get(home)?.isCurrent() === true;
-        })()) ?? EMPTY_ATTENTION_SOURCE : EMPTY_ATTENTION_SOURCE, [options.includeNeedsYouEverywhere, ordinarySourceIndex, surfaceDataActive, viewerBindings]);
+        })());
+        return filtered.length === 0 ? EMPTY_ATTENTION_SOURCE : filtered;
+    }, [options.includeNeedsYouEverywhere, ordinarySourceIndex, surfaceDataActive, viewerBindings]);
+    const renderResolveScopeId = captureServerProfileScopeResolver();
     const runServerId = activeAccountScope
-        ? resolveServerProfileScopeIdForIdentifier(activeAccountScope.serverId)
+        ? renderResolveScopeId(activeAccountScope.serverId)
         : null;
     const includesWorkflowRuns = canSessionListFilterIncludeRunsV1(workFilter)
         && options.spaceMembership?.membership.mode !== 'manual_only'
@@ -670,8 +688,8 @@ export function useVisibleSessionListViewState(
         && includesWorkflowRuns
         && workflowsAvailability.available
         && runServerId !== null
-        && areServerProfileIdentifiersEquivalent(runServerId, selection.activeServerId)
-        && workFilter.homeServerIds.some((serverId) => areServerProfileIdentifiersEquivalent(serverId, runServerId));
+        && areProfileIdentifiersEquivalent(runServerId, selection.activeServerId, renderResolveScopeId)
+        && workFilter.homeServerIds.some((serverId) => areProfileIdentifiersEquivalent(serverId, runServerId, renderResolveScopeId));
     const workflowRunUnderSessionId = workFilter.underSessionId ?? options.spaceMembership?.filter.underSessionId;
     const workflowWindow = useWorkflowRunWindow(workflowRunUnderSessionId ? `under:${workflowRunUnderSessionId}` : 'all', { enabled: workflowRunsEnabled });
     const workflowRunWindow = workflowRunsEnabled ? workflowWindow : undefined;
@@ -689,9 +707,26 @@ export function useVisibleSessionListViewState(
             viewerAccountId: runServerId ? viewerAccountIdByServerId.get(runServerId) : undefined,
         });
     };
+    const previousWorkflowRunsRef = React.useRef<VisibleSessionListProjectionInputs['workflowRuns']>(EMPTY_WORKFLOW_RUNS);
     const workflowRuns = React.useMemo<VisibleSessionListProjectionInputs['workflowRuns']>(() => {
-        if (!workflowRunsEnabled || !runServerId) return EMPTY_WORKFLOW_RUNS;
-        return workflowWindow.rows.flatMap((row) => row.summary ? [{ serverId: runServerId, summary: row.summary }] : []);
+        if (!workflowRunsEnabled || !runServerId || workflowWindow.rows.length === 0) {
+            previousWorkflowRunsRef.current = EMPTY_WORKFLOW_RUNS;
+            return EMPTY_WORKFLOW_RUNS;
+        }
+        const next = workflowWindow.rows.flatMap((row) => row.summary ? [{ serverId: runServerId, summary: row.summary }] : []);
+        if (next.length === 0) {
+            previousWorkflowRunsRef.current = EMPTY_WORKFLOW_RUNS;
+            return EMPTY_WORKFLOW_RUNS;
+        }
+        const previous = previousWorkflowRunsRef.current;
+        if (
+            previous.length === next.length
+            && previous.every((entry, index) => entry.serverId === next[index]!.serverId && entry.summary === next[index]!.summary)
+        ) {
+            return previous;
+        }
+        previousWorkflowRunsRef.current = next;
+        return next;
     }, [runServerId, workflowRunsEnabled, workflowWindow.rows]);
     const hideInactiveSessions = useSettingsSelector(React.useCallback(settings => (
         options.botsRoster === true || options.corpusStorage === 'archived' ? false
@@ -702,34 +737,74 @@ export function useVisibleSessionListViewState(
     // server's attention predicate deliberately admitted. Homes still served by the
     // released GET adapter are absent here and keep the incumbent client rule.
     const queryStatesByServerId = query.statesByServerId;
+    const previousQueryProofsRef = React.useRef<{
+        querySectionIdsByServerId: ReadonlyMap<string, readonly string[]>;
+        fixedTeamQueryServerIds: ReadonlySet<string>;
+    }>({
+        querySectionIdsByServerId: EMPTY_SECTION_QUERY_PROOFS,
+        fixedTeamQueryServerIds: EMPTY_TEAM_QUERY_SERVER_IDS,
+    });
     const { querySectionIdsByServerId, fixedTeamQueryServerIds } = React.useMemo(() => {
+        if (!query.active) {
+            previousQueryProofsRef.current = {
+                querySectionIdsByServerId: EMPTY_SECTION_QUERY_PROOFS,
+                fixedTeamQueryServerIds: EMPTY_TEAM_QUERY_SERVER_IDS,
+            };
+            return previousQueryProofsRef.current;
+        }
+        const resolveScopeId = captureServerProfileScopeResolver();
         const proof = new Map<string, readonly string[]>();
         const teamProof = new Set<string>();
-        if (!query.active) return { querySectionIdsByServerId: proof, fixedTeamQueryServerIds: teamProof };
         for (const home of queryHomes ?? []) {
-            const homeId = resolveServerProfileScopeIdForIdentifier(home.serverId) || home.serverId;
+            const homeId = resolveScopeId(home.serverId) || home.serverId;
             const state = queryStatesByServerId[homeId] ?? queryStatesByServerId[home.serverId];
             if (state?.appliedSourceKind === 'query'
                 && state.appliedQueryKey === buildSessionListQueryKey(home.serverId, home.query)) {
                 if (home.query.folderIds !== undefined) proof.set(homeId, home.query.folderIds);
                 const team = options.fixedTeam;
                 if (team && viewerBindings.get(homeId)?.isCurrent() === true
-                    && areServerProfileIdentifiersEquivalent(team.serverId, home.serverId)
+                    && areProfileIdentifiersEquivalent(team.serverId, home.serverId, resolveScopeId)
                     && home.query.audiences.include.length > 0 && home.query.audiences.include.every(audience => audience.kind !== 'outside_teams'
                         && audience.teamId === team.teamId)) teamProof.add(homeId);
             }
         }
-        return { querySectionIdsByServerId: proof, fixedTeamQueryServerIds: teamProof };
+        const nextProof: ReadonlyMap<string, readonly string[]> = proof.size === 0 ? EMPTY_SECTION_QUERY_PROOFS : proof;
+        const nextTeamProof: ReadonlySet<string> = teamProof.size === 0 ? EMPTY_TEAM_QUERY_SERVER_IDS : teamProof;
+        const previous = previousQueryProofsRef.current;
+        const stableProof = areSectionQueryProofsEqual(previous.querySectionIdsByServerId, nextProof)
+            ? previous.querySectionIdsByServerId
+            : nextProof;
+        const stableTeamProof = areSetsEqual(previous.fixedTeamQueryServerIds, nextTeamProof)
+            ? previous.fixedTeamQueryServerIds
+            : nextTeamProof;
+        if (stableProof === previous.querySectionIdsByServerId && stableTeamProof === previous.fixedTeamQueryServerIds) {
+            return previous;
+        }
+        previousQueryProofsRef.current = {
+            querySectionIdsByServerId: stableProof,
+            fixedTeamQueryServerIds: stableTeamProof,
+        };
+        return previousQueryProofsRef.current;
     }, [query.active, queryHomes, queryStatesByServerId, options.fixedTeam, viewerBindings]);
+    const previousServerFilteredInactiveRef = React.useRef<ReadonlySet<string> | null>(null);
     const serverFilteredInactiveServerIds = React.useMemo(() => {
-        if (!query.active) return null;
+        if (!query.active) {
+            previousServerFilteredInactiveRef.current = null;
+            return null;
+        }
+        const resolveScopeId = captureServerProfileScopeResolver();
         const serverIds = new Set<string>();
         for (const [serverId, state] of Object.entries(queryStatesByServerId)) {
             if (state?.appliedSourceKind === 'query'
-                && queryHomes?.some((home) => areServerProfileIdentifiersEquivalent(home.serverId, serverId)
+                && queryHomes?.some((home) => areProfileIdentifiersEquivalent(home.serverId, serverId, resolveScopeId)
                     && home.query.includeInactive === false)) serverIds.add(serverId);
         }
-        return serverIds.size > 0 ? serverIds : null;
+        const next = serverIds.size > 0 ? serverIds : null;
+        if (areSetsEqual(previousServerFilteredInactiveRef.current, next)) {
+            return previousServerFilteredInactiveRef.current;
+        }
+        previousServerFilteredInactiveRef.current = next;
+        return next;
     }, [queryHomes, query.active, queryStatesByServerId]);
     const sessionListLayoutChoice = useSessionListLayoutChoice();
     const backgroundWorkAttentionMode = normalizeSessionListBackgroundWorkAttentionMode(useSetting('sessionListBackgroundWorkAttentionModeV1'));
@@ -813,26 +888,28 @@ export function useVisibleSessionListViewState(
         stableRetainWorkingSessionKeysRef.current = rawRetainWorkingSessionKeys;
     }
     const retainWorkingSessionKeys = stableRetainWorkingSessionKeysRef.current;
-    const normalizedGroupOrder = React.useMemo(() => {
-        if (!surfaceDataActive || !source) return sessionListGroupOrderV1;
-        if (sessionListLayoutChoice !== 'projects') return sessionListGroupOrderV1;
-        const sectionSource = buildSectionSessionListIndex({
+    const baseSectionSource = React.useMemo(() => {
+        if (!surfaceDataActive || !source) return undefined;
+        return buildSectionSessionListIndex({
             source,
             sessionSections,
             sessionFolderAssignmentsBySessionKey,
-        }).items;
+        });
+    }, [sessionFolderAssignmentsBySessionKey, sessionSections, source, surfaceDataActive]);
+
+    const normalizedGroupOrder = React.useMemo(() => {
+        if (!surfaceDataActive || !baseSectionSource) return sessionListGroupOrderV1;
+        if (sessionListLayoutChoice !== 'projects') return sessionListGroupOrderV1;
         return normalizeSessionListGroupOrderV1ForIndexSource({
-            source: sectionSource,
+            source: baseSectionSource.items,
             pinnedSessionKeysV1,
             sessionListGroupOrderV1,
         });
     }, [
+        baseSectionSource,
         pinnedSessionKeysV1,
-        sessionFolderAssignmentsBySessionKey,
-        sessionSections,
         sessionListGroupOrderV1,
         sessionListLayoutChoice,
-        source,
         surfaceDataActive,
     ]);
 
@@ -1022,9 +1099,12 @@ export function useVisibleSessionListViewState(
                     attentionSupplementEntityIds: cachedProjection.filterAttentionSupplementEntityIds,
                     conditionValueCounts: cachedProjection.conditionValueCounts,
                 } } : undefined;
+            const resolveScopeId = captureServerProfileScopeResolver();
             const projection = !source && (!workflowRunWindow || workflowRunWindow.status === 'loading')
                 ? null : buildVisibleSessionListIndex({
                         ...inputs,
+                        baseSectionSource,
+                        resolveScopeId,
                         rowChange,
                         previousMembership: cachedProjection?.membership,
                         // Explicit scope/view changes seed a new presentation. Row
@@ -1056,7 +1136,6 @@ export function useVisibleSessionListViewState(
                 cachedProjection?.filterMatchedEntityIds);
             const filterAttentionSupplementEntityIds = retainEntityIds(projection?.attentionSupplementEntityIds ?? EMPTY_FILTER_ENTITY_IDS,
                 cachedProjection?.filterAttentionSupplementEntityIds);
-            const resolveScopeId = captureServerProfileScopeResolver();
             let nextAtMs = visibleSessionListIndex
                 ? resolveNextSessionAttentionReminderWakeAtMs(sessionAttentionStandingPolicy, runtimeNowMs) : null;
             if (
@@ -1112,7 +1191,7 @@ export function useVisibleSessionListViewState(
                 filterMatchedEntityIds, filterAttentionSupplementEntityIds,
                 runFactsUnavailable: projection?.membership.runFactsUnavailable ?? false };
         };
-    }, [projectionInputs, runtimeNowMs, source, workflowRunWindow?.status,
+    }, [baseSectionSource, projectionInputs, runtimeNowMs, source, workflowRunWindow?.status,
         surfaceDataActive, sessionAttentionStandingPolicy, hideInactiveSessions, options.collapseContextKey]);
     const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
     const workflowRunUnavailableHomes = React.useMemo(() => resolveRunUnavailableHomes(runFactsUnavailable),
