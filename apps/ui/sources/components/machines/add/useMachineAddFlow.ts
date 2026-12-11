@@ -301,10 +301,10 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         update({ ...readMachineAddFlowDraft(), serverId, path: id, os: current.os, sshDraft: current.sshDraft });
     }, [paths, serverId, update]);
     const startWatching = React.useCallback(() => {
-        if (remoteHomeUnavailable) return;
         const current = readMachineAddFlowDraft();
+        if (remoteHomeUnavailable && (current.path !== 'anotherComputer' || !commandUnavailableLinkJoins)) return;
         if (current.path && current.serverId && paths.some((candidate) => candidate.id === current.path && candidate.runs === 'command')) beginMachineAddWatch(current.serverId, current.path);
-    }, [paths, draft.path, draft.serverId, remoteHomeUnavailable]);
+    }, [paths, draft.path, draft.serverId, remoteHomeUnavailable, commandUnavailableLinkJoins]);
     const startThisComputer = React.useCallback(() => {
         if (chosen?.id !== 'thisComputer' || chosen.runs !== 'task' || chosen.connectedMachineId || !profile || !isActiveHome
             || !sshActions.ready || hasRunningTask() || sshActions.approval.approvalPending) return;

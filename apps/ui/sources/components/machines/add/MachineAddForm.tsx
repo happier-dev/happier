@@ -328,9 +328,10 @@ function MachineAddPane(props: Readonly<{
     // A command's machine can only announce itself: shown means watching. An SSH form shows no command until it can run one.
     const commandShown = Boolean(flow.commands) && (runsCommand || (pathId === 'ssh' && runYourself)) && (pathId !== 'ssh' || flow.ssh.ready);
     const commandReadyToWatch = commandShown && Boolean(flow.commands?.[flow.os]);
+    const pairingShown = pathId === 'anotherComputer' && (!flow.remoteHomeUnavailable || flow.commandUnavailableLinkJoins);
     React.useEffect(() => {
-        if (commandReadyToWatch && flow.watch.status === 'idle') startWatching();
-    }, [flow.watch.status, commandReadyToWatch, startWatching]);
+        if ((commandReadyToWatch || pairingShown) && flow.watch.status === 'idle') startWatching();
+    }, [flow.watch.status, commandReadyToWatch, pairingShown, startWatching]);
     // A server's host key is asked in the trust sheet (lab af-ssh Kp), not inline; the answer goes back through the flow.
     const sshPrompt = pathId === 'ssh' && flow.run?.kind === 'ssh' ? flow.run.prompt as RemoteSshBootstrapPrompt | null : null;
     const hostKeyPrompt = sshPrompt && (sshPrompt.kind === 'ssh.trustHost' || sshPrompt.kind === 'ssh.replaceHostKey') ? sshPrompt : null;
@@ -356,7 +357,6 @@ function MachineAddPane(props: Readonly<{
     if (!path) return null;
     // A Home archive refusal applies to the terminal command. Pairing has its own carrier.
     const pairingCarries = flow.commandUnavailableLinkJoins;
-    const keepsPairing = pathId === 'anotherComputer' && pairingCarries;
     // The notice pairs with its remedy (patterns: prerequisites lead there): the Home's address, and pairing
     // as Another machine wherever pairing still works.
     const needsAddress = flow.commandUnavailableNeedsHomeAddress;
@@ -367,7 +367,7 @@ function MachineAddPane(props: Readonly<{
             onPress: () => router.push(homeAdministrationReachPath(flow.serverId) as never) } : null}
         secondaryAction={pairingCarries && pathId !== 'anotherComputer' ? { label: t('addFlows.useAnotherMachine'),
             testID: `${testID}.homeUnavailable.anotherMachine`, onPress: () => flow.choosePath('anotherComputer') } : null} />;
-    if (flow.remoteHomeUnavailable && !flow.run && !keepsPairing) {
+    if (flow.remoteHomeUnavailable && !flow.run && !pairingShown) {
         return <PaneSection onPage={onPage}>
             {commandUnavailable}
         </PaneSection>;

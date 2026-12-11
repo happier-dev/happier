@@ -537,11 +537,11 @@ function MachineAddCommandBody(
   const pluginTheme = usePluginUiTheme(theme);
   const linkOffered = props.way === 'anotherComputer';
   const { startWatching } = flow;
-  const commandReady =
-    Boolean(flow.commands?.[flow.os]) && !(linkOffered && useLink);
+  const pairingShown = linkOffered && useLink;
+  const watchReady = pairingShown || Boolean(flow.commands?.[flow.os]);
   React.useEffect(() => {
-    if (commandReady && flow.watch.status === 'idle') startWatching();
-  }, [commandReady, flow.watch.status, startWatching]);
+    if (watchReady && flow.watch.status === 'idle') startWatching();
+  }, [watchReady, flow.watch.status, startWatching]);
   const subject =
     props.way === 'thisComputer'
       ? t('addFlows.subjectThisComputer')
@@ -596,7 +596,7 @@ function MachineAddCommandBody(
       ) : null}
     </View>
   );
-  if (linkOffered && useLink) {
+  if (pairingShown) {
     return (
       <>
         <HomePairingPanel

@@ -87,6 +87,31 @@ describe('machine add flow lifetime', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('observes an enrolled Machine when the Home can pair but has no guest installer', async () => {
+        const accountId = 'arrival-owner';
+        const serverUrl = 'https://pairing-home.example.test';
+        const serverId = await harness.addHome({ serverUrl, name: 'Pairing Home', accountId, currentAccount: true });
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            guestCli: { source: 'home-payload', line: '0.3', channel: 'publicdev' },
+        } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        await publishMachineInventoryForTest({ serverId, accountId }, []);
+        const hook = await renderHook(() => useMachineAddFlow({ serverId, initialPath: 'anotherComputer', initialCreating: false }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                path: 'anotherComputer', commands: null, remoteHomeUnavailable: true, commandUnavailableLinkJoins: true,
+            }));
+            await act(async () => hook.getCurrent().startWatching());
+            expect(hook.getCurrent().watch.status).toBe('watching');
+            await act(async () => publishMachineInventoryForTest({ serverId, accountId }, [createMachineFixture({ id: 'paired-machine', activeAt: Date.now() })]));
+            await vi.waitFor(() => expect(hook.getCurrent().arrived?.machineId).toBe('paired-machine'));
+        } finally { await hook.unmount(); }
+    });
+
     it.each([
         { name: 'Create', initialPath: 'ssh', initialCreating: true, connectionPathVisible: true },
         { name: 'Another computer', initialPath: 'anotherComputer', initialCreating: false, connectionPathVisible: true },
