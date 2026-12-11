@@ -15,7 +15,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
 import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -780,16 +780,19 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
     /** Exact failed occurrence, named from the frozen definition rather than selection. */
     failure?: Readonly<{ step: string; lifecycle?: WorkflowRunInvocationIndexV1['lifecycle'] }> | null;
     /**
-     * The exact Machine observation qualifies pending Stop custody only.
-     * Contact and recovery details never replace the persisted Run outcome.
+     * Reachability qualifies pending Stop custody. The Machine name can also
+     * identify the assigned Machine in a settled cleanup outcome.
      */
-    machine?: Readonly<{ name: string; reachable: boolean; status?: WorkStatusPresentation }>;
+    machine?: Readonly<{ name: string; reachable?: boolean; status?: WorkStatusPresentation }>;
     /** What the Run's Setup steps installed, when the Run is a Machine setup. */
     setup?: WorkflowSetupOutcome | null;
 }>): string {
     const { run, coverage } = params;
     if (run.state === 'cancelled' && run.errorCode === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1) {
         return t('workflows.run.stoppedByMachineOwner');
+    }
+    if (run.state === 'cancelled' && run.errorCode === WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1) {
+        return t('workflows.run.cleanupSkippedOffline', { machine: params.machine?.name });
     }
     if (isWorkflowRunStopPending({ ...run, cancelRequested: params.cancelRequested })) {
         return describeWorkflowRunState(run.state, { workflowCustodyState: run.workflowCustodyState,

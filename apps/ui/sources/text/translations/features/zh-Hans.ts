@@ -23244,6 +23244,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         waitsForMachineOnline: ({ machine }) => `等待 ${machine} 上线`,
         waitsForMachineOnlineUnknown: '等待分配的机器上线',
         waitsForMachineStartSlot: ({ machine }) => `等待 ${machine} 上的启动名额空出`,
+        cleanupSkippedOffline: ({ machine }: { machine?: string }) => `未执行清理（${machine ?? '机器'}离线）`,
         stoppedByMachineOwner: '已由机器所有者停止',
         stopWhenMachineReconnectsUnknown: '机器重新连接后停止',
         stopRequested: ({ machine }) => `已请求停止。正在等待 ${machine} 确认。`,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
@@ -1354,6 +1354,14 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunOutcomeSentence({
             run: done, coverage, machine: { name: 'Mac Studio', reachable: false },
         })).toBe(formatWorkflowRunOutcomeSentence({ run: done, coverage }));
+    });
+
+    it('shows that Cancel skipped cleanup on the assigned Machine even after it reconnects', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'cancelled', errorCode: WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 });
+        const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
+        const machine = { name: 'Mac Studio', reachable: true };
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, machine })).toMatch(/cleanup.*Mac Studio.*offline/i);
+        expect(formatWorkflowRunOutcomeSentence({ run: { ...run, errorCode: null }, coverage, machine })).not.toMatch(/cleanup/i);
     });
 
     it('keeps an unloaded parked hold a full neutral sentence until its kind is known (07 §6.1)', () => {

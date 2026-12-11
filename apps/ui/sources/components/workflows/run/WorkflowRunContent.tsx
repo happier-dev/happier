@@ -1157,7 +1157,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     ? attentionRows.reduce((count, row) => count + (row.lifecycle === 'waiting_for_review' && !attentionWaitsForYou(row) ? 1 : 0), 0)
                     : undefined,
             },
-            ...(props.machineReachable === undefined ? {} : {
+            ...(props.machineReachable === undefined && props.machineName == null ? {} : {
                 machine: {
                     name: props.machineName ?? props.run.machineId,
                     reachable: props.machineReachable,

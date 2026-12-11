@@ -23407,6 +23407,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         waitsForMachineOnline: ({ machine }) => `Ждёт, когда ${machine} будет в сети`,
         waitsForMachineOnlineUnknown: 'Ожидает подключения назначенной машины',
         waitsForMachineStartSlot: ({ machine }) => `Ждёт свободного места для запуска на ${machine}`,
+        cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Очистка не выполнена (${machine ?? 'машина'} не в сети)`,
         stoppedByMachineOwner: 'Остановлено владельцем машины',
         stopWhenMachineReconnectsUnknown: 'Остановится, когда машина снова подключится',
         stopRequested: ({ machine }) => `Запрошена остановка. Ожидаем подтверждения от ${machine}.`,

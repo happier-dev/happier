@@ -23386,6 +23386,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         waitsForMachineOnline: ({ machine }) => `Espera que ${machine} es connecti`,
         waitsForMachineOnlineUnknown: 'Espera que la seva màquina es connecti',
         waitsForMachineStartSlot: ({ machine }) => `Espera una plaça d’inici lliure a ${machine}`,
+        cleanupSkippedOffline: ({ machine }: { machine?: string }) => `No s’ha executat la neteja (${machine ?? 'la màquina'} fora de línia)`,
         stoppedByMachineOwner: 'Aturada pel propietari de la màquina',
         stopWhenMachineReconnectsUnknown: 'S’aturarà quan la màquina es torni a connectar',
         stopRequested: ({ machine }) => `S’ha demanat l’aturada. S’espera la confirmació de ${machine}.`,

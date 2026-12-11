@@ -861,6 +861,7 @@ export const en = {
         waitsForMachineOnline: ({ machine }: { machine: string }) => `Waits for ${machine} to come online`,
         waitsForMachineOnlineUnknown: 'Waits for its Machine to come online',
         waitsForMachineStartSlot: ({ machine }: { machine: string }) => `Waits for a free start slot on ${machine}`,
+        cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cleanup didn’t run (${machine ?? 'Machine'} offline)`,
         stoppedByMachineOwner: 'Stopped by the Machine owner',
         stopWhenMachineReconnectsUnknown: 'Stops when the Machine reconnects',
         stopRequested: ({ machine }: { machine: string }) => `Stop requested. Waiting for ${machine} to confirm.`,
