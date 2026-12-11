@@ -3489,8 +3489,10 @@ admitted during cold restore and schedules enrollment after first paint. Both
 clients can enroll only with the original recovery credential held locally for
 that Home. During explicit CLI recovery-key login, an unenrolled E2EE Account
 uses an Account challenge scoped to that Home and Account. The CLI uses the
-resulting present-user credential for PQ enrollment and clears it when enrollment
-settles. It persists the terminal credential after enrollment. If the Home's
+resulting present-user credential for PQ enrollment, signs out that Account
+sign-in on the same Home when enrollment settles, and clears the credential
+from memory. If sign-out cannot be confirmed, the CLI reports it beside the
+enrollment result. It persists the terminal credential after enrollment. If the Home's
 cohort changes while either client signs, it can prepare and sign the current
 cohort using the same still-current credential.
 Plain Accounts keep enrollment unavailable. These writes are held during 0.3

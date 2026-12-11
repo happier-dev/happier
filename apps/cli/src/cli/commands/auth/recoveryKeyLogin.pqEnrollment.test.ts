@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
@@ -22,9 +23,11 @@ afterEach(() => {
 
 describe('CLI recovery-key login PQ enrollment', () => {
   it.each([
-    { description: 'enrolls an un-enrolled E2EE Account before persisting dataKey credentials', refusesEnrollment: false },
-    { description: 'preserves a Home refusal to enroll before persisting credentials', refusesEnrollment: true },
-  ])('$description', async ({ refusesEnrollment }) => {
+    { description: 'enrolls before persisting dataKey credentials', refusesEnrollment: false, refusesLogout: false },
+    { description: 'preserves a Home refusal to enroll', refusesEnrollment: true, refusesLogout: false },
+    { description: 'preserves enrollment success when sign-out fails', refusesEnrollment: false, refusesLogout: true },
+    { description: 'preserves a typed enrollment refusal when sign-out fails', refusesEnrollment: true, refusesLogout: true },
+  ])('$description', async ({ refusesEnrollment, refusesLogout }) => {
     const secret = randomBytes(32);
     const accountId = 'acc-recovery-login-pq';
     const homeId = 'srv_recovery_login_pq';
@@ -50,7 +53,10 @@ describe('CLI recovery-key login PQ enrollment', () => {
       return true;
     }) as typeof process.stdout.write);
 
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
     let enrolled = false;
+    let temporarySignInActive = false;
+    let logoutAttempted = false;
     const patchOps: string[] = [];
     axios.defaults.adapter = async config => {
       const path = new URL(axios.getUri(config)).pathname;
@@ -73,7 +79,16 @@ describe('CLI recovery-key login PQ enrollment', () => {
           return reply(200, { success: true, token });
         }
         expect(body.expectedAccountId).toBe(accountId);
+        temporarySignInActive = true;
         return reply(200, { success: true, token: enrollmentToken });
+      }
+      if (method === 'POST' && path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
+        const isTemporarySignIn = temporarySignInActive && config.headers.get('Authorization') === `Bearer ${enrollmentToken}`;
+        if (!isTemporarySignIn) return reply(401, { error: 'invalid_token' });
+        logoutAttempted = true;
+        if (refusesLogout) return reply(503, { error: 'unavailable' });
+        temporarySignInActive = false;
+        return reply(200, { status: 'signed_out' });
       }
       if (method === 'GET' && path === '/v1/account/encryption/currentness') {
         return reply(200, createAccountEncryptionCurrentnessFixture({
@@ -107,6 +122,12 @@ describe('CLI recovery-key login PQ enrollment', () => {
     };
 
     await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
+
+    expect(temporarySignInActive).toBe(refusesLogout);
+    expect(logoutAttempted).toBe(true);
+    const signOutWarning = stderr.mock.calls.some(([message]) =>
+      typeof message === 'string' && message.includes('Could not confirm sign-out'));
+    expect(signOutWarning).toBe(refusesLogout);
 
     if (refusesEnrollment) {
       expect(JSON.parse(chunks.join(''))).toMatchObject({ ok: false, error: {

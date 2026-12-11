@@ -9,8 +9,10 @@ import {
     enrollAccountFromRecoverySecretV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 
+import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import axios from '@/api/client/credentialAxios';
 import { createHttpStatusError, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
 import { hasStoredSessionCredentialProvenance, readAccountE2eeCustody, readStoredCredentialsForServerId } from '@/persistence';
@@ -84,9 +86,19 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
             },
         });
     } finally {
-        enrollmentToken?.fill(0);
-        lease?.close();
         recoverySecret.fill(0);
+        try {
+            if (enrollmentToken) {
+                const token = enrollmentToken.toString('utf8');
+                // This cleanup still runs when the login itself was cancelled.
+                const loggedOut = await runWithServerHttpBaseUrl(input.serverBaseUrl, () =>
+                    confirmAccountSignInLogout(token, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs)));
+                if (!loggedOut) console.error('Could not confirm sign-out of the temporary Account sign-in used for post-quantum enrollment.');
+            }
+        } finally {
+            enrollmentToken?.fill(0);
+            lease?.close();
+        }
     }
 }
 

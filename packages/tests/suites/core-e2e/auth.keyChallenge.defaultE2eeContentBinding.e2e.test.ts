@@ -13,6 +13,7 @@ import {
   deriveAccountMachineKeyFromRecoverySecret,
   formatRecoveryKey,
 } from '@happier-dev/protocol';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 
@@ -112,6 +113,19 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
     expect(refused.status).toBe(403);
     expect(refused.data).toMatchObject({ error: 'present_user_required' });
 
+    const readAccountSignInIds = async () => {
+      const response = await fetchJson<unknown>(`${baseUrl}${ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${account.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(response.status).toBe(200);
+      return AccountSignInsListOutputSchema.parse(response.data).signIns
+        .filter(signIn => signIn.kind === 'account').map(signIn => signIn.id).sort();
+    };
+    const accountSignInsBefore = await readAccountSignInIds();
+    expect(accountSignInsBefore.length).toBeGreaterThan(0);
+
     const cliHome = join(testDir, 'cli');
     const profileId = 'pq-enrollment-test';
     const env = {
@@ -151,6 +165,7 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
       const storedAuthority = await prepare(token);
       expect(storedAuthority.status).toBe(403);
       expect(storedAuthority.data).toMatchObject({ error: 'present_user_required' });
+      expect(await readAccountSignInIds()).toEqual(accountSignInsBefore);
     } finally {
       await cli.cleanup?.();
     }
