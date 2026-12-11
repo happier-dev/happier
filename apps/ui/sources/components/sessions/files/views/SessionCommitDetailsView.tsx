@@ -1,3 +1,4 @@
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import * as React from 'react';
 import { View, Platform } from 'react-native';
 import {
@@ -194,7 +195,9 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
             loadedKeyRef.current = requestKey;
             setDiff(nextDiff);
         } catch (err) {
-            const message = err instanceof Error ? err.message : t('files.commitDetails.failedToLoadDiff');
+            // A Demo refusal keeps its typed code: the card presents the shared copy from it.
+            const message = isDemoUnavailable(err) ? DEMO_UNAVAILABLE
+                : err instanceof Error ? err.message : t('files.commitDetails.failedToLoadDiff');
             setError(message);
             setDiff('');
         } finally {

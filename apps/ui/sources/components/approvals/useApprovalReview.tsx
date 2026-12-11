@@ -149,6 +149,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     isLoading,
     homeUnavailable,
     error: loadError,
+    errorCode: loadErrorCode,
     refresh: refreshArtifact,
   } = useApprovalArtifact({
     artifactId: props.artifactId, serverId: requestedServerId, includeAccountActorRoster: !props.confidentialTray,
@@ -569,7 +570,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       ? t('settingsAccount.secretKeyMissing') : t('approvals.loadError') };
   }
   if (error || !parsed) {
-    return { kind: 'error' as const, goBack, message: error || t('approvals.loadError'),
+    return { kind: 'error' as const, goBack, message: error || t('approvals.loadError'), diagnosticCode: loadErrorCode,
       retry: error ? () => { void refreshArtifact(); } : null };
   }
 

@@ -1,4 +1,5 @@
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readDemoUnavailableSurfaceCopy } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { resolvePluginDiagnosticRemediationMessage } from '@/components/settings/plugins/diagnostics/pluginDiagnosticRemediation';
 import * as React from 'react';
 import { AccessibilityInfo, Platform, Pressable, View } from 'react-native';
@@ -427,20 +428,22 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
         && !(pageNoticeActive && inventoryStatus === 'error');
     const inventoryComplete = props.inventoryState === undefined
         || props.inventoryState.status === 'ready';
-    const inventoryTitle = inventoryStatus === 'loading'
+    const inventoryDemoCopy = inventoryStatus === 'error'
+        ? readDemoUnavailableSurfaceCopy(props.inventoryState?.diagnosticCodes[0]) : null;
+    const inventoryTitle = inventoryDemoCopy?.title ?? (inventoryStatus === 'loading'
         ? t('externalSessions.settingsIntegrationInventoryLoadingTitle')
         : inventoryStatus === 'partial'
             ? t('externalSessions.settingsIntegrationInventoryPartialTitle')
             : inventoryStatus === 'error'
                 ? t('externalSessions.settingsIntegrationInventoryErrorTitle')
-                : null;
-    const inventorySubtitle = inventoryStatus === 'loading'
+                : null);
+    const inventorySubtitle = inventoryDemoCopy?.reason ?? (inventoryStatus === 'loading'
         ? t('externalSessions.settingsIntegrationInventoryLoadingSubtitle')
         : inventoryStatus === 'partial'
             ? t('externalSessions.settingsIntegrationInventoryPartialSubtitle')
             : inventoryStatus === 'error'
                 ? t('externalSessions.settingsIntegrationInventoryErrorSubtitle')
-                : null;
+                : null);
     const inventoryAnnouncement = showInventoryStatus && inventoryTitle && inventorySubtitle
         ? `${inventoryTitle}. ${inventorySubtitle}`
         : null;

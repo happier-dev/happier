@@ -183,6 +183,9 @@ it('starts Demo through its storage entry and serves a ready Home through the Ac
         .resolves.toMatchObject(refusal);
     await expect(apiSocket.machineRPC(machineId, 'demo.unknown', {})).resolves.toMatchObject(refusal);
     await expect(apiSocket.sessionRPC(id, 'demo.unknown', {})).resolves.toMatchObject(refusal);
+    // The refusal is no method's result: it passes the shared Demo RPC seam without reaching a method decoder.
+    await expect(dispatchDemoRpc({ target: { kind: 'machine', id: machineId }, method: 'demo.unknown', payload: {} },
+        () => { throw new Error('decoded a refusal'); })).resolves.toMatchObject(refusal);
     await expect(machineLanguageIntelligenceApplyAction(machineId, {
         rootPath: '/repo', path: 'src/retry.ts', operation: { kind: 'rename', files: [{
             path: 'src/retry.ts', expectedHash: 'a'.repeat(64), edits: [{

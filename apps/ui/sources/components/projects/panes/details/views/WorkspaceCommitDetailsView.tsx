@@ -1,3 +1,4 @@
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 
@@ -58,7 +59,8 @@ export const WorkspaceCommitDetailsView = React.memo((props: WorkspaceCommitDeta
                 setDiff(response.diff ?? '');
             } catch (err) {
                 if (!active) return;
-                setError(err instanceof Error ? err.message : t('files.commitDetails.failedToLoadDiff'));
+                setError(isDemoUnavailable(err) ? DEMO_UNAVAILABLE
+                    : err instanceof Error ? err.message : t('files.commitDetails.failedToLoadDiff'));
                 setDiff('');
             } finally {
                 if (active) setLoading(false);

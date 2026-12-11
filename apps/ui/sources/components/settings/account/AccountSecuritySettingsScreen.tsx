@@ -9,6 +9,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { SettingsCatalogPageChildren } from '@/components/settings/SettingsCatalogOverviewGroup';
 import { t, type TranslationKeyNoParams } from '@/text';
@@ -188,6 +190,16 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
         setConnectRequest((previous) => ({ accountId: securityAccountId, serverId: targetServerId, count: (previous?.count ?? 0) + 1 }));
     }, [securityAccountId, targetServerId]);
 
+    // The Demo holds no Account credentials: sign-in methods and recovery need the real Home.
+    if (isDemoRuntimeInstalled()) {
+        return (
+            <ItemList style={{ paddingTop: 0 }}>
+                <SettingsPageHeader description={t('settingsAccount.securityPageDescription')} />
+                <SurfaceStateCard testID="settings-account-security-demo-unavailable" kind="unavailable"
+                    title={t('common.demo.notInDemo')} diagnosticCode={DEMO_UNAVAILABLE} />
+            </ItemList>
+        );
+    }
     if (targetAccountScope.kind !== 'bound' && targetAccountScope.kind !== 'resolving') {
         return (
             <ItemList style={{ paddingTop: 0 }}>

@@ -1,5 +1,6 @@
 import type { HomeGovernanceProjectionV1 } from '@happier-dev/protocol/home/governance';
 
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import {
     isAuthoritativeScopedSnapshotRefusal,
     type ScopedSnapshotError,
@@ -38,7 +39,7 @@ export type HomeAdministrationHomeEntry =
     | Readonly<{
         serverId: string;
         state: 'unresolved';
-        reason: 'loading' | 'signed_out' | 'unknown_home' | 'unreachable';
+        reason: 'loading' | 'signed_out' | 'unknown_home' | 'unreachable' | typeof DEMO_UNAVAILABLE;
     }>;
 
 export type HomeAdministrationSettingsAdmission = Readonly<{
@@ -110,7 +111,8 @@ function resolveHomeEntry(
     return {
         serverId,
         state: 'unresolved',
-        reason: observation.error ? 'unreachable' : 'loading',
+        // A Demo refusal is the Demo's answer, not an offline Home.
+        reason: observation.error ? observation.error.code === DEMO_UNAVAILABLE ? DEMO_UNAVAILABLE : 'unreachable' : 'loading',
     };
 }
 

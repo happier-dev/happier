@@ -1,4 +1,5 @@
 import { getActionSpec } from '@happier-dev/protocol/actions';
+import { demoUnavailableError, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import type {
     PluginSessionHookInstallInputV1,
     PluginSessionHookInstallResponseV1,
@@ -79,6 +80,8 @@ async function executeMachinePluginSessionHookAction<
             : {}),
         ...(signal ? { signal } : {}),
     });
+    // The Demo's refusal is no hook-status result: it reaches the caller as the typed cause.
+    if (isDemoUnavailable(response)) throw demoUnavailableError(actionId);
     return spec.outputSchema.parse(response) as TOutput;
 }
 

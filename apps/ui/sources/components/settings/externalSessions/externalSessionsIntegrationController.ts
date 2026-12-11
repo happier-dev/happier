@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import {
     PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_ROWS,
     PluginSessionHookInstallResponseV1Schema,
@@ -278,11 +279,12 @@ async function loadExternalSessionsIntegrationInventoryPage(params: Readonly<{
             diagnosticCodes,
             nextCursor: result.nextCursor,
         };
-    } catch {
+    } catch (error) {
         return {
             status: 'error',
             integrations: [],
-            diagnosticCodes: ['operation_failed'],
+            // A Demo refusal keeps its typed code so the page presents the shared copy.
+            diagnosticCodes: [isDemoUnavailable(error) ? DEMO_UNAVAILABLE : 'operation_failed'],
             nextCursor: null,
         };
     }

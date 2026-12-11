@@ -78,6 +78,8 @@ export function homeUnresolvedReasonLabel(reason: HomeUnresolvedReason): string 
             return t('homeGovernance.notObservedBody');
         case 'unreachable':
             return t('homeGovernance.offlineNotice');
+        case 'demo_unavailable':
+            return t('common.demo.notInDemoReason');
     }
 }
 
@@ -343,6 +345,8 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
         case 'home_claim_refused':
             return t('homeGovernance.claim.refused');
+        case 'community_index_not_found':
+            return t('homeGovernance.communityReports.changedElsewhere');
         case 'home_plans_unavailable':
             return t('homeGovernance.billing.sheets.refused.plansUnavailable');
         case 'home_billing_provider_managed':

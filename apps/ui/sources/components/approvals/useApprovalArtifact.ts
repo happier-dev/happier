@@ -1,3 +1,4 @@
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { isAccountCurrentnessEntityIdV1 } from '@happier-dev/protocol/changes';
 import * as React from 'react';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -200,6 +201,8 @@ export function useApprovalArtifact(input: Readonly<{
     }> | null>(null);
     const [loading, setLoading] = React.useState(false);
     const [error, setError] = React.useState(false);
+    // A Demo refusal keeps its typed code so the review presents the shared copy.
+    const [errorCode, setErrorCode] = React.useState<string | null>(null);
     const pending = React.useRef<AbortController | null>(null);
     const pendingPromise = React.useRef<Readonly<{
         key: string;
@@ -279,6 +282,7 @@ export function useApprovalArtifact(input: Readonly<{
             pending.current = controller;
             setLoading(true);
             setError(false);
+            setErrorCode(null);
         }
         const existingGrants = !fresh
             && options?.reuseLoadedAccessGrants === true
@@ -332,8 +336,8 @@ export function useApprovalArtifact(input: Readonly<{
                 setError(!full || !compatible);
                 if (controller && full) onArtifactRead?.(observed);
                 return observed.artifact;
-            } catch {
-                if (controller && !controller.signal.aborted) setError(true);
+            } catch (failure) {
+                if (controller && !controller.signal.aborted) { setError(true); setErrorCode(isDemoUnavailable(failure) ? DEMO_UNAVAILABLE : null); }
             } finally {
                 // An aborted read can still be the last one: losing Home authority
                 // must settle it, while an older read cannot settle its replacement.
@@ -407,6 +411,7 @@ export function useApprovalArtifact(input: Readonly<{
         homeUnavailable,
         error: Boolean(artifactId) && (error || (homeUnreachable && !artifact) || unresolvedServer || !scopeMatches
             || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving')),
+        errorCode,
         invalidArtifact,
         refresh,
     };

@@ -1,3 +1,4 @@
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -80,7 +81,9 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     assertCurrent: assertEditingAccountCurrent });
   const meta = usePromptLibraryEntryMeta(props.artifactId, { header: documentRef.current?.artifact.header ?? null });
   const [isLoading, setIsLoading] = React.useState<boolean>(Boolean(props.artifactId));
-  const [loadFailed, setLoadFailed] = React.useState(false);
+  // A Demo refusal keeps its typed code so the card presents the shared copy.
+  const [loadFailure, setLoadFailure] = React.useState<Readonly<{ code: string | null }> | null>(null);
+  const loadFailed = loadFailure !== null;
   const [readAttempt, setReadAttempt] = React.useState(0);
   const titleField = usePromptEditorDraftField('');
   const markdownField = usePromptEditorDraftField('');
@@ -178,7 +181,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     setEditingScope(null);
     applyArtifactState(null);
     setIsLoading(true);
-    setLoadFailed(false);
+    setLoadFailure(null);
 
     (async () => {
       try {
@@ -189,7 +192,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         retirement = context.accountLifetime.onRetire(() => {
           if (cancelled) return;
           accountRef.current = null; documentRef.current = null; revisionRef.current = null;
-          setEditingScope(null); applyArtifactState(null); setIsLoading(false); setLoadFailed(true);
+          setEditingScope(null); applyArtifactState(null); setIsLoading(false); setLoadFailure({ code: null });
         });
         context.assertCurrent();
         setEditingScope({ serverId: context.serverId, accountId: context.accountId });
@@ -208,8 +211,8 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           promptFoldersRef.current = folders.status === 'ready' ? folders.value : null;
           applyArtifactState(props.artifactId);
         }
-      } catch {
-        if (!cancelled) { accountRef.current = null; setEditingScope(null); setLoadFailed(true); }
+      } catch (error) {
+        if (!cancelled) { accountRef.current = null; setEditingScope(null); setLoadFailure({ code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null }); }
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -416,6 +419,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           size="page"
           title={t('artifacts.browser.loadFailedTitle')}
           reason={t('artifacts.browser.loadFailedBody')}
+          diagnosticCode={loadFailure?.code}
           action={{ label: t('common.retry'), onPress: () => setReadAttempt(attempt => attempt + 1) }}
         />
       ) : <>

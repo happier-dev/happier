@@ -242,6 +242,7 @@ const routesRequiringDemoHostRefusal = new Set([
     'desktop/capture',
     'desktop/opening',
     'desktop/pet-overlay',
+    'desktop/window',
     'embed/new',
     'embed/session/[id]',
 ]);
@@ -254,6 +255,13 @@ const routesRequiringDemoRefusal = new Set([
     'settings/appearance/themes/[profileId]',
     'settings/teams/new',
     'automations/[id]',
+    'settings/account/security',
+    'inbox/approvals/[id]',
+    'settings/prompts/docs/new',
+    'settings/prompts/docs/[id]',
+    'settings/prompts/docs/[id]/export',
+    'settings/external-sessions',
+    'settings/home',
 ]);
 
 function usesSignedOutEntry(route: string): boolean {
@@ -278,6 +286,10 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'workflows/events/[eventKey]':
             // The Demo has no live event feed: the owner draws its own paused state instead of a feed.
             return has('workflow-events:pick:feed') && content.includes(t('workflows.events.paused'));
+        case 'settings/prompts/templates/[id]':
+            return has('promptTemplate.header') && has('promptTemplate.token');
+        case 'settings/connected-services/connect':
+            return has('connected-services-first-run') && content.includes(t('connectedServicesSettings.firstRunTitle'));
         case 'settings/voice/conversations':
             return has('settings-page-feature-gate-unavailable') && content.includes(t('settings.voiceAssistant'));
         case 'session/[id]/log':
@@ -461,6 +473,13 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
             return params.backendId === missingRecordId
                 && body.querySelector('[data-testid="settings.acpCatalog.backendEditor.header"]') !== null
                 && content.includes(t('settingsAgents.customAcp.notFound'));
+        // Legacy connected-service links carry no service in the sweep: the owner names the missing service.
+        case 'settings/connected-services/[serviceId]':
+        case 'settings/connected-services/profile':
+        case 'settings/connected-services/account':
+        case 'settings/connected-services/group':
+        case 'settings/connected-services/oauth':
+            return content.includes(t('connectedServices.detail.unknownService'));
         case 'settings/mcp/[serverId]':
             return params.serverId === missingRecordId
                 && body.querySelector('[data-testid="mcp.server.editor.header"]') !== null

@@ -9,6 +9,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useApprovalReview, type ApprovalReviewInput } from './useApprovalReview';
 
 const styles = StyleSheet.create((theme) => ({
@@ -71,7 +72,8 @@ export const ApprovalDetailScreen = React.memo((props: ApprovalReviewInput) => {
     return (
       <View style={styles.container}>
         <View style={styles.loading}>
-          <Text style={{ color: theme.colors.text.secondary }}>{review.message}</Text>
+          <SurfaceStateCard testID="approvals.loadError" kind="error" size="line" title={review.message}
+            diagnosticCode={review.diagnosticCode} />
           <View style={styles.recoveryActions}>
             {review.retry ? (
               <RoundButton
