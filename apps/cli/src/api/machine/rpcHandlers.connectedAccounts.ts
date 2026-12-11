@@ -7,11 +7,15 @@ import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import * as z from 'zod/mini';
 import {
     CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD,
+    CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD,
+    ConnectedServicePoolSelectionBatchRequestV1Schema,
     ConnectedServicePoolSelectionGetRequestV1Schema,
     ConnectedServicePoolSelectionGetResponseV1Schema,
+    type ConnectedServicePoolSelectionBatchResponseV1,
     type ConnectedServicePoolSelectionGetRequestV1,
     type ConnectedServicePoolSelectionGetResponseV1,
 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 
 import type {
     ConnectedAccountDaemonRuntime,
@@ -30,6 +34,17 @@ export type ConnectedServicePoolSelectionRead = (
     request: ConnectedServicePoolSelectionGetRequestV1,
     context?: RpcHandlerContext,
 ) => Promise<ConnectedServicePoolSelectionGetResponseV1>;
+
+function parsePoolSelection(
+    raw: unknown,
+    request: ConnectedServicePoolSelectionGetRequestV1,
+): ConnectedServicePoolSelectionGetResponseV1 {
+    const parsed = ConnectedServicePoolSelectionGetResponseV1Schema.safeParse(raw);
+    if (!parsed.success || ('group' in parsed.data && !sameQualifiedConnectedAccountGroupRef(parsed.data.group, request.group))) {
+        return { status: 'unavailable', code: 'connected_account_daemon_response_invalid' };
+    }
+    return parsed.data;
+}
 
 export {
     CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
@@ -95,16 +110,36 @@ export function registerMachineConnectedAccountRpcHandlers(params: Readonly<{
                 if (!await isCurrent()) return unavailable('connected_account_daemon_owner_unavailable');
                 const result = await read(request, context);
                 if (!await isCurrent()) return unavailable('connected_account_daemon_owner_unavailable');
-                const parsed = ConnectedServicePoolSelectionGetResponseV1Schema.safeParse(result);
-                if (!parsed.success || ('group' in parsed.data && (
-                    parsed.data.group.groupId !== request.group.groupId
-                    || parsed.data.group.service.pluginId !== request.group.service.pluginId
-                    || parsed.data.group.service.localId !== request.group.service.localId
-                ))) return { status: 'unavailable' as const, code: 'connected_account_daemon_response_invalid' as const };
-                return parsed.data;
+                return parsePoolSelection(result, request);
             } catch {
                 return unavailable('connected_account_daemon_runtime_unavailable');
             }
+        },
+    );
+    params.rpcHandlerManager.registerHandler(
+        CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD,
+        async (raw: unknown, context): Promise<ConnectedServicePoolSelectionBatchResponseV1> => {
+            const { machineId, groups } = ConnectedServicePoolSelectionBatchRequestV1Schema.parse(raw);
+            if (machineId !== params.machineId || !context?.sendPoolSelectionResult) return unavailable('connected_account_daemon_owner_unavailable');
+            const send = context.sendPoolSelectionResult;
+            const read = params.getPoolSelectionRead?.();
+            if (!read) return unavailable('connected_account_daemon_runtime_unavailable');
+            context.signal.throwIfAborted();
+            let remaining = groups.length;
+            const results = await Promise.all(groups.map(async (group, index) => {
+                const request = { machineId, ...group };
+                const result = await Promise.resolve().then(() => read(request, context)).then(
+                    value => parsePoolSelection(value, request),
+                    () => unavailable('connected_account_daemon_runtime_unavailable'),
+                );
+                context.signal.throwIfAborted();
+                const frame = { index, result };
+                remaining -= 1;
+                if (remaining === 0) return frame;
+                await send(frame);
+            }));
+            // The request schema guarantees at least two groups. Exactly the last to settle returns its result.
+            return results.find(frame => frame !== undefined)!;
         },
     );
     async function executeAuthenticationCommand(request: ConnectedAccountAuthenticationCommandRequest, context?: RpcHandlerContext) {

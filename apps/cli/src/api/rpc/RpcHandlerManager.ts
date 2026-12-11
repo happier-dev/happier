@@ -1393,6 +1393,19 @@ export class RpcHandlerManager {
                     content: rpcContent, returnTo: returnTo.data, signal: controller.signal,
                     onRequest: async () => { throw new Error('Agent install observation only sends updates'); } });
             }
+            if (privateMethod === RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1) {
+                if (source !== 'authenticated_home_socket' || !machineAdmission?.success) return await deny('machine_admission');
+                // A retained capability can outlive a Home rollback. Report method absence before
+                // executing the handler when that Home cannot deliver the continuation handshake.
+                if (request.continuationReturn === undefined) {
+                    return await respond(request, { error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+                }
+                const returnTo = SocketRpcContinuationReturnV1Schema.safeParse(request.continuationReturn);
+                if (request.continuation !== true || !returnTo.success || !this.socket || !requestId) return await deny('machine_admission');
+                operationContinuation = createSocketRpcContinuation({ socket: this.socket, requestId, method: request.method,
+                    content: rpcContent, returnTo: returnTo.data, signal: controller.signal,
+                    onRequest: async () => { throw new Error('Pool selection only sends results'); } });
+            }
             const projectOpenRequestId = source === 'authenticated_home_socket'
                 && targetMethod === RPC_METHODS.PROJECTS_OPEN && machineAdmission?.success
                 && request.projectOpenRequestId !== undefined
@@ -1418,6 +1431,8 @@ export class RpcHandlerManager {
                     ? { sendHostResourceWatchFrame: operationContinuation.call } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ && operationContinuation
                     ? { sendAgentInstallJobUpdate: operationContinuation.call } : {}),
+                ...(privateMethod === RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1 && operationContinuation
+                    ? { sendPoolSelectionResult: operationContinuation.call } : {}),
                 reportSessionEffect: (effect: NonNullable<RpcHandlerActiveExecution['sessionEffect']>) => this.reportSessionEffect(handlerExecutionId, effect),
                 reportOperationDiagnostics: (operation: RpcOperationDiagnostics) => this.reportOperationDiagnostics(diagnostic, operation),
                 requestStartedAtMs,

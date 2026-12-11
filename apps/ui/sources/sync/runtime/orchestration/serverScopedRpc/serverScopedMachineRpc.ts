@@ -312,7 +312,7 @@ async function machineRpcWithServerTransport<R, A>(
             await resolveTransferPolicyAllowsMachineRpcDirect({ serverId: params.serverId ?? undefined, timeoutMs, signal: params.signal }))
         : true;
     const policyPreferScoped = guarded && !allowDirect;
-    const initialPreferScoped = params.preferScoped === true || params.requireEncryptedPayload === true || !!params.onContinuation || policyPreferScoped;
+    const initialPreferScoped = params.preferScoped === true || params.requireEncryptedPayload === true || policyPreferScoped;
     const requestedServerId = normalizeId(params.serverId);
     const requestedAccountId = normalizeId(params.accountId);
     const activeServerId = normalizeId(getActiveServerSnapshot().serverId);
@@ -380,6 +380,7 @@ async function machineRpcWithServerTransport<R, A>(
                             ...(params.requestOrigin ? { requestOrigin: params.requestOrigin } : {}),
                             ...(params.requestId ? { requestId: params.requestId } : {}),
                             ...(params.authorization ? { authorization: params.authorization } : {}),
+                            ...(params.onContinuation ? { onContinuation: params.onContinuation } : {}),
                             onIssued: activeOnIssued,
                             ...(params.waitForResultOnCancel ? { waitForResultOnCancel: true } : {}),
                             ...(params.signal ? { signal: params.signal } : {}),

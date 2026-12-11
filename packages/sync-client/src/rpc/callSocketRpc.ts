@@ -63,10 +63,10 @@ export function createSocketRpcContinuation(input: Readonly<{
     if (!disposed) send(callId, encoded, undefined, true);
   };
   const call: SocketRpcContinuationCall = async value => {
-    if (disposed || !selectedSocketId) throw createSocketRpcAbortError();
+    if (disposed || !selectedSocketId || input.signal?.aborted) throw createSocketRpcAbortError();
     const callId = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     const encoded = await socketRpcCodec.encodeParams(input.content, value, { method: input.method, callId });
-    if (disposed) throw createSocketRpcAbortError();
+    if (disposed || input.signal?.aborted) throw createSocketRpcAbortError();
     const ack = await new Promise<unknown>((resolve, reject) => {
       pending.set(callId, { resolve, reject });
       try { send(callId, encoded); } catch (error) { pending.delete(callId); reject(error); }

@@ -10,6 +10,7 @@ import { TeamCredentialQuotaWindowV4Schema } from '../teams/credentials/quotaWin
 import type { ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
 
 export const CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD = RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET;
+export const CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD = RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1;
 
 const ProfileIdSchema = asProtocolZod(QualifiedConnectedAccountIdSchema);
 const FiniteNumberSchema = lazyZodSchema(() => z.number());
@@ -97,6 +98,11 @@ export function projectBorrowedPoolQuotaMeter(window: BorrowedPoolMemberQuota['w
   };
 }
 
+const ConnectedServicePoolSelectionUnavailableSchema = lazyZodSchema(() => z.strictObject({ status: z.literal('unavailable'), code: z.enum([
+  'connected_account_daemon_owner_unavailable', 'connected_account_daemon_runtime_unavailable',
+  'connected_account_daemon_response_invalid', 'unsupported',
+]) }));
+
 export const ConnectedServicePoolSelectionGetResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     group: QualifiedConnectedAccountGroupRefSchema,
@@ -110,12 +116,30 @@ export const ConnectedServicePoolSelectionGetResponseV1Schema = lazyZodSchema(()
     activeAccountRef: z.optional(z.nullable(asProtocolZod(QualifiedConnectedAccountRefSchema))),
     activeSince: ConnectedServiceAuthGroupStateV1Schema._zod.def.innerType.shape.activeSince,
   }),
-  z.strictObject({ status: z.literal('unavailable'), code: z.enum([
-    'connected_account_daemon_owner_unavailable', 'connected_account_daemon_runtime_unavailable',
-    'connected_account_daemon_response_invalid', 'unsupported',
-  ]) }),
+  ConnectedServicePoolSelectionUnavailableSchema,
+]));
+
+/** A roster read on one Machine. Model-specific and hypothetical reads keep their singleton operation. */
+export const ConnectedServicePoolSelectionBatchRequestV1Schema = lazyZodSchema(() => {
+  const { machineId, group, includeBorrowedQuota } = ConnectedServicePoolSelectionGetRequestV1Schema.shape;
+  return z.strictObject({ machineId, groups: z.array(z.strictObject({ group, includeBorrowedQuota })).check(z.minLength(2)) });
+});
+
+/** Request index identifies the group even when its owner returns a typed refusal. */
+export const ConnectedServicePoolSelectionBatchResultV1Schema = lazyZodSchema(() => z.strictObject({
+  index: z.number().check(z.int(), z.nonnegative()),
+  result: ConnectedServicePoolSelectionGetResponseV1Schema,
+}));
+
+/** The last result settles the operation. Earlier results arrive on its acknowledged continuation. */
+export const ConnectedServicePoolSelectionBatchResponseV1Schema = lazyZodSchema(() => z.union([
+  ConnectedServicePoolSelectionBatchResultV1Schema,
+  ConnectedServicePoolSelectionUnavailableSchema,
 ]));
 
 export type ConnectedServicePoolSelectionV1 = z.infer<typeof ConnectedServicePoolSelectionV1Schema>;
 export type ConnectedServicePoolSelectionGetRequestV1 = z.infer<typeof ConnectedServicePoolSelectionGetRequestV1Schema>;
 export type ConnectedServicePoolSelectionGetResponseV1 = z.infer<typeof ConnectedServicePoolSelectionGetResponseV1Schema>;
+export type ConnectedServicePoolSelectionBatchRequestV1 = z.infer<typeof ConnectedServicePoolSelectionBatchRequestV1Schema>;
+export type ConnectedServicePoolSelectionBatchResultV1 = z.infer<typeof ConnectedServicePoolSelectionBatchResultV1Schema>;
+export type ConnectedServicePoolSelectionBatchResponseV1 = z.infer<typeof ConnectedServicePoolSelectionBatchResponseV1Schema>;

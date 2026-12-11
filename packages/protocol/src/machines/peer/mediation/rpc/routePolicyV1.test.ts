@@ -646,6 +646,11 @@ describe('MachineRpcRoutePolicyV1', () => {
       scope: { accountRequired: true, machineRequired: true, serverRequired: true },
     });
     expect(resolveMachineRpcExternalActionEffectV1(CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD)).toBe('connectedServices.pools.selection.get');
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1)).toMatchObject({
+      routeClass: 'server_required', serverRequiredReason: 'auth', rpcClassification: 'internal_only',
+      sharedMachineAccess: 'custodian_only', scope: { accountRequired: true, machineRequired: true, serverRequired: true },
+    });
+    expect(resolveMachineRpcExternalActionEffectV1(RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1)).toBeNull();
   });
   it('projects only accepted handoff TARGET continuations onto the exact private Workspace Sync phases', async () => {
     const { resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');

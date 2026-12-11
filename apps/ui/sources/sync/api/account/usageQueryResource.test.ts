@@ -86,7 +86,9 @@ import { usageCoverageSummary } from '@/components/settings/usage/widgets/usageB
 import { t } from '@/text';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD, CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD,
+  ConnectedServicePoolSelectionBatchRequestV1Schema, ConnectedServicePoolSelectionGetResponseV1Schema,
+  type ConnectedServicePoolSelectionGetRequestV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createUiUsageActionPorts } from '@/sync/ops/actions/usageActionDeps';
@@ -141,7 +143,8 @@ beforeEach(() => {
     const separator = request.method.indexOf(':');
     if (separator < 1) throw new Error('Expected a Machine daemon RPC');
     return scmTransport({ machineId: request.method.slice(0, separator),
-      method: request.method.slice(separator + 1), payload: request.params, authorization: request.authorization, serverUrl: transport.serverUrl });
+      method: request.method.slice(separator + 1), payload: request.params, authorization: request.authorization, serverUrl: transport.serverUrl,
+      ...(transport.continueRpc ? { continueRpc: transport.continueRpc } : {}) });
   });
 });
 
@@ -7296,7 +7299,10 @@ describe('usage query captured Resource adapter', () => {
       runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
       members: memberAccountIds.map(connectedAccountId => ({ v: 1, connectedAccountId, priority: 1, enabled: true,
         state: {}, createdAt: 1, updatedAt: 1 })) });
-    let machines = [createMachineFixture({ id: 'selected', activeAt: Date.now() }),
+    const operationProtocolCapabilities = { poolSelectionBatch: { protocolVersions: [1] } } as const;
+    let homeSupportsBatch = true;
+    let machines = [{ ...createMachineFixture({ id: 'selected', activeAt: Date.now() }),
+      operationProtocolCapabilities, operationProtocolCapabilitiesRevision: 1 },
       createMachineFixture({ id: 'other', activeAt: Date.now() })];
     const machineRows = () => machines.map(machine => ({
       ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine }),
@@ -7304,9 +7310,11 @@ describe('usage query captured Resource adapter', () => {
     }));
     const captured = await context(request => {
       // This case measures Pool admission, independently of the current-quota reader.
-      if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
-        features: { connectedServices: { quotas: { enabled: false } } },
-      }));
+      if (request.path === '/v1/features') {
+        const response = createRootLayoutFeaturesResponse({ features: { connectedServices: { quotas: { enabled: false } } } });
+        if (homeSupportsBatch) Object.assign(response.capabilities.machines, operationProtocolCapabilities);
+        return Response.json(response);
+      }
       if (request.path === '/v2/usage/query') return Response.json(value);
       if (request.path === '/v1/machines') return Response.json(machineRows());
       if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body,
@@ -7325,21 +7333,25 @@ describe('usage query captured Resource adapter', () => {
     let timedOut = true;
     let deniedRpcReads = 0;
     let heldSecondSelection: ReturnType<typeof createDeferred<void>> | undefined;
+    let batchMethodAbsent = false;
+    let secondFault: 'runtime' | 'transport' | undefined;
+    let progressFrames = 0;
     const selectionReads: string[] = [];
-    scmTransport.mockImplementation(async (input: { machineId: string; payload: { group: { service: typeof service; groupId: string } } }) => {
-      selectionReads.push(input.payload.group.groupId);
-      if (timedOut) throw Object.assign(new Error('Selector timed out'), { code: 'MACHINE_RPC_TIMEOUT' });
-      if (denied) { deniedRpcReads++; throw new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN); }
+    const readSelection = async (group: ConnectedServicePoolSelectionGetRequestV1['group']) => {
+      selectionReads.push(group.groupId);
       if (unavailable) return { status: 'unavailable', code: 'connected_account_daemon_runtime_unavailable' };
-      expect(input.machineId).toBe('selected');
-      if (input.payload.group.groupId === 'second') await heldSecondSelection?.promise;
-      const profileId = input.payload.group.groupId === 'first' ? selectedId : 'work';
-      const excluded = input.payload.group.groupId === 'first'
+      if (group.groupId === 'second') {
+        await heldSecondSelection?.promise;
+        if (secondFault === 'runtime') return { status: 'unavailable', code: 'connected_account_daemon_runtime_unavailable' };
+        if (secondFault === 'transport') throw new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN);
+      }
+      const profileId = group.groupId === 'first' ? selectedId : 'work';
+      const excluded = group.groupId === 'first'
         ? [{ profileId: profileId === 'work' ? 'personal' : 'work', reason: 'auth_invalid' as const }] : [];
       const selected = { profileId, priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: null };
       // The live U2 read has a sticky selection, invalid sibling credentials,
       // and no fresh quota. These are readable per-account facts, not a failed read.
-      return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group: input.payload.group, observedAtMs: 100,
+      return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: 100,
         selection: { selected, reason: 'selected', excluded,
         decisionTrace: { activeProfileId: profileId, reason: 'selected', strategy: 'priority', selectionBasis: 'active_stickiness',
           sticky: true, orderedEligibleCandidates: [selected], candidates: [
@@ -7347,6 +7359,25 @@ describe('usage query captured Resource adapter', () => {
             ...excluded.map(candidate => ({ profileId: candidate.profileId, decision: 'excluded',
               exclusionReason: candidate.reason, quotaEvidence: { status: 'stale_or_missing' } })),
           ] } } });
+    };
+    scmTransport.mockImplementation(async ({ machineId, method, payload, continueRpc }: {
+      machineId: string; method: string; payload: ConnectedServicePoolSelectionGetRequestV1; continueRpc?: (value: unknown) => Promise<void>;
+    }) => {
+      if (timedOut) throw Object.assign(new Error('Selector timed out'), { code: 'MACHINE_RPC_TIMEOUT' });
+      if (denied) { deniedRpcReads++; throw new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN); }
+      expect(machineId).toBe('selected');
+      if (method === CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD) {
+        if (batchMethodAbsent) return { error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+        const { groups } = ConnectedServicePoolSelectionBatchRequestV1Schema.parse(payload);
+        const second = readSelection(groups[1]!.group).then(result => ({ index: 1, result }));
+        // Consume a later transport fault after the first result is acknowledged.
+        void second.catch(() => {});
+        progressFrames += 1;
+        await continueRpc!({ index: 0, result: await readSelection(groups[0]!.group) });
+        return await second;
+      }
+      expect(method).toBe(CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD);
+      return await readSelection(payload.group);
     });
     const query = normalizeUsageQuery({ machines: ['selected'] });
     const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [query] }) });
@@ -7365,12 +7396,16 @@ describe('usage query captured Resource adapter', () => {
       const { TokenStorage } = await import('@/auth/storage/tokenStorage');
       const credentialReads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
       const beforeSelectionRead = selectionReads.length;
+      const beforeSelectionRpc = scmTransport.mock.calls.length;
+      const beforeProgressFrames = progressFrames;
       heldSecondSelection = createDeferred<void>();
       const refreshing = entry.refresh();
       const readPoolStates = () => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.pools
         ?.map(pool => [pool.group.groupId, pool.selection.status]);
       try {
         await expect.poll(readPoolStates).toEqual([['first', 'available'], ['second', 'pending']]);
+        expect(scmTransport.mock.calls.length - beforeSelectionRpc, 'one admitted selection RPC for two pools on the same Machine').toBe(1);
+        expect(progressFrames - beforeProgressFrames, 'one progress frame lets the first pool publish before the final ACK').toBe(1);
         expect(selectionReads.slice(beforeSelectionRead).sort()).toEqual(['first', 'second']);
       } finally {
         heldSecondSelection.resolve();
@@ -7402,6 +7437,35 @@ describe('usage query captured Resource adapter', () => {
         await batch;
       }
       expect(selectionReads.slice(beforeBatch).sort()).toEqual(['first', 'second']);
+      for (const fault of ['runtime', 'transport'] as const) {
+        secondFault = fault;
+        const beforeFault = scmTransport.mock.calls.length;
+        const batch = await readUiUsageQueryBatch(captured, { queries: poolQueries });
+        expect(scmTransport.mock.calls.length - beforeFault).toBe(1);
+        expect(batch.results.map(slice => slice.pools?.map(pool => [pool.selection.status, pool.selection.errorCode]))).toEqual([
+          [['available', undefined], ['error', fault === 'runtime' ? 'connected_account_daemon_runtime_unavailable' : RPC_ERROR_CODES.FORBIDDEN]],
+          [['available', undefined], ['error', fault === 'runtime' ? 'connected_account_daemon_runtime_unavailable' : RPC_ERROR_CODES.FORBIDDEN]],
+        ]);
+      }
+      secondFault = undefined;
+      batchMethodAbsent = true;
+      const beforeAbsent = scmTransport.mock.calls.length;
+      const fallback = await readUiUsageQueryBatch(captured, { queries: poolQueries });
+      expect(fallback.results[0]?.pools?.map(pool => pool.selection.status)).toEqual(['available', 'available']);
+      expect(scmTransport.mock.calls.slice(beforeAbsent).map(([call]) => call.method)).toEqual([
+        CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD, CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD,
+      ]);
+      batchMethodAbsent = false;
+      homeSupportsBatch = false;
+      await getServerFeaturesSnapshot({ serverId: captured.accountLifetime.scope.serverId, force: true });
+      const beforeOldHome = scmTransport.mock.calls.length;
+      const oldHome = await readUiUsageQueryBatch(captured, { queries: poolQueries });
+      expect(oldHome.results[0]?.pools?.map(pool => pool.selection.status)).toEqual(['available', 'available']);
+      expect(scmTransport.mock.calls.slice(beforeOldHome).map(([call]) => call.method)).toEqual([
+        CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD,
+      ]);
+      homeSupportsBatch = true;
+      await getServerFeaturesSnapshot({ serverId: captured.accountLifetime.scope.serverId, force: true });
       const pools = decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.pools;
       expect(pools).toMatchObject([{ group: { service, groupId: 'first' }, memberAccountIds: ['work', 'personal'],
         selection: { status: 'available', machineId: 'selected', value: { selection: { selected: { profileId: 'work' } } } } },

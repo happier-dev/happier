@@ -22,6 +22,7 @@ import {
     readRpcRequestDisposition,
     socketRpcCodec,
     type HappierSocketRole,
+    type SocketRpcContinuationHandler,
     type SocketRpcContent,
     waitForAccountEncryptionObservation,
 } from '@happier-dev/sync-client';
@@ -918,6 +919,7 @@ class ApiSocket {
             authorization?: SocketRpcAuthorizationContext;
             onIssued?: () => void;
             onResponse?: (response: unknown) => void;
+            onContinuation?: SocketRpcContinuationHandler;
             answeringClient?: SocketRpcAnsweringClientV1;
             signal?: AbortSignal;
             waitForResultOnCancel?: boolean;

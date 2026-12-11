@@ -16,6 +16,7 @@
   ["daemon.extensions.contributionRegistryProjection.describe","use"],
   ["ui.actions.contributed.execute","use"],
   ["daemon.connectedServices.pools.selection.get","custodian_only"],
+  ["daemon.connectedServices.pools.selection.getBatchV1","custodian_only"],
   ["actionOperation.list.v1","use"],
   ["actionOperation.get.v1","use"],
   ["actionOperation.list.v2","use"],

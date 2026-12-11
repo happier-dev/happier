@@ -220,6 +220,21 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "method": "daemon.connectedServices.pools.selection.getBatchV1",
+    "ownerPacket": "PMS-5",
+    "rationale": "Pool selection observes the custodian Account group and private quota evidence through the current exact-Machine owner; shared Machine Use does not grant access to that Account data.",
+    "readOnly": true,
+    "routeClass": "server_required",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "auth",
+    "sharedMachineAccess": "custodian_only",
+  },
+  {
     "actionSpecId": "action.operations.list",
     "method": "actionOperation.list.v1",
     "ownerPacket": "PMS-5",

@@ -288,6 +288,7 @@ export function isPrivateSessionSpawnRpcMethodV1(method: string): boolean {
 // have no single ActionSpec; keep their existing governance class and read fact
 // together rather than inferring effects from a route class or method suffix.
 const READ_ONLY_RPC_GOVERNANCE = Object.freeze({
+  [RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1]: 'internal_only',
   [RPC_METHODS.SCM_WORK_EVIDENCE_READ]: 'internal_only',
   [RPC_METHODS.SCM_WORKSPACE_WATCH]: 'internal_only',
   [RPC_METHODS.CAPABILITIES_DESCRIBE]: 'internal_only',

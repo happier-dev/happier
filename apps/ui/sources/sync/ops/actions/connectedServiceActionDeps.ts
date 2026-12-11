@@ -1,10 +1,14 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { Linking } from 'react-native';
-import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { isRpcMethodNotFoundResult, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD, CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD,
+    ConnectedServicePoolSelectionBatchResponseV1Schema, ConnectedServicePoolSelectionBatchResultV1Schema,
+    type ConnectedServicePoolSelectionBatchRequestV1, type ConnectedServicePoolSelectionBatchResultV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ConnectedServiceApiError, throwConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
+import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import type { PreparedConnectedMetadataCleanup } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
@@ -20,6 +24,29 @@ import { createUiConnectedAccountContent } from '@/sync/ops/connectedAccounts/co
 import { randomUUID } from '@/platform/randomUUID';
 import { publishMachineContributionRegistryProjectionRefresh } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { resolveConnectedAccountPurposeDefaultTargetV1, resolveConnectedAccountPurposeDefaultOriginV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
+
+async function readPoolSelectionOnMachine<A extends { machineId: string }>(account: LazyActionAccountContext, signal: AbortSignal | undefined,
+    method: string, input: A, receive?: (value: unknown) => Promise<null>): Promise<unknown> {
+    const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+    return await withActionAccountRequestSignal(account, signal, ownedSignal => machineRpcWithServerScope({
+        serverId: account.serverId, accountId: account.accountId, machineId: input.machineId,
+        method, payload: input, onIssued: () => account.assertCurrent(), signal: ownedSignal,
+        ...(receive ? { onContinuation: receive } : {}),
+    }));
+}
+
+/** Intrinsic Usage roster read. Explicit Action invocations keep their individually admitted singleton scope. */
+export async function readUiConnectedServicePoolSelectionBatch(account: LazyActionAccountContext, signal: AbortSignal | undefined,
+    input: ConnectedServicePoolSelectionBatchRequestV1, publish: (result: ConnectedServicePoolSelectionBatchResultV1) => void) {
+    const raw = await readPoolSelectionOnMachine(account, signal, CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD, input,
+        async value => { publish(ConnectedServicePoolSelectionBatchResultV1Schema.parse(value)); return null; });
+    if (raw && typeof raw === 'object' && 'error' in raw && typeof raw.error === 'string') {
+        const errorCode = isRpcMethodNotFoundResult(raw) ? RPC_ERROR_CODES.METHOD_NOT_FOUND
+            : 'errorCode' in raw && typeof raw.errorCode === 'string' ? raw.errorCode : undefined;
+        throw createRpcCallError({ ...raw, error: raw.error, errorCode });
+    }
+    return ConnectedServicePoolSelectionBatchResponseV1Schema.parse(raw);
+}
 
 export function createUiConnectedServiceAction(account: LazyActionAccountContext, quotaReadOptions?: ProviderAccountUsageQuotaActionOptions): NonNullable<ActionExecutorDeps['connectedServiceAction']> {
     const content = createUiConnectedAccountContent(account);
@@ -251,13 +278,8 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                     await setConnectedSubscriptionPriceInContext(account, input, signal);
                 },
                 readPoolSelection: async input => {
-                    const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
                     assertCurrent();
-                    return await withActionAccountRequestSignal(account, signal, ownedSignal => machineRpcWithServerScope({
-                        serverId: account.serverId, accountId: account.accountId, machineId: input.machineId,
-                        method: CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, payload: input,
-                        onIssued: assertCurrent, signal: ownedSignal,
-                    }));
+                    return await readPoolSelectionOnMachine(account, signal, CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, input);
                 },
                 controlCommand: async (machineId, command) => {
                     const { createUiConnectedAccountAuthenticationHost } = await import('@/sync/ops/connectedAccounts/connectedAccountAuthenticationHost');

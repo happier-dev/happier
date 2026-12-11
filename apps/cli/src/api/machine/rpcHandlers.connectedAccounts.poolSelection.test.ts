@@ -11,7 +11,7 @@ import { createProviderAccountUsageStore } from '@/daemon/connectedServices/acco
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '@/daemon/connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { createTeamCredentialQuotaReader, openTeamCredentialQuotaAtHome } from '@/providers/broker/teamCredentialQuotaClient';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema, type ConnectedServicePoolSelectionGetRequestV1, type ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD, CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema, type ConnectedServicePoolSelectionGetRequestV1, type ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import { registerMachineConnectedAccountRpcHandlers } from './rpcHandlers.connectedAccounts';
 
@@ -27,7 +27,8 @@ const projection = {
   },
 } as const;
 
-function register(readPoolSelection?: (request: ConnectedServicePoolSelectionGetRequestV1) => Promise<unknown>) {
+function register(readPoolSelection?: (request: ConnectedServicePoolSelectionGetRequestV1) => Promise<unknown>,
+  method = CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD as string) {
   const handlers = new Map<string, RpcHandler>();
   registerMachineConnectedAccountRpcHandlers({
     machineId: 'machine', getRuntime: () => null,
@@ -37,7 +38,7 @@ function register(readPoolSelection?: (request: ConnectedServicePoolSelectionGet
       : null,
     rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
   });
-  const handler = handlers.get(CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD);
+  const handler = handlers.get(method);
   if (!handler) throw new Error('pool selection read is not registered');
   return handler;
 }
@@ -152,6 +153,37 @@ describe('connected-account pool selection RPC', () => {
     await expect(rejectingHandler({ machineId: 'other', group }, context)).resolves.toEqual({
       status: 'unavailable', code: 'connected_account_daemon_owner_unavailable',
     });
+  });
+
+  it('settles two group reads independently under one admitted selection RPC', async () => {
+    const controller = new AbortController();
+    const other = { ...group, groupId: 'other' };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const read = vi.fn(async (request: ConnectedServicePoolSelectionGetRequestV1) => {
+      if (request.group.groupId === other.groupId) {
+        await held;
+        throw new Error('Second group is temporarily unavailable');
+      }
+      return projection;
+    });
+    const handler = register(read, CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD);
+    const sendPoolSelectionResult = vi.fn(async () => null);
+    const context = { signal: controller.signal, sendPoolSelectionResult };
+    const request = { machineId: 'machine', groups: [{ group }, { group: other }] };
+    const settlement = Promise.resolve(handler(request, context));
+    try {
+      await expect.poll(() => sendPoolSelectionResult.mock.calls).toEqual([[{ index: 0, result: projection }]]);
+      expect(read.mock.calls.map(([input]) => input.group)).toEqual([group, other]);
+    } finally { release(); }
+    await expect(settlement).resolves.toEqual({ index: 1,
+      result: { status: 'unavailable', code: 'connected_account_daemon_runtime_unavailable' } });
+    expect(sendPoolSelectionResult).toHaveBeenCalledTimes(1);
+    read.mockClear();
+    await expect(handler({ ...request, machineId: 'foreign' }, context)).resolves.toEqual({
+      status: 'unavailable', code: 'connected_account_daemon_owner_unavailable',
+    });
+    expect(read).not.toHaveBeenCalled();
   });
 
   it.each([true, false])('selects the sole borrowed member with a quota runtime present=%s', async quotaRuntimeOnline => {

@@ -4166,7 +4166,10 @@ export class ApiMachineClient {
     }
 
     registerConnectedServicePoolSelectionRead(read: ConnectedServicePoolSelectionRead): void {
+        if (this.connectedServicePoolSelectionRead === read) return;
         this.connectedServicePoolSelectionRead = read;
+        void this.refreshOperationProtocolCapabilitiesAdvertisement()
+            .catch((error) => logger.warn('[API MACHINE] Pool selection capability publication failed', { error: serializeAxiosErrorForLog(error) }));
     }
 
     registerConnectedAccountPurposeBindingRuntime(runtime: Pick<
@@ -6044,6 +6047,11 @@ export class ApiMachineClient {
             && snapshot?.status === 'ready'
             && snapshot.features.capabilities.machines.connectedAccountAuthentication?.protocolVersions.includes(1) === true) {
             capabilities = { ...capabilities, connectedAccountAuthentication: { protocolVersions: [1] } };
+        }
+        if (this.connectedServicePoolSelectionRead && this.machineRuntimeInstallationId
+            && snapshot?.status === 'ready'
+            && snapshot.features.capabilities.machines.poolSelectionBatch?.protocolVersions.includes(1) === true) {
+            capabilities = { ...capabilities, poolSelectionBatch: { protocolVersions: [1] } };
         }
         // SCM handlers are installed by this client. Publish their paging support
         // only when Home accepts the leaf in its strict complete projection.

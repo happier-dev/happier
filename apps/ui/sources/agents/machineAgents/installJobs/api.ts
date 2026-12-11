@@ -61,7 +61,7 @@ async function invoke<Request extends object, Response>(
             } finally { account.dispose(); }
         } else {
             raw = await machineRpcWithServerScope<unknown, Request>({ ...target, method, payload,
-                ...(onContinuation ? { onContinuation } : {}),
+                ...(onContinuation ? { onContinuation, preferScoped: true } : {}),
             });
         }
     } catch (error) {

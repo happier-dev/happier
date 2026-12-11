@@ -573,6 +573,11 @@ The pool selection Action and Machine RPC accept an optional `modelId`. Older
 require matching Home and daemon builds. Requests without a model keep the
 existing selection behavior.
 
+In unreleased 0.3, the Usage roster can read multiple groups on one Machine through one
+custodian-only RPC when Home and the installed daemon both advertise `poolSelectionBatch` V1.
+Groups settle independently through the existing RPC continuation. Older peers and individually
+admitted Action calls use the singleton RPC.
+
 ## Workflow child completion receipts (unreleased 0.3)
 
 Private Workflow invocation progress retains optional `awaitedWorkflows` from

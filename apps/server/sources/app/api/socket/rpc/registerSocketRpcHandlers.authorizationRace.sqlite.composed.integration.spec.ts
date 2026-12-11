@@ -182,6 +182,7 @@ describe("Session RPC final access admission on SQLite", () => {
 
     it.each([
         RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
+        RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1,
         // L12 READY218: a SOURCE daemon's raw target bootstrap on another person's Machine.
         RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
         ...Object.values(SESSION_RPC_METHODS).filter(method =>
@@ -211,6 +212,7 @@ describe("Session RPC final access admission on SQLite", () => {
         // Keep the ordinary admission's detailed cause contract. Server-origin
         // Run methods may instead be refused before ordinary Machine admission.
         if (rpcMethod === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE
+            || rpcMethod === RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1
             || rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE) {
             // Refused before forwarding: the caller can settle it as a pre-effect typed refusal.
             expect(callback).toHaveBeenCalledWith(expect.objectContaining({ effectAttempted: false,

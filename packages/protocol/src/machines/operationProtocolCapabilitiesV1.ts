@@ -80,6 +80,7 @@ const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z
     projectFiniteExecution: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Authentication and control RPC family backed by an attached daemon runtime.
     connectedAccountAuthentication: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    poolSelectionBatch: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Capture index projections accept the caller's viewport-derived page limit.
     scmComparisonIndexPaging: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Live status projections accept the caller's viewport-derived page limit.

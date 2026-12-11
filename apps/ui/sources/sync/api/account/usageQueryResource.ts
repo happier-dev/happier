@@ -24,8 +24,12 @@ import { collectUsageWorkSources, readUsageWorkSessionTurns, resolveUsageWorkSes
 import { hasSameUsageQueryWorkEvidenceMembership, usageQueryNeedsSessionCandidates } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectUsageSessionEvidenceCoverage } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { USAGE_COACH_PREFERENCES_READ_SOURCE, readUsageAccountingReadAtMs, resolveUsagePageAccountingReads, resolveUsageAccountingAsOfMs, resolveUsageComparisonQuery, resolveUsageQuotaSourceSnapshot, projectUsageQuotaFields, projectUsagePoolHeadline, projectUsagePoolRoster, projectUsageQuotaCoverage, projectUsageQuotaSourceCoverage, retainAccountingOnReadFailure, retainUsageQueryResultReferences, canRetainUsageReadFailure, readUsageAuthorityRefusalCode, isUsageQuerySourceOutstanding, withdrawUsageQueryWork, UsageQueryBatchResultSchema, type UsageAccountingSourceSnapshot, type UsagePoolSourceSnapshot, type UsageQueryPoolSnapshot, type UsageQueryBatchResult, type UsageWorkSourceSnapshot, type UsageQuerySourceState, type UsageQueryResultSlice, type UsageQuotaCoverageRead, type UsageQuotaSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { ConnectedServicePoolSelectionGetRequestV1Schema, type ConnectedServicePoolSelectionGetRequestV1, type ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
-import { isMachineRpcTimeoutError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { ConnectedServicePoolSelectionGetRequestV1Schema, type ConnectedServicePoolSelectionGetRequestV1, type ConnectedServicePoolSelectionGetResponseV1,
+    type ConnectedServicePoolSelectionBatchRequestV1, type ConnectedServicePoolSelectionBatchResponseV1,
+    type ConnectedServicePoolSelectionBatchResultV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
+import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { isMachineRpcTimeoutError, readRpcErrorCode, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -80,7 +84,7 @@ import { getProviderAccountUsageCacheState, subscribeProviderAccountUsageCache, 
 import { buildQualifiedQuotaSnapshotScopeKey, getQualifiedQuotaSnapshotEntry, subscribeQualifiedQuotaSnapshotEntry, type QualifiedQuotaSnapshotStoreEntry } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
 import { compareConnectedServiceQuotaObservationRecency, wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { getProviderAccountUsageDerivationInterval } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
-import { getCachedServerFeaturesSnapshot, subscribeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot, subscribeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveRuntimeFeatureDecisionFromSnapshot, type ServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { isTransientConnectivityError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
@@ -469,9 +473,11 @@ export async function readUiUsageModelPrices(context: UsageQueryAccountContext, 
 /** The quota host read and Usage batch share the same admitted Action port. */
 async function withUiConnectedServiceReader<T>(context: UsageQueryAccountContext, signal: AbortSignal | undefined,
     consume: (read: (input: ConnectedServiceQuotaGetInputV1) => Promise<ConnectedServiceQuotaGetResultV1>,
-        readSelection: (input: ConnectedServicePoolSelectionGetRequestV1) => Promise<ConnectedServicePoolSelectionGetResponseV1>) => Promise<T>,
+        readSelection: (input: ConnectedServicePoolSelectionGetRequestV1) => Promise<ConnectedServicePoolSelectionGetResponseV1>,
+        readBatch: ((input: ConnectedServicePoolSelectionBatchRequestV1,
+            publish: (result: ConnectedServicePoolSelectionBatchResultV1) => void) => Promise<ConnectedServicePoolSelectionBatchResponseV1>) | undefined) => Promise<T>,
     quotaReadOptions?: Omit<import('./apiProviderAccountUsage').ProviderAccountUsageQuotaActionOptions, 'projectionDocuments'>) {
-    const [{ captureLazyActionAccountContext }, { createUiConnectedServiceAction }] = await Promise.all([
+    const [{ captureLazyActionAccountContext }, { createUiConnectedServiceAction, readUiConnectedServicePoolSelectionBatch }] = await Promise.all([
         import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/actions/connectedServiceActionDeps'),
     ]);
     const account = await captureLazyActionAccountContext(context.accountLifetime.scope.serverId, signal);
@@ -506,7 +512,8 @@ async function withUiConnectedServiceReader<T>(context: UsageQueryAccountContext
         // exact source/group before returning. Recover that type at its erased
         // Action port; parsing again would clone the same admitted history.
         return await consume(async input => await invoke('connectedServices.quota.get', input) as ConnectedServiceQuotaGetResultV1,
-            async input => await invoke('connectedServices.pools.selection.get', input) as ConnectedServicePoolSelectionGetResponseV1);
+            async input => await invoke('connectedServices.pools.selection.get', input) as ConnectedServicePoolSelectionGetResponseV1,
+            execute ? undefined : (input, publish) => readUiConnectedServicePoolSelectionBatch(account, signal, input, publish));
     } finally { account.dispose(); }
 }
 
@@ -538,53 +545,99 @@ function readOpenedUsagePools(context: UsageQueryAccountContext, queries: readon
 
 async function readUiUsagePools(context: UsageQueryAccountContext, opened: readonly UsagePoolSourceSnapshot[], signal: AbortSignal | undefined,
     onProgress: (pools: UsagePoolSourceSnapshot[]) => void): Promise<readonly UsagePoolSourceSnapshot[]> {
-    const targets = new Map<string, {
-        machineId: string;
-        group: UsageQueryPoolSnapshot['group'];
-        includeBorrowedQuota: boolean;
+    type Target = {
+        request: ConnectedServicePoolSelectionBatchRequestV1['groups'][number];
         positions: { queryIndex: number; poolIndex: number }[];
-    }>();
+    };
+    const targets = new Map<string, Map<string, Target>>();
     opened.forEach((snapshot, queryIndex) => snapshot.value.forEach((pool, poolIndex) => {
         const { machineId, status } = pool.selection;
         if (!machineId || status !== 'pending') return;
-        const key = JSON.stringify([machineId, pool.group]);
-        const target = targets.get(key);
+        const byGroup = targets.get(machineId) ?? new Map<string, Target>();
+        targets.set(machineId, byGroup);
+        const key = createCanonicalJsonSigningInput(pool.group);
+        const target = byGroup.get(key);
         const position = { queryIndex, poolIndex };
         if (target) target.positions.push(position);
-        else targets.set(key, { machineId, group: pool.group, includeBorrowedQuota: pool.borrowedMemberAccountIds !== undefined, positions: [position] });
+        else byGroup.set(key, { request: { group: pool.group, ...(pool.borrowedMemberAccountIds !== undefined ? { includeBorrowedQuota: true } : {}) }, positions: [position] });
     }));
     if (!targets.size) return opened;
     let values = [...opened];
+    function publish({ positions }: Target, selection: UsageQueryPoolSnapshot['selection']) {
+        requireCurrent(context, signal);
+        // Publish one revision for every query that shares this selection.
+        const next = [...values];
+        for (const { queryIndex, poolIndex } of positions) {
+            const snapshot = next[queryIndex]!;
+            const value = [...snapshot.value];
+            value[poolIndex] = { ...value[poolIndex]!, selection };
+            next[queryIndex] = { query: snapshot.query, value };
+        }
+        values = next;
+        onProgress(values);
+    }
+    const readErrorCode = (error: unknown) => readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error
+        && typeof error.code === 'string' ? error.code : 'connected_service_request_failed');
+    const toSelection = (machineId: string, value: ConnectedServicePoolSelectionGetResponseV1): UsageQueryPoolSnapshot['selection'] =>
+        'status' in value ? { status: value.code === 'unsupported' ? 'unsupported' : 'error', machineId, errorCode: value.code }
+            : { status: 'available', machineId, asOfMs: value.observedAtMs, value };
+    const accountScope = context.accountLifetime.scope;
+    const { serverId } = accountScope;
+    const state = readRegisteredStorageState();
+    let homeFeatures: ReturnType<typeof getServerFeaturesSnapshot> | undefined;
+    const homeSupportsBatch = async () => {
+        const features = getCachedServerFeaturesSnapshot({ serverId }) ?? await (homeFeatures ??= getServerFeaturesSnapshot({ serverId, signal }));
+        return features.status === 'ready' && features.features.capabilities.machines.poolSelectionBatch?.protocolVersions.includes(1) === true;
+    };
     try {
-        await withUiConnectedServiceReader(context, signal, async (_quota, readSelection) => {
-            await Promise.all([...targets.values()].map(async ({ machineId, group, includeBorrowedQuota, positions }) => {
-                let selection: UsageQueryPoolSnapshot['selection'];
+        await withUiConnectedServiceReader(context, signal, async (_quota, readSelection, readBatch) => {
+            await Promise.all([...targets].map(async ([machineId, byGroup]) => {
+                const groups = [...byGroup.values()];
+                const readSeparately = () => Promise.all(groups.map(async target => {
+                    let selection: UsageQueryPoolSnapshot['selection'];
+                    try {
+                        selection = toSelection(machineId, await readSelection({ machineId, ...target.request }));
+                    } catch (error) {
+                        selection = { status: 'error', machineId, errorCode: readErrorCode(error) };
+                    }
+                    publish(target, selection);
+                }));
+                const machine = state && areServerAccountScopesEqual(state.profileScope, accountScope)
+                    ? resolveServerScopedMachine(state, serverId, machineId) : null;
+                if (!readBatch || groups.length === 1
+                    || !supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'poolSelectionBatch')
+                    || !await homeSupportsBatch()) {
+                    await readSeparately();
+                    return;
+                }
+                const received = new Set<number>();
+                const receive = ({ index, result }: ConnectedServicePoolSelectionBatchResultV1) => {
+                    const target = groups[index];
+                    if (!target || received.has(index)) throw new Error('Pool selection result does not match a pending request');
+                    received.add(index);
+                    publish(target, 'group' in result && !sameQualifiedConnectedAccountGroupRef(result.group, target.request.group)
+                        ? { status: 'error', machineId, errorCode: 'connected_account_daemon_response_invalid' }
+                        : toSelection(machineId, result));
+                };
+                const settlePending = (selection: UsageQueryPoolSnapshot['selection']) => groups.forEach((target, index) => {
+                    if (!received.has(index)) publish(target, selection);
+                });
                 try {
-                    const value = await readSelection({ machineId, group,
-                        ...(includeBorrowedQuota ? { includeBorrowedQuota: true } : {}) });
-                    selection = 'status' in value ? { status: value.code === 'unsupported' ? 'unsupported' : 'error', machineId, errorCode: value.code }
-                        : { status: 'available', machineId, asOfMs: value.observedAtMs, value };
+                    const terminal = await readBatch({ machineId, groups: groups.map(group => group.request) }, receive);
+                    if ('status' in terminal) settlePending(toSelection(machineId, terminal));
+                    else {
+                        receive(terminal);
+                        settlePending({ status: 'error', machineId, errorCode: 'connected_account_daemon_response_invalid' });
+                    }
                 } catch (error) {
-                    selection = { status: 'error', machineId, errorCode: readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error
-                        && typeof error.code === 'string' ? error.code : 'connected_service_request_failed') };
+                    if (received.size === 0 && isRpcMethodNotFoundError(error)) await readSeparately();
+                    else settlePending({ status: 'error', machineId, errorCode: readErrorCode(error) });
                 }
-                requireCurrent(context, signal);
-                // Publish one revision for every query that shares this selection.
-                const next = [...values];
-                for (const { queryIndex, poolIndex } of positions) {
-                    const snapshot = next[queryIndex]!;
-                    const value = [...snapshot.value];
-                    value[poolIndex] = { ...value[poolIndex]!, selection };
-                    next[queryIndex] = { query: snapshot.query, value };
-                }
-                values = next;
-                onProgress(values);
             }));
         });
     } catch (error) {
         requireCurrent(context, signal);
-        const errorCode = readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error
-            && typeof error.code === 'string' ? error.code : 'connected_service_request_failed');
+        const errorCode = readErrorCode(error);
         values = values.map(snapshot => ({ ...snapshot, value: snapshot.value.map(pool =>
             pool.selection.status === 'pending' && pool.selection.machineId
                 ? { ...pool, selection: { status: 'error', machineId: pool.selection.machineId, errorCode } } : pool) }));
