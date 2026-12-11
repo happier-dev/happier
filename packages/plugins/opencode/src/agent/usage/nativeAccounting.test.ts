@@ -35,32 +35,55 @@ it('reads only a changed Session among retained histories and no messages for an
   const sessions = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, time: { updated: 100 } }));
   let output = 5;
   let bytes = 0;
+  let inFlight = 0;
+  let peakInFlight = 0;
   const reads: string[] = [];
   const managedEndpointRead: AgentExternalSessionsManagedEndpointRead = async ({ pathAndQuery }) => {
-    const path = new URL(pathAndQuery, 'http://test').pathname;
+    const url = new URL(pathAndQuery, 'http://test');
+    const path = url.pathname;
     const match = path.match(/^\/session\/(s\d+)\/message$/);
     const session = path.match(/^\/session\/(s\d+)$/);
+    const firstPage = path === '/experimental/session' && !url.searchParams.has('cursor');
     const value = path === '/global/health' ? { healthy: true, version: '1.2.20' }
       : session ? sessions.find(item => item.id === session[1])
       : match ? Array.from({ length: 30 }, (_, i) => ({ info: { id: `${match[1]}-m${i}`, sessionID: match[1], role: 'assistant', modelID: 'model',
         time: { created: 100, completed: 200 }, tokens: { input: 10, output: match[1] === 's7' && i === 29 ? output : 5,
-          reasoning: 0, cache: { read: 0, write: 0 } } }, parts: [{ type: 'text', text: 'private vendor content' }] })) : sessions;
+          reasoning: 0, cache: { read: 0, write: 0 } } }, parts: [{ type: 'text', text: 'private vendor content' }] }))
+      : firstPage ? sessions.slice(0, 10) : sessions.slice(10);
     const body = JSON.stringify(value);
-    if (match) { reads.push(match[1]); bytes += Buffer.byteLength(body); }
+    if (match) {
+      reads.push(match[1]); bytes += Buffer.byteLength(body);
+      peakInFlight = Math.max(peakInFlight, ++inFlight);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      inFlight--;
+    }
     const response = path === '/api/info' ? new Response('Not Found', { status: 404 }) : new Response(body);
-    return { ok: response.ok, status: response.status, statusText: response.statusText, headers: {}, body: response.body };
+    const headers: Record<string, string> = {};
+    if (firstPage) headers['x-next-cursor'] = '100';
+    return { ok: response.ok, status: response.status, statusText: response.statusText, headers, body: response.body };
   };
   const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
   const request = { source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' }, signal: new AbortController().signal, managedEndpointRead };
   const first = await contribution.readAccounting!(request);
   expect(first).toMatchObject({ ok: true, value: { outcome: 'advanced' } });
   if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Initial capture failed');
-  expect(first.value.observations).toHaveLength(600);
+  expect(first.value.observations.map(observation => observation.inferenceId))
+    .toEqual(sessions.flatMap(({ id }) => Array.from({ length: 30 }, (_, index) => `${id}-m${index}`)));
   const initialBytes = bytes;
   reads.length = 0; bytes = 0;
   expect(await contribution.readAccounting!({ ...request, cursor: first.value.nextCursor, changedNativeSessionIds: [] }))
     .toEqual({ ok: true, value: { outcome: 'unchanged' } });
   expect({ reads, bytes }).toEqual({ reads: [], bytes: 0 });
+
+  sessions[7]!.time.updated = 101;
+  const metadataOnly = await contribution.readAccounting!({ ...request, cursor: first.value.nextCursor, changedNativeSessionIds: ['s7'] });
+  const checkpointBytes = metadataOnly.ok && metadataOnly.value.outcome === 'advanced'
+    ? Buffer.byteLength(metadataOnly.value.nextCursor) : 0;
+  expect(checkpointBytes).toBe(0);
+  expect(metadataOnly).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+  expect(reads).toEqual(['s7']);
+
+  reads.length = 0; bytes = 0;
   output = 6;
   const settled = await contribution.readAccounting!({ ...request, cursor: first.value.nextCursor, changedNativeSessionIds: ['s7'] });
   expect(settled).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ nativeSessionId: 's7', inferenceId: 's7-m29',
@@ -72,9 +95,11 @@ it('reads only a changed Session among retained histories and no messages for an
   expect(bytes).toBeLessThan(initialBytes / 10);
   // The coarse reconnect path still reconciles the full source.
   reads.length = 0; bytes = 0;
+  peakInFlight = 0;
   expect(await contribution.readAccounting!({ ...request, cursor: settled.value.nextCursor })).toEqual({ ok: true, value: { outcome: 'unchanged' } });
   expect(reads).toHaveLength(20);
   expect(bytes).toBe(initialBytes);
+  expect(peakInFlight).toBe(2);
 });
 
 it('retains V2 paid compaction and disjoint reasoning through the shared wire normalization', async () => {
@@ -132,6 +157,10 @@ it('does not read messages outside a consented directory on a shared endpoint in
 
 it('reads exact paid messages in a consented directory and walks all pages after a stream gap', async () => {
   const reads: string[] = [];
+  const startedExactReads: string[] = [];
+  let startedBeforeFirstResponse: readonly string[] = [];
+  let olderResponseArrivedFirst = false;
+  let olderResponseArrived = false;
   const sessionId = 'ses-paid';
   const directory = '/consented';
   const session = { id: sessionId, location: { directory }, time: { updated: 100 } };
@@ -143,16 +172,24 @@ it('reads exact paid messages in a consented directory and walks all pages after
     const url = new URL(pathAndQuery, 'http://fixture');
     reads.push(`${url.pathname}${url.search}`);
     const cursor = url.searchParams.get('cursor');
-    const value = url.pathname === '/api/info' ? { version: '2.0.15', pid: 1, urls: [], paths: {} }
+    const exactPrefix = `/api/session/${sessionId}/message/`;
+    const exactId = url.pathname.startsWith(exactPrefix) ? url.pathname.slice(exactPrefix.length) : undefined;
+    const value = exactId ? { data: exactId === older.id ? older : latest.find(message => message.id === exactId) }
+      : url.pathname === '/api/info' ? { version: '2.0.15', pid: 1, urls: [], paths: {} }
       : url.pathname === '/api/session' ? cursor ? { data: [session] } : {
         data: [{ id: 'ses-unrelated', location: { directory }, time: { updated: 100 } }], cursor: { next: 'directory-page-2' } }
       : url.pathname === `/api/session/${sessionId}` ? { data: session }
       : url.pathname === '/api/session/ses-foreign' ? { data: { id: 'ses-foreign', location: { directory: '/other' } } }
       : url.pathname === `/api/session/${sessionId}/message` ? cursor ? { data: [older] } : {
         data: latest, cursor: { next: 'message-page-2' } }
-      : url.pathname === `/api/session/${sessionId}/message/msg-old` ? { data: older }
-      : url.pathname === `/api/session/${sessionId}/message/msg-new` ? { data: latest[0] }
       : url.pathname === '/api/session/ses-unrelated/message' ? { data: [] } : undefined;
+    if (exactId) startedExactReads.push(exactId);
+    if (exactId === 'msg-new') {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      startedBeforeFirstResponse = [...startedExactReads];
+      olderResponseArrivedFirst = olderResponseArrived;
+    }
+    if (exactId === 'msg-old') olderResponseArrived = true;
     const response = value ? Response.json(value) : new Response('Not Found', { status: 404 });
     return { ok: response.ok, status: response.status, statusText: response.statusText, headers: {}, body: response.body };
   };
@@ -168,22 +205,30 @@ it('reads exact paid messages in a consented directory and walks all pages after
   if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Initial capture failed');
   expect(initial.value.observations.map(row => row.inferenceId)).toEqual(['msg-head', 'msg-old']);
 
-  latest = [paid('msg-new', 5), ...latest];
+  const extra = Array.from({ length: 4 }, (_, index) => paid(`msg-new-${index}`, 8 + index));
+  const newest = paid('msg-new', 5);
+  latest = [newest, ...extra, ...latest];
   older = paid('msg-old', 4);
+  const addressedMessages = [newest, older, ...extra];
   reads.length = 0;
   const addressedRequest = { ...request, cursor: initial.value.nextCursor, changedNativeSessionIds: [sessionId],
-    changedNativeInferences: [
-      { nativeSessionId: sessionId, inferenceId: 'msg-new' },
-      { nativeSessionId: sessionId, inferenceId: 'msg-old' },
-    ] };
+    changedNativeInferences: addressedMessages.map(message => ({ nativeSessionId: sessionId, inferenceId: message.id })) };
   const addressed = await contribution.readAccounting!(addressedRequest);
   if (!addressed.ok || addressed.value.outcome !== 'advanced') throw new Error('Addressed capture failed');
-  expect(addressed.value.observations.map(row => [row.inferenceId, row.observation.tokens?.output]).sort()).toEqual([
-    ['msg-new', 5], ['msg-old', 4],
+  expect(addressed.value.observations.map(row => [row.inferenceId, row.observation.tokens?.output]))
+    .toEqual(addressedMessages.map(message => [message.id, message.tokens.output]));
+  expect(reads.filter(read => read !== '/api/info')).toEqual([
+    `/api/session/${sessionId}`, ...addressedMessages.map(message => `/api/session/${sessionId}/message/${message.id}`),
   ]);
-  expect(reads.filter(read => read !== '/api/info').sort()).toEqual([
-    `/api/session/${sessionId}`, `/api/session/${sessionId}/message/msg-new`, `/api/session/${sessionId}/message/msg-old`,
-  ]);
+  expect(startedBeforeFirstResponse).toEqual(['msg-new', 'msg-old']);
+  expect(olderResponseArrivedFirst).toBe(true);
+
+  // A malformed exact response discards the whole read. Reusing the persisted
+  // cursor after the provider recovers must surface every change again.
+  latest = latest.filter(message => message.id !== newest.id);
+  await expect(contribution.readAccounting!(addressedRequest)).resolves.toEqual({ ok: true, value: { outcome: 'read_failed' } });
+  latest = [newest, ...latest];
+  await expect(contribution.readAccounting!(addressedRequest)).resolves.toEqual(addressed);
 
   reads.length = 0;
   const foreignRequest = { ...request, cursor: addressed.value.nextCursor, changedNativeSessionIds: ['ses-foreign'],

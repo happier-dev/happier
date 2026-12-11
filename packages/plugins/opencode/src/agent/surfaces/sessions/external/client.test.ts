@@ -289,6 +289,36 @@ describe('createOpenCodeExternalSessionClient', () => {
     await expect(client.sessionStatusList()).rejects.toThrow('503 Service Unavailable');
   });
 
+  it('cancels the active and unread lookahead bodies when an exact message read stops', async () => {
+    const cancelled: string[] = [];
+    const requested: string[] = [];
+    let startReading!: () => void;
+    const reading = new Promise<void>(resolve => { startReading = resolve; });
+    const controller = new AbortController();
+    const client = await createOpenCodeExternalSessionClient({
+      dialect: 'v1',
+      source,
+      env,
+      managedEndpointRead: async ({ pathAndQuery }) => {
+        const path = new URL(pathAndQuery, 'http://test').pathname;
+        const id = path.slice(path.lastIndexOf('/') + 1);
+        requested.push(id);
+        return { ok: true, status: 200, statusText: 'OK', headers: {}, body: new ReadableStream<Uint8Array>({
+          pull() { if (id === 'first') startReading(); },
+          cancel() { cancelled.push(id); },
+        }, { highWaterMark: 0 }) };
+      },
+    });
+    const messages = client.sessionMessagesGet({ sessionId: 'session-1', messageIds: ['first', 'second', 'third'], signal: controller.signal });
+    const first = messages[Symbol.asyncIterator]().next();
+    await reading;
+    expect(requested).toEqual(['first', 'second']);
+    const reason = new Error('test cancellation');
+    controller.abort(reason);
+    await expect(first).rejects.toBe(reason);
+    expect(cancelled.sort()).toEqual(['first', 'second']);
+  });
+
   it('routes managed JSON operations through the invocation-bound endpoint reader', async () => {
     const directFetch = vi.fn();
     const requests: string[] = [];

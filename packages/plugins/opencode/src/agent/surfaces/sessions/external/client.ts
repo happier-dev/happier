@@ -55,6 +55,8 @@ export type OpenCodeExternalSessionListCursor =
   | Readonly<{ kind: 'updatedAtMs'; updatedAtMs: number }>
   | Readonly<{ kind: 'sourceToken'; token: string }>;
 
+type OpenCodeMessagePage = Readonly<{ items: unknown[]; nextCursor: string | null }>;
+
 export type OpenCodeExternalSessionClient = Readonly<{
   sessionList: (opts: Readonly<{
     limit?: number;
@@ -66,17 +68,15 @@ export type OpenCodeExternalSessionClient = Readonly<{
     nextCursor: string | null;
   }>>;
   sessionGet: (opts: Readonly<{ sessionId: string; signal?: AbortSignal }>) => Promise<unknown>;
-  sessionMessageGet: (opts: Readonly<{ sessionId: string; messageId: string; signal?: AbortSignal }>) => Promise<unknown>;
+  sessionMessagesGet: (opts: Readonly<{ sessionId: string; messageIds: Iterable<string>; signal?: AbortSignal }>) => AsyncIterable<Readonly<{ messageId: string; message: unknown }>>;
   sessionStatusList: (opts?: Readonly<{ signal?: AbortSignal }>) => Promise<Record<string, { type?: string }>>;
   sessionMessagesList: (opts: Readonly<{
     sessionId: string;
     limit?: number;
     before?: string;
     signal?: AbortSignal;
-  }>) => Promise<Readonly<{
-    items: unknown[];
-    nextCursor: string | null;
-  }>>;
+  }>) => Promise<OpenCodeMessagePage>;
+  sessionMessageFirstPages: (opts: Readonly<{ sessionIds: Iterable<string>; signal?: AbortSignal }>) => AsyncIterable<Readonly<{ sessionId: string; page: OpenCodeMessagePage }>>;
   dispose: () => Promise<void>;
 }>;
 
@@ -199,15 +199,20 @@ function readSourceTokenSessionListCursor(
 async function readResponseText(
   response: Response,
   maxResponseBytes: number | undefined,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!response.body) return '';
 
   const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal?.addEventListener('abort', cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   try {
+    if (signal?.aborted) cancel();
     while (true) {
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       if (!value || value.byteLength === 0) continue;
       if (
@@ -223,6 +228,7 @@ async function readResponseText(
       totalBytes += value.byteLength;
     }
   } finally {
+    signal?.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
 
@@ -247,16 +253,30 @@ async function fetchJsonResponse<T>(
   maxResponseBytes: number | undefined,
   signal?: AbortSignal,
 ): Promise<Readonly<{ value: T; response: Response }>> {
+  const { response } = await openResponse(url, fetchFn, signal);
+  return await decodeJsonResponse<T>(url, response, maxResponseBytes, signal);
+}
+
+async function openResponse(url: string, fetchFn: OpenCodeFetch, signal?: AbortSignal) {
   const response = await fetchFn(url, {
     method: 'GET',
     ...(signal ? { signal } : {}),
   });
+  return { url, response };
+}
+
+async function decodeJsonResponse<T>(
+  url: string,
+  response: Response,
+  maxResponseBytes: number | undefined,
+  signal?: AbortSignal,
+): Promise<Readonly<{ value: T; response: Response }>> {
   if (!response.ok) {
-    await readResponseText(response, maxResponseBytes);
+    await readResponseText(response, maxResponseBytes, signal);
     throw new OpenCodeExternalSessionHttpError(response.status, `OpenCode HTTP GET ${url} failed: ${response.status} ${response.statusText}`);
   }
   return {
-    value: JSON.parse(await readResponseText(response, maxResponseBytes)) as T,
+    value: JSON.parse(await readResponseText(response, maxResponseBytes, signal)) as T,
     response,
   };
 }
@@ -268,6 +288,33 @@ async function fetchJson<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   return (await fetchJsonResponse<T>(url, fetchFn, maxResponseBytes, signal)).value;
+}
+
+async function* readWithLookahead<T>(input: Iterable<T>, open: (item: T) => ReturnType<typeof openResponse>) {
+  const items = input[Symbol.iterator]();
+  const startNext = () => {
+    const next = items.next();
+    if (next.done) return null;
+    const openNext = async () => {
+      try { return { ok: true as const, item: next.value, ...await open(next.value) }; }
+      catch (error) { return { ok: false as const, error }; }
+    };
+    return openNext();
+  };
+  // Start the next independent request while the consumer reads the current
+  // body. The next body stays on the transport's stream until it is needed.
+  let pending = startNext();
+  try {
+    while (pending) {
+      const current = pending;
+      pending = startNext();
+      const result = await current;
+      if (!result.ok) throw result.error;
+      yield result;
+    }
+  } finally {
+    void pending?.then(result => result.ok ? result.response.body?.cancel() : undefined).catch(() => undefined);
+  }
 }
 
 export function parseOpenCodeSessionStatusMap(
@@ -409,10 +456,48 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
     const value = await fetchJson<unknown>(buildRequestTarget(sessionPath(sessionId), sessionQuery), fetchFn, maxResponseBytes, signal);
     return v2 ? normalizeOpenCodeV2SessionInfo(readOpenCodeV2Data(value)) : value;
   };
-  const sessionMessageGet: OpenCodeExternalSessionClient['sessionMessageGet'] = async ({ sessionId, messageId, signal }) => {
-    const target = buildRequestTarget(`${sessionPath(sessionId)}/message/${identitySegment(messageId)}`, sessionQuery);
-    const value = await fetchJson<unknown>(target, fetchFn, maxResponseBytes, signal);
-    return v2 ? normalizeOpenCodeV2Message({ raw: readOpenCodeV2Data(value), sessionId, precedingUserMessageId: null }) : value;
+  const sessionMessagesGet: OpenCodeExternalSessionClient['sessionMessagesGet'] = async function* ({ sessionId, messageIds, signal }) {
+    const responses = readWithLookahead(messageIds, messageId => openResponse(
+      buildRequestTarget(`${sessionPath(sessionId)}/message/${identitySegment(messageId)}`, sessionQuery), fetchFn, signal,
+    ));
+    for await (const { item: messageId, url, response } of responses) {
+      const { value } = await decodeJsonResponse<unknown>(url, response, maxResponseBytes, signal);
+      yield { messageId, message: v2
+        ? normalizeOpenCodeV2Message({ raw: readOpenCodeV2Data(value), sessionId, precedingUserMessageId: null }) : value };
+    }
+  };
+  const openMessagePage = ({ sessionId, limit, before, signal }: Parameters<OpenCodeExternalSessionClient['sessionMessagesList']>[0]) => openResponse(
+    buildRequestTarget(`${sessionPath(sessionId)}/message`, {
+      ...sessionQuery,
+      ...(limit === undefined ? {} : { limit: String(Math.max(1, Math.trunc(limit))) }),
+      // The opaque V2 cursor carries its own order, so only send the cursor.
+      ...(before ? { [v2 ? 'cursor' : 'before']: before } : {}),
+    }), fetchFn, signal,
+  );
+  const readMessagePage = async (
+    { url, response }: Awaited<ReturnType<typeof openMessagePage>>, sessionId: string, signal?: AbortSignal,
+  ): Promise<OpenCodeMessagePage> => {
+    const { value } = await decodeJsonResponse<unknown>(url, response, maxResponseBytes, signal);
+    if (v2) {
+      const page = readOpenCodeV2MessagePage(value);
+      // Native V2 pages are newest-first. The transcript readers normalize
+      // each page chronologically to anchor messages to preceding user turns.
+      return {
+        items: [...normalizeOpenCodeV2Messages([...page.messages].reverse(), sessionId)],
+        nextCursor: page.nextCursor,
+      };
+    }
+    return {
+      items: parseOpenCodeArrayResponse(value, '/session/:id/message'),
+      nextCursor: response.headers.get('x-next-cursor'),
+    };
+  };
+  const sessionMessagesList: OpenCodeExternalSessionClient['sessionMessagesList'] = async opts =>
+    await readMessagePage(await openMessagePage(opts), opts.sessionId, opts.signal);
+  const sessionMessageFirstPages: OpenCodeExternalSessionClient['sessionMessageFirstPages'] = async function* ({ sessionIds, signal }) {
+    for await (const { item: sessionId, ...response } of readWithLookahead(sessionIds, id => openMessagePage({ sessionId: id, signal }))) {
+      yield { sessionId, page: await readMessagePage(response, sessionId, signal) };
+    }
   };
   const sessionStatusList: OpenCodeExternalSessionClient['sessionStatusList'] = async (opts) => {
     const raw = await fetchJson<unknown>(
@@ -426,7 +511,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   if (v2) {
     return {
       sessionGet,
-      sessionMessageGet,
+      sessionMessagesGet,
       sessionList: async ({ limit, search, cursor, signal }) => {
         const sourceToken = readSourceTokenSessionListCursor(cursor, params.dialect);
         // A continuation sends the token alone: it already carries the search,
@@ -453,35 +538,15 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
         };
       },
       sessionStatusList,
-      sessionMessagesList: async ({ sessionId, limit, before, signal }) => {
-        const page = readOpenCodeV2MessagePage(await fetchJson<unknown>(
-          buildRequestTarget(`${sessionPath(sessionId)}/message`, {
-            ...(limit === undefined ? {} : { limit: String(Math.max(1, Math.trunc(limit))) }),
-            // The opaque cursor carries its own order and the schema refuses to
-            // combine the two, so a continuation sends no `order`.
-            ...(before ? { cursor: before } : {}),
-          }),
-          fetchFn,
-          maxResponseBytes,
-          signal,
-        ));
-        // V2 defaults to `order: 'desc'` — newest first within the page, paging
-        // toward older messages, which is the same direction V1's `before`
-        // walked. Its readers window backwards from the end of a chronological
-        // page and anchor each assistant message to the user message before it,
-        // so the page is put back in ascending order before normalization.
-        return {
-          items: [...normalizeOpenCodeV2Messages([...page.messages].reverse(), sessionId)],
-          nextCursor: page.nextCursor,
-        };
-      },
+      sessionMessagesList,
+      sessionMessageFirstPages,
       dispose: async () => {},
     };
   }
 
   return {
     sessionGet,
-    sessionMessageGet,
+    sessionMessagesGet,
     sessionList: async ({ limit, search, cursor, signal }) => {
       const sessionCursor = readUpdatedAtMsSessionListCursor(cursor, params.dialect);
       const result = await fetchJsonResponse<unknown>(buildRequestTarget('/experimental/session', {
@@ -496,22 +561,8 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
       };
     },
     sessionStatusList,
-    sessionMessagesList: async ({ sessionId, limit, before, signal }) => {
-      const result = await fetchJsonResponse<unknown>(
-        buildRequestTarget(`${sessionPath(sessionId)}/message`, {
-          ...directoryQuery,
-          ...(limit === undefined ? {} : { limit: String(Math.max(1, Math.trunc(limit))) }),
-          ...(before ? { before } : {}),
-        }),
-        fetchFn,
-        maxResponseBytes,
-        signal,
-      );
-      return {
-        items: parseOpenCodeArrayResponse(result.value, '/session/:id/message'),
-        nextCursor: result.response.headers.get('x-next-cursor'),
-      };
-    },
+    sessionMessagesList,
+    sessionMessageFirstPages,
     dispose: async () => {},
   };
 }

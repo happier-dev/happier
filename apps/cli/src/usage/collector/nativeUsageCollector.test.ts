@@ -762,7 +762,11 @@ describe('consented native accounting collector', () => {
                             ...(sessionId === 'native-session' && appendedOutput !== undefined ? [paid(sessionId, 'appended', appendedOutput)] : []),
                         ] : []),
                     { headers: { 'content-type': 'application/json' } });
-                if (sessionId) { messageReads.push(sessionId); messageBytes += Buffer.byteLength(await response.clone().text()); }
+                if (sessionId) {
+                    messageReads.push(sessionId);
+                    const bytes = Buffer.byteLength(await response.clone().text());
+                    messageBytes += bytes;
+                }
                 if (exact) messageReads.push(`${exact[1]}/${exact[2]}`);
                 return { ok: response.ok, status: response.status, statusText: response.statusText,
                     headers: Object.fromEntries(response.headers.entries()), body: response.body };

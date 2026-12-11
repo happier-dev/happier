@@ -6,7 +6,7 @@ import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResul
   type AgentExternalSessionsReadAccountingResult, type AgentExternalSessionsResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { createOpenCodeExternalSessionClient, type OpenCodeExternalSessionSource,
-  type OpenCodeExternalSessionListCursor } from '../surfaces/sessions/external/client.js';
+  type OpenCodeExternalSessionClient, type OpenCodeExternalSessionListCursor } from '../surfaces/sessions/external/client.js';
 import type { OpenCodeServerDialect } from '../runtime/server/dialect.js';
 import { readNonBlankOpaqueIdentifier } from '../runtime/server/openCodeParsing.js';
 import { normalizeOpenCodePaidUsage } from './paidUsage.js';
@@ -32,6 +32,10 @@ function decode(raw: string): Cursor | null {
   } catch { return null; }
 }
 
+function readAssistantInfo(message: unknown): Record<string, unknown> | null {
+  return isRecord(message) && isRecord(message.info) && message.info.role === 'assistant' ? message.info : null;
+}
+
 export async function readOpenCodeNativeAccounting(request: AgentExternalSessionsReadAccountingRequest,
   source: OpenCodeExternalSessionSource, dialect: OpenCodeServerDialect): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>> {
   const ok = (value: AgentExternalSessionsReadAccountingResult): AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult> => ({ ok: true, value });
@@ -50,15 +54,21 @@ export async function readOpenCodeNativeAccounting(request: AgentExternalSession
   const cursor: Cursor = { v: 1, source: identity, sessions: { ...previous?.sessions }, incomplete: previous?.incomplete ?? false };
   const observations: AgentExternalSessionAccountingObservation[] = [];
   const client = await createOpenCodeExternalSessionClient({ source, dialect, managedEndpointRead: request.managedEndpointRead });
+  const { signal } = request;
+  const checkActive = () => {
+    const stopped = getAgentExternalSessionsInvocationFailure(request);
+    if (stopped) throw stopped;
+  };
   let changed = !previous;
   try {
     let listCursor: OpenCodeExternalSessionListCursor | undefined;
     const seen = new Set<string>(); const pageCursors = new Set<string>();
     do {
-      const stopped = getAgentExternalSessionsInvocationFailure(request); if (stopped) return stopped;
+      checkActive();
       const page = changedSessionIds
-        ? { items: await Promise.all(changedSessionIds.map(sessionId => client.sessionGet({ sessionId, signal: request.signal }))), nextCursor: null }
-        : await client.sessionList({ signal: request.signal, ...(listCursor ? { cursor: listCursor } : {}) });
+        ? { items: await Promise.all(changedSessionIds.map(sessionId => client.sessionGet({ sessionId, signal }))), nextCursor: null }
+        : await client.sessionList({ signal, ...(listCursor ? { cursor: listCursor } : {}) });
+      const sessions = new Map<string, Record<string, unknown>>();
       for (const [index, raw] of page.items.entries()) {
         if (!isRecord(raw)) { if (changedSessionIds) return ok({ outcome: 'read_failed' }); cursor.incomplete = true; continue; }
         const id = readNonBlankOpaqueIdentifier(raw.id); if (!id) { if (changedSessionIds) return ok({ outcome: 'read_failed' }); cursor.incomplete = true; continue; }
@@ -69,11 +79,15 @@ export async function readOpenCodeNativeAccounting(request: AgentExternalSession
           if (source.directory && raw.directory !== source.directory) continue;
         }
         seen.add(id);
+        sessions.set(id, raw);
+      }
+      const readSession = async (id: string, raw: Record<string, unknown>,
+        firstPage?: Awaited<ReturnType<OpenCodeExternalSessionClient['sessionMessagesList']>>) => {
         const updated = isRecord(raw.time) ? number(raw.time.updated) : null;
         const old = previous?.sessions[id];
-        // Native message accounting can settle without changing Session.time.updated.
-        // Message IDs, not the Session timestamp, own the accounting frontier.
-        if (!old || old.updated !== updated) changed = true;
+        // Session membership detects a replaced source. Metadata timestamps
+        // change independently of accounting and do not advance the checkpoint.
+        if (!old) changed = true;
         const facts = old?.facts ?? {};
         const recordMessage = (info: Record<string, unknown>) => {
           const inferenceId = readNonBlankOpaqueIdentifier(info.id);
@@ -94,29 +108,38 @@ export async function readOpenCodeNativeAccounting(request: AgentExternalSession
         };
         const exact = changedSessionIds ? changedInferences.get(id) : undefined;
         if (exact) {
-          for (const inferenceId of exact) {
-            const stopped = getAgentExternalSessionsInvocationFailure(request); if (stopped) return stopped;
-            const message = await client.sessionMessageGet({ sessionId: id, messageId: inferenceId, signal: request.signal });
-            const info = isRecord(message) && isRecord(message.info) ? message.info : null;
-            if (!info || info.id !== inferenceId || info.sessionID !== id || info.role !== 'assistant') return ok({ outcome: 'read_failed' });
+          checkActive();
+          for await (const { messageId, message } of client.sessionMessagesGet({ sessionId: id, messageIds: exact, signal })) {
+            checkActive();
+            const info = readAssistantInfo(message);
+            if (!info || info.id !== messageId || info.sessionID !== id) throw new Error('OpenCode returned different message accounting.');
             recordMessage(info);
           }
         } else {
           let before: string | undefined;
           const messageCursors = new Set<string>();
           do {
-            const stopped = getAgentExternalSessionsInvocationFailure(request); if (stopped) return stopped;
-            const messages = await client.sessionMessagesList({ sessionId: id, signal: request.signal, ...(before ? { before } : {}) });
+            checkActive();
+            const messages = firstPage ?? await client.sessionMessagesList({ sessionId: id, signal, ...(before ? { before } : {}) });
+            firstPage = undefined;
             for (const message of messages.items) {
-              const info = isRecord(message) && isRecord(message.info) ? message.info : null;
-              if (info?.role === 'assistant') recordMessage(info);
+              const info = readAssistantInfo(message);
+              if (info) recordMessage(info);
             }
             if (!messages.nextCursor) break;
-            if (messageCursors.has(messages.nextCursor)) return ok({ outcome: 'read_failed' });
+            if (messageCursors.has(messages.nextCursor)) throw new Error('OpenCode message continuation did not advance.');
             messageCursors.add(messages.nextCursor); before = messages.nextCursor;
           } while (true);
         }
+        checkActive();
         cursor.sessions[id] = { updated, facts };
+      };
+      if (changedSessionIds) {
+        for (const [id, raw] of sessions) await readSession(id, raw);
+      } else {
+        for await (const { sessionId, page: firstPage } of client.sessionMessageFirstPages({ sessionIds: sessions.keys(), signal })) {
+          await readSession(sessionId, sessions.get(sessionId)!, firstPage);
+        }
       }
       if (!page.nextCursor) break;
       if (pageCursors.has(page.nextCursor)) return ok({ outcome: 'read_failed' });
