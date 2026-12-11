@@ -1,6 +1,6 @@
 import type { Message } from '@happier-dev/session-core/messages';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
+import { sessionMessageReplyKey } from '@/sync/domains/session/input/sessionMessageReplyKey';
 import { readReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
 import { areSessionValuesDeepEqual } from './domains/areStoredSessionsEqual';
 import type { SessionMessageChange } from './sessionMessageChanges';

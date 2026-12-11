@@ -4,6 +4,7 @@ import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/prot
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { sessionMessageReplyKey, type SessionMessageReplyKey } from '@/sync/domains/session/input/sessionMessageReplyKey';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
@@ -60,8 +61,8 @@ export function readSessionMessageReplyInput(params: SessionMessageInputReadPara
     });
 }
 
-export type SessionMessageReplyKey = Readonly<{ sessionId: string; localId: string }>;
-export function sessionMessageReplyKey(input: SessionMessageReplyKey): string { return JSON.stringify([input.sessionId, input.localId]); }
+// The key is a leaf the store reads without this transport; it stays importable from here for existing callers.
+export { sessionMessageReplyKey, type SessionMessageReplyKey };
 
 type BatchBorrower = Readonly<{ keys: readonly SessionMessageReplyKey[]; isCurrent?: () => boolean;
     resolve: (rows: ReadonlyMap<string, SessionMessageReplyReadResultV1>) => void }>;

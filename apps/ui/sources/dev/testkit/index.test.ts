@@ -46,11 +46,14 @@ describe('UI testkit barrel', () => {
         expect(barrelSource).not.toContain("./fixtures/agentCatalogFixtures");
     });
 
+    // The guard covers the leaf readers only. PageHeader and the Item row (so SegmentedChoiceItem) are composed
+    // surfaces: header and row copy go through the mounted Action front door (25d93bc5944, 41de97acbba), folded
+    // choosers publish current-UI-context commands (67b0f5ec794) and every Popover mounts the modal plugin
+    // presentation scope (491bbf42bd5). Those are deliberate, tested product contracts (UI SYSTEM ORCH ruling,
+    // 2026-12-11), so they are not imported here.
     it('loads shared text and material readers without the aggregate store hooks or command runtime', async () => {
         await import('@/components/ui/text/Text');
         await import('@/components/ui/glass/useGlassMaterialSettings');
-        await import('@/components/ui/lists/SegmentedChoiceItem');
-        await import('@/components/ui/layout/PageHeader');
         const cache = (globalThis as {
             __vitest_worker__?: { moduleCache?: ReadonlyMap<string, { exports?: unknown }> };
         }).__vitest_worker__?.moduleCache;
