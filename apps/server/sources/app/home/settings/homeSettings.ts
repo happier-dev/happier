@@ -52,7 +52,7 @@ export {
     readStoredHomeSettingsForStartup,
     type HomeSettingsRecord,
 };
-import { refreshAuthDiagnosticsLogsFlag } from "./authDiagnosticsFlag";
+import { applyCommittedDiagnosticsFlags } from "./authDiagnosticsFlag";
 
 /**
  * The persisted Home settings (plan `2026-09-26-home-owner-console` §3.1 "Persisted Home settings").
@@ -440,6 +440,7 @@ export async function setHomeSettingsInTx(
     if (changes.length === 0) {
         // The final owner check still needs the actor's publication lock when there is no wake.
         await acquireAccountChangePublicationLocksInTx(tx, [input.actorAccountId], { intent: "serializing" });
+        afterTx(tx, () => applyCommittedDiagnosticsFlags(current));
         return { status: "applied", projection: await projectRecordInTx(tx, current, registry) };
     }
 
@@ -492,6 +493,7 @@ export async function setHomeSettingsInTx(
     };
     const projection = await projectRecordInTx(tx, nextRecord, registry);
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
+    afterTx(tx, () => applyCommittedDiagnosticsFlags(nextRecord));
     return { status: "applied", projection };
 }
 
@@ -511,15 +513,10 @@ export async function setHomeSettings(
             throw error;
         }
     };
-    const result = await (async () => {
-        try {
-            return await attempt();
-        } catch (error) {
-            if (!(error instanceof HomeSettingsMutationAbortError) || error.status !== "revision_conflict") throw error;
-            return await attempt();
-        }
-    })();
-    // Refresh the in-process diagnostics flag after a successful settings request.
-    if (result.status === "applied") await refreshAuthDiagnosticsLogsFlag();
-    return result;
+    try {
+        return await attempt();
+    } catch (error) {
+        if (!(error instanceof HomeSettingsMutationAbortError) || error.status !== "revision_conflict") throw error;
+        return await attempt();
+    }
 }

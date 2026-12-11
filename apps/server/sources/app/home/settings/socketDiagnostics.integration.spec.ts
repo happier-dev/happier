@@ -46,6 +46,7 @@ describe("transcript diagnostics Home read cost", () => {
 
         expect((await setHomeSettings({ actorAccountId: owner.id,
             write: { expectedRevision: 0, values: { HAPPIER_SOCKET_MESSAGE_DIAGNOSTIC_LOGS: true } } })).status).toBe("applied");
+        expect(settingsReads()).toHaveLength(1);
         logging.log.mockClear();
         logging.debug.mockClear();
         await send();
@@ -54,6 +55,7 @@ describe("transcript diagnostics Home read cost", () => {
 
         expect((await setHomeSettings({ actorAccountId: owner.id,
             write: { expectedRevision: 1, values: { HAPPIER_SOCKET_MESSAGE_DIAGNOSTIC_LOGS: false } } })).status).toBe("applied");
+        expect(settingsReads()).toHaveLength(1);
         logging.log.mockClear();
         logging.debug.mockClear();
         await send();
