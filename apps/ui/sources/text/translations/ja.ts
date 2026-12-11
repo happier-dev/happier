@@ -3724,6 +3724,7 @@ export const ja: TranslationStructure = {
 
   common: {
     preview: 'プレビュー',
+    demo: { label: "デモ", menuA11y: "デモのオプション", reset: "デモをリセット", resetDetail: "ストーリーを最初から", getHappier: "Happier を入手", getHappierDetail: "自分のエージェントで使う", notInDemo: "デモでは使えません", notInDemoReason: "自分のマシンとアカウントが必要です。", tryThis: "試してみよう", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done}/${total}`, hideTryThis: "「試してみよう」を隠す", goalApprove: "プレビューを承認", goalInspect: "差分かターミナルを開く", goalCollaborate: "スレッドかワークフローを開く", goalDone: ({ goal }: { goal: string }) => `${goal}（完了）`, goalPalette: "コマンドパレットを開く" },
     apply: "適用",
     hide: "非表示",
     stop: "停止",

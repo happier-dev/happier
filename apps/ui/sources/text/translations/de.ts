@@ -3413,6 +3413,7 @@ export const de: TranslationStructure = {
 
 	    common: {
         preview: 'Vorschau',
+        demo: { label: "Demo", menuA11y: "Demo-Optionen", reset: "Demo zurücksetzen", resetDetail: "Die Geschichte neu starten", getHappier: "Happier holen", getHappierDetail: "Mit deinen eigenen Agents nutzen", notInDemo: "Nicht in der Demo", notInDemoReason: "Dafür brauchst du deine eigene Maschine und dein Konto.", tryThis: "Probier das", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done} von ${total}`, hideTryThis: "„Probier das“ ausblenden", goalApprove: "Vorschau freigeben", goalInspect: "Diff oder Terminal öffnen", goalCollaborate: "Thread oder Workflow öffnen", goalDone: ({ goal }: { goal: string }) => `${goal}, erledigt`, goalPalette: "Befehlspalette öffnen" },
         apply: "Anwenden",
         hide: "Ausblenden",
         stop: "Stoppen",

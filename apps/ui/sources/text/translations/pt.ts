@@ -3779,6 +3779,7 @@ export const pt: TranslationStructure = {
 
   common: {
     preview: 'Pré-visualizar',
+    demo: { label: "Demo", menuA11y: "Opções da demo", reset: "Repor a demo", resetDetail: "Recomeçar a história", getHappier: "Obter o Happier", getHappierDetail: "Use com os seus próprios agentes", notInDemo: "Não está na demo", notInDemoReason: "Precisa da sua própria máquina e conta.", tryThis: "Experimente", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done} de ${total}`, hideTryThis: "Ocultar Experimente", goalApprove: "Aprovar a pré-visualização", goalInspect: "Abrir um diff ou terminal", goalCollaborate: "Abrir um tópico ou Workflow", goalDone: ({ goal }: { goal: string }) => `${goal}, concluído`, goalPalette: "Abrir a paleta de comandos" },
     apply: "Aplicar",
     hide: "Ocultar",
     stop: "Parar",

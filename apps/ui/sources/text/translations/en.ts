@@ -3184,6 +3184,7 @@ const enWebCryptoGate = {
 
 const enCommon = {
   preview: 'Preview',
+  demo: { label: "Demo", menuA11y: "Demo options", reset: "Reset demo", resetDetail: "Start the story over", getHappier: "Get Happier", getHappierDetail: "Run it with your own agents", notInDemo: "Not in the demo", notInDemoReason: "This needs your own machine and account.", tryThis: "Try this", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done} of ${total}`, hideTryThis: "Hide Try this", goalApprove: "Approve the preview", goalInspect: "Open a diff or terminal", goalCollaborate: "Open a thread or Workflow", goalDone: ({ goal }: { goal: string }) => `${goal}, done`, goalPalette: "Open the command palette" },
   apply: "Apply",
   hide: "Hide",
   stop: "Stop",

@@ -3543,6 +3543,7 @@ export const zhHans: TranslationStructure = {
 
   common: {
     preview: '预览',
+    demo: { label: "演示", menuA11y: "演示选项", reset: "重置演示", resetDetail: "从头开始这个故事", getHappier: "获取 Happier", getHappierDetail: "用你自己的智能体运行", notInDemo: "演示中不可用", notInDemoReason: "需要你自己的机器和账户。", tryThis: "试试这些", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done}/${total}`, hideTryThis: "隐藏“试试这些”", goalApprove: "批准预览", goalInspect: "打开差异或终端", goalCollaborate: "打开讨论串或工作流", goalDone: ({ goal }: { goal: string }) => `${goal}（已完成）`, goalPalette: "打开命令面板" },
     apply: "应用",
     hide: "隐藏",
     stop: "停止",

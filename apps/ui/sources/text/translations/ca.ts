@@ -3569,6 +3569,7 @@ export const ca: TranslationStructure = {
 
     common: {
         preview: 'Previsualitza',
+        demo: { label: "Demo", menuA11y: "Opcions de la demo", reset: "Restableix la demo", resetDetail: "Torna a començar la història", getHappier: "Aconsegueix Happier", getHappierDetail: "Fes-lo servir amb els teus agents", notInDemo: "No és a la demo", notInDemoReason: "Necessita la teva pròpia màquina i compte.", tryThis: "Prova això", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done} de ${total}`, hideTryThis: "Amaga Prova això", goalApprove: "Aprova la previsualització", goalInspect: "Obre un diff o terminal", goalCollaborate: "Obre un fil o Workflow", goalDone: ({ goal }: { goal: string }) => `${goal}, fet`, goalPalette: "Obre la paleta d’ordres" },
         apply: "Aplica",
         hide: "Amaga",
         stop: "Atura",

@@ -3573,6 +3573,7 @@ export const fr: TranslationStructure = {
 
   common: {
     preview: 'Aperçu',
+    demo: { label: "Démo", menuA11y: "Options de la démo", reset: "Réinitialiser la démo", resetDetail: "Recommencer l’histoire", getHappier: "Obtenir Happier", getHappierDetail: "Utilisez-le avec vos propres agents", notInDemo: "Pas dans la démo", notInDemoReason: "Il faut votre propre machine et votre compte.", tryThis: "À essayer", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done} sur ${total}`, hideTryThis: "Masquer À essayer", goalApprove: "Approuver l’aperçu", goalInspect: "Ouvrir un diff ou terminal", goalCollaborate: "Ouvrir un fil ou Workflow", goalDone: ({ goal }: { goal: string }) => `${goal}, fait`, goalPalette: "Ouvrir la palette de commandes" },
     apply: "Appliquer",
     hide: "Masquer",
     stop: "Arrêter",

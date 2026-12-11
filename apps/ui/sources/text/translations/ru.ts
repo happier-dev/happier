@@ -3589,6 +3589,7 @@ export const ru: TranslationStructure = {
 
   common: {
     preview: 'Предпросмотр',
+    demo: { label: "Демо", menuA11y: "Параметры демо", reset: "Сбросить демо", resetDetail: "Начать историю заново", getHappier: "Установить Happier", getHappierDetail: "Работайте со своими агентами", notInDemo: "Недоступно в демо", notInDemoReason: "Нужны своя машина и аккаунт.", tryThis: "Попробуйте", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done} из ${total}`, hideTryThis: "Скрыть «Попробуйте»", goalApprove: "Одобрить превью", goalInspect: "Открыть diff или терминал", goalCollaborate: "Открыть тред или Workflow", goalDone: ({ goal }: { goal: string }) => `${goal}, выполнено`, goalPalette: "Открыть палитру команд" },
     apply: "Применить",
     hide: "Скрыть",
     stop: "Остановить",
