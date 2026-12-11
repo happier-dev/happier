@@ -221,7 +221,6 @@ jobs:
 
   resolve_validation_profile:
     name: Resolve bounded validation profile
-    needs: [verify_candidate]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -259,8 +258,8 @@ jobs:
           VALIDATION_PROFILE: ${{ inputs.validation_profile }}
           INCLUDE_VALIDATION_SUITES: ${{ inputs.include_validation_suites }}
           WAIVE_VALIDATION_SUITES: ${{ inputs.waive_validation_suites }}
-          CANDIDATE_CLI_VERSION: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && inputs.candidate_cli_version || '' }}
-          CANDIDATE_SERVER_VERSION: ${{ needs.verify_candidate.outputs.server_verified == 'true' && inputs.candidate_server_version || '' }}
+          CANDIDATE_CLI_VERSION: ${{ inputs.candidate_cli_version }}
+          CANDIDATE_SERVER_VERSION: ${{ inputs.candidate_server_version }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           RISK_CLI_UPGRADE: ${{ inputs.risk_cli_upgrade }}
           RISK_SESSION_CONTINUITY: ${{ inputs.risk_session_continuity }}
@@ -282,7 +281,7 @@ jobs:
 
   verify:
     name: Verify (tests.yml)
-    needs: [verify_candidate, resolve_validation_profile]
+    needs: [resolve_validation_profile]
     if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' && needs.resolve_validation_profile.outputs.any_suite_selected == 'true' }}
     permissions:
       contents: read
@@ -306,18 +305,18 @@ jobs:
       run_release_contracts: false
       run_installers_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_installers_smoke) }}
       installers_channel: ${{ inputs.channel == 'production' && 'stable' || inputs.channel == 'dev' && 'dev' || 'preview' }}
-      installers_source: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && 'published-tag' || 'published-channel' }}
-      installers_ref: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
+      installers_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'published-channel' }}
+      installers_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
       run_binary_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_binary_smoke) }}
       run_build_smoke: false
       run_cli_update_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_cli_update_continuity) }}
-      cli_update_to_source: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && 'published-tag' || 'local-build' }}
-      cli_update_to_ref: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
+      cli_update_to_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'local-build' }}
+      cli_update_to_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
       run_daemon_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_daemon_continuity) }}
       run_session_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_session_continuity) }}
       run_release_assets_docker: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_release_assets_docker) }}
-      relay_upgrade_to_source: ${{ needs.verify_candidate.outputs.server_verified == 'true' && 'published-tag' || 'local-build' }}
-      relay_upgrade_to_ref: ${{ needs.verify_candidate.outputs.server_verified == 'true' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
+      relay_upgrade_to_source: ${{ inputs.candidate_server_version != '' && 'published-tag' || 'local-build' }}
+      relay_upgrade_to_ref: ${{ inputs.candidate_server_version != '' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
       run_self_host_systemd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_systemd) }}
       run_self_host_launchd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_launchd) }}
       run_self_host_schtasks: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_schtasks) }}

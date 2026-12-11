@@ -76,7 +76,7 @@ test('release workflow publishes server runner only when explicitly requested', 
     /publish_server_runtime:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-server-runtime\.yml/,
     'server runtime publishing should be handled by a dedicated workflow (decoupled from SaaS deploy)',
   );
-  for (const [environment, channel] of [['production', 'stable'], ['preview', 'preview'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_server_runtime.with.channel, { environment }, {}), channel);
+  for (const [environment, channel] of [['production', 'stable'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_server_runtime.with.channel, { environment }, {}), channel);
   assert.match(
     raw,
     /publish_server_runtime:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
@@ -171,7 +171,7 @@ test('release workflow can publish self-host UI web bundle via a dedicated workf
     /publish_ui_web:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-ui-web\.yml/,
     'self-host UI web bundle publishing should be handled by a dedicated workflow',
   );
-  for (const [environment, channel] of [['production', 'stable'], ['preview', 'preview'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_ui_web.with.channel, { environment }, {}), channel);
+  for (const [environment, channel] of [['production', 'stable'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_ui_web.with.channel, { environment }, {}), channel);
   assert.match(
     raw,
     /publish_ui_web:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
@@ -186,7 +186,7 @@ test('release workflow can publish self-host UI web bundle via a dedicated workf
 
 test('release workflow routes docker publishing through stable for production and preview for preview', async () => {
   const raw = await loadWorkflow('release-channel.yml');
-  for (const [environment, channel] of [['production', 'stable'], ['preview', 'preview'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_docker.with.channel, { environment }, {}), channel);
+  for (const [environment, channel] of [['production', 'stable'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_docker.with.channel, { environment }, {}), channel);
   assert.match(
     raw,
     /publish_docker:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
@@ -256,11 +256,16 @@ test('release-npm is compatible with npm trusted publishing (OIDC)', async () =>
 test('release-npm installs Sapling before cli integration tests', async () => {
   const raw = await loadWorkflow('release-npm.yml');
 
-  assert.match(
-    raw,
-    /release:[\s\S]*?runs-on:\s*ubuntu-22\.04/,
-    'release-npm should pin ubuntu-22.04 because the Sapling installer is Ubuntu 22.04 specific',
-  );
+  const runner = parse(raw).jobs.release['runs-on'];
+  for (const publish_cli of [false, true]) {
+    for (const run_tests of [false, true]) {
+      assert.equal(
+        evaluate(runner, { publish_cli, run_tests }, {}),
+        publish_cli && run_tests ? 'ubuntu-22.04' : 'ubuntu-24.04',
+        `release runner for cli=${publish_cli}, tests=${run_tests}`,
+      );
+    }
+  }
   assert.doesNotMatch(
     raw,
     /MINISIGN_|bootstrap-minisign|release-prepare-binary-assets/,

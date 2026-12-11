@@ -1258,6 +1258,10 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       let resolveBound!: () => void;
       const bound = new Promise<void>((resolve) => { resolveBound = resolve; });
       ensureSessionMachineAccessKeyBindingMock.mockImplementationOnce(async () => { resolveBound(); });
+      // Recovered sessions are reconciled from the machine socket's onConnect, as in production.
+      harness.apiMachine.connect.mockImplementationOnce((params?: { onConnect?: () => void | Promise<void> }) => {
+        void params?.onConnect?.();
+      });
       const { startDaemon } = await import('./startDaemon');
       run = startDaemon();
 

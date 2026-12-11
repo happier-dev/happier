@@ -214,7 +214,7 @@
     "@elevenlabs/client": "1.8.0",
     "@elevenlabs/react": "1.6.2",
     "@elevenlabs/react-native": "1.2.2",
-    "livekit-client": "2.16.1",
+    "livekit-client": "2.26.3",
     "tar": "7.5.22",
     "vite@^5.0.0 || ^6.0.0 || ^7.0.0-0": "7.3.2",
     "vitest/vite": "7.3.2",

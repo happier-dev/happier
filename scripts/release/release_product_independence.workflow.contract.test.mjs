@@ -6,7 +6,7 @@ import test from 'node:test';
 import { parse } from 'yaml';
 
 const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
-const evaluate = (expression, needs, environment = 'preview') => evaluateCondition(expression, { dry_run: false, resume_run_id: '', environment }, needs);
+const evaluate = (expression, needs, environment = 'production') => evaluateCondition(expression, { dry_run: false, resume_run_id: '', environment }, needs);
 
 
 test('one shared verification preserves each product promotion despite sibling failures', () => {
@@ -56,7 +56,6 @@ test('web deployment requires its signed candidate while unrelated products may 
   needs.plan.result = 'success';
   needs.prepare_ui.result = 'skipped';
   needs.finalize_ui.result = 'skipped';
-  needs.promote_preview.result = 'success';
   needs.plan.outputs = { value: JSON.stringify({ deploy_ui_requested: 'true', deploy_ui_web: 'true', deploy_ui_desktop_mode: 'none' }) };
   for (const result of ['false', '']) {
     needs.verify_candidates.outputs.ui_web_verified = result;
@@ -103,7 +102,7 @@ test('dev publishes each verified sibling with dev references and no standard si
   needs.verify_candidates.result = 'success';
   needs.finalize_ui.result = 'success';
   needs.prepare_ui.result = 'success';
-  for (const id of ['promote_main', 'promote_preview', 'sync_dev', 'promote_github_latest', 'prepare_ui', 'publish_ui_native', 'publish_ui_apk', 'deploy_ui', 'deploy_server', 'deploy_website', 'deploy_docs', 'publish_homebrew_tap']) {
+  for (const id of ['promote_main', 'sync_dev', 'promote_github_latest', 'prepare_ui', 'publish_ui_native', 'publish_ui_apk', 'deploy_ui', 'deploy_server', 'deploy_website', 'deploy_docs', 'publish_homebrew_tap']) {
     assert.equal(evaluateCondition(workflow.jobs[id].if, inputs, needs), false, `${id} must be standard-only`);
   }
   assert.equal(evaluateCondition(workflow.jobs.publish_npm.with.npm_tag, inputs, needs), 'dev');

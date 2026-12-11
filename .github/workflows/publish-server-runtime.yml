@@ -551,13 +551,8 @@ jobs:
           node-version-file: .node-version
       - name: Enable trusted control Yarn
         uses: ./.github/actions/enable-corepack-yarn
-      - name: Install artifact verifier dependencies
-        uses: ./.github/actions/install-yarn-dependencies
-        env:
-          YARN_PRODUCTION: "false"
-          npm_config_production: "false"
-          HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Install minisign only from trusted control bytes
         uses: ./.github/actions/bootstrap-minisign
       - name: Create narrowly scoped publish token
@@ -619,13 +614,8 @@ jobs:
           node-version-file: .node-version
       - name: Enable trusted control Yarn
         uses: ./.github/actions/enable-corepack-yarn
-      - name: Install artifact verifier dependencies
-        uses: ./.github/actions/install-yarn-dependencies
-        env:
-          YARN_PRODUCTION: "false"
-          npm_config_production: "false"
-          HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Install minisign only from trusted control bytes
         uses: ./.github/actions/bootstrap-minisign
       - name: Create narrowly scoped publish token

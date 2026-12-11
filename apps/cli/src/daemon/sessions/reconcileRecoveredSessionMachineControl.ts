@@ -1,3 +1,5 @@
+import type { TrackedSession } from '../types';
+
 import { SessionWorkspaceLocationV1Schema } from '@happier-dev/protocol';
 
 import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
@@ -45,4 +47,55 @@ export async function reconcileRecoveredSessionMachineControl(params: Readonly<{
       return next;
     },
   });
+}
+
+/** Pending recovery belongs to the daemon; a failed binding is retried on reconnect. */
+export function createRecoveredSessionMachineControlReconciler(params: Readonly<{
+  credentials: Credentials;
+  machineId: string;
+  recoveredSessionIds: Iterable<string>;
+  getLiveSessions: () => Iterable<Pick<TrackedSession, 'happySessionId' | 'pid' | 'sessionRunnerPid'>>;
+  isMachineReady: () => boolean;
+  onError: (error: unknown, sessionId: string) => void;
+}>) {
+  const pending = new Set(params.recoveredSessionIds);
+  let inFlight: Promise<void> | null = null;
+  const reconcileOne = async (sessionId: string, tracked: Pick<TrackedSession, 'pid' | 'sessionRunnerPid'> | undefined) => {
+    if (!pending.has(sessionId)) return;
+    if (!tracked) {
+      pending.delete(sessionId);
+      return;
+    }
+    try {
+      await reconcileRecoveredSessionMachineControl({
+        credentials: params.credentials, sessionId, machineId: params.machineId,
+        runnerPid: tracked.sessionRunnerPid ?? tracked.pid,
+      });
+      pending.delete(sessionId);
+    } catch (error) {
+      params.onError(error, sessionId);
+    }
+  };
+  const reconcilePending = async (): Promise<void> => {
+    if (!params.isMachineReady() || pending.size === 0) return;
+    if (inFlight) {
+      await inFlight;
+      if (!params.isMachineReady() || pending.size === 0) return;
+    }
+    const live = new Map([...params.getLiveSessions()].flatMap(tracked => {
+      const id = tracked.happySessionId?.trim();
+      return id ? [[id, tracked] as const] : [];
+    }));
+    inFlight = (async () => {
+      for (const sessionId of pending) await reconcileOne(sessionId, live.get(sessionId));
+    })().finally(() => { inFlight = null; });
+    await inFlight;
+  };
+  const reconcileSession = async (sessionId: string): Promise<void> => {
+    pending.add(sessionId);
+    if (!params.isMachineReady()) return;
+    const tracked = [...params.getLiveSessions()].find(session => session.happySessionId?.trim() === sessionId);
+    await reconcileOne(sessionId, tracked);
+  };
+  return { reconcilePending, reconcileSession };
 }

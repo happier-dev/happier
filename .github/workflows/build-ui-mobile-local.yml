@@ -130,6 +130,10 @@ on:
         default: ""
         type: string
   workflow_call:
+    outputs:
+      android_apk_published:
+        description: "true only when this run signed and published the rolling Android APK"
+        value: ${{ jobs.publish_android_apk.outputs.published }}
     inputs:
       source_ref:
         required: false
@@ -364,6 +368,8 @@ jobs:
           echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           ccache --version
+      # Gradle/ccache stores are restored into signed builds without being re-verified against source.
+      # Snapshot on native configuration/source changes, rather than JS lock churn.
       - name: Restore Android native build inputs
         id: android_native_cache
         if: inputs.native_build_mode == 'local'
@@ -373,7 +379,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'yarn.lock', 'patches/**') }}
+          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/scripts/patch*', 'apps/ui/modules/**/android/**', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/android/**', 'patches/react-native*.patch', 'patches/expo*.patch') }}
           restore-keys: |
             android-native-v1-${{ runner.os }}-
       - name: EAS build (pipeline)
@@ -410,7 +416,7 @@ jobs:
       - name: Save Android native build inputs
         # Saved even when Gradle fails, so the retry reuses what was downloaded instead of
         # re-fetching from Maven Central (which rate-limits hosted runners with HTTP 429).
-        if: always() && inputs.native_build_mode == 'local' && steps.android_native_cache.outcome == 'success' && steps.android_native_cache.outputs.cache-hit != 'true'
+        if: always() && inputs.native_build_mode == 'local' && steps.android_native_cache.outcome == 'success' && steps.android_native_cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -471,6 +477,8 @@ jobs:
     permissions:
       contents: write
     environment: release-shared
+    outputs:
+      published: ${{ steps.publish_apk.outputs.published }}
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -501,6 +509,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
       - name: Sign and publish APK with trusted control
+        id: publish_apk
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           GH_REPO: ${{ github.repository }}
@@ -523,6 +532,7 @@ jobs:
             --version "$APP_VERSION" \
             --target-sha "$AUTHORIZED_SHA" \
             --release-message="$RELEASE_MESSAGE"
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
   build_ios:
     continue-on-error: ${{ inputs.ios_best_effort }}
@@ -607,6 +617,15 @@ jobs:
         uses: ./.github/actions/install-yarn-dependencies
         with:
           args: --frozen-lockfile --ignore-engines
+      - name: Restore iOS native build inputs
+        id: ios_native_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          # EAS local host builds run pod install; keep its download cache only.
+          path: ~/Library/Caches/CocoaPods
+          key: ios-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/modules/**/*.podspec', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/*.podspec', 'patches/react-native*.patch', 'patches/expo*.patch') }}
+          restore-keys: |
+            ios-native-v1-${{ runner.os }}-
       - name: EAS build (pipeline)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -639,6 +658,12 @@ jobs:
             --release-message="$RELEASE_MESSAGE" \
             ${store_args[@]+"${store_args[@]}"} \
             --secrets-source env
+      - name: Save iOS native build inputs
+        if: always() && steps.ios_native_cache.outcome == 'success' && steps.ios_native_cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ steps.ios_native_cache.outputs.cache-primary-key }}
       - name: Dispatch exact TestFlight reconciliation
         if: ${{ inputs.action == 'build_and_submit' }}
         env:

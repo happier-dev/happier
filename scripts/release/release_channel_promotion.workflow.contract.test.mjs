@@ -22,7 +22,7 @@ for (const id of Object.keys(jobs)) ancestors(id);
 
 test('channel branches move only after every selected publication and deployment settles successfully', () => {
   const effects = Object.keys(jobs).filter((id) => /^(publish_|deploy_)/.test(id) && id !== 'deploy_plan');
-  for (const [id, environment] of [['promote_main', 'production'], ['promote_preview', 'preview']]) {
+  for (const [id, environment] of [['promote_main', 'production']]) {
     const dependencies = ancestors(id);
     for (const effect of effects) {
       assert.ok(dependencies.has(effect), `${id} must wait for ${effect}`);
@@ -59,5 +59,47 @@ test('GitHub Latest is promoted only after the production channel and final stat
   }
   needs.promote_main.result = 'success';
   assert.equal(evaluate(jobs.promote_github_latest.if, needs, 'preview'), false, 'prereleases cannot be GitHub Latest');
-  for (const id of ['promote_main', 'promote_preview', 'promote_github_latest']) assert.ok(jobs.release_status.needs.includes(id));
+  for (const id of ['promote_main', 'promote_github_latest']) assert.ok(jobs.release_status.needs.includes(id));
+});
+
+test('terminal release gates wait for OTA and APK publication without waiting for best-effort iOS', () => {
+  // Reusable callers settle only after every nested job, even best-effort jobs.
+  assert.equal(jobs.publish_ui_mobile.with.submit_ios_testflight, false);
+  assert.equal(jobs.publish_ui_mobile.with.publish_ota, true);
+  assert.equal(jobs.publish_ui_mobile.with.publish_android_apk, true);
+  for (const id of ['release_verify', 'release_status', 'promote_main', 'promote_github_latest', 'advance_release_issues']) {
+    const dependencies = ancestors(id);
+    assert.ok(dependencies.has('publish_ui_mobile'), `${id} must retain OTA/APK gating`);
+    assert.ok(!dependencies.has('ios_testflight'), `${id} must not wait for best-effort iOS`);
+    for (const parent of dependencies) {
+      assert.notEqual(jobs[parent].with?.ios_best_effort, true, `${id} reaches a nested best-effort iOS build via ${parent}`);
+    }
+  }
+  // Store publication remains required on channels that select it.
+  assert.ok(ancestors('release_verify').has('publish_ui_native'));
+  assert.notEqual(jobs.publish_ui_native.with.ios_best_effort, true);
+});
+
+test('independent TestFlight build keeps exact candidate admission and trusted recovery control', () => {
+  const ios = jobs.ios_testflight;
+  assert.ok(ios, 'best-effort iOS remains a visible independent caller job');
+  assert.equal(ios.uses, './.github/workflows/build-ui-mobile-local.yml');
+  assert.equal(ios.with.source_ref, jobs.publish_ui_mobile.with.source_ref);
+  assert.match(ios.with.source_ref, /source_sha/);
+  assert.equal(ios.if, jobs.publish_ui_mobile.if, 'same verified candidate and resume admission');
+  assert.deepEqual(ios.needs, jobs.publish_ui_mobile.needs);
+  assert.equal(ios.with.platform, 'ios');
+  assert.equal(ios.with.action, 'build_and_submit');
+  assert.equal(ios.with.ios_best_effort, true);
+  assert.equal(ios.permissions.actions, 'write');
+  assert.equal(ios.secrets, 'inherit');
+  const owner = parse(readFileSync(new URL('../../.github/workflows/build-ui-mobile-local.yml', import.meta.url), 'utf8'));
+  const build = owner.jobs.build_ios;
+  assert.equal(build['continue-on-error'], '${{ inputs.ios_best_effort }}');
+  const control = build.steps.find(step => step.with?.path === '.testflight-control');
+  assert.equal(control.with.repository, '${{ job.workflow_repository }}');
+  assert.equal(control.with.ref, '${{ job.workflow_sha }}');
+  const submit = build.steps.find(step => step.run?.includes('--testflight-distribution-mode deferred'));
+  assert.match(submit.run, /node \.testflight-control\/scripts\/pipeline\/run\.mjs/);
+  assert.ok(build.steps.some(step => step.run?.includes('dispatch-testflight-reconciliation.mjs')));
 });

@@ -240,7 +240,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ inputs.authorized_sha != '' && inputs.authorized_sha || steps.channel_meta.outputs.source_ref }}
           path: .candidate-source
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Freeze source SHA
@@ -685,13 +685,8 @@ jobs:
           node-version-file: .node-version
       - name: Enable trusted control Yarn
         uses: ./.github/actions/enable-corepack-yarn
-      - name: Install artifact verifier dependencies
-        uses: ./.github/actions/install-yarn-dependencies
-        env:
-          YARN_PRODUCTION: "false"
-          npm_config_production: "false"
-          HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Install minisign
         uses: ./.github/actions/bootstrap-minisign
       - name: Create scoped release token

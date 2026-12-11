@@ -100,7 +100,7 @@ test('post-promotion verification receives the selected server runtime probe URL
   assert.doesNotMatch(JSON.stringify(workflow.jobs.release_verify), /run_installers_smoke|run_binary_smoke|run_session_continuity/);
 });
 
-test('preview and stable releases advance a pre-promotion issue snapshot only after release verification', async () => {
+test('active releases advance a pre-promotion issue snapshot only after release verification', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
   const workflow = YAML.parse(raw);
   const snapshot = workflow.jobs.snapshot_release_issues;
@@ -113,7 +113,6 @@ test('preview and stable releases advance a pre-promotion issue snapshot only af
   assert.match(JSON.stringify(snapshot.steps), /stage:dev/);
   assert.match(JSON.stringify(snapshot.steps), /stage:preview/);
   assert.match(JSON.stringify(snapshot.steps), /INCLUDE_DEVELOPMENT_STAGES/);
-  assert.match(JSON.stringify(snapshot.steps), /inputs\.environment == 'preview'/);
   assert.match(JSON.stringify(snapshot.steps), /release dev to main/);
   assert.match(JSON.stringify(snapshot.steps), /reset main from dev/);
   assert.equal(snapshot.steps.find((step) => step.id === 'snapshot').env.INCLUDE_PREVIEW_STAGE, "${{ inputs.environment == 'production' }}", 'stable releases retain historical preview corrections after preview retirement');
@@ -144,7 +143,7 @@ test('preview and stable releases advance a pre-promotion issue snapshot only af
   assert.match(JSON.stringify(advance.steps), /stage:dev/);
   assert.match(JSON.stringify(advance.steps), /stage:preview/);
   const toStage = advance.steps.find(step => step.env?.TO_STAGE).env.TO_STAGE;
-  for (const [environment, stage] of [['production', 'stage:stable'], ['preview', 'stage:preview'], ['dev', 'stage:dev']]) assert.equal(evaluate(toStage, { environment }, {}), stage);
+  for (const [environment, stage] of [['production', 'stage:stable'], ['dev', 'stage:dev']]) assert.equal(evaluate(toStage, { environment }, {}), stage);
 });
 
 test('release workflow binds admitted notes and source before products and moves the channel last', async () => {
@@ -158,7 +157,7 @@ test('release workflow binds admitted notes and source before products and moves
   assert.equal(source.env.PREFLIGHT_SOURCE_SHA, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}');
   assert.match(source.run, /checkout_sha.*PREFLIGHT_SOURCE_SHA/s);
   assert.equal(notes.env.SOURCE_SHA, '${{ steps.planning_source.outputs.source_sha }}');
-  for (const id of ['promote_main', 'promote_preview']) {
+  for (const id of ['promote_main']) {
     assert.ok(jobs[id].needs.includes('plan'));
     assert.ok(jobs[id].needs.includes('release_verify'));
     assert.equal(jobs[id].with.source_sha, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
@@ -232,7 +231,7 @@ test('release workflow derives validation, notes, and terminal status from the e
   assert.match(releaseStatus, /CLI_RESUME_VERIFIED:\s*\$\{\{\s*needs\.verify_candidates\.outputs\.cli_verified == 'true'\s*\}\}/);
   assert.match(releaseStatus, /project-release-status\.mjs/);
   assert.match(releaseStatus, /GITHUB_STEP_SUMMARY/);
-  assert.match(raw, /combined_preview_production:[\s\S]*?default:\s*false/);
+  assert.equal(YAML.parse(raw).on.workflow_call.inputs.combined_preview_production, undefined);
   assert.match(
     releaseStatus,
     /actions\/upload-artifact@[\s\S]*?name:\s*\$\{\{[\s\S]*?happier-release-status-\{0\}[\s\S]*?happier-release-status[\s\S]*?\}\}/,
@@ -284,7 +283,7 @@ test('server releases admit the focused MySQL contract and stable platform evide
   assert.ok(planning.steps.some((step) => step.id === 'release_notes'));
   assert.equal(admission.outputs.value, '${{ inputs.shared_plan_json }}', 'late admission replays the plan that bound notes and source');
   const root = YAML.parse(await readFile(join(repoRoot, '.github/workflows/release.yml'), 'utf8'));
-  for (const environment of ['preview', 'production']) {
+  for (const environment of ['dev', 'production']) {
     assert.equal(root.jobs[`plan_${environment}`].uses, './.github/workflows/release-channel-plan.yml');
     assert.ok(root.jobs.release_channels.needs.includes(`plan_${environment}`), 'the note-bound plan settles before publication admission');
   }
@@ -300,7 +299,7 @@ test('server releases admit the focused MySQL contract and stable platform evide
   assert.equal(admissionStep.env.PUBLISH_STACK, '${{ fromJSON(inputs.shared_plan_json).publish_stack }}');
   assert.equal(admissionStep.env.WAIVE_SOURCE_CHECKS, '${{ inputs.waive_ci }}');
 
-  for (const jobName of ['promote_preview', 'promote_main']) {
+  for (const jobName of ['promote_main']) {
     assert.ok(release.jobs[jobName].needs.includes('plan'));
     assert.match(String(release.jobs[jobName].if), /needs\.plan\.result == 'success'/);
   }
@@ -341,4 +340,27 @@ test('remote release uses one publication decision for publishers and their admi
   assert.match(workflow.jobs.publish_server_runtime.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed == 'true'/);
   assert.match(workflow.jobs.publish_cli_binaries.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_cli_binaries_needed == 'true'/);
   assert.doesNotMatch(JSON.stringify(workflow.jobs.plan.steps.find((step) => /risk-selected publication admission/.test(step.name))), /deploy_targets/);
+});
+
+test('dev verification binds the rolling mobile tag only when this run published an APK', async () => {
+  const workflowsDir = join(repoRoot, '.github', 'workflows');
+  const channel = YAML.parse(await readFile(join(workflowsDir, 'release-channel.yml'), 'utf8'));
+  const verifyStep = channel.jobs.release_verify.steps.find((step) => /Verify rolling references bind the candidate SHA/.test(step.name));
+  const mobilePromoted = verifyStep.env.MOBILE_PROMOTED;
+  const needs = (published) => ({
+    plan: { result: 'success', outputs: { value: '{}' } },
+    publish_ui_mobile: { result: 'success', outputs: { android_apk_published: published } },
+  });
+  // An unchanged native fingerprint ships OTA only, so the rolling APK tag legitimately stays at the last native build.
+  assert.equal(evaluate(mobilePromoted, { environment: 'dev' }, needs('')), false);
+  assert.equal(evaluate(mobilePromoted, { environment: 'dev' }, needs('true')), true);
+
+  const devPublisher = YAML.parse(await readFile(join(workflowsDir, 'publish-ui-mobile-dev.yml'), 'utf8'));
+  assert.match(devPublisher.on.workflow_call.outputs.android_apk_published.value, /jobs\.android_local\.outputs\.android_apk_published/);
+  const localBuild = YAML.parse(await readFile(join(workflowsDir, 'build-ui-mobile-local.yml'), 'utf8'));
+  assert.match(localBuild.on.workflow_call.outputs.android_apk_published.value, /jobs\.publish_android_apk\.outputs\.published/);
+  const publishJob = localBuild.jobs.publish_android_apk;
+  const publishStep = publishJob.steps.find((step) => step.id === 'publish_apk');
+  assert.match(publishJob.outputs.published, /steps\.publish_apk\.outputs\.published/);
+  assert.match(publishStep.run, /publish-apk-release\.mjs[\s\S]*published=true/);
 });

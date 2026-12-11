@@ -1,4 +1,5 @@
 import type { AgentBackend, McpServerConfig } from '@/agent/core/AgentBackend';
+import { applyAcpModelSelection, type AcpModelSelectableBackend } from '@/agent/acp/applyAcpModelSelection';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { AgentPromptPayload } from '@/agent/core/AgentPromptPayload';
 import type { AgentId } from '@happier-dev/agents';
@@ -171,11 +172,8 @@ function createLazyConfiguredAcpExecutionRunBackend(opts: Readonly<{
   };
 
   const applySelectedModelId = async (backend: AgentBackend, sessionId: string): Promise<void> => {
-    const configurableBackend = backend as AgentBackend & {
-      setSessionModel?: (sessionId: string, modelId: string) => Promise<void>;
-    };
-    if (!resolvedSessionModelId || typeof configurableBackend.setSessionModel !== 'function') return;
-    await configurableBackend.setSessionModel(sessionId, resolvedSessionModelId);
+    if (!resolvedSessionModelId) return;
+    await applyAcpModelSelection(backend as AcpModelSelectableBackend, sessionId, resolvedSessionModelId);
   };
 
   return {

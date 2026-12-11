@@ -199,7 +199,7 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.ok(workflow('release.yml').on.workflow_dispatch.inputs.resume_run_id);
   const resume = plan.steps.find((step) => step.id === 'resolve_resume');
   assert.equal(resume.uses, './.github/actions/resolve-release-resume');
-  assert.equal(parsed.on.workflow_call.inputs.combined_preview_production.default, false);
+  assert.equal(parsed.on.workflow_call.inputs.combined_preview_production, undefined);
   assert.match(resume.with.expected_workflow, /release\.yml/);
   assert.equal(resume.with.expected_source_sha, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}');
   assert.equal(resume.with.expected_operation_id, '${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}');
@@ -368,19 +368,16 @@ test('scheduled idle runs replace the dev status artifact without competing with
 
 test('release.yml defaults its replaceable status artifact to the canonical name', () => {
   const parsed = workflow('release-channel.yml');
-  assert.equal(parsed.on.workflow_call.inputs.combined_preview_production.default, false);
+  assert.equal(parsed.on.workflow_call.inputs.combined_preview_production, undefined);
   const upload = parsed.jobs.release_status.steps.find(
     (step) => String(step.with?.name).includes('happier-release-status-{0}'),
   );
   assert.ok(upload, 'release.yml must upload the selected release status artifact');
   assert.equal(upload.with.overwrite, true);
-  for (const [environment, combined_preview_production, expected] of [
-    ['dev', false, 'happier-release-status-dev'],
-    ['preview', false, 'happier-release-status'],
-    ['production', false, 'happier-release-status'],
-    ['preview', true, 'happier-release-status-preview'],
-    ['production', true, 'happier-release-status-production'],
-  ]) assert.equal(evaluate(upload.with.name, { inputs: { environment, combined_preview_production } }), expected);
+  for (const [environment, expected] of [
+    ['dev', 'happier-release-status-dev'],
+    ['production', 'happier-release-status'],
+  ]) assert.equal(evaluate(upload.with.name, { inputs: { environment } }), expected);
 });
 
 test('a resumed release still deploys the server when an earlier attempt already promoted its runtime', () => {
@@ -388,7 +385,21 @@ test('a resumed release still deploys the server when an earlier attempt already
   // GitHub 404. Later attempts skipped promote_server_runtime as complete, and deploy_server required it to succeed in
   // the same attempt, so it never ran again and production's verification, promotion and Latest stayed skipped.
   const deployServer = workflow('release-channel.yml').jobs.deploy_server;
-  assert.match(deployServer.if, /\(needs\.promote_server_runtime\.result == 'success' \|\| fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_server_rolling_complete == 'true'\)/);
-  assert.doesNotMatch(deployServer.if, /&& needs\.promote_server_runtime\.result == 'success' &&/);
-  assert.equal(deployServer.with.server_version, "${{ needs.promote_server_runtime.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_server_version }}");
+  const plan = { resume_server_rolling_complete: 'true', resume_server_version: '1.2.2', deploy_server_requested: 'true' };
+  const context = {
+    inputs: { dry_run: false },
+    needs: {
+      plan: { result: 'success', outputs: { value: JSON.stringify(plan) } },
+      publish_server_runtime: { result: 'skipped', outputs: {} },
+      verify_candidates: { result: 'skipped', outputs: {} },
+    },
+  };
+  assert.equal(evaluate(deployServer.if, context), true, 'completed rolling evidence admits deployment without rerunning promotion');
+  assert.equal(evaluate(deployServer.with.server_version, context), '1.2.2');
+  context.needs.plan.outputs.value = JSON.stringify({ ...plan, resume_server_rolling_complete: 'false' });
+  assert.equal(evaluate(deployServer.if, context), false, 'a skipped unverified runtime needs completed rolling evidence');
+  context.needs.publish_server_runtime = { result: 'success', outputs: { version: '1.2.3' } };
+  context.needs.verify_candidates = { result: 'success', outputs: { server_verified: 'true' } };
+  assert.equal(evaluate(deployServer.if, context), true, 'a newly verified immutable runtime can deploy independently of rolling promotion');
+  assert.equal(evaluate(deployServer.with.server_version, context), '1.2.3');
 });
