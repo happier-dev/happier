@@ -39,12 +39,16 @@ export async function ensureUiWebWorkspacePrebuild(params: {
     const uiWorkspaceBuildModuleUrl = pathToFileURL(
       resolvePath(repoDir, 'apps', 'ui', 'scripts', 'ensureWorkspacePackagesBuilt.mjs'),
     ).href;
+    // Fixtures pass only their own overrides. The launching process env carries
+    // the dependency-lock custody an ancestor writer granted; dropping it makes
+    // this child wait on the lock its own ancestor holds.
+    const inheritedEnv: NodeJS.ProcessEnv = { ...process.env, ...params.env };
     const launchEnv: NodeJS.ProcessEnv = {
-      ...params.env,
+      ...inheritedEnv,
       CI: '1',
       // Make lock waits show up promptly in prebuild logs (helps distinguish "hung" vs "waiting").
-      HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: String(params.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS ?? 1_000),
-      HAPPIER_WORKSPACE_BUILD_NOTICE_EVERY_MS: String(params.env.HAPPIER_WORKSPACE_BUILD_NOTICE_EVERY_MS ?? 10_000),
+      HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: String(inheritedEnv.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS ?? 1_000),
+      HAPPIER_WORKSPACE_BUILD_NOTICE_EVERY_MS: String(inheritedEnv.HAPPIER_WORKSPACE_BUILD_NOTICE_EVERY_MS ?? 10_000),
     };
 
     // Admission and build completion belong to the workspace publisher. A local
@@ -84,7 +88,7 @@ export async function ensureUiWebWorkspacePrebuild(params: {
       params.stderrPath,
       `[${params.logPrefix}] workspace build preflight completed: ${params.workspaceRootDir}\n`,
     ).catch(() => {});
-    return { ...params.env, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath };
+    return { ...inheritedEnv, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const normalizedError = error instanceof Error ? error : new Error(message);

@@ -52,6 +52,41 @@ describe('ensureUiWebWorkspacePrebuild', () => {
     expect(evalSource).not.toContain('ensureWorkspacePackagesBuiltForComponent');
   });
 
+  it('keeps the launch environment\'s dependency custody while applying the caller overrides', async () => {
+    const testDir = await mkdtemp(join(tmpdir(), 'happier-uiweb-prebuild-custody-'));
+    testDirs.push(testDir);
+    const custody = JSON.stringify({ kind: 'writer', lockPath: join(testDir, 'dependency-install.lock'), pid: process.pid, createdAtMs: 1 });
+    vi.stubEnv('HAPPIER_BUILD_DEPENDENCY_CUSTODY', custody);
+    try {
+      runLoggedCommandMock.mockImplementationOnce(async ({ args }) => {
+        await writeFile(args.at(-1)!, join(testDir, 'source-inventory.js'));
+      });
+
+      // Fixtures supply only their own overrides; the routed writer that launched
+      // this process still owns the dependency lock this child would wait on.
+      const expoEnv = await ensureUiWebWorkspacePrebuild({
+        testDir,
+        env: { EXPO_PUBLIC_HAPPY_SERVER_URL: 'http://127.0.0.1:1' },
+        workspaceRootDir: resolve(repoRootDir(), 'apps', 'ui'),
+        logPrefix: 'test',
+        stdoutPath: join(testDir, 'ui.web.stdout.log'),
+        stderrPath: join(testDir, 'ui.web.stderr.log'),
+      });
+
+      const launchEnv = runLoggedCommandMock.mock.calls[0]?.[0].env;
+      expect(launchEnv).toMatchObject({
+        HAPPIER_BUILD_DEPENDENCY_CUSTODY: custody,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: 'http://127.0.0.1:1',
+      });
+      expect(expoEnv).toMatchObject({
+        HAPPIER_BUILD_DEPENDENCY_CUSTODY: custody,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: 'http://127.0.0.1:1',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('returns the inventory produced by source preparation in Node', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'happier-uiweb-prebuild-source-'));
     testDirs.push(testDir);
