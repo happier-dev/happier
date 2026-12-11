@@ -386,7 +386,8 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
     // A band over a centred content column keeps the pane-wide paint and shade; its contents stand on the column's edges.
     const columnMaxWidthPx = !large && props.columnMaxWidthPx !== undefined && Number.isFinite(props.columnMaxWidthPx)
         ? resolvePaneHeaderColumnMaxWidthPx(props.columnMaxWidthPx) : null;
-    const hasLineView = Boolean((line && (line.segments.length > 0 || line.leading || line.attention)) || props.lineTrailing);
+    // A live status (`lineEnd`, such as a save state) still speaks on a band that has no facts yet.
+    const hasLineView = Boolean((line && (line.segments.length > 0 || line.leading || line.attention)) || props.lineEnd || props.lineTrailing);
     // The band is the platform's height, which holds its words at the default text size. A larger text size
     // grows it to hold them whole (QA-LAYOUT V3: at 200% a pane's live line ran over the content beneath).
     const bandGrowth = (() => {

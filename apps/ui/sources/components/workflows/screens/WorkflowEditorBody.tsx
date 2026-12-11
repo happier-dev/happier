@@ -19,6 +19,10 @@ import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneRe
 
 const selectWorkflowEditorRightPaneOpen = (scope: PaneScopeState | null) => scope?.right.isOpen === true;
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
+import type { PaneHeaderLineSegment } from '@/components/appShell/panes/paneHeaderSlot';
+import { HEADER_BAND_IDENTITY_MARK_PX, HEADER_BAND_SUBTITLE_TEXT, HEADER_BAND_TITLE_TEXT } from '@/components/ui/layout/headerBand';
+import { InlineTextField } from '@/components/ui/text/InlineTextField';
+import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
 import type { PaneBuiltinAdapter } from '@/components/appShell/panes/types';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -179,9 +183,45 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         minHeight: 0,
     },
-    canvasHeaderBar: {
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border.default,
+    /** The page at every width; wide, the tool band stays put over whichever view fills the rest (lab `wc-eh`). */
+    bandShell: {
+        flex: 1,
+        minHeight: 0,
+    },
+    bandLeading: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+    },
+    /** The band's name edited in place: the band title's own type, the caret its only cue. */
+    bandTitleInput: {
+        ...HEADER_BAND_TITLE_TEXT,
+        color: theme.colors.text.primary,
+        padding: 0,
+        minWidth: 0,
+        flexShrink: 1,
+    },
+    /** The save line closes the facts line, one " · " after the last fact. */
+    bandStatus: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 0,
+    },
+    bandSeparator: {
+        ...HEADER_BAND_SUBTITLE_TEXT,
+        color: theme.colors.text.secondary,
+    },
+    bandActions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
+    },
+    /** Parts the view switch from the commands, as the lab's band does. */
+    bandDivider: {
+        width: 1,
+        alignSelf: 'stretch',
+        marginVertical: theme.space.s4,
+        backgroundColor: theme.colors.border.default,
     },
     canvasViewport: {
         flex: 1,
@@ -687,26 +727,65 @@ function WorkflowEditorIdentity(props: Readonly<{
     summaryTrigger: string | null;
     /** A read-only page's facts ("Built-in"), after the summary line. */
     readOnlyFacts: readonly string[] | null;
+    /**
+     * Wide editors draw the identity as the tool band (lab workflow-canvas-v2 `wc-eh`): one pane band with the
+     * mark, the name over its facts line (project · Machine · the save line), then the view switch and the
+     * actions. The canvas, list and sentence keep the rest of the height. Absent, the page header.
+     */
+    band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; actions: React.ReactNode }> | null;
 }>) {
     const name = useWorkflowEditorSelector(props.draftStore, readDraftName);
     // The trigger owner's sentence leads the line, "When you press Run now" included (lab round 1116).
     const trigger = props.summaryTrigger;
-    const summary = useWorkflowEditorSelector(props.draftStore, (draft) => formatWorkflowSummaryLine(draft, { trigger }));
+    const summary = useWorkflowEditorSelector(props.draftStore, (draft) => props.band ? null : formatWorkflowSummaryLine(draft, { trigger }));
     const description = joinReadOnlyDescription([summary ?? undefined, ...(props.readOnlyFacts ?? [])]);
+    const title = name.trim().length > 0 ? name : t('workflows.page.untitled');
+    const { band, titleEditor } = props;
     return (
         <>
         {props.hasPageCommands ? <Stack.Screen options={props.chromeOptions} /> : null}
         <NavigationBackChromeProvider control={props.backControl}>
         <WorkspaceDestinationRow href={null} existingMenu entityTitle={name} entityItem={props.entityItem}>
-        <PageHeader
-            {...props.header}
-            title={name.trim().length > 0 ? name : t('workflows.page.untitled')}
-            {...(description.length === 0 ? {} : { description })}
-            {...(props.titleEditor === null ? {} : { titleEditor: { ...props.titleEditor, value: name } })}
-        />
+        {band ? (
+            <PaneHeader
+                testID={props.header.testID}
+                title={title}
+                leading={<WorkflowEditorBandMark />}
+                {...(titleEditor === null ? {} : {
+                    titleControl: <InlineTextField editor={{ ...titleEditor, value: name }} style={styles.bandTitleInput} restingLines={1} />,
+                })}
+                line={{ segments: band.facts }}
+                lineEnd={band.status === null ? null : (
+                    <View style={styles.bandStatus}>
+                        {band.facts.length === 0 ? null : <Text style={styles.bandSeparator}>{' · '}</Text>}
+                        {band.status}
+                    </View>
+                )}
+                actions={band.actions}
+            />
+        ) : (
+            <PageHeader
+                {...props.header}
+                title={title}
+                {...(description.length === 0 ? {} : { description })}
+                {...(titleEditor === null ? {} : { titleEditor: { ...titleEditor, value: name } })}
+            />
+        )}
         </WorkspaceDestinationRow>
         </NavigationBackChromeProvider>
         </>
+    );
+}
+
+/** The band's leading slot: Back where the page has one (no Workflows column beside it), then the workflow's mark. */
+function WorkflowEditorBandMark(): React.ReactElement {
+    const { theme } = useUnistyles();
+    const BackControl = useNavigationBackControl();
+    return (
+        <View style={styles.bandLeading}>
+            {BackControl ? <BackControl style={null} /> : null}
+            <Icon name="tree-structure" size={HEADER_BAND_IDENTITY_MARK_PX} color={theme.colors.text.secondary} />
+        </View>
     );
 }
 
@@ -782,13 +861,12 @@ function WorkflowEditorFlowContent(props: Readonly<{
     }, sameFlowFacts);
     // The Canvas is where steps are added and moved, so a mid-edit or brand-new draft (a step with no prompt yet)
     // still draws its live candidate map rather than collapsing to a blank page. Reading views draw only a valid draft.
-    const lastDrawn = React.useRef<WorkflowDefinitionV1 | null>(null);
-    if (facts.definition !== null) lastDrawn.current = facts.definition;
-    const drawn = facts.definition ?? (props.canvas === undefined ? null : (lastDrawn.current ?? facts.candidateDefinition));
+    const editableLists = props.canvas !== undefined;
+    const drawn = facts.candidateDefinition;
     const flowChildren = useWorkflowFlowChildren(drawn, true);
     const flowProjection = React.useMemo(
-        () => (drawn === null ? null : projectWorkflowFlow(drawn, flowChildren.children)),
-        [drawn, flowChildren.children],
+        () => (drawn === null ? null : projectWorkflowFlow(drawn, flowChildren.children, {}, { editableLists })),
+        [drawn, editableLists, flowChildren.children],
     );
     const blockingIssue = facts.definition !== null ? null : (
         <Text testID={`${testIDPrefix}-flow-unavailable`} accessibilityRole="alert" style={styles.reason}>
@@ -1576,18 +1654,21 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Beside an open pane the header compacts (lab `editor-L1`/`L2`): Edit with an agent keeps its place
     // as its icon, so the title, its actions and the one primary stay on one line.
     const headerCompact = !compactLayout && (settingsOpen || flowOpen);
+    // Wide editors with page commands draw the tool band (lab workflow-canvas-v2 `wc-eh`); phones keep the page header.
+    const toolBand = !compactLayout && hasPageCommands;
+    const testRunDisabled = props.testRunPending === true || runPending === true;
     const pageMenuActions: readonly PageHeaderMenuAction[] = [
-        // Test run is an occasional check: it lives in `⋯` beside the one primary (lab E1's action set),
-        // and its launcher anchors to that menu.
-        ...(props.onTestRun !== undefined ? [{ id: 'test-run', title: t('workflows.testRun.title'),
-            testID: `${testIDPrefix}-test-run`, disabled: props.testRunPending === true || runPending === true,
+        // On a phone Test run is an occasional check in `⋯`, its launcher anchored to that menu. The wide band
+        // draws it as the bordered secondary beside Run now (lab `wc-eh`).
+        ...(props.onTestRun !== undefined && !toolBand ? [{ id: 'test-run', title: t('workflows.testRun.title'),
+            testID: `${testIDPrefix}-test-run`, disabled: testRunDisabled,
             onSelect: props.onTestRun }] : []),
         // Workflow settings: the transient drawer (a sheet on a phone), closed with Esc.
         { id: 'workflow-settings', title: t('workflows.run.stepIo.workflowSettings'), testID: `${testIDPrefix}-workflow-settings`,
             onSelect: () => setDetailsCompanion((current) => current === 'settings' ? null : 'settings') },
         ...(props.menuActions ?? []),
     ];
-    const pageMenu = pageMenuActions.length === 0 ? null : props.onTestRun === undefined ? (
+    const pageMenu = pageMenuActions.length === 0 ? null : props.onTestRun === undefined || toolBand ? (
         <PageHeaderMenu testID={`${testIDPrefix}-menu`} actions={pageMenuActions} />
     ) : (
         <View ref={props.testRunAnchorRef} collapsable={false}>
@@ -1633,6 +1714,44 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {saveStatusNode ?? validityNode}
         </View>
     );
+    const projectDirectory = typeof props.projectTarget?.directory === 'string' ? props.projectTarget.directory.trim() : '';
+    const bandFacts: readonly PaneHeaderLineSegment[] = !toolBand ? [] : [
+        ...(projectDirectory.length === 0 ? [] : [inferProjectTitleFromPath(projectDirectory)]),
+        ...(props.machineName === null ? [] : [{ text: props.machineName, shrink: true as const }]),
+        ...(props.headerMeta ?? []).map((fact) => fact.text),
+    ];
+    const testRunButton = props.onTestRun === undefined ? null : (
+        <View ref={props.testRunAnchorRef} collapsable={false}>
+            <RoundButton testID={`${testIDPrefix}-test-run`} display="secondary" title={t('workflows.testRun.title')}
+                leading={<Icon name="flask" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
+                disabled={testRunDisabled} onPress={props.onTestRun} />
+        </View>
+    );
+    const band = !toolBand ? null : {
+        facts: bandFacts,
+        status: headerStatus,
+        actions: (
+            <View style={styles.bandActions}>
+                <WorkflowEditorHistoryIcons testIDPrefix={testIDPrefix} history={props.history} />
+                <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}
+                    presentation="band" testIDPrefix={`${testIDPrefix}-view`} />
+                <View style={styles.bandDivider} />
+                {/* Beside an open pane the band compacts: Edit with an agent keeps its place as its icon. */}
+                {props.onEditWithAgent === undefined ? null : headerCompact ? (
+                    <IconButton testID={`${testIDPrefix}-edit-with-agent`} accessibilityLabel={t('workflows.authoring.edit')}
+                        tooltip={t('workflows.authoring.edit')} iconName="sparkle" variant="plain" onPress={props.onEditWithAgent} />
+                ) : (
+                    <RoundButton testID={`${testIDPrefix}-edit-with-agent`} display="ghost" title={t('workflows.authoring.edit')}
+                        leading={<Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+                        onPress={props.onEditWithAgent} />
+                )}
+                {menu}
+                {duplicateButton}
+                {testRunButton}
+                {runNowButton}
+            </View>
+        ),
+    };
     const identity = (
         <WorkflowEditorIdentity
             draftStore={draftStore}
@@ -1708,6 +1827,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             // the description itself is edited in Workflow settings.
             summaryTrigger={props.triggersSection === undefined || props.triggersSummary === undefined ? null : props.triggersSummary}
             readOnlyFacts={documentEditable ? null : props.headerMeta?.map((fact) => fact.text) ?? null}
+            band={band}
             titleEditor={!nameEditable ? null : {
                 controlRef: nameInputRef,
                 placeholder: t('workflows.page.untitled'),
@@ -1815,46 +1935,46 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
             history={props.history} onTitleEdge={!compactLayout} testIDPrefix={testIDPrefix} />
     );
-    const page = desktopCanvasFullBleed ? (
-        <View testID={`${testIDPrefix}-scroll`} style={styles.canvasPageShell}>
-            <View style={styles.canvasHeaderBar}>
-                {identity}
-                <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
-                    onFlowFolded={closeSettings} />
-                <View style={[styles.bodyColumn, maxWidthStyle]}>
-                    {props.reviewNotice}
-                    {pageTabsNode}
-                </View>
-            </View>
-            {stepsPresentation}
-            <View ref={canvasStepAnchorRef} style={styles.canvasViewport}>
-                {flowContent}
-            </View>
-        </View>
-    ) : (
-        <KeyboardAwareScrollView
-            testID={`${testIDPrefix}-scroll`}
-            onScroll={refreshDropMeasurements}
-            onLayout={refreshDropMeasurements}
-            style={styles.pageScroll}
-            contentContainerStyle={[styles.pageContent, chromeClearance > 0 ? { paddingBottom: theme.space.s20 + chromeClearance } : null]}
-            contentInsetAdjustmentBehavior="automatic"
-            automaticallyAdjustKeyboardInsets
-            keyboardShouldPersistTaps="handled"
-        >
-            {identity}
+    // One page tree at every width, so a breakpoint never remounts the document, its cards or the scroll (E09).
+    // Wide: the tool band stands over whichever view fills the rest; the canvas takes the remaining height and
+    // List and Sentence scroll under the band (lab workflow-canvas-v2 `wc-eh`). Phone: the page header and the
+    // view tabs scroll with the document (the lab's phone page).
+    const page = (
+        <View style={styles.bandShell}>
+            {toolBand ? identity : null}
             <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
                 onFlowFolded={closeSettings} />
-            {/* The header measures the pane for Back's gutter; only the document is column-capped. */}
-            <View style={[styles.bodyColumn, maxWidthStyle]}>
-            {props.reviewNotice}
-            {/* Steps | Flow, with Undo and Redo at the row's end (lab round 1115 r16). */}
-            {pageTabsNode}
-            {stepsPresentation}
-            {props.view === 'flow' ? <View ref={canvasStepAnchorRef} style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{flowContent}</View> : null}
-            {sentenceContent === null ? null : <View style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{sentenceContent}</View>}
-            </View>
-        </KeyboardAwareScrollView>
+            {desktopCanvasFullBleed ? (
+                <View testID={`${testIDPrefix}-scroll`} style={styles.canvasPageShell}>
+                    {props.reviewNotice ? <View style={[styles.bodyColumn, maxWidthStyle]}>{props.reviewNotice}</View> : null}
+                    {stepsPresentation}
+                    <View ref={canvasStepAnchorRef} style={styles.canvasViewport}>
+                        {flowContent}
+                    </View>
+                </View>
+            ) : (
+                <KeyboardAwareScrollView
+                    testID={`${testIDPrefix}-scroll`}
+                    onScroll={refreshDropMeasurements}
+                    onLayout={refreshDropMeasurements}
+                    style={styles.pageScroll}
+                    contentContainerStyle={[styles.pageContent, chromeClearance > 0 ? { paddingBottom: theme.space.s20 + chromeClearance } : null]}
+                    contentInsetAdjustmentBehavior="automatic"
+                    automaticallyAdjustKeyboardInsets
+                    keyboardShouldPersistTaps="handled"
+                >
+                    {toolBand ? null : identity}
+                    {/* The header measures the pane for Back's gutter; only the document is column-capped. */}
+                    <View style={[styles.bodyColumn, maxWidthStyle]}>
+                        {props.reviewNotice}
+                        {toolBand ? null : pageTabsNode}
+                        {stepsPresentation}
+                        {props.view === 'flow' ? <View ref={canvasStepAnchorRef} style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{flowContent}</View> : null}
+                        {sentenceContent === null ? null : <View style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{sentenceContent}</View>}
+                    </View>
+                </KeyboardAwareScrollView>
+            )}
+        </View>
     );
 
     const flowAdapter: PaneBuiltinAdapter = {

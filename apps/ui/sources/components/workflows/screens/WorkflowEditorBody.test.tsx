@@ -1325,6 +1325,34 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-menu')).not.toBeNull();
     });
 
+    it('workflow-canvas-v2 wc-eh: a wide editor is one tool band with its facts, the view switch and Test run beside Run now', async () => {
+        const harness = await loadHarness();
+        const testRun = vi.fn();
+        const screen = await renderBody(harness, {
+            onRunNow: () => {}, onSave: () => {}, onTestRun: testRun, view: 'flow',
+            saveStatus: { kind: 'unsaved' },
+            projectTarget: { machineId: 'machine-1', directory: '/Users/me/happier-web' },
+        });
+        const header = screen.findByTestId('workflow-editor-header')!;
+        const within = (id: string) => header.findAll((node) => node.props?.testID === id)[0] ?? null;
+        // The name is edited in the band, over its facts: project · Machine · the save line.
+        expect(within('workflow-editor-name')?.props.value).toBe('Review');
+        const facts = within('workflow-editor-header.subtitle')!;
+        expect(facts.props.accessibilityLabel).toContain('happier-web');
+        expect(facts.props.accessibilityLabel).toContain('Mac Studio');
+        expect(within('workflow-editor-save-status')).not.toBeNull();
+        // The views are a switch among the band's actions; no row of page tabs pushes the canvas down.
+        expect(within('workflow-editor-view:flow')).not.toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-page-tabs')).toBeNull();
+        // Test run is the bordered secondary beside the one primary, not a `⋯` entry.
+        expect(within('workflow-editor-run-now')).not.toBeNull();
+        expect(within('workflow-editor-test-run')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-test-run');
+        expect(testRun).toHaveBeenCalledTimes(1);
+        const menu = screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!;
+        expect((menu.props.actions as ReadonlyArray<{ id: string }>).map((action) => action.id)).not.toContain('test-run');
+    });
+
     it('authors loop count and item sources as canonical value references', async () => {
         const harness = await loadHarness();
         const changed = vi.fn();
@@ -2284,8 +2312,8 @@ describe('workflow editor body', () => {
             expect(style?.display).not.toBe('none');
             expect(style?.opacity).not.toBe(0);
         }
-        const gutter = screen.findHostByTestId('workflow-editor-header-back-gutter');
-        expect(gutter !== null).toBe(width === 1400);
+        // Wide, Back leads the tool band beside its mark (lab workflow-canvas-v2 `wc-eh`); no gutter hangs it outside.
+        expect(screen.findHostByTestId('workflow-editor-header-back-gutter')).toBeNull();
         await screen.pressByTestIdAsync('workflow-back');
         expect(hasHistory ? back : replace).toHaveBeenCalledWith(...(hasHistory ? [] : ['/workflows']));
         expect(hasHistory ? replace : back).not.toHaveBeenCalled();
@@ -2476,20 +2504,19 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-save-status')).toBeNull();
     });
 
-    it('keeps a built-in\'s source with the last word of its summary line, never alone on a line (DESIGN-9 M4)', async () => {
+    it('keeps a built-in\'s source on the band\'s one facts line, never alone on a line (DESIGN-9 M4)', async () => {
         const harness = await loadHarness();
         const screen = await renderBody(harness, {
             documentPresentation: { editable: false }, onRunNow: vi.fn(), onDuplicate: vi.fn(),
             description: 'Several agents plan side by side, then the plan waits for your review.',
             headerMeta: [{ key: 'catalog', text: 'Built-in' }],
         });
-        const texts = screen.root.findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string')
-            .map((node) => node.props.children as string);
-        // The line under the title is the workflow's generated summary (owner 2026-11-15), its source held
-        // to its last word with no break opportunity around the separator.
-        const line = texts.find((text) => text.endsWith('\u00A0·\u00A0Built-in'));
-        expect(line).toBeDefined();
-        expect(line).not.toContain('Several agents plan side by side');
+        // Wide, the line under the title is the tool band's facts, one line that never wraps (lab workflow-canvas-v2
+        // `wc-eh`, newer than the 2026-11-15 summary line): the source is a fact on it, never alone, and the
+        // description stays out of it.
+        const facts = screen.findHostByTestId('workflow-editor-header.subtitle');
+        expect(facts?.props.accessibilityLabel).toContain('Built-in');
+        expect(facts?.props.accessibilityLabel).not.toContain('Several agents plan side by side');
     });
 
     /**
@@ -3103,8 +3130,8 @@ describe('workflow editor body', () => {
             onCustomizeBlock: () => {}, view: 'steps' as const, onChangeView: () => {}, onRunNow: () => {},
         };
         const screen = await renderScreen(<harness.WorkflowEditorBody {...props} />);
-        const name = screen.findHostByTestId('workflow-editor-name');
-        expect(name).not.toBeNull();
+        const nameValue = screen.findHostByTestId('workflow-editor-name')?.props.value;
+        expect(nameValue).toBe('Review');
         // The description is edited in More settings (round 1116b); the card keeps it across widths.
         await screen.pressByTestIdAsync('workflow-editor-more-settings-toggle');
         const description = screen.findHostByTestId('workflow-editor-more-settings-description');
@@ -3112,7 +3139,9 @@ describe('workflow editor body', () => {
         for (const width of [390, 1440]) {
             viewport.window = { width, height: 800 };
             await screen.update(<harness.WorkflowEditorBody {...props} />);
-            expect(screen.findHostByTestId('workflow-editor-name') === name, `name at ${width}px`).toBe(true);
+            // The name moves between the phone's scrolling page title and the wide tool band (two lab compositions),
+            // so its field is a new host; it commits every keystroke, so the name itself carries across.
+            expect(screen.findHostByTestId('workflow-editor-name')?.props.value, `name at ${width}px`).toBe(nameValue);
             expect(screen.findHostByTestId('workflow-editor-more-settings-description') === description, `description at ${width}px`).toBe(true);
         }
     });

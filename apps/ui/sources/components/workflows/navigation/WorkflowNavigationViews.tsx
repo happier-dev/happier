@@ -48,6 +48,11 @@ export function useWorkflowPageNavigationShown(navigation: ReturnType<typeof use
 
 export const WorkflowPageNavigation = React.memo(function WorkflowPageNavigation(props: Readonly<{
     navigation: ReturnType<typeof useWorkflowNavigation>; phone: boolean; onSelect: (id: string) => void; testIDPrefix: string;
+    /**
+     * `band`: the editor's tool band carries the views as a compact segmented switch among its actions (lab
+     * workflow-canvas-v2 `wc-eh`); `tabs` (default): the page's own row of tabs.
+     */
+    presentation?: 'tabs' | 'band';
 }>) {
     const { theme } = useUnistyles();
     const { model, placements } = props.navigation;
@@ -59,7 +64,8 @@ export const WorkflowPageNavigation = React.memo(function WorkflowPageNavigation
         icon: <Icon name={item.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
         disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined });
     const pages = props.phone ? props.navigation.pages : placements.pinned;
-    return <SegmentedTabBar presentation="plain" segmentSizing="content" iconPlacement="leading"
+    return <SegmentedTabBar {...(props.presentation === 'band' ? { presentation: 'segmented' as const, compact: true } : { presentation: 'plain' as const })}
+        segmentSizing="content" iconPlacement="leading"
         testIDPrefix={props.testIDPrefix} accessibilityLabel={t('navigationPlacement.pageTabsTitle')}
         tabs={pages.map(tab)} activeTabId={model.activeId} onSelectTab={props.onSelect}
         {...(props.phone ? {} : { overflow: { label: t('common.more'), items: placements.overflow.map(tab), orderedIds: placements.ordered.map(item => item.id),
