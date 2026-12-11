@@ -95,7 +95,10 @@ function readMachines(state: SessionMachineTargetState): Readonly<Record<string,
     return state.machines ?? {};
 }
 
-function readSessionMachines(state: SessionMachineTargetState, serverId?: string | null): MachineCollection<Machine> {
+export function resolveSessionMachinesForServerId(
+    state: SessionMachineTargetState,
+    serverId?: string | null,
+): MachineCollection<Machine> {
     if (!serverId) return readMachines(state);
     return resolveServerScopedMachines({
         serverId,
@@ -104,6 +107,10 @@ function readSessionMachines(state: SessionMachineTargetState, serverId?: string
         machineListByServerId: state.machineListByServerId ?? {},
         machineListStatusByServerId: state.machineListStatusByServerId,
     }) ?? [];
+}
+
+function readSessionMachines(state: SessionMachineTargetState, serverId?: string | null): MachineCollection<Machine> {
+    return resolveSessionMachinesForServerId(state, serverId);
 }
 
 /**
@@ -164,7 +171,7 @@ function readSessionTargetInputForMetadata(
     const directSession = state.sessions?.[sessionId];
     const session = options?.serverId
         ? readSessionListRowForServerId(state.sessionListRowsByServerId, options.serverId, sessionId)
-            ?? (areServerProfileIdentifiersEquivalent(directSession?.serverId, options.serverId) ? directSession : null)
+            ?? (directSession && areServerProfileIdentifiersEquivalent(directSession.serverId, options.serverId) ? directSession : null)
         : directSession;
     const getProjectForSession = options?.allowProjectLookup === false
         ? null
@@ -315,11 +322,19 @@ function readSessionTargetInputs(
     return readPrivateSessionTargetInputs(state, normalizeSessionId(target));
 }
 
-function readSessionDisplayTargetInput(state: SessionMachineTargetState, sessionId: string, serverId?: string | null) {
+function readSessionDisplayTargetInput(
+    state: SessionMachineTargetState,
+    sessionId: string,
+    serverId?: string | null,
+    machines?: MachineCollection<Machine>,
+) {
     const normalizedServerId = normalizeNonEmptyString(serverId);
     const target = normalizedServerId ? { serverId: normalizedServerId, sessionId } : sessionId;
     const preferredMetadata = toSessionTargetMetadataLike(resolveSessionListPreferredSessionMetadataFromState(state, target));
-    return readSessionTargetInputForMetadata(state, sessionId, preferredMetadata, { serverId: normalizedServerId });
+    return readSessionTargetInputForMetadata(state, sessionId, preferredMetadata, {
+        serverId: normalizedServerId,
+        machines,
+    });
 }
 
 function readPrivateSessionTargetInput(state: SessionMachineTargetState, sessionId: string) {
@@ -501,9 +516,12 @@ export function resolveDisplayMachineTargetForSessionFromState(input: Readonly<{
     serverId?: string | null;
     sessionId?: string | null;
     metadata?: SessionTargetMetadataLike;
+    machines?: MachineCollection<Machine>;
 }>): { machineId: string; basePath: string } | null {
     const sessionId = normalizeNonEmptyString(input.sessionId);
-    const targetInput = sessionId ? readSessionDisplayTargetInput(input.state, sessionId, input.serverId) : null;
+    const targetInput = sessionId
+        ? readSessionDisplayTargetInput(input.state, sessionId, input.serverId, input.machines)
+        : null;
     const projectTarget = targetInput?.projectMachineId && targetInput.projectPath
         ? resolveSessionDisplayTarget({
             sessionActive: false,

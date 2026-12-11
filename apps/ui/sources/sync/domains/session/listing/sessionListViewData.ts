@@ -21,8 +21,12 @@ import { t } from '@/text';
 import {
     resolveDisplayMachineTargetForSessionFromState,
     resolveMachineTargetForSessionFromState,
+    resolveSessionMachinesForServerId,
     type SessionMachineTargetState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import type { MachineCollection } from '@/sync/domains/machines/identity/machineCollection';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeTrimmedString } from './normalizeTrimmedString';
 import {
     resolveWorkspaceTargetForSessionFromState,
@@ -103,6 +107,34 @@ type ServerScopeMeta = Readonly<{
 
 const EMPTY_SESSION_LIST_VIEW_DATA: SessionListViewItem[] = [];
 
+let cachedLocaleCollator: Intl.Collator | null | undefined;
+function compareLocaleStrings(a: string, b: string): number {
+    if (cachedLocaleCollator === undefined) {
+        cachedLocaleCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+            ? new Intl.Collator()
+            : null;
+    }
+    return cachedLocaleCollator ? cachedLocaleCollator.compare(a, b) : a.localeCompare(b);
+}
+
+function buildUniqueMachineByHomeDir(
+    machines: Record<string, MachineDisplayRenderable>,
+): Map<string, string | null> {
+    const byHomeDir = new Map<string, string | null>();
+    for (const id in machines) {
+        if (!Object.prototype.hasOwnProperty.call(machines, id)) continue;
+        const machine = machines[id]!;
+        const homeDir = normalizeTrimmedString(machine.metadata?.homeDir);
+        if (!homeDir) continue;
+        if (!byHomeDir.has(homeDir)) {
+            byHomeDir.set(homeDir, machine.id || null);
+        } else {
+            byHomeDir.set(homeDir, null);
+        }
+    }
+    return byHomeDir;
+}
+
 function makeUnknownMachine(id: string): MachineDisplayRenderable {
     return {
         id,
@@ -144,6 +176,8 @@ function resolveSessionTargetDisplayFromState(params: Readonly<{
     sessionId: string;
     serverId?: string | null;
     machines: Record<string, MachineDisplayRenderable>;
+    resolvedTargetMachines?: MachineCollection<Machine>;
+    getUniqueMachineByHomeDir?: () => Map<string, string | null>;
     metadata: Readonly<{
         machineId?: string | null;
         path?: string | null;
@@ -155,6 +189,7 @@ function resolveSessionTargetDisplayFromState(params: Readonly<{
         sessionId: params.sessionId,
         serverId: params.serverId,
         metadata: params.metadata,
+        machines: params.resolvedTargetMachines,
     }) ?? resolveMachineTargetForSessionFromState(params.state, params.serverId
         ? { serverId: params.serverId, sessionId: params.sessionId }
         : params.sessionId);
@@ -176,16 +211,16 @@ function resolveSessionTargetDisplayFromState(params: Readonly<{
             };
         }
         const metadataHomeDir = normalizeTrimmedString(params.metadata?.homeDir);
-        const matchingMachine = metadataHomeDir
-            ? Object.values(params.machines).filter((machine) =>
-                normalizeTrimmedString(machine.metadata?.homeDir) === metadataHomeDir,
-            )
-            : [];
-        if (matchingMachine.length === 1 && matchingMachine[0]?.id) {
-            return {
-                machineId: matchingMachine[0].id,
-                path: reachableTarget?.basePath ?? params.metadata?.path ?? null,
-            };
+        if (metadataHomeDir) {
+            const uniqueMachineId = params.getUniqueMachineByHomeDir
+                ? params.getUniqueMachineByHomeDir().get(metadataHomeDir)
+                : buildUniqueMachineByHomeDir(params.machines).get(metadataHomeDir);
+            if (uniqueMachineId) {
+                return {
+                    machineId: uniqueMachineId,
+                    path: reachableTarget?.basePath ?? params.metadata?.path ?? null,
+                };
+            }
         }
     }
     return {
@@ -206,21 +241,43 @@ function groupSessionsByProject(params: Readonly<{
     viewerAccountId?: string;
     sessionProjectKeyResolver?: ReturnType<typeof createSessionProjectKeyResolverV1>;
     sessionTargetState?: SessionMachineTargetState;
+    skipSort?: boolean;
 }>): ProjectGroup[] {
     const groups = new Map<string, ProjectGroup>();
     const sessionTargetState = params.sessionTargetState;
-    const resolveProjectKey = params.sessionProjectKeyResolver
-        ?? createSessionProjectKeyResolverV1(params.workspaceRefs, workspaceRefResolutionContextV1());
+    const serverIdStr = params.serverId ?? '';
+    // Capture one resolution context for the whole batch so server profile equivalence
+    // is read once per operation rather than once per session.
+    const resolutionContext = workspaceRefResolutionContextV1();
+    const censusHomeAdmissible = Boolean(
+        params.workspaceRefsServerId
+        && params.viewerAccountId
+        && areServerProfileIdentifiersEquivalent(serverIdStr, params.workspaceRefsServerId),
+    );
+    const resolveProjectKey = censusHomeAdmissible
+        ? (params.sessionProjectKeyResolver
+            ?? createSessionProjectKeyResolverV1(params.workspaceRefs, resolutionContext))
+        : undefined;
+    const resolvedTargetMachines = sessionTargetState
+        ? resolveSessionMachinesForServerId(sessionTargetState, params.serverId)
+        : undefined;
+    let uniqueMachineByHomeDir: Map<string, string | null> | null = null;
+    const getUniqueMachineByHomeDir = () => (
+        uniqueMachineByHomeDir ?? (uniqueMachineByHomeDir = buildUniqueMachineByHomeDir(params.machines))
+    );
 
     const displayByProject = buildProjectGroupDisplayIndex(params.workspaceRefs ?? []);
 
-    for (const session of params.sessions) {
+    for (let i = 0; i < params.sessions.length; i += 1) {
+        const session = params.sessions[i]!;
         const sessionTargetDisplay = sessionTargetState
             ? resolveSessionTargetDisplayFromState({
                   state: sessionTargetState,
                   sessionId: session.id,
                   serverId: params.serverId,
                   machines: params.machines,
+                  resolvedTargetMachines,
+                  getUniqueMachineByHomeDir,
                   metadata: session.metadata ?? null,
               })
             : null;
@@ -239,15 +296,17 @@ function groupSessionsByProject(params: Readonly<{
             machine?.metadata ?? null,
             displayPath,
         );
-        const census = admitProjectWorkspaceCensusForSubject({
-            subject: { kind: 'session', ownerAccountId: session.ownerAccountId, access: session.access, accessLevel: session.accessLevel },
-            rowServerId: params.serverId ?? '', censusServerId: params.workspaceRefsServerId,
-            viewerAccountId: params.viewerAccountId, workspaceRefs: params.workspaceRefs, sessionProjectKeyResolver: resolveProjectKey,
-        });
-        const resolution = census.sessionProjectKeyResolver
-            ? census.sessionProjectKeyResolver(session.metadata, params.serverId ?? '', session.projectKey)
-            : resolveSessionProjectKeyV1(session.metadata, params.serverId ?? '', undefined,
-                { ...workspaceRefResolutionContextV1(), projectKey: session.projectKey });
+        const census = censusHomeAdmissible
+            ? admitProjectWorkspaceCensusForSubject({
+                subject: { kind: 'session', ownerAccountId: session.ownerAccountId, access: session.access, accessLevel: session.accessLevel },
+                rowServerId: serverIdStr, censusServerId: params.workspaceRefsServerId,
+                viewerAccountId: params.viewerAccountId, workspaceRefs: params.workspaceRefs, sessionProjectKeyResolver: resolveProjectKey,
+            })
+            : null;
+        const resolution = census?.sessionProjectKeyResolver
+            ? census.sessionProjectKeyResolver(session.metadata, serverIdStr, session.projectKey)
+            : resolveSessionProjectKeyV1(session.metadata, serverIdStr, undefined,
+                { ...resolutionContext, projectKey: session.projectKey });
         const project = resolution.kind === 'resolved' ? resolution.projectKey : undefined;
         const key = project ? projectGroupIdentityKey(project) : sessionProjectGroupingIdentityKey(buildSessionProjectGroupingIdentity(
             params.serverId,
@@ -279,31 +338,36 @@ function groupSessionsByProject(params: Readonly<{
             });
         } else {
             existing.sessions.push(session);
-            existing.earliestCreatedAt = Math.min(existing.earliestCreatedAt, session.createdAt);
+            if (session.createdAt < existing.earliestCreatedAt) existing.earliestCreatedAt = session.createdAt;
             if (workspace) existing.workspacesBySessionId.set(session.id, workspace);
         }
     }
 
     const sortedGroups = Array.from(groups.values());
-    if (sortedGroups.length > 1) {
-        sortedGroups.sort((a, b) => {
-            if (a.earliestCreatedAt !== b.earliestCreatedAt) return a.earliestCreatedAt - b.earliestCreatedAt;
-            return a.key.localeCompare(b.key);
-        });
-    }
+    if (!params.skipSort) {
+        if (sortedGroups.length > 1) {
+            sortedGroups.sort((a, b) => {
+                if (a.earliestCreatedAt !== b.earliestCreatedAt) return a.earliestCreatedAt - b.earliestCreatedAt;
+                return compareLocaleStrings(a.key, b.key);
+            });
+        }
 
-    for (const group of sortedGroups) {
-        sortSessionListRenderableSessionsNewestFirstIfNeeded(group.sessions);
+        for (let i = 0; i < sortedGroups.length; i += 1) {
+            sortSessionListRenderableSessionsNewestFirstIfNeeded(sortedGroups[i]!.sessions);
+        }
     }
 
     return sortedGroups;
 }
 
-function resolveFolderWorkspaceForProjectGroup(params: Parameters<typeof resolveWorkspaceScopeHintForGroup>[0]): SessionFolderWorkspaceRefV1 | null {
-    if (params.group.bucket === 'managed') return normalizeSessionFolderWorkspaceRef({
-        t: 'managedSessions', serverId: params.serverId, machineId: params.group.machine.id,
+function resolveFolderWorkspaceForProjectGroup(
+    group: ProjectGroup,
+    serverId: string | undefined,
+    hint: SessionListHeaderItem['workspaceScopeHint'],
+): SessionFolderWorkspaceRefV1 | null {
+    if (group.bucket === 'managed') return normalizeSessionFolderWorkspaceRef({
+        t: 'managedSessions', serverId, machineId: group.machine.id,
     });
-    const hint = resolveWorkspaceScopeHintForGroup(params);
     return hint ? normalizeSessionFolderWorkspaceRef({ t: 'workspaceScope', ...hint }) : null;
 }
 
@@ -320,6 +384,13 @@ function pushProjectGroupsToList(params: Readonly<{
         .filter((group) => !params.machines[group.machine.id])
         .map((group) => [group.machine.id, { ...group.machine, absence: 'unlisted' as const }]));
     const machineNames = resolveMachineDisplayNames([...Object.values(params.machines), ...unlistedMachines.values()]);
+    const resolvedTargetMachines = params.sessionTargetState
+        ? resolveSessionMachinesForServerId(params.sessionTargetState, params.serverScopeMeta.serverId)
+        : undefined;
+    let uniqueMachineByHomeDir: Map<string, string | null> | null = null;
+    const getUniqueMachineByHomeDir = () => (
+        uniqueMachineByHomeDir ?? (uniqueMachineByHomeDir = buildUniqueMachineByHomeDir(params.machines))
+    );
     for (const group of params.groups) {
         const hasGroupHeader = Boolean(group.displayPath);
         const groupKey = group.key;
@@ -327,8 +398,15 @@ function pushProjectGroupsToList(params: Readonly<{
         const workspaceKey = fallbackIdentity ? buildSessionWorkspaceFallbackOrderKey(fallbackIdentity) : group.key;
 
         const variant: 'default' | 'no-path' = hasGroupHeader ? 'no-path' : 'default';
-        const workspace = resolveFolderWorkspaceForProjectGroup({ group, machines: params.machines,
-            serverId: params.serverScopeMeta.serverId, sessionTargetState: params.sessionTargetState });
+        const workspaceScopeHint = resolveWorkspaceScopeHintForGroup({
+            group,
+            machines: params.machines,
+            serverId: params.serverScopeMeta.serverId,
+            sessionTargetState: params.sessionTargetState,
+            resolvedTargetMachines,
+            getUniqueMachineByHomeDir,
+        });
+        const workspace = resolveFolderWorkspaceForProjectGroup(group, params.serverScopeMeta.serverId, workspaceScopeHint);
         pushSessionGroupEntriesToList({
             listData: params.listData,
             section: params.section,
@@ -340,12 +418,7 @@ function pushProjectGroupsToList(params: Readonly<{
                 workspaceKey,
                 ...(group.projectKey ? { projectKey: group.projectKey } : {}),
                 seedSessionId: group.sessions[0]?.id ?? null,
-                workspaceScopeHint: resolveWorkspaceScopeHintForGroup({
-                    group,
-                    machines: params.machines,
-                    serverId: params.serverScopeMeta.serverId,
-                    sessionTargetState: params.sessionTargetState,
-                }),
+                workspaceScopeHint,
                 machine: group.machine,
                 ...(workspace ? { workspace } : {}),
                 // A machine missing from the inventory is named by the shared owner as unlisted, with its short id as the telling suffix.
@@ -372,6 +445,8 @@ function resolveWorkspaceScopeHintForGroup(params: Readonly<{
     machines: Record<string, MachineDisplayRenderable>;
     serverId?: string;
     sessionTargetState?: WorkspaceTargetForSessionState;
+    resolvedTargetMachines?: MachineCollection<Machine>;
+    getUniqueMachineByHomeDir?: () => Map<string, string | null>;
 }>): SessionListHeaderItem['workspaceScopeHint'] {
     const serverId = normalizeTrimmedString(params.serverId);
     if (params.group.projectKey) {
@@ -395,6 +470,8 @@ function resolveWorkspaceScopeHintForGroup(params: Readonly<{
                     sessionId: session.id,
                     serverId,
                     machines: params.machines,
+                    resolvedTargetMachines: params.resolvedTargetMachines,
+                    getUniqueMachineByHomeDir: params.getUniqueMachineByHomeDir,
                     metadata: session.metadata ?? null,
                 });
                 if (!displayTarget.machineId || !displayTarget.path || !params.machines[displayTarget.machineId]) {
@@ -527,7 +604,7 @@ function pushSessionSectionToList(params: Readonly<{
     const projectGroups = groupSessionsByProject({ sessions: params.sessions, machines: params.machines,
         serverId: params.projectServerId, sessionTargetState: params.sessionTargetState, workspaceRefs: params.workspaceRefs,
         workspaceRefsServerId: params.workspaceRefsServerId, viewerAccountId: params.viewerAccountId,
-        sessionProjectKeyResolver: params.sessionProjectKeyResolver });
+        sessionProjectKeyResolver: params.sessionProjectKeyResolver, skipSort: params.grouping === 'date' });
     if (params.grouping === 'project') {
         pushProjectGroupsToList({
             listData: params.listData,

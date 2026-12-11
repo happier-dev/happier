@@ -31,9 +31,15 @@ const plainAutoLink = autoLinkSyntax(String.raw`\*`);
 const markdownAutoLink = autoLinkSyntax(String.raw`(?=\*)(?!(?:${emphasisSyntax(false)}))\*`);
 const styledPattern = new RegExp(`${inlineSyntax}|${plainAutoLink}`, 'g');
 const unstyledPattern = new RegExp(`${inlineSyntax}|${markdownAutoLink}|${emphasisSyntax(true)}`, 'g');
+const noAutoLinkStyledPattern = new RegExp(inlineSyntax, 'g');
+const noAutoLinkUnstyledPattern = new RegExp(`${inlineSyntax}|${emphasisSyntax(true)}`, 'g');
 const webPrefixAt = new RegExp(autoLinkPrefix, 'y');
 const webAutoLinkAt = new RegExp(markdownAutoLink, 'y');
 const plainPattern = new RegExp(plainAutoLink, 'g');
+const hasUrlPrefixPattern = /https?:\/\/|www\./;
+const hasUnstyledTriggerPattern = /[\[`*]|https?:\/\/|www\./;
+const hasStyledTriggerPattern = /[\[`]|https?:\/\/|www\./;
+const EMPTY_STYLES: MarkdownSpan['styles'] = [];
 const trailingPunctuationPattern = /[.,}]/;
 
 // The outer syntax tree still needs to see emphasis closers after a URL.
@@ -86,8 +92,15 @@ function emitAutoLink(full: string, sourceStart: number, styles: MarkdownSpan['s
 }
 
 function emitPlainTextWithAutoLinks(text: string, sourceStart: number, styles: MarkdownSpan['styles'], emit: EmitSpan): void {
+    if (text.length === 0) return;
+    if (!hasUrlPrefixPattern.test(text)) {
+        emit({ styles, text, url: null }, sourceStart);
+        return;
+    }
     let lastIndex = 0;
-    for (const match of text.matchAll(plainPattern)) {
+    plainPattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = plainPattern.exec(text)) !== null) {
         if (match.index > lastIndex) {
             emit({ styles, text: text.slice(lastIndex, match.index), url: null }, sourceStart + lastIndex);
         }
@@ -114,34 +127,62 @@ function emitInlineSpans(
     emit: EmitSpan,
     emphasis?: MarkdownSpan['styles'],
 ): void {
-    const styles = emphasis ?? [];
+    if (markdown.length === 0) return;
+    const styles = emphasis ?? EMPTY_STYLES;
+    const triggerPattern = emphasis ? hasStyledTriggerPattern : hasUnstyledTriggerPattern;
+    if (!triggerPattern.test(markdown)) {
+        emit({ styles, text: markdown, url: null }, sourceStart);
+        return;
+    }
+
     let styledText = '';
     let styledTextStart = 0;
-    const flush = () => {
-        if (styledText) emit({ styles, text: styledText, url: null }, styledTextStart);
-        styledText = '';
-    };
-    const append: EmitSpan = emphasis ? (span, start) => {
-        if (span.url !== null) {
-            flush();
-            emit(span, start);
-            return;
-        }
-        if (styledTextStart + styledText.length !== start) flush();
-        if (!styledText) styledTextStart = start;
-        styledText += span.text;
-    } : emit;
+    let append: EmitSpan;
+    if (emphasis) {
+        append = (span, start) => {
+            if (span.url !== null) {
+                if (styledText) {
+                    emit({ styles, text: styledText, url: null }, styledTextStart);
+                    styledText = '';
+                }
+                emit(span, start);
+                return;
+            }
+            if (styledTextStart + styledText.length !== start && styledText) {
+                emit({ styles, text: styledText, url: null }, styledTextStart);
+                styledText = '';
+            }
+            if (!styledText) styledTextStart = start;
+            styledText += span.text;
+        };
+    } else {
+        append = emit;
+    }
+
+    const hasAutoLink = hasUrlPrefixPattern.test(markdown);
+    const pattern = hasAutoLink
+        ? (emphasis ? styledPattern : unstyledPattern)
+        : (emphasis ? noAutoLinkStyledPattern : noAutoLinkUnstyledPattern);
 
     let lastIndex = 0;
-    for (const match of markdown.matchAll(emphasis ? styledPattern : unstyledPattern)) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(markdown)) !== null) {
         if (match.index > lastIndex) {
             append({ styles, text: markdown.slice(lastIndex, match.index), url: null }, sourceStart + lastIndex);
         }
-        const [, label, destination, code, autoLink, bold, italic] = match;
+        const label = match[1];
+        const destination = match[2];
+        const code = match[3];
+        const autoLink = hasAutoLink ? match[4] : undefined;
+        const bold = hasAutoLink ? match[5] : match[4];
+        const italic = hasAutoLink ? match[6] : match[5];
         const start = sourceStart + match.index;
         const codeUrl = code && options.workspaceFileLinks ? readInlineCodeWorkspaceFileReference(code) : null;
         if (bold || italic) {
-            emitInlineSpans(bold || italic, start + (bold ? 2 : 1), header, options, emit, header ? [] : [bold ? 'bold' : 'italic']);
+            const savedLastIndex = pattern.lastIndex;
+            emitInlineSpans(bold || italic, start + (bold ? 2 : 1), header, options, emit, header ? EMPTY_STYLES : [bold ? 'bold' : 'italic']);
+            pattern.lastIndex = savedLastIndex;
         } else if (label && destination) {
             append({ styles, text: label, url: normalizeMarkdownLinkUrl(destination, options) }, start + 1);
         } else if (code && (!emphasis || codeUrl)) {
@@ -156,7 +197,9 @@ function emitInlineSpans(
     if (lastIndex < markdown.length) {
         append({ styles, text: markdown.slice(lastIndex), url: null }, sourceStart + lastIndex);
     }
-    flush();
+    if (styledText) {
+        emit({ styles, text: styledText, url: null }, styledTextStart);
+    }
 }
 
 export function parseMarkdownSpans(

@@ -128,6 +128,7 @@ type ForkMessageMetadata = Readonly<{
 export type ChatListItemsBuildCache = Readonly<{
     messageIdsOldestFirst: readonly string[];
     messageStructureKeysOldestFirst: readonly string[];
+    messageRefsOldestFirst?: readonly (Message | undefined)[];
     visibleMessageIdsOldestFirst: readonly string[];
     groupConsecutiveToolCalls: boolean;
     forkBoundarySignature?: string;
@@ -218,10 +219,16 @@ function filterCommittedItemsForEventLifecycle(
     });
 }
 
+type AppendToolGroupCursor = {
+    openToolCallsGroupIndex: number | null;
+    /** Index of a tool-calls-group created or already cloned in the current build pass (safe for O(1) push). */
+    ownedToolCallsGroupIndex: number | null;
+};
+
 /** Append both cold and incremental rows with the same consecutive-group boundaries. */
 function appendCommittedTranscriptMessage(
     items: ChatListItem[],
-    openToolCallsGroupIndex: number | null,
+    cursor: AppendToolGroupCursor,
     message: Message,
     messageId: string,
     opts: Readonly<{
@@ -229,16 +236,24 @@ function appendCommittedTranscriptMessage(
         forkBoundaryBeforeMessageIds?: ReadonlySet<string>;
         forkMetadataByMessageId?: Readonly<Record<string, ForkMessageMetadata>>;
     }>,
-): number | null {
+): void {
     const forkMetadata = readForkMetadata(opts.forkMetadataByMessageId, message.id);
-    if (opts.forkBoundaryBeforeMessageIds?.has(messageId)) openToolCallsGroupIndex = null;
+    if (opts.forkBoundaryBeforeMessageIds?.has(messageId)) {
+        cursor.openToolCallsGroupIndex = null;
+        cursor.ownedToolCallsGroupIndex = null;
+    }
 
     if (opts.groupConsecutiveToolCalls === true && canGroupToolCallMessage(message)) {
-        if (openToolCallsGroupIndex !== null) {
-            const group = items[openToolCallsGroupIndex];
+        if (cursor.openToolCallsGroupIndex !== null) {
+            const group = items[cursor.openToolCallsGroupIndex];
             if (group?.kind === 'tool-calls-group' && hasSameForkMetadata(group, forkMetadata)) {
-                items[openToolCallsGroupIndex] = { ...group, toolMessageIds: [...group.toolMessageIds, message.id] };
-                return openToolCallsGroupIndex;
+                if (cursor.ownedToolCallsGroupIndex === cursor.openToolCallsGroupIndex) {
+                    group.toolMessageIds.push(message.id);
+                } else {
+                    items[cursor.openToolCallsGroupIndex] = { ...group, toolMessageIds: [...group.toolMessageIds, message.id] };
+                    cursor.ownedToolCallsGroupIndex = cursor.openToolCallsGroupIndex;
+                }
+                return;
             }
         }
         const groupIndex = items.length;
@@ -249,7 +264,9 @@ function appendCommittedTranscriptMessage(
             ...(forkMetadata ? { originSessionId: forkMetadata.originSessionId, isReadOnlyContext: forkMetadata.isReadOnlyContext } : {}),
             createdAt: message.createdAt,
         });
-        return groupIndex;
+        cursor.openToolCallsGroupIndex = groupIndex;
+        cursor.ownedToolCallsGroupIndex = groupIndex;
+        return;
     }
 
     items.push({
@@ -260,7 +277,10 @@ function appendCommittedTranscriptMessage(
         createdAt: message.createdAt,
         seq: normalizeSeq(message.seq),
     });
-    return openToolCallsGroupIndex !== null && isThinkingTranscriptMessage(message) ? openToolCallsGroupIndex : null;
+    if (cursor.openToolCallsGroupIndex !== null && !isThinkingTranscriptMessage(message)) {
+        cursor.openToolCallsGroupIndex = null;
+        cursor.ownedToolCallsGroupIndex = null;
+    }
 }
 
 export function buildChatListItems(opts: {
@@ -274,19 +294,33 @@ export function buildChatListItems(opts: {
     workflowRunStarts?: TranscriptWorkflowRunStarts;
 }): ChatListItem[] {
     const items: ChatListItem[] = [];
-    const visibleMessageIds = new Set(filterVisibleTranscriptMessageIds(opts.messageIdsOldestFirst, opts.messagesById, opts.workflowRunStarts));
+    const visibleMessageIdsList = filterVisibleTranscriptMessageIds(opts.messageIdsOldestFirst, opts.messagesById, opts.workflowRunStarts);
+    const allMessagesVisible = visibleMessageIdsList.length === opts.messageIdsOldestFirst.length;
+    const visibleMessageIds = allMessagesVisible ? null : new Set(visibleMessageIdsList);
 
     const includeCommittedMessages = opts.includeCommittedMessages !== false;
     if (includeCommittedMessages) {
-        let openToolCallsGroupIndex: number | null = null;
-        for (const messageId of opts.messageIdsOldestFirst) {
+        const cursor: AppendToolGroupCursor = { openToolCallsGroupIndex: null, ownedToolCallsGroupIndex: null };
+        for (let i = 0; i < opts.messageIdsOldestFirst.length; i += 1) {
+            const messageId = opts.messageIdsOldestFirst[i]!;
             const message = opts.messagesById[messageId];
-            if (!message || !visibleMessageIds.has(messageId)) continue;
-            openToolCallsGroupIndex = appendCommittedTranscriptMessage(items, openToolCallsGroupIndex, message, messageId, opts);
+            if (!message || (visibleMessageIds !== null && !visibleMessageIds.has(messageId))) continue;
+            appendCommittedTranscriptMessage(items, cursor, message, messageId, opts);
         }
     }
 
     return projectPendingTranscriptItems({ ...opts, items });
+}
+
+function buildMessageRefs(
+    messageIdsOldestFirst: readonly string[],
+    messagesById: Readonly<Record<string, Message>>,
+): (Message | undefined)[] {
+    const refs = new Array<Message | undefined>(messageIdsOldestFirst.length);
+    for (let i = 0; i < messageIdsOldestFirst.length; i += 1) {
+        refs[i] = messagesById[messageIdsOldestFirst[i]!];
+    }
+    return refs;
 }
 
 export function buildChatListItemsCached(opts: {
@@ -304,56 +338,144 @@ export function buildChatListItemsCached(opts: {
 }): { cache: ChatListItemsBuildCache; items: ChatListItem[] } {
     const groupConsecutiveToolCalls = opts.groupConsecutiveToolCalls === true;
     const forkBoundarySignature = opts.forkBoundarySignature;
-    const messageStructureKeysOldestFirst = buildMessageStructureKeys(
-        opts.messageIdsOldestFirst,
-        opts.messagesById,
-        groupConsecutiveToolCalls,
-    );
-    const canReuse =
-        opts.cache != null &&
-        opts.cache.groupConsecutiveToolCalls === groupConsecutiveToolCalls &&
-        opts.cache.forkBoundarySignature === forkBoundarySignature &&
-        isPrefix({ prefix: opts.cache.messageIdsOldestFirst, full: opts.messageIdsOldestFirst }) &&
-        isPrefix({ prefix: opts.cache.messageStructureKeysOldestFirst, full: messageStructureKeysOldestFirst });
+    const nextIds = opts.messageIdsOldestFirst;
+    const nextLen = nextIds.length;
+    const cache = opts.cache;
 
-    const reusableCache = canReuse ? opts.cache : null;
-    const committedItems = reusableCache?.committedItems.slice() ?? [];
-    let openToolCallsGroupIndex = reusableCache?.openToolCallsGroupIndex ?? null;
+    let canReuse = false;
+    let messageStructureKeysOldestFirst: readonly string[];
+    let messageRefsOldestFirst: readonly (Message | undefined)[];
 
-    for (let i = reusableCache?.messageIdsOldestFirst.length ?? 0; i < opts.messageIdsOldestFirst.length; i += 1) {
-        const messageId = opts.messageIdsOldestFirst[i]!;
-        const message = opts.messagesById[messageId];
-        if (!message) continue;
-        openToolCallsGroupIndex = appendCommittedTranscriptMessage(committedItems, openToolCallsGroupIndex, message, messageId, opts);
+    const compatibleCache =
+        cache != null &&
+        cache.groupConsecutiveToolCalls === groupConsecutiveToolCalls &&
+        cache.forkBoundarySignature === forkBoundarySignature &&
+        cache.messageIdsOldestFirst.length <= nextLen
+            ? cache
+            : null;
+
+    if (
+        compatibleCache != null &&
+        isPrefix({ prefix: compatibleCache.messageIdsOldestFirst, full: nextIds })
+    ) {
+        const prevLen = compatibleCache.messageIdsOldestFirst.length;
+        const prevKeys = compatibleCache.messageStructureKeysOldestFirst;
+        const prevRefs = compatibleCache.messageRefsOldestFirst;
+        let prefixKeysMatch = true;
+        let nextKeys: string[] | null = null;
+        let nextRefs: (Message | undefined)[] | null = null;
+
+        for (let i = 0; i < prevLen; i += 1) {
+            const messageId = nextIds[i]!;
+            const message = opts.messagesById[messageId];
+            if (prevRefs != null && prevRefs[i] === message) {
+                continue;
+            }
+            const key = buildMessageStructureKey(messageId, message, groupConsecutiveToolCalls);
+            if (key !== prevKeys[i]) {
+                prefixKeysMatch = false;
+                if (nextKeys === null) nextKeys = prevKeys.slice();
+                nextKeys[i] = key;
+            }
+            if (prevRefs != null) {
+                if (nextRefs === null) nextRefs = prevRefs.slice();
+                nextRefs[i] = message;
+            }
+        }
+
+        canReuse = prefixKeysMatch;
+        if (nextLen === prevLen) {
+            messageStructureKeysOldestFirst = nextKeys ?? prevKeys;
+            messageRefsOldestFirst = prevRefs != null
+                ? (nextRefs ?? prevRefs)
+                : buildMessageRefs(nextIds, opts.messagesById);
+        } else {
+            const keys = nextKeys ?? prevKeys.slice();
+            const refs = prevRefs != null
+                ? (nextRefs ?? prevRefs.slice())
+                : buildMessageRefs(nextIds.slice(0, prevLen), opts.messagesById);
+            for (let i = prevLen; i < nextLen; i += 1) {
+                const messageId = nextIds[i]!;
+                const message = opts.messagesById[messageId];
+                keys.push(buildMessageStructureKey(messageId, message, groupConsecutiveToolCalls));
+                refs.push(message);
+            }
+            messageStructureKeysOldestFirst = keys;
+            messageRefsOldestFirst = refs;
+        }
+    } else {
+        messageStructureKeysOldestFirst = buildMessageStructureKeys(
+            nextIds,
+            opts.messagesById,
+            groupConsecutiveToolCalls,
+        );
+        messageRefsOldestFirst = buildMessageRefs(nextIds, opts.messagesById);
     }
 
-    const visibleMessageIdsOldestFirst = filterVisibleTranscriptMessageIds(opts.messageIdsOldestFirst, opts.messagesById, opts.workflowRunStarts);
-    const visibleMessageIds = new Set(visibleMessageIdsOldestFirst);
+    const reusableCache = canReuse ? cache : null;
+    let committedItems: readonly CommittedTranscriptItem[];
+    let openToolCallsGroupIndex = reusableCache?.openToolCallsGroupIndex ?? null;
+
+    if (reusableCache != null && reusableCache.messageIdsOldestFirst.length === nextLen) {
+        committedItems = reusableCache.committedItems;
+    } else {
+        const nextCommitted: CommittedTranscriptItem[] = reusableCache != null
+            ? reusableCache.committedItems.slice()
+            : [];
+        const cursor: AppendToolGroupCursor = {
+            openToolCallsGroupIndex,
+            ownedToolCallsGroupIndex: null,
+        };
+        for (let i = reusableCache?.messageIdsOldestFirst.length ?? 0; i < nextLen; i += 1) {
+            const messageId = nextIds[i]!;
+            const message = opts.messagesById[messageId];
+            if (!message) continue;
+            appendCommittedTranscriptMessage(nextCommitted, cursor, message, messageId, opts);
+        }
+        committedItems = nextCommitted;
+        openToolCallsGroupIndex = cursor.openToolCallsGroupIndex;
+    }
+
+    const visibleMessageIdsOldestFirst = filterVisibleTranscriptMessageIds(nextIds, opts.messagesById, opts.workflowRunStarts);
     if (
         canReuse &&
-        opts.cache != null &&
-        areSameStringList(opts.cache.visibleMessageIdsOldestFirst, visibleMessageIdsOldestFirst) &&
-        areSameSourceList(opts.cache.pendingMessagesRef, opts.pendingMessages) &&
-        areSameSourceList(opts.cache.discardedMessagesRef, opts.discardedMessages) &&
-        areSameSourceList(opts.cache.pendingUserActionRequestsRef, opts.pendingUserActionRequests)
+        cache != null &&
+        areSameStringList(cache.visibleMessageIdsOldestFirst, visibleMessageIdsOldestFirst) &&
+        areSameSourceList(cache.pendingMessagesRef, opts.pendingMessages) &&
+        areSameSourceList(cache.discardedMessagesRef, opts.discardedMessages) &&
+        areSameSourceList(cache.pendingUserActionRequestsRef, opts.pendingUserActionRequests)
     ) {
+        const unchangedCache =
+            cache.messageIdsOldestFirst === nextIds &&
+            cache.messageRefsOldestFirst === messageRefsOldestFirst;
         return {
-            cache: opts.cache.messageIdsOldestFirst.length === opts.messageIdsOldestFirst.length
-                ? opts.cache
-                : { ...opts.cache, committedItems, openToolCallsGroupIndex, messageIdsOldestFirst: opts.messageIdsOldestFirst, messageStructureKeysOldestFirst },
-            items: opts.cache.items,
+            cache: unchangedCache
+                ? cache
+                : {
+                    ...cache,
+                    committedItems,
+                    openToolCallsGroupIndex,
+                    messageIdsOldestFirst: nextIds,
+                    messageStructureKeysOldestFirst,
+                    messageRefsOldestFirst,
+                },
+            items: cache.items,
         };
     }
 
+    const visibleCommittedItems = visibleMessageIdsOldestFirst.length === nextLen
+        ? committedItems
+        : filterCommittedItemsForEventLifecycle(committedItems, new Set(visibleMessageIdsOldestFirst));
     const items: ChatListItem[] = projectPendingTranscriptItems({
         ...opts,
-        items: filterCommittedItemsForEventLifecycle(committedItems, visibleMessageIds),
+        items: visibleCommittedItems,
     });
 
     return {
         cache: {
-            messageIdsOldestFirst: opts.messageIdsOldestFirst,
+            messageIdsOldestFirst: nextIds,
             messageStructureKeysOldestFirst,
+            messageRefsOldestFirst,
             visibleMessageIdsOldestFirst,
             groupConsecutiveToolCalls,
             forkBoundarySignature,

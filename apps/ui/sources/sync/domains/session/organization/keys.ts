@@ -2,7 +2,7 @@ import type {
     SessionOrganizationLabelKind,
     SessionOrganizationOrderScopeKind,
 } from '@happier-dev/protocol/sessions/organization/ordering';
-import { sessionAddressKey } from '../sessionAddress';
+import { encodeSessionPairKey, sessionAddressKey } from '../sessionAddress';
 
 /** Canonical key for every normalized organization record whose identity is a Session. */
 export function buildSessionOrganizationSessionKey(serverId: string, sessionId: string): string {
@@ -10,7 +10,7 @@ export function buildSessionOrganizationSessionKey(serverId: string, sessionId: 
 }
 
 export function buildSessionOrganizationServerKey(serverId: string, id: string): string {
-    return JSON.stringify([String(serverId).trim(), String(id).trim()]);
+    return encodeSessionPairKey(String(serverId).trim(), String(id).trim());
 }
 
 export function sessionOrganizationTupleKeyBelongsToServer(key: string, serverId: string): boolean {

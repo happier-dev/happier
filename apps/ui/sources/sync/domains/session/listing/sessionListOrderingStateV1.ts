@@ -111,29 +111,18 @@ function buildSessionListViewItemOrderingKey(
     };
 }
 
-function isSessionListViewItemsAlreadyOrderedByOrderingMode(
+function cacheSortedSessionListViewItems(
     source: ReadonlyArray<SessionListViewItem>,
     orderingMode: SessionListOrderingModeV1,
-): boolean {
-    const lastSessionByGroupKey = new Map<string, Extract<SessionListViewItem, { type: 'session' }>>();
-    const keyCache = new Map<Extract<SessionListViewItem, { type: 'session' }>, SessionListSessionOrderingKey>();
-
-    for (const item of source) {
-        if (item.type !== 'session') continue;
-
-        const groupKey = normalizeTrimmedString(item.groupKey);
-        if (!groupKey) continue;
-        keyCache.set(item, buildSessionListViewItemOrderingKey(item));
-
-        const previous = lastSessionByGroupKey.get(groupKey);
-        if (previous && compareSessionItemsByOrderingMode(previous, item, orderingMode, keyCache) > 0) {
-            return false;
-        }
-
-        lastSessionByGroupKey.set(groupKey, item);
+    cachedByMode: Map<SessionListOrderingModeV1, SessionListViewItem[]> | undefined,
+    result: SessionListViewItem[],
+): SessionListViewItem[] {
+    if (!cachedByMode) {
+        SORTED_SESSION_LIST_VIEW_ITEMS_BY_SOURCE.set(source, new Map([[orderingMode, result]]));
+    } else {
+        cachedByMode.set(orderingMode, result);
     }
-
-    return lastSessionByGroupKey.size > 0;
+    return result;
 }
 
 export function sortSessionListViewItemsByOrderingMode(
@@ -150,70 +139,66 @@ export function sortSessionListViewItemsByOrderingMode(
         return cachedSorted;
     }
 
-    if (isSessionListViewItemsAlreadyOrderedByOrderingMode(source, orderingMode)) {
-        return source as SessionListViewItem[];
-    }
-
     const sessionsByGroupKey = new Map<string, Array<Extract<SessionListViewItem, { type: 'session' }>>>();
-    for (const item of source) {
+    const outOfOrderGroups = new Set<string>();
+    const keyCache = new Map<Extract<SessionListViewItem, { type: 'session' }>, SessionListSessionOrderingKey>();
+
+    for (let i = 0; i < source.length; i += 1) {
+        const item = source[i]!;
         if (item.type !== 'session') continue;
         const groupKey = normalizeTrimmedString(item.groupKey);
         if (!groupKey) continue;
-        if (!sessionsByGroupKey.has(groupKey)) {
-            sessionsByGroupKey.set(groupKey, []);
+
+        const key = buildSessionListViewItemOrderingKey(item);
+        keyCache.set(item, key);
+
+        let groupSessions = sessionsByGroupKey.get(groupKey);
+        if (!groupSessions) {
+            groupSessions = [item];
+            sessionsByGroupKey.set(groupKey, groupSessions);
+        } else {
+            if (!outOfOrderGroups.has(groupKey)) {
+                const previous = groupSessions[groupSessions.length - 1]!;
+                const prevKey = keyCache.get(previous)!;
+                if (compareSessionListSessionOrderingKeys(prevKey, key, orderingMode) > 0) {
+                    outOfOrderGroups.add(groupKey);
+                }
+            }
+            groupSessions.push(item);
         }
-        sessionsByGroupKey.get(groupKey)!.push(item);
+    }
+
+    if (outOfOrderGroups.size === 0) {
+        return cacheSortedSessionListViewItems(source, orderingMode, cachedByMode, source as SessionListViewItem[]);
     }
 
     const sortedByGroupKey = new Map<string, Array<Extract<SessionListViewItem, { type: 'session' }>>>();
-    for (const [groupKey, sessions] of sessionsByGroupKey.entries()) {
-        if (sessions.length < 2) continue;
-        const keyCache = new Map<Extract<SessionListViewItem, { type: 'session' }>, SessionListSessionOrderingKey>();
-        for (const item of sessions) {
-            keyCache.set(item, buildSessionListViewItemOrderingKey(item));
-        }
-        const next = [...sessions].sort((a, b) => compareSessionItemsByOrderingMode(a, b, orderingMode, keyCache));
-        sortedByGroupKey.set(groupKey, next);
-    }
-
-    if (sortedByGroupKey.size === 0) {
-        return source as SessionListViewItem[];
+    for (const groupKey of outOfOrderGroups) {
+        const sessions = sessionsByGroupKey.get(groupKey)!;
+        sessions.sort((a, b) => compareSessionItemsByOrderingMode(a, b, orderingMode, keyCache));
+        sortedByGroupKey.set(groupKey, sessions);
     }
 
     const indicesByGroupKey = new Map<string, number>();
-    const out: SessionListViewItem[] = [];
-    let didChange = false;
-    for (const item of source) {
+    const out = new Array<SessionListViewItem>(source.length);
+    for (let i = 0; i < source.length; i += 1) {
+        const item = source[i]!;
         if (item.type !== 'session') {
-            out.push(item);
+            out[i] = item;
             continue;
         }
         const groupKey = normalizeTrimmedString(item.groupKey);
         const replacementList = groupKey ? sortedByGroupKey.get(groupKey) : undefined;
         if (!replacementList) {
-            out.push(item);
+            out[i] = item;
             continue;
         }
         const index = indicesByGroupKey.get(groupKey) ?? 0;
-        const replacement = replacementList[index] ?? item;
-        if (replacement !== item) {
-            didChange = true;
-        }
-        out.push(replacement);
+        out[i] = replacementList[index] ?? item;
         indicesByGroupKey.set(groupKey, index + 1);
     }
 
-    if (!didChange) {
-        return source as SessionListViewItem[];
-    }
-
-    if (!cachedByMode) {
-        SORTED_SESSION_LIST_VIEW_ITEMS_BY_SOURCE.set(source, new Map([[orderingMode, out]]));
-    } else {
-        cachedByMode.set(orderingMode, out);
-    }
-
-    return out;
+    return cacheSortedSessionListViewItems(source, orderingMode, cachedByMode, out);
 }
 
 function readCachedSessionListGroupOrderV1ForSource(params: Readonly<{
@@ -411,17 +396,23 @@ export function areSessionListGroupOrderMapsEqual(
     a: Readonly<Record<string, ReadonlyArray<string> | undefined>>,
     b: Readonly<Record<string, ReadonlyArray<string> | undefined>>,
 ): boolean {
-    const aKeys = Object.keys(a ?? {}).sort();
-    const bKeys = Object.keys(b ?? {}).sort();
+    if (a === b) return true;
+    const aObj = a ?? {};
+    const bObj = b ?? {};
+    const aKeys = Object.keys(aObj);
+    const bKeys = Object.keys(bObj);
     if (aKeys.length !== bKeys.length) return false;
-    for (let i = 0; i < aKeys.length; i++) {
-        if (aKeys[i] !== bKeys[i]) return false;
-        const ak = aKeys[i];
-        const av = a[ak] ?? [];
-        const bv = b[ak] ?? [];
-        if (av.length !== bv.length) return false;
-        for (let j = 0; j < av.length; j++) {
-            if (av[j] !== bv[j]) return false;
+    for (let i = 0; i < aKeys.length; i += 1) {
+        const ak = aKeys[i]!;
+        if (!Object.prototype.hasOwnProperty.call(bObj, ak)) return false;
+        const av = aObj[ak];
+        const bv = bObj[ak];
+        if (av === bv) continue;
+        const aLen = av?.length ?? 0;
+        const bLen = bv?.length ?? 0;
+        if (aLen !== bLen) return false;
+        for (let j = 0; j < aLen; j += 1) {
+            if (av![j] !== bv![j]) return false;
         }
     }
     return true;

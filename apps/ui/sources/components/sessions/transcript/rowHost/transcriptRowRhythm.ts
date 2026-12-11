@@ -1,11 +1,14 @@
 import type { Message } from '@happier-dev/session-core/messages';
 
-import { resolveNewerNeighborRenderedIndex, type TranscriptListOrientation } from '@/components/sessions/transcript/listOrientation';
+import type { TranscriptListOrientation } from '@/components/sessions/transcript/listOrientation';
 import {
     resolveTranscriptRunRowTrailingGapPx,
     type TranscriptRhythmLayout,
     type TranscriptRhythmRole,
 } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
+
+const EMPTY_RUN_ROW_TRAILING_GAPS: ReadonlyMap<string, number> = new Map<string, number>();
+const EMPTY_FOLD_BODY_ROW_IDS: ReadonlySet<string> = new Set<string>();
 
 /** Any transcript list's row: the main list's and the chain list's rows share these kinds. */
 type RhythmItem = Readonly<{ id: string; kind: string; messageId?: string; expanded?: boolean }>;
@@ -50,18 +53,6 @@ const TOOL_GROUP_ROW_KINDS: ReadonlySet<string> = new Set([
     'transcript-plan-step',
 ]);
 
-/**
- * A run row whose trailing space the list decides. Thinking is a run row to its neighbours; opened, it draws its
- * own action band below itself (`MessageView`), so only a folded thought is one of these.
- */
-function isRunRowWithoutActionBand(item: RhythmItem, inputs: RhythmInputs): boolean {
-    if (resolveTranscriptItemRhythmRole(item, inputs) !== 'run') return false;
-    if (item.kind !== 'message') return true;
-    const message = inputs.getMessageById(item.messageId ?? '');
-    if (message?.kind === 'tool-call') return true;
-    return message?.kind === 'agent-text' && inputs.isThinkingFolded?.(message.id) === true;
-}
-
 /** The space after each run row of the rendered list, keyed by row id; rows without an entry decide their own band. */
 export function buildTranscriptRunRowTrailingGaps(params: RhythmInputs & Readonly<{
     items: readonly RhythmItem[];
@@ -69,19 +60,59 @@ export function buildTranscriptRunRowTrailingGaps(params: RhythmInputs & Readonl
     layout: TranscriptRhythmLayout;
     space: Readonly<{ s4: number; s12: number; s16: number }>;
 }>): ReadonlyMap<string, number> {
-    const gaps = new Map<string, number>();
-    params.items.forEach((item, index) => {
-        if (!isRunRowWithoutActionBand(item, params)) return;
-        const nextIndex = resolveNewerNeighborRenderedIndex(index, params.items.length, params.orientation);
-        const next = nextIndex == null ? undefined : params.items[nextIndex];
-        gaps.set(item.id, resolveTranscriptRunRowTrailingGapPx({
-            next: next ? resolveTranscriptItemRhythmRole(next, params) : null,
-            layout: params.layout,
-            space: params.space,
-            opensBody: item.kind === 'transcript-plan-step' && item.expanded === true,
-        }));
-    });
-    return gaps;
+    const items = params.items;
+    const count = items.length;
+    if (count === 0) return EMPTY_RUN_ROW_TRAILING_GAPS;
+
+    let gaps: Map<string, number> | null = null;
+    // Walk from the newest rendered row toward the oldest so each item's newer neighbor
+    // (`orientation === 'inverted' ? index - 1 : index + 1`) is already classified in one pass.
+    const step = params.orientation === 'inverted' ? 1 : -1;
+    let index = params.orientation === 'inverted' ? 0 : count - 1;
+    let nextRole: TranscriptRhythmRole | null = null;
+
+    for (let remaining = count; remaining > 0; remaining -= 1, index += step) {
+        const item = items[index]!;
+        let role: TranscriptRhythmRole;
+        let needsGap = false;
+        if (TOOL_GROUP_ROW_KINDS.has(item.kind)) {
+            role = 'run';
+            needsGap = true;
+        } else if (item.kind === 'message' && item.messageId !== undefined) {
+            const message = params.getMessageById(item.messageId);
+            if (message?.kind === 'tool-call') {
+                if (params.toolRowsAreRuns) {
+                    role = 'run';
+                    needsGap = true;
+                } else {
+                    role = 'other';
+                }
+            } else if (message?.kind === 'agent-text') {
+                if (message.isThinking === true) {
+                    role = 'run';
+                    needsGap = params.isThinkingFolded?.(message.id) === true;
+                } else {
+                    role = 'prose';
+                }
+            } else {
+                role = 'other';
+            }
+        } else {
+            role = 'other';
+        }
+
+        if (needsGap) {
+            (gaps ??= new Map<string, number>()).set(item.id, resolveTranscriptRunRowTrailingGapPx({
+                next: nextRole,
+                layout: params.layout,
+                space: params.space,
+                opensBody: item.kind === 'transcript-plan-step' && item.expanded === true,
+            }));
+        }
+        nextRole = role;
+    }
+
+    return gaps ?? EMPTY_RUN_ROW_TRAILING_GAPS;
 }
 
 /** A list row as the fold-body rule reads it: an open fold's members, or a row naming the messages it draws. */
@@ -101,19 +132,26 @@ type FoldBodyItem = Readonly<{
  * for every kind of row; a folded step's rows are not in the list at all.
  */
 export function buildTranscriptFoldBodyRowIds(items: readonly FoldBodyItem[]): ReadonlySet<string> {
-    const members = new Set<string>();
-    for (const item of items) {
-        if (item.kind === 'transcript-plan-step' && item.expanded === true) item.memberMessageIds?.forEach((id) => members.add(id));
+    let members: Set<string> | null = null;
+    for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]!;
+        if (item.kind === 'transcript-plan-step' && item.expanded === true && item.memberMessageIds?.length) {
+            const set = members ?? (members = new Set<string>());
+            for (let j = 0; j < item.memberMessageIds.length; j += 1) {
+                set.add(item.memberMessageIds[j]!);
+            }
+        }
     }
-    const rowIds = new Set<string>();
-    if (members.size === 0) return rowIds;
-    for (const item of items) {
+    if (members === null) return EMPTY_FOLD_BODY_ROW_IDS;
+    let rowIds: Set<string> | null = null;
+    for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]!;
         if (item.kind === 'transcript-plan-step') continue;
         const messageIds = item.toolMessageIds ?? (item.toolMessageId ?? item.messageId) ?? null;
-        const held = typeof messageIds === 'string' ? members.has(messageIds) : messageIds?.some((id) => members.has(id)) === true;
-        if (held) rowIds.add(item.id);
+        const held = typeof messageIds === 'string' ? members.has(messageIds) : messageIds?.some((id) => members!.has(id)) === true;
+        if (held) (rowIds ??= new Set<string>()).add(item.id);
     }
-    return rowIds;
+    return rowIds ?? EMPTY_FOLD_BODY_ROW_IDS;
 }
 
 /**

@@ -5,6 +5,11 @@ import { applyEnrichedMarkdownImagePolicy } from './enriched/enrichedMarkdownLin
 
 const MIN_CODE_FENCE_LENGTH = 3;
 const MAX_CODE_FENCE_INDENT = 3;
+const OPENING_CODE_FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+const CLOSING_CODE_FENCE_RE = /^( {0,3})(`{3,}|~{3,})[ \t]*$/;
+const TABLE_SEPARATOR_RE = /^[|\s\-:=]*$/;
+const NUMBERED_LIST_RE = /^(\s*)(\d+)\.\s+(.*)$/;
+const BULLET_LIST_RE = /^(\s*)-\s+(.*)$/;
 
 type CodeFenceMarker = '`' | '~';
 
@@ -15,13 +20,32 @@ type OpeningCodeFence = {
     language: string | null;
 };
 
-function getListIndentDepth(rawLine: string): number {
-    const leadingSpaces = rawLine.match(/^\s*/)?.[0].length ?? 0;
-    return Math.floor(leadingSpaces / 2);
+function findFirstNonWhitespaceIndex(line: string): number {
+    let i = 0;
+    const len = line.length;
+    while (i < len) {
+        const c = line.charCodeAt(i);
+        if (c !== 32 && c !== 9 && c !== 13 && c !== 12 && c !== 11 && c !== 160) break;
+        i += 1;
+    }
+    return i;
+}
+
+function parseHeaderLevel(line: string): 1 | 2 | 3 | 4 | 5 | 6 | null {
+    if (line.charCodeAt(0) !== 35) return null;
+    let level = 1;
+    while (level < 6 && line.charCodeAt(level) === 35) level += 1;
+    return line.charCodeAt(level) === 32 ? (level as 1 | 2 | 3 | 4 | 5 | 6) : null;
 }
 
 function parseOpeningCodeFence(line: string): OpeningCodeFence | null {
-    const match = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+    // Fast-reject lines whose first non-space character within indent 0..3 is neither ` nor ~.
+    let i = 0;
+    while (i < 3 && line.charCodeAt(i) === 32) i += 1;
+    const markerCode = line.charCodeAt(i);
+    if (markerCode !== 96 && markerCode !== 126) return null;
+
+    const match = OPENING_CODE_FENCE_RE.exec(line);
     if (!match) return null;
 
     const indent = match[1].length;
@@ -43,7 +67,12 @@ function parseOpeningCodeFence(line: string): OpeningCodeFence | null {
 }
 
 function isClosingCodeFence(line: string, openingFence: OpeningCodeFence): boolean {
-    const match = line.match(/^( {0,3})(`{3,}|~{3,})[ \t]*$/);
+    let i = 0;
+    while (i < 3 && line.charCodeAt(i) === 32) i += 1;
+    const expectedCode = openingFence.marker === '`' ? 96 : 126;
+    if (line.charCodeAt(i) !== expectedCode) return false;
+
+    const match = CLOSING_CODE_FENCE_RE.exec(line);
     if (!match) return false;
 
     const fence = match[2];
@@ -79,6 +108,37 @@ export type MarkdownTableSource = Readonly<{
 }>;
 
 // GFM: `\|` is a literal pipe inside a cell (code spans included); every other `|` delimits a cell.
+function splitTableRowTexts(line: string): string[] {
+    if (!line.includes('\\|')) {
+        const raw = line.split('|');
+        const cells = new Array<string>(raw.length);
+        for (let i = 0; i < raw.length; i += 1) cells[i] = raw[i]!.trim();
+        if (cells[0] === '') cells.shift();
+        if (cells[cells.length - 1] === '') cells.pop();
+        return cells;
+    }
+    const cells: string[] = [];
+    let current = '';
+    for (let index = 0; index < line.length; index++) {
+        const char = line[index];
+        if (char === '\\' && line[index + 1] === '|') {
+            current += '|';
+            index++;
+            continue;
+        }
+        if (char === '|') {
+            cells.push(current.trim());
+            current = '';
+            continue;
+        }
+        current += char;
+    }
+    cells.push(current.trim());
+    if (cells[0] === '') cells.shift();
+    if (cells[cells.length - 1] === '') cells.pop();
+    return cells;
+}
+
 function splitTableRowCells(line: string, sourceStart: number): MarkdownTableCellSource[] {
     const cells: MarkdownTableCellSource[] = [];
     let current = '';
@@ -87,7 +147,9 @@ function splitTableRowCells(line: string, sourceStart: number): MarkdownTableCel
         const text = current.trim();
         const leading = current.length - current.trimStart().length;
         const sourceOffsets = offsets.slice(leading, leading + text.length);
-        cells.push({ text, sourceOffsets, sourceEnds: sourceOffsets.map((offset) => offset + 1) });
+        const sourceEnds = new Array<number>(sourceOffsets.length);
+        for (let i = 0; i < sourceOffsets.length; i += 1) sourceEnds[i] = sourceOffsets[i]! + 1;
+        cells.push({ text, sourceOffsets, sourceEnds });
         current = '';
         offsets = [];
     };
@@ -124,7 +186,12 @@ function parseTableAlignment(separatorCell: string): MarkdownTableAlignment {
     return 'default';
 }
 
-function parseTable(lines: string[], startIndex: number, tableSourceStart: number): { table: MarkdownBlock | null; nextIndex: number; source: MarkdownTableSource | null } {
+function parseTable(
+    lines: string[],
+    startIndex: number,
+    tableSourceStart: number,
+    includeTableSources: boolean,
+): { table: MarkdownBlock | null; nextIndex: number; source: MarkdownTableSource | null } {
     let index = startIndex;
     const tableLines: string[] = [];
 
@@ -140,44 +207,52 @@ function parseTable(lines: string[], startIndex: number, tableSourceStart: numbe
 
     // Validate that the second line is a separator containing dashes, which distinguishes tables from plain text
     const separatorLine = tableLines[1].trim();
-    const isSeparator = /^[|\s\-:=]*$/.test(separatorLine) && separatorLine.includes('-');
+    const isSeparator = separatorLine.includes('-') && TABLE_SEPARATOR_RE.test(separatorLine);
 
     if (!isSeparator) {
         return { table: null, nextIndex: startIndex, source: null };
     }
 
     // Extract header cells from the first line, trimming only leading/trailing pipe artifacts
-    const headerSources = splitTableRowCells(tableLines[0], tableSourceStart);
-    const headers = headerSources.map((cell) => cell.text);
+    const headerSources = includeTableSources ? splitTableRowCells(tableLines[0], tableSourceStart) : null;
+    const headers = headerSources ? headerSources.map((cell) => cell.text) : splitTableRowTexts(tableLines[0]);
 
     if (headers.length === 0) {
         return { table: null, nextIndex: startIndex, source: null };
     }
 
-    const separatorCells = splitTableRowCells(separatorLine, 0);
+    const separatorCells = splitTableRowTexts(separatorLine);
     const alignments = headers.map((_, columnIndex) =>
-        parseTableAlignment(separatorCells[columnIndex]?.text ?? '')
+        parseTableAlignment(separatorCells[columnIndex] ?? '')
     );
 
     // Extract data rows from remaining lines (skipping the separator line), preserving empty cells
     const rows: string[][] = [];
-    const rowSources: MarkdownTableCellSource[][] = [];
+    const rowSources: MarkdownTableCellSource[][] | null = includeTableSources ? [] : null;
     let sourceStart = tableSourceStart + tableLines[0].length + tableLines[1].length + 2;
     for (let i = 2; i < tableLines.length; i++) {
         const rowLine = tableLines[i].trim();
         if (rowLine.startsWith('|')) {
-            const cellSources = splitTableRowCells(tableLines[i], sourceStart);
-            const rowCells = cellSources.map((cell) => cell.text);
+            if (rowSources) {
+                const cellSources = splitTableRowCells(tableLines[i], sourceStart);
+                const rowCells = cellSources.map((cell) => cell.text);
 
-            // Pad row to match header count (handles rows with fewer cells)
-            while (rowCells.length < headers.length) {
-                rowCells.push('');
-                cellSources.push({ text: '', sourceOffsets: [], sourceEnds: [] });
+                // Pad row to match header count (handles rows with fewer cells)
+                while (rowCells.length < headers.length) {
+                    rowCells.push('');
+                    cellSources.push({ text: '', sourceOffsets: [], sourceEnds: [] });
+                }
+
+                // Include rows (even if all cells are empty, as long as they have pipe structure)
+                rows.push(rowCells);
+                rowSources.push(cellSources.slice(0, headers.length));
+            } else {
+                const rowCells = splitTableRowTexts(tableLines[i]);
+                while (rowCells.length < headers.length) {
+                    rowCells.push('');
+                }
+                rows.push(rowCells);
             }
-
-            // Include rows (even if all cells are empty, as long as they have pipe structure)
-            rows.push(rowCells);
-            rowSources.push(cellSources.slice(0, headers.length));
         }
         sourceStart += tableLines[i].length + 1;
     }
@@ -189,7 +264,11 @@ function parseTable(lines: string[], startIndex: number, tableSourceStart: numbe
         alignments,
     };
 
-    return { table, nextIndex: index, source: { sourceEnd: sourceStart - 1, headers: headerSources, rows: rowSources } };
+    return {
+        table,
+        nextIndex: index,
+        source: headerSources && rowSources ? { sourceEnd: sourceStart - 1, headers: headerSources, rows: rowSources } : null,
+    };
 }
 
 /** Table cell mappings keyed by their block index in the canonical parser output. */
@@ -199,82 +278,106 @@ export function parseMarkdownTableSources(markdown: string): ReadonlyMap<number,
 
 /** Only a complete, dedicated option line is an interactive choice. */
 export function readMarkdownOption(line: string): string | null {
-    return line.trim().match(/^<option>(.*?)<\/option>$/)?.[1] ?? null;
+    const trimmed = line.trim();
+    if (
+        trimmed.length >= 17
+        && trimmed.charCodeAt(0) === 60
+        && trimmed.startsWith('<option>')
+        && trimmed.endsWith('</option>')
+        && !trimmed.includes('\n')
+    ) {
+        return trimmed.slice(8, -9);
+    }
+    return null;
 }
 
 export function parseMarkdownBlock(markdown: string, options: Readonly<{ imagesEnabled?: boolean }> = {}) {
-    return parseMarkdownBlockContent(markdown, options).blocks;
+    return parseMarkdownBlockContent(markdown, { ...options, includeTableSources: false }).blocks;
 }
 
 export function parseMarkdownCodeSources(markdown: string): ReadonlyMap<number, MarkdownCodeSource> {
-    return parseMarkdownBlockContent(markdown, { includeCodeSources: true }).codeSources;
+    return parseMarkdownBlockContent(markdown, { includeCodeSources: true, includeTableSources: false }).codeSources;
 }
 
-export function parseMarkdownBlockContent(markdown: string, options: Readonly<{ includeCodeSources?: boolean; imagesEnabled?: boolean }> = {}): Readonly<{
+export function parseMarkdownBlockContent(
+    markdown: string,
+    options: Readonly<{ includeCodeSources?: boolean; includeTableSources?: boolean; imagesEnabled?: boolean }> = {},
+): Readonly<{
     blocks: MarkdownBlock[];
     tableSources: ReadonlyMap<number, MarkdownTableSource>;
     codeSources: ReadonlyMap<number, MarkdownCodeSource>;
 }> {
+    const includeCodeSources = options.includeCodeSources === true;
+    const includeTableSources = options.includeTableSources !== false;
+    const imagesEnabled = options.imagesEnabled === true;
     const blocks: MarkdownBlock[] = [];
     const tableSources = new Map<number, MarkdownTableSource>();
     const codeSources = new Map<number, MarkdownCodeSource>();
     const lines = markdown.split('\n');
-    let sourceOffset = 0;
-    const lineOffsets = lines.map((line) => {
-        const offset = sourceOffset;
-        sourceOffset += line.length + 1;
-        return offset;
-    });
-    const imageSources = options.imagesEnabled ? new Map(splitMarkdownIntoBlockSources(markdown)
+    let lineOffsets: number[] | null = null;
+    if (includeCodeSources || includeTableSources || imagesEnabled) {
+        lineOffsets = new Array<number>(lines.length);
+        let sourceOffset = 0;
+        for (let i = 0; i < lines.length; i += 1) {
+            lineOffsets[i] = sourceOffset;
+            sourceOffset += lines[i]!.length + 1;
+        }
+    }
+    const imageSources = imagesEnabled ? new Map(splitMarkdownIntoBlockSources(markdown)
         .filter(source => source.imageBlock).map(source => [source.sourceStart, source])) : null;
     const parseSpans = (text: string, header: boolean) => parseMarkdownSpans(
-        options.imagesEnabled ? applyEnrichedMarkdownImagePolicy(text) : text, header,
+        imagesEnabled ? applyEnrichedMarkdownImagePolicy(text) : text, header,
     );
     let index = 0;
     outer: while (index < lines.length) {
-        const line = lines[index];
+        const line = lines[index]!;
         index++;
 
         // Headers
-        for (let i = 1; i <= 6; i++) {
-            if (line.startsWith(`${'#'.repeat(i)} `)) {
-                blocks.push({ type: 'header', level: i as 1 | 2 | 3 | 4 | 5 | 6, content: parseSpans(line.slice(i + 1).trim(), true) });
-                continue outer;
-            }
+        const headerLevel = parseHeaderLevel(line);
+        if (headerLevel !== null) {
+            blocks.push({ type: 'header', level: headerLevel, content: parseSpans(line.slice(headerLevel + 1).trim(), true) });
+            continue outer;
         }
 
         // Trim
         const trimmed = line.trim();
 
-        const imageSource = imageSources?.get(lineOffsets[index - 1]!);
-        if (imageSource?.imageBlock) {
-            blocks.push(imageSource.imageBlock);
-            index += imageSource.source.split('\n').length - 1;
-            continue;
+        if (imageSources !== null) {
+            const imageSource = imageSources.get(lineOffsets![index - 1]!);
+            if (imageSource?.imageBlock) {
+                blocks.push(imageSource.imageBlock);
+                index += imageSource.source.split('\n').length - 1;
+                continue;
+            }
         }
 
         // Code block
         const openingCodeFence = parseOpeningCodeFence(line);
         if (openingCodeFence) {
             const content: string[] = [];
-            const sourceOffsets: number[] | null = options.includeCodeSources ? [] : null;
+            const sourceOffsets: number[] | null = includeCodeSources ? [] : null;
             while (index < lines.length) {
-                const nextLine = lines[index];
+                const nextLine = lines[index]!;
                 if (isClosingCodeFence(nextLine, openingCodeFence)) {
                     index++;
                     break;
                 }
                 const contentLine = removeCodeFenceContentIndent(nextLine, openingCodeFence.indent);
                 if (sourceOffsets) {
-                    if (content.length > 0) sourceOffsets.push(lineOffsets[index] - 1);
-                    const start = lineOffsets[index] + nextLine.length - contentLine.length;
+                    if (content.length > 0) sourceOffsets.push(lineOffsets![index]! - 1);
+                    const start = lineOffsets![index]! + nextLine.length - contentLine.length;
                     for (let offset = 0; offset < contentLine.length; offset++) sourceOffsets.push(start + offset);
                 }
                 content.push(contentLine);
                 index++;
             }
             const contentString = content.join('\n');
-            if (sourceOffsets) codeSources.set(blocks.length, { text: contentString, sourceOffsets, sourceEnds: sourceOffsets.map(offset => offset + 1) });
+            if (sourceOffsets) {
+                const sourceEnds = new Array<number>(sourceOffsets.length);
+                for (let i = 0; i < sourceOffsets.length; i += 1) sourceEnds[i] = sourceOffsets[i]! + 1;
+                codeSources.set(blocks.length, { text: contentString, sourceOffsets, sourceEnds });
+            }
 
             // Detect mermaid diagram language and route to appropriate block type
             if (openingCodeFence.language === 'mermaid') {
@@ -285,6 +388,10 @@ export function parseMarkdownBlockContent(markdown: string, options: Readonly<{ 
             continue;
         }
 
+        if (trimmed.length === 0) {
+            continue;
+        }
+
         // Horizontal rule
         if (trimmed === '---') {
             blocks.push({ type: 'horizontal-rule' });
@@ -292,80 +399,94 @@ export function parseMarkdownBlockContent(markdown: string, options: Readonly<{ 
         }
 
         // Options block
-        const hasOptionsWrapper = trimmed.startsWith('<options>');
-        const firstOption = readMarkdownOption(line);
-        if (hasOptionsWrapper || firstOption !== null) {
-            const items: string[] = firstOption === null ? [] : [firstOption];
-            while (index < lines.length) {
-                const nextLine = lines[index];
-                if (nextLine.trim() === '</options>') {
+        if (trimmed.charCodeAt(0) === 60) {
+            const hasOptionsWrapper = trimmed.startsWith('<options>');
+            const firstOption = readMarkdownOption(trimmed);
+            if (hasOptionsWrapper || firstOption !== null) {
+                const items: string[] = firstOption === null ? [] : [firstOption];
+                while (index < lines.length) {
+                    const nextLine = lines[index]!;
+                    if (nextLine.trim() === '</options>') {
+                        index++;
+                        break;
+                    }
+                    const option = readMarkdownOption(nextLine);
+                    if (option !== null) {
+                        items.push(option);
+                    } else if (!hasOptionsWrapper) {
+                        // Continuations have no enclosing block to delimit unrelated prose.
+                        break;
+                    }
                     index++;
-                    break;
                 }
-                const option = readMarkdownOption(nextLine);
-                if (option !== null) {
-                    items.push(option);
-                } else if (!hasOptionsWrapper) {
-                    // Continuations have no enclosing block to delimit unrelated prose.
-                    break;
+                if (items.length > 0) {
+                    blocks.push({ type: 'options', items });
                 }
-                index++;
+                continue;
             }
-            if (items.length > 0) {
-                blocks.push({ type: 'options', items });
-            }
-            continue;
         }
 
+        const firstNonWs = findFirstNonWhitespaceIndex(line);
+        const firstCode = line.charCodeAt(firstNonWs);
+
         // If it is a numbered list
-        const numberedListMatch = line.match(/^(\s*)(\d+)\.\s+(.*)$/);
-        if (numberedListMatch) {
-            let allLines = [{
-                depth: getListIndentDepth(line),
-                number: parseInt(numberedListMatch[2]),
-                content: numberedListMatch[3],
-            }];
-            while (index < lines.length) {
-                const nextLine = lines[index];
-                const nextMatch = nextLine.match(/^(\s*)(\d+)\.\s+(.*)$/);
-                if (!nextMatch) break;
-                allLines.push({
-                    depth: getListIndentDepth(nextLine),
-                    number: parseInt(nextMatch[2]),
-                    content: nextMatch[3],
+        if (firstCode >= 48 && firstCode <= 57) {
+            const numberedListMatch = NUMBERED_LIST_RE.exec(line);
+            if (numberedListMatch) {
+                const allLines = [{
+                    depth: Math.floor(numberedListMatch[1]!.length / 2),
+                    number: parseInt(numberedListMatch[2]!, 10),
+                    content: numberedListMatch[3]!,
+                }];
+                while (index < lines.length) {
+                    const nextLine = lines[index]!;
+                    const nextMatch = NUMBERED_LIST_RE.exec(nextLine);
+                    if (!nextMatch) break;
+                    allLines.push({
+                        depth: Math.floor(nextMatch[1]!.length / 2),
+                        number: parseInt(nextMatch[2]!, 10),
+                        content: nextMatch[3]!,
+                    });
+                    index++;
+                }
+                blocks.push({
+                    type: 'numbered-list',
+                    items: allLines.map((l) => ({ depth: l.depth, number: l.number, spans: parseSpans(l.content, false) })),
                 });
-                index++;
+                continue;
             }
-            blocks.push({
-                type: 'numbered-list',
-                items: allLines.map((l) => ({ depth: l.depth, number: l.number, spans: parseSpans(l.content, false) })),
-            });
-            continue;
         }
 
         // If it is a list
-        const bulletListMatch = line.match(/^(\s*)-\s+(.*)$/);
-        if (bulletListMatch) {
-            let allLines = [{ depth: getListIndentDepth(line), content: bulletListMatch[2] }];
-            while (index < lines.length) {
-                const nextLine = lines[index];
-                const nextMatch = nextLine.match(/^(\s*)-\s+(.*)$/);
-                if (!nextMatch) break;
-                allLines.push({ depth: getListIndentDepth(nextLine), content: nextMatch[2] });
-                index++;
+        if (firstCode === 45) {
+            const bulletListMatch = BULLET_LIST_RE.exec(line);
+            if (bulletListMatch) {
+                const allLines = [{ depth: Math.floor(bulletListMatch[1]!.length / 2), content: bulletListMatch[2]! }];
+                while (index < lines.length) {
+                    const nextLine = lines[index]!;
+                    const nextMatch = BULLET_LIST_RE.exec(nextLine);
+                    if (!nextMatch) break;
+                    allLines.push({ depth: Math.floor(nextMatch[1]!.length / 2), content: nextMatch[2]! });
+                    index++;
+                }
+                blocks.push({
+                    type: 'list',
+                    items: allLines.map((l) => ({ depth: l.depth, spans: parseSpans(l.content, false) })),
+                });
+                continue;
             }
-            blocks.push({
-                type: 'list',
-                items: allLines.map((l) => ({ depth: l.depth, spans: parseSpans(l.content, false) })),
-            });
-            continue;
         }
 
         // Check for table
         if (trimmed.includes('|') && !trimmed.startsWith('```')) {
-            const { table, nextIndex, source } = parseTable(lines, index - 1, lineOffsets[index - 1]);
-            if (table && source) {
-                tableSources.set(blocks.length, source);
+            const { table, nextIndex, source } = parseTable(
+                lines,
+                index - 1,
+                lineOffsets ? lineOffsets[index - 1]! : 0,
+                includeTableSources,
+            );
+            if (table) {
+                if (source) tableSources.set(blocks.length, source);
                 blocks.push(table);
                 index = nextIndex;
                 continue outer;
@@ -373,9 +494,7 @@ export function parseMarkdownBlockContent(markdown: string, options: Readonly<{ 
         }
 
         // Fallback
-        if (trimmed.length > 0) {
-            blocks.push({ type: 'text', content: parseSpans(trimmed, false) });
-        }
+        blocks.push({ type: 'text', content: parseSpans(trimmed, false) });
     }
     return { blocks, tableSources, codeSources };
 }

@@ -301,29 +301,19 @@ export function resolveSessionListSourceIndex(
         return params.activeIndex;
     }
 
+    if (selectedSourcesState.selectedSources.length === 1) {
+        return selectedSourcesState.selectedSources[0]!;
+    }
+
     const merged: SessionListIndexItem[] = [];
-    for (const source of selectedSourcesState.selectedSources) {
-        merged.push(...source);
+    for (let s = 0; s < selectedSourcesState.selectedSources.length; s += 1) {
+        const source = selectedSourcesState.selectedSources[s]!;
+        for (let i = 0; i < source.length; i += 1) {
+            merged.push(source[i]!);
+        }
     }
 
     if (merged.length > 0) {
-        if (
-            selectedSourcesState.usedOnlyActiveIndexSource
-            && params.activeIndex
-            && merged.length === params.activeIndex.length
-        ) {
-            let matchesActiveIndex = true;
-            for (let index = 0; index < merged.length; index++) {
-                if (merged[index] !== params.activeIndex[index]) {
-                    matchesActiveIndex = false;
-                    break;
-                }
-            }
-
-            if (matchesActiveIndex) {
-                return params.activeIndex;
-            }
-        }
         return merged;
     }
 

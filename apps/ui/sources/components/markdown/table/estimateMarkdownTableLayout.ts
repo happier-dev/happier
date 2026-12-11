@@ -71,16 +71,32 @@ const FLOOR_MAX_EM = 12;
 // Matches the cell's minimum width so empty columns stay tappable/visible.
 const MIN_COLUMN_WIDTH = 40;
 
-function glyphEm(char: string, codePoint: number): number {
-    if (codePoint === 0x20 || codePoint === 0x09) return SPACE_EM;
+const INLINE_LINK_RE = /!?\[([^\]]*)\]\([^)]*\)/g;
+const INLINE_EMPHASIS_RE = /\*\*|__|~~/g;
+
+// Precomputed ASCII (0x00..0x7f) glyph advance widths; avoids per-character string allocation & Set lookups.
+const ASCII_GLYPH_EM = (() => {
+    const table = new Float64Array(128);
+    for (let code = 0; code < 128; code += 1) {
+        if (code === 0x20 || code === 0x09) {
+            table[code] = SPACE_EM;
+        } else {
+            const ch = String.fromCharCode(code);
+            if (NARROW_GLYPHS.has(ch)) table[code] = NARROW_EM;
+            else if (EXTRA_WIDE_LATIN_GLYPHS.has(ch)) table[code] = EXTRA_WIDE_LATIN_EM;
+            else if (code >= 0x61 && code <= 0x7a) table[code] = LOWERCASE_EM;
+            else if (code >= 0x41 && code <= 0x5a) table[code] = UPPERCASE_EM;
+            else if (code >= 0x30 && code <= 0x39) table[code] = DIGIT_EM;
+            else table[code] = OTHER_EM;
+        }
+    }
+    return table;
+})();
+
+function glyphEmNonAscii(char: string, codePoint: number): number {
     const cells = markdownTableCodePointWidth(char, codePoint);
     if (cells === 0) return 0;
     if (cells === 2) return WIDE_EM;
-    if (NARROW_GLYPHS.has(char)) return NARROW_EM;
-    if (EXTRA_WIDE_LATIN_GLYPHS.has(char)) return EXTRA_WIDE_LATIN_EM;
-    if (codePoint >= 0x61 && codePoint <= 0x7a) return LOWERCASE_EM;
-    if (codePoint >= 0x41 && codePoint <= 0x5a) return UPPERCASE_EM;
-    if (codePoint >= 0x30 && codePoint <= 0x39) return DIGIT_EM;
     return OTHER_EM;
 }
 
@@ -88,34 +104,55 @@ type CellEstimate = Readonly<{ lineEm: number; longestWordEm: number }>;
 
 /** Cells render inline markdown: drop link targets and emphasis markers, which take no width. */
 function stripInlineMarkdownSyntax(markdown: string): string {
-    return markdown
-        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .replace(/\*\*|__|~~/g, '');
+    let result = markdown;
+    if (result.includes('[')) {
+        result = result.replace(INLINE_LINK_RE, '$1');
+    }
+    if (result.includes('*') || result.includes('_') || result.includes('~')) {
+        result = result.replace(INLINE_EMPHASIS_RE, '');
+    }
+    return result;
 }
 
 function estimateCell(markdown: string): CellEstimate {
+    const text = stripInlineMarkdownSyntax(markdown);
     let lineEm = 0;
     let wordEm = 0;
     let longestWordEm = 0;
     let inCode = false;
-    for (const char of stripInlineMarkdownSyntax(markdown)) {
-        if (char === '`') {
-            inCode = !inCode;
+    const len = text.length;
+    for (let i = 0; i < len; i += 1) {
+        const code = text.charCodeAt(i);
+        if (code < 0x80) {
+            if (code === 0x60) {
+                inCode = !inCode;
+                continue;
+            }
+            if (code === 0x20 || code === 0x09) {
+                lineEm += SPACE_EM;
+                wordEm = 0;
+                continue;
+            }
+            const width = inCode ? MONOSPACE_EM : ASCII_GLYPH_EM[code]!;
+            lineEm += width;
+            wordEm += width;
+            if (wordEm > longestWordEm) longestWordEm = wordEm;
             continue;
         }
-        const codePoint = char.codePointAt(0) ?? 0;
-        const glyph = glyphEm(char, codePoint);
-        const width = inCode && glyph !== WIDE_EM && glyph !== SPACE_EM && glyph !== 0 ? MONOSPACE_EM : glyph;
+        const codePoint = text.codePointAt(i) ?? code;
+        const isSurrogatePair = codePoint > 0xffff;
+        const char = isSurrogatePair ? text.slice(i, i + 2) : text[i]!;
+        if (isSurrogatePair) i += 1;
+        const glyph = glyphEmNonAscii(char, codePoint);
+        const width = inCode && glyph !== WIDE_EM && glyph !== 0 ? MONOSPACE_EM : glyph;
         lineEm += width;
-        if (codePoint === 0x20 || codePoint === 0x09) {
-            wordEm = 0;
-        } else if (glyph === WIDE_EM) {
+        if (glyph === WIDE_EM) {
             // CJK and emoji break between glyphs.
             wordEm = 0;
-            longestWordEm = Math.max(longestWordEm, width);
+            if (width > longestWordEm) longestWordEm = width;
         } else {
             wordEm += width;
-            longestWordEm = Math.max(longestWordEm, wordEm);
+            if (wordEm > longestWordEm) longestWordEm = wordEm;
         }
     }
     return { lineEm, longestWordEm };

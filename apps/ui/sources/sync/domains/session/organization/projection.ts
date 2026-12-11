@@ -21,8 +21,18 @@ import type {
     SessionOrganizationPin,
 } from '@happier-dev/protocol/sessions/organization/pins';
 
+let cachedOrgCollator: Intl.Collator | null | undefined;
+function compareLocaleStrings(a: string, b: string): number {
+    if (cachedOrgCollator === undefined) {
+        cachedOrgCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+            ? new Intl.Collator()
+            : null;
+    }
+    return cachedOrgCollator ? cachedOrgCollator.compare(a, b) : a.localeCompare(b);
+}
+
 function compareNullableSortKey(a: string | null, b: string | null): number {
-    if (a && b) return a.localeCompare(b);
+    if (a && b) return compareLocaleStrings(a, b);
     if (a) return -1;
     if (b) return 1;
     return 0;
@@ -32,6 +42,9 @@ export function buildSessionOrganizationProjection(
     state: NormalizedSessionOrganizationState,
     serverId: string,
 ): SessionOrganizationProjection {
+    const trimmedServerId = String(serverId).trim();
+    const serverTuplePrefix = `[${JSON.stringify(trimmedServerId)},`;
+
     const pinsBySessionId: Record<string, SessionOrganizationPin> = {};
     const foldersById: Record<string, UiSessionOrganizationFolder> = {};
     const folderAssignmentsBySessionId: Record<string, string | null> = {};
@@ -43,73 +56,100 @@ export function buildSessionOrganizationProjection(
     const orderEntriesByScopeKey: Record<string, readonly SessionOrganizationOrderEntry[]> = {};
     const labelsByLabelKey: Record<string, UiSessionOrganizationLabel> = {};
 
-    for (const [key, pin] of Object.entries(state.pinsBySessionKey)) {
-        if (key === buildSessionOrganizationSessionKey(serverId, pin.sessionId)) {
+    const pinsRecord = state.pinsBySessionKey;
+    for (const key in pinsRecord) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(pinsRecord, key)) continue;
+        const pin = pinsRecord[key]!;
+        if (key === buildSessionOrganizationSessionKey(trimmedServerId, pin.sessionId)) {
             pinsBySessionId[pin.sessionId] = pin;
         }
     }
-    for (const [key, folder] of Object.entries(state.foldersByFolderKey)) {
-        if (key === buildSessionOrganizationServerKey(serverId, folder.folderId)) {
+    const foldersRecord = state.foldersByFolderKey;
+    for (const key in foldersRecord) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(foldersRecord, key)) continue;
+        const folder = foldersRecord[key]!;
+        if (key === buildSessionOrganizationServerKey(trimmedServerId, folder.folderId)) {
             foldersById[folder.folderId] = folder;
         }
     }
-    for (const [key, assignment] of Object.entries(state.folderAssignmentsBySessionKey)) {
-        if (key === buildSessionOrganizationSessionKey(serverId, assignment.sessionId)) {
+    const folderAssignmentsRecord = state.folderAssignmentsBySessionKey;
+    for (const key in folderAssignmentsRecord) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(folderAssignmentsRecord, key)) continue;
+        const assignment = folderAssignmentsRecord[key]!;
+        if (key === buildSessionOrganizationSessionKey(trimmedServerId, assignment.sessionId)) {
             folderAssignmentsBySessionId[assignment.sessionId] = assignment.folderId;
         }
     }
-    for (const [key, tag] of Object.entries(state.tagsByTagKey)) {
-        if (key === buildSessionOrganizationServerKey(serverId, tag.tagId)) {
+    const tagsRecord = state.tagsByTagKey;
+    for (const key in tagsRecord) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(tagsRecord, key)) continue;
+        const tag = tagsRecord[key]!;
+        if (key === buildSessionOrganizationServerKey(trimmedServerId, tag.tagId)) {
             tagsById[tag.tagId] = tag;
         }
     }
-    for (const [key, assignment] of Object.entries(state.tagAssignmentsBySessionKey)) {
-        if (key === buildSessionOrganizationSessionKey(serverId, assignment.sessionId)) {
+    const tagAssignmentsRecord = state.tagAssignmentsBySessionKey;
+    for (const key in tagAssignmentsRecord) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(tagAssignmentsRecord, key)) continue;
+        const assignment = tagAssignmentsRecord[key]!;
+        if (key === buildSessionOrganizationSessionKey(trimmedServerId, assignment.sessionId)) {
             tagAssignmentsBySessionId[assignment.sessionId] = assignment.tagIds;
         }
     }
-    for (const [key, standing] of Object.entries(state.attentionStandingsBySessionKey)) {
-        if (key === buildSessionOrganizationSessionKey(serverId, standing.sessionId)) {
+    const standingsRecord = state.attentionStandingsBySessionKey;
+    for (const key in standingsRecord) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(standingsRecord, key)) continue;
+        const standing = standingsRecord[key]!;
+        if (key === buildSessionOrganizationSessionKey(trimmedServerId, standing.sessionId)) {
             attentionStandingsBySessionId[standing.sessionId] = standing;
         }
     }
-    for (const [key, appearance] of Object.entries(state.appearancesBySessionKey)) {
-        if (key !== buildSessionOrganizationSessionKey(serverId, appearance.sessionId)) continue;
+    const appearancesRecord = state.appearancesBySessionKey;
+    for (const key in appearancesRecord) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(appearancesRecord, key)) continue;
+        const appearance = appearancesRecord[key]!;
+        if (key !== buildSessionOrganizationSessionKey(trimmedServerId, appearance.sessionId)) continue;
         sessionAppearancesBySessionId[appearance.sessionId] = appearance;
         const color = readSessionAppearanceColorFromDisplay(appearance.display, appearance.displayState);
         if (color) appearancesBySessionId[appearance.sessionId] = color;
     }
-    for (const entries of Object.values(state.orderEntriesByScopeKey)) {
+    const orderEntriesRecord = state.orderEntriesByScopeKey;
+    for (const key in orderEntriesRecord) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(orderEntriesRecord, key)) continue;
+        const entries = orderEntriesRecord[key]!;
         const firstEntry = entries[0];
         if (!firstEntry) continue;
         const exactKey = buildSessionOrganizationOrderScopeKey({
-            serverId,
+            serverId: trimmedServerId,
             scopeKind: firstEntry.scopeKind,
             scopeKey: firstEntry.scopeKey,
         });
-        if (state.orderEntriesByScopeKey[exactKey] === entries) {
+        if (key === exactKey) {
             orderEntriesByScopeKey[exactKey] = entries;
         }
     }
-    for (const label of Object.values(state.labelsByLabelKey)) {
+    const labelsRecord = state.labelsByLabelKey;
+    for (const key in labelsRecord) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(labelsRecord, key)) continue;
+        const label = labelsRecord[key]!;
         const exactKey = buildSessionOrganizationLabelKey({
-            serverId,
+            serverId: trimmedServerId,
             labelKind: label.labelKind,
             scopeKey: label.scopeKey,
         });
-        if (state.labelsByLabelKey[exactKey] === label) {
+        if (key === exactKey) {
             labelsByLabelKey[exactKey] = label;
         }
     }
 
     const sortedPins = Object.values(pinsBySessionId)
-        .sort((a, b) => compareNullableSortKey(a.sortKey, b.sortKey) || a.pinnedAt - b.pinnedAt || a.sessionId.localeCompare(b.sessionId))
+        .sort((a, b) => compareNullableSortKey(a.sortKey, b.sortKey) || a.pinnedAt - b.pinnedAt || compareLocaleStrings(a.sessionId, b.sessionId))
         .map((pin) => pin.sessionId);
-    const pinnedOrderKey = buildSessionOrganizationOrderScopeKey({ serverId, scopeKind: 'pinned', scopeKey: 'pins' });
+    const pinnedOrderKey = buildSessionOrganizationOrderScopeKey({ serverId: trimmedServerId, scopeKind: 'pinned', scopeKey: 'pins' });
     const orderedPinSessionIds = [...new Set([
         ...(orderEntriesByScopeKey[pinnedOrderKey] ?? [])
             .filter(entry => entry.itemKind === 'session' && pinsBySessionId[entry.itemKey] !== undefined)
-            .sort((a, b) => compareNullableSortKey(a.sortKey, b.sortKey) || a.itemKey.localeCompare(b.itemKey))
+            .sort((a, b) => compareNullableSortKey(a.sortKey, b.sortKey) || compareLocaleStrings(a.itemKey, b.itemKey))
             .map(entry => entry.itemKey),
         ...sortedPins,
     ])];

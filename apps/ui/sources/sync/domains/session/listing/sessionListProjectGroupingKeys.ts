@@ -101,22 +101,26 @@ export function resolveSessionProjectGroupingKeyPartsWithMachineMetadata(
     }> | null | undefined,
     displayPathInput?: unknown,
 ): SessionProjectGroupingKeyPartsWithMachineMetadata {
-    const parts = resolveSessionProjectGroupingKeyParts(metadata);
-    const host = normalizeHostForProjectGrouping(machineMetadata?.host) || parts.host;
-    const homeDirRaw = normalizeTrimmedString(machineMetadata?.homeDir);
-    const homeDir = homeDirRaw ? normalizePathForProjectGrouping(homeDirRaw) : parts.homeDir;
-    const managed = parts.bucket === 'managed';
-    const displayPath = managed ? null : normalizeTrimmedString(displayPathInput ?? metadata?.path) || null;
-    const pathKey = managed ? '' : normalizeSessionPathForProjectGrouping(displayPathInput ?? metadata?.path, homeDir);
-    const machineGroupId = parts.machineId ? `id:${parts.machineId}` : 'unknown';
+    const machineHost = normalizeHostForProjectGrouping(machineMetadata?.host);
+    const host = machineHost || normalizeHostForProjectGrouping(metadata?.host);
+    const machineId = normalizeNonEmptyString(metadata?.machineId);
+    const machineHomeDirRaw = normalizeTrimmedString(machineMetadata?.homeDir);
+    const homeDirRaw = machineHomeDirRaw || normalizeNonEmptyString(metadata?.homeDir);
+    const homeDir = homeDirRaw ? normalizePathForProjectGrouping(homeDirRaw) : null;
+    const bucket = readSessionDirectoryKind(metadata) === 'managed' ? 'managed' : 'path';
+    const managed = bucket === 'managed';
+    const effectivePath = displayPathInput ?? metadata?.path;
+    const displayPath = managed ? null : normalizeTrimmedString(effectivePath) || null;
+    const pathKey = managed ? '' : normalizeSessionPathForProjectGrouping(effectivePath, homeDir);
+    const machineGroupId = machineId ? `id:${machineId}` : 'unknown';
 
     return {
         machineGroupId,
         host,
-        machineId: parts.machineId,
+        machineId,
         homeDir,
         pathKey,
-        bucket: parts.bucket,
+        bucket,
         displayPath,
     };
 }
