@@ -682,7 +682,11 @@ describe('File page View → Edit swap', () => {
             // The key row pads by the tab bar, so its box reaches from the page's bottom to its top edge.
             const keyRow = screen.findHostByTestId('code-editor-accessory');
             expect(keyRow).not.toBeNull();
-            await act(async () => { keyRow?.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: tabBarHeight + keyRowHeight } } }); });
+            // The seat report rides the sticky footer that wraps the bar (`EditorAccessoryBar`), so its layout is the nearest ancestor that takes one.
+            let footer = keyRow?.parent ?? null;
+            while (footer && typeof footer.props.onLayout !== 'function') footer = footer.parent;
+            expect(footer).not.toBeNull();
+            await act(async () => { footer?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: tabBarHeight + keyRowHeight } } }); });
             await vi.waitFor(() => expect(screen.findByType(SelectionActionBar).props.visible).toBe(true));
             await flushHookEffects({ cycles: 2 });
             // The key row is in flow and cannot step aside; the selection's bar is the one that floats, so it rides above.

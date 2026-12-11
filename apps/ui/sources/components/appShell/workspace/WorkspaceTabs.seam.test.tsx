@@ -16,6 +16,8 @@ import { workspaceFileDetailsTabKey } from '../panes/details/fileDetailsTab';
 import type { RenderWithAppProvidersOptions } from '@/dev/testkit/render/renderWithAppProviders';
 import type { DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { clearActiveUnsavedChangesGuard, registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 
@@ -153,6 +155,8 @@ describe('workspace tabs production composition', () => {
     it.each([false, true])('retains an external app sidebar in the Inspector binding family through Session Search A to B to A (peer establishing: %s)', async peerEstablishing => {
         const fixturePluginId = 'acme.sidebar-continuity';
         const serverIdentityId = 'srv_sidebar_fixture';
+        // The retained presentation slots paint through a browser renderer portal; Test Renderer cannot host it.
+        installReactDomPortalBoundaryForTests();
         restoreBrowserLocks = installBrowserStorageLockBoundary();
         installDisconnectedServerSocketBoundary();
         const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-sidebar.test',
@@ -573,7 +577,7 @@ describe('workspace tabs production composition', () => {
                 scope: { serverId: scope.serverId, machineId: 'studio', rootPath: '/repo/feature' }, path: anchor.filePath })).toEqual(find);
         } finally { await screen.unmount(); storage.setState(initial, true); }
     });
-    it('does not claim a file open or capture its origin while accepting a pending Action approval', async () => {
+    it('does not claim a file open or capture its origin while the confirmation of the Action is pending', async () => {
         route.pathname = '/search'; route.params = {};
         window.history.replaceState(null, '', '/search');
         restoreBrowserLocks = installBrowserStorageLockBoundary();
@@ -612,20 +616,22 @@ describe('workspace tabs production composition', () => {
             } }) };
             homes.replaceAccountSettings('home', { settings, version: 2 });
             await act(async () => { storage.getState().applySettingsForScope(scope, settings, 2); });
-            let opened: boolean | null | undefined;
-            await act(async () => { opened = await fileOpener.open({ kind: 'session', sessionId: 's1', serverId: scope.serverId, path: 'src/a.ts' }, {
+            // The person's own file link confirms in place through the native review; it creates no Inbox Artifact.
+            const confirmation = holdNativeConfirmation();
+            let opening!: ReturnType<typeof fileOpener.open>;
+            await act(async () => { opening = fileOpener.open({ kind: 'session', sessionId: 's1', serverId: scope.serverId, path: 'src/a.ts' }, {
                 origin: { transcript: { sessionAddress: { serverId: scope.serverId, sessionId: 's1' }, routeMessageId: 'local:m1', filePath: 'src/a.ts' } },
             }); });
-            expect(artifacts.list()).toHaveLength(1);
-            expect(opened).toBe(true);
+            await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+            expect(artifacts.list()).toHaveLength(0);
             const scopeId = createSessionPaneScopeId('s1', scope.serverId);
             expect(pane.overlayFocusReturnOwner.takeDetailsTabReturn(scopeId, 'file:src/a.ts', 'pane')).toBeNull();
-            await vi.waitFor(async () => { await act(async () => {});
-                const group = navigation.state.groups[navigation.state.focusedGroupId];
-                expect(navigation.state.tabs[group.activeTabId].target).toMatchObject({ kind: 'inbox', params: {
-                    serverId: scope.serverId, workspacePathname: `/inbox/approvals/${artifacts.list()[0]!.id}`,
-                } });
-            });
+            confirmation.settle(false);
+            let opened: boolean | null | undefined;
+            await act(async () => { opened = await opening; });
+            expect(opened).not.toBe(true);
+            expect(pane.overlayFocusReturnOwner.takeDetailsTabReturn(scopeId, 'file:src/a.ts', 'pane')).toBeNull();
+            expect(artifacts.list()).toHaveLength(0);
         } finally { await screen.unmount(); storage.setState(initial, true); }
     });
 
@@ -815,8 +821,15 @@ describe('workspace tabs production composition', () => {
             expect(router.push).toHaveBeenCalledWith('/settings/actions/workspace.tabs.close');
             expect(artifacts.list()).toHaveLength(0);
             await policy('require', 3);
+            // The person's own close confirms in place through the native review; it creates no Inbox Artifact.
+            const confirmation = holdNativeConfirmation();
             await trigger();
-            await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+            expect(artifacts.list()).toHaveLength(0);
+            expect(navigation.state.tabs['pinned-close']).toBeDefined();
+            expect(navigation.state.tabs['other-close']).toBeDefined();
+            confirmation.settle(false);
+            await act(async () => {});
             expect(navigation.state.tabs['pinned-close']).toBeDefined();
             expect(navigation.state.tabs['other-close']).toBeDefined();
             await policy('waive', 4);
@@ -832,7 +845,7 @@ describe('workspace tabs production composition', () => {
             unregisterGuard();
             await trigger();
             await vi.waitFor(async () => { await act(async () => {}); expect(navigation.state.tabs['pinned-close']).toBeUndefined(); });
-            expect(artifacts.list()).toHaveLength(1);
+            expect(artifacts.list()).toHaveLength(0);
             expect(Modal.confirm).not.toHaveBeenCalled();
             if (phone) expect(navigation.state.tabs['other-close']).toBeDefined();
             else expect(navigation.state.tabs['other-close']).toBeUndefined();
@@ -934,6 +947,8 @@ describe('workspace tabs production composition', () => {
         }
     });
     it('names a real Session route live and shares bulk-close Actions, menus and registered shortcuts', async () => {
+        // The retained presentation slots paint through a browser renderer portal; Test Renderer cannot host it.
+        installReactDomPortalBoundaryForTests();
         restoreBrowserLocks = installBrowserStorageLockBoundary();
         installDisconnectedServerSocketBoundary();
         const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-seam.test', accountId: 'alice', currentAccount: true,

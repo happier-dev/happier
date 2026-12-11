@@ -349,7 +349,9 @@ describe('useProviderAccountUsageSnapshots', () => {
             secret: Buffer.from(material.secret).toString('base64url') };
         await connectForWakeCounts({ credentials, accountMode: 'e2ee',
             request: async input => new URL(String(input)).pathname === '/v1/account/encryption/currentness'
-                ? Response.json({ ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), accountScopedWriteV2At }) : null,
+                ? Response.json({ ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), accountScopedWriteV2At,
+                // A current-write Account with an unfinished reseal wakes the reseal job on each profile apply; this test counts the read's own requests.
+                ...(accountScopedWriteV2At === null ? {} : { accountScopedResealComplete: true as const }) }) : null,
         });
         const start = Date.now() - 4_000;
         const base = quotaTestProviderUsageSnapshot(start);

@@ -211,8 +211,10 @@ vi.mock('@/sync/sync', async (importOriginal) => ({
     sync: { hydrateSessionListRows: vi.fn(async () => undefined) },
 }));
 
-// Load the source dependency closure outside the interaction tests' timeout budget.
+// Load the source dependency closure outside the interaction tests' timeout budget. The list body is a
+// lazy chunk of the view, so its closure loads here too instead of inside the first rendered case.
 await import('./InboxView');
+await import('@/components/inbox/InboxContent');
 
 describe('InboxView session attention', () => {
     beforeEach(() => {

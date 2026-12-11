@@ -5035,12 +5035,15 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
         rollback={null} cancel={null} linkPath={null} readLogs={null} onBack={() => {}} review={noReview} onOpenReceipt={() => {}} />);
       try {
         await waitForContent(failed, 'investigation.agentActions.unavailable');
-        expect(failed.getTextContent()).toContain(t('inbox.work.healthNotice.agentActionsNeedMachine'));
+        // A receipt's controller is evidence, not the viewer's execution placement (2610b176c06): its Agent actions
+        // read the viewer's own catalog, so they never follow that Machine's presence.
+        expect(failed.getTextContent()).not.toContain(t('inbox.work.healthNotice.agentActionsNeedMachine'));
+        expect(failed.getTextContent()).toContain(t('inbox.work.healthNotice.agentActionsUnavailable'));
         expect(failed.findByTestId('project-deployments.receipt.investigate')).toBeNull();
         const retry = 'investigation.agentActions.unavailable-action';
         expect(failed.findByTestId(retry)?.props.accessibilityLabel).toBe(t('common.retry'));
         await failed.pressByTestIdAsync(retry);
-        expect(failed.getTextContent()).toContain(t('inbox.work.healthNotice.agentActionsNeedMachine'));
+        expect(failed.getTextContent()).not.toContain(t('inbox.work.healthNotice.agentActionsNeedMachine'));
         await act(async () => {
           await publishMachineInventoryForTest(scope, [createMachineFixture({ id: machineId, active: true, activeAt: Date.now() })]);
         });

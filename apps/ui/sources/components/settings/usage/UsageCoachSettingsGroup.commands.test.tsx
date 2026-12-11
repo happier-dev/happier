@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { standardCleanup } from '@/dev/testkit';
 import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
-import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -13,6 +13,7 @@ import { SelectableMenuResults } from '@/components/ui/forms/dropdown/Selectable
 import { UsageCoachSettingsGroup } from './UsageCoachSettingsGroup';
 import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     pathname: '/settings/usage', segments: ['(app)', 'settings', 'usage'],
@@ -24,10 +25,18 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
 let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 afterEach(async () => { standardCleanup(); retireActiveServerAccountScopeLifetime(); await home?.dispose(); home = undefined; });
 
+function emptyHomeRoute(request: ServedHomeRequest) {
+    return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, {
+        method: request.method, headers: request.headers,
+        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+    }) ?? undefined;
+}
+
 it('opens Coach model choices through the mounted agent command and closes through the same dropdown control', async () => {
-    home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-coach-controls.test', accountId: 'account-a' }], route: () => undefined });
+    home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-coach-controls.test', accountId: 'account-a',
+        currentAccount: true }], route: emptyHomeRoute });
     const server = home.homes.a!;
-    publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+    expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
     const screen = await renderMountedCurrentUiContext(<UsageCoachSettingsGroup serverId={server.id} testID="coach.preferences" />);
     const read = await executeCurrentUiContextAction({ actionId: 'ui.current_context.read', input: {}, context: { surface: 'agent' } });
     if (!read.ok) throw new Error(read.errorCode);
@@ -38,15 +47,16 @@ it('opens Coach model choices through the mounted agent command and closes throu
         input: { commandId: command!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: true }); });
     expect(screen.findByType(DropdownMenu).props.open).toBe(true);
     await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(false); });
-    expect(screen.findByType(DropdownMenu).props.open).toBe(false);
+    await vi.waitFor(() => expect(screen.findByType(DropdownMenu).props.open).toBe(false));
 });
 
 it('keeps an agent check change subject to the settings Action surface restriction', async () => {
     home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-coach-controls.test', accountId: 'account-a',
+        currentAccount: true,
         settings: { actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['agent'] } },
-            approvalWaivedSurfaces: { 'settings.set': ['ui', 'agent'] } } } }], route: () => undefined });
+            approvalWaivedSurfaces: { 'settings.set': ['ui', 'agent'] } } } }], route: emptyHomeRoute });
     const server = home.homes.a!;
-    publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+    expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
     await renderMountedCurrentUiContext(<UsageCoachSettingsGroup serverId={server.id} testID="coach.preferences" />);
     const before = storage.getState().settings.usageCoachPreferencesV1;
     const read = await executeCurrentUiContextAction({ actionId: 'ui.current_context.read', input: {}, context: { surface: 'agent' } });
@@ -60,9 +70,10 @@ it('keeps an agent check change subject to the settings Action surface restricti
 
 it('commits the selected model preference before retiring its mounted menu command', async () => {
     home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-coach-controls.test', accountId: 'account-a',
-        settings: { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui', 'agent'] } } } }], route: () => undefined });
+        currentAccount: true,
+        settings: { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui', 'agent'] } } } }], route: emptyHomeRoute });
     const server = home.homes.a!;
-    publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+    expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
     const screen = await renderMountedCurrentUiContext(<UsageCoachSettingsGroup serverId={server.id} testID="coach.preferences" />);
     await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(true); });
     const read = await executeCurrentUiContextAction({ actionId: 'ui.current_context.read', input: {}, context: { surface: 'agent' } });

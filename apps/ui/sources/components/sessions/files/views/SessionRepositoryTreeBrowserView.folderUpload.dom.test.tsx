@@ -64,7 +64,8 @@ describe('Session shared browser DOM picker boundary', () => {
         await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
         await vi.waitFor(() => expect(fixture.requests).toContainEqual(expect.objectContaining({
             targetId: fixture.scope.machineId, method: RPC_METHODS.STAT_FILE,
-            payload: { path: `${fixture.scope.rootPath}/upload-source.txt` },
+            // The filesystem Action carries its admitted root beside the path.
+            payload: { path: `${fixture.scope.rootPath}/upload-source.txt`, rootPath: fixture.scope.rootPath },
         })));
         expect(screen.findAllByProps({ 'data-testid': 'repository-tree-upload-input-files' })).toHaveLength(1);
     });

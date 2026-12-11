@@ -7,14 +7,11 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createPlainPromptLibraryCatalogHomeFixture, createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { resolveApprovalRequestApproveAdmission } from '@happier-dev/protocol/actions';
 const promptStacksRouterPushSpy = vi.hoisted(() => vi.fn());
 // The real store, translation, modal, navigation hook and approval owner remain mounted.
 async function renderScreen(element: React.ReactElement) {
@@ -54,6 +51,8 @@ describe('stack editor catalog source', () => {
         resetProfileCatalogSnapshotsForTests();
         promptStacksRouterPushSpy.mockClear();
         storage.setState({ settings: settingsDefaults, settingsVersion: 7, settingsScope: scope, profileScope: scope });
+        // Artifacts and their prompt-library projection outlive a test's store reset; retire them through the real reducer.
+        for (const id of Object.keys(storage.getState().artifacts)) storage.getState().deleteArtifact(id);
         publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://stack-catalog.invalid', generation: 1 });
         publish('doc-1', 4);
     });
@@ -186,7 +185,7 @@ describe('stack editor catalog source', () => {
         expect(Boolean(screen.findHostByTestId('context.accountMemory.enabled')?.props.disabled)).toBe(false);
         expect(Boolean(loadTrigger()?.props.disabled)).toBe(false);
     });
-    it.each(['coding', 'voice'] as const)('settles the mounted %s stack approval before acknowledging its captured budget edit', async surface => {
+    it.each(['coding', 'voice'] as const)('settles the mounted %s stack confirmation before acknowledging its captured budget edit', async surface => {
         const entries = [{ id: 'reviewed-entry', ref: { kind: 'doc' as const, artifactId: 'reviewed-prompt' },
             enabled: false, placement: 'composer_insert' as const, maxChars: 123 },
         { id: 'neighbor', ref: { kind: 'doc' as const, artifactId: 'neighbor' }, enabled: true, placement: 'system_append' as const }];
@@ -211,26 +210,21 @@ describe('stack editor catalog source', () => {
             let settled = false;
             let failure: unknown;
             let editing: Promise<void> | undefined;
+            const confirmation = holdNativeConfirmation();
             act(() => { editing = hook.getCurrent().update({ kind: 'set_budget', entryId: 'reviewed-entry', maxChars: 3001 })
                 .then(() => { settled = true; }, error => { settled = true; failure = error; }); });
-            await vi.waitFor(() => expect(fixture.boundary.list()).toHaveLength(1));
-            const approval = fixture.boundary.list()[0]!;
-            const request = StoredApprovalRequestSchema.parse(JSON.parse(fixture.boundary.readPlainBody(approval.id)!));
-            expect(request).toMatchObject({ actionId: 'prompts.stack.update',
-                actionArgs: { surface, expectedRevision: 4, intent: { kind: 'set_budget', entryId: 'reviewed-entry', maxChars: 3001 } } });
-            const review = resolveApprovalRequestApproveAdmission(request);
-            expect(review.status).toBe('available');
-            expect(review.presentation.rows).toContainEqual(expect.objectContaining({ kind: 'value', path: 'intent',
-                value: JSON.stringify({ kind: 'set_budget', entryId: 'reviewed-entry', maxChars: 3001 }) }));
+            // The person's own edit confirms in place; nothing is proposed to the Inbox, and nothing runs until confirmed.
+            await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+            expect(fixture.boundary.list()).toHaveLength(0);
             expect(settled).toBe(false);
             expect(catalog.requests).toEqual([]);
-            await decideApprovalAsInbox(fixture.home.id, approval.id, 'approve');
+            confirmation.settle(true);
             await act(async () => { await editing; });
             expect(failure).toBeUndefined();
             expect(settled).toBe(true);
             expect(catalog.revision(surface)).toBe(5);
             expect(catalog.read(surface).value).toMatchObject({ entries: [{ ...entries[0], maxChars: 3001 }, entries[1]] });
-            expect(decodePlainArtifactStoredContent(fixture.boundary.read(approval.id)!.header)).toMatchObject({ approvalStatus: 'executed' });
+            expect(fixture.boundary.list()).toHaveLength(0);
             expect(catalog.revision(surface === 'coding' ? 'voice' : 'coding')).toBe(4);
         } finally { await hook.unmount(); }
     });

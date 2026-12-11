@@ -50,7 +50,8 @@ describe('hosted settings bodies', () => {
                 <SettingsPageHeader />
             </DestinationInstanceHost>)}
         </>);
-        const labels = screen.root.findAllByType(Text).map((node) => node.props.children);
+        // A header title draws as a Text whose children are the title and its optional accessory slot.
+        const labels = screen.root.findAllByType(Text).flatMap((node) => [node.props.children].flat());
         expect(labels).toContain('settings.appearance');
         expect(labels).toContain('settingsLanguage.title');
     });

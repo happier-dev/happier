@@ -148,7 +148,7 @@ function readProvisionerRequest(value: unknown) {
 /** Scenario responses sit behind the real Home custody, authorization and requester-box boundary. */
 async function answerProvisionerAction(serverId: string, path: string, answer: HomeDomainAnswer, raw = false) {
     const actionId = ActionIdSchema.parse(path.slice('/v1/actions/'.length));
-    if (actionId !== 'machines.provisioners.check' && actionId !== 'machines.provisioners.options') {
+    if (actionId !== 'machines.provisioners.list' && actionId !== 'machines.provisioners.check' && actionId !== 'machines.provisioners.options') {
         harness.answer(serverId, path, answer);
         return;
     }
@@ -1705,11 +1705,8 @@ describe('mounted managed configurator', () => {
       const otherCheck = createDeferred<{ available: true }>();
       const otherOptions = createDeferred<ReturnType<typeof createManagedCpuOptionsFixture>>();
       const otherRead = vi.fn();
-      await answerProvisionerAction(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-        const request = readProvisionerRequest(value);
-        return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true,
-          result: { controller: other, provisioners: [{ ...provisioner, occurrenceId: 'other-occurrence' }] } } } };
-      } });
+      await answerExternalActionAccountForHome(harness, serverId, { ...other, actionId: 'machines.provisioners.list', tokenEpoch: 0,
+        execute: () => ({ controller: other, provisioners: [{ ...provisioner, occurrenceId: 'other-occurrence' }] }) });
       await answerExternalActionAccountForHome(harness, serverId, { ...other, actionId: 'machines.provisioners.check', tokenEpoch: 0,
         execute: () => otherCheck.promise });
       await answerExternalActionAccountForHome(harness, serverId, { ...other, actionId: 'machines.provisioners.options', tokenEpoch: 0,

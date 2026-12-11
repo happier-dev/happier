@@ -13,6 +13,9 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 
+// Packaged grammar asset acquisition is the platform boundary; the real Shiki core and grammars stay real.
+vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', async () =>
+    (await import('@/dev/testkit/mocks/shikiPackagedGrammars')).createShikiPackagedGrammarsModuleMock());
 // Locale is an environment boundary; section ownership and activation remain real.
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');

@@ -992,13 +992,14 @@ describe('pluginDetailsDestination', () => {
             instanceKey: 'file-instance-1',
             input: { opaqueFileRef: 'viewer-ref-1' },
         }))).resolves.toEqual({ ok: true });
+        // The second argument is the opener column (`main`/`side`); a launch that names none supplies none.
         expect(openTab).toHaveBeenCalledWith(expect.objectContaining({
             resource: {
                 kind: 'pluginDetailsDestination',
                 destination: tabPlacement.binding.destination,
                 instanceKey: 'file-instance-1',
             },
-        }));
+        }), undefined);
         expect(openOverlay).toHaveBeenCalledTimes(1);
 
         const tabAuthority = resolveSelectedPluginSurfaceLaunchAuthority({

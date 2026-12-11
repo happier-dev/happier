@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
 /**
@@ -76,6 +77,8 @@ vi.mock('@/utils/web/radixCjs', async () => {
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
+// The composer reads the Artifact inventory through the real Sync singleton, as the running app does.
+await loadSyncSingletonForTests();
 const { WorkflowBlockListEditor } = await import('./WorkflowBlockListEditor');
 const { AgentInput } = await import('@/components/sessions/agentInput');
 const { WorkflowBlockHeading } = await import('./WorkflowBlockHeading');

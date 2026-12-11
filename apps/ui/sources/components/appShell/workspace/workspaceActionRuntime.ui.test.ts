@@ -3,6 +3,7 @@ import type { Href } from 'expo-router';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -116,17 +117,25 @@ describe('workspace UI Action approval presentation', () => {
         storage.getState().applySettingsForScope(scope, settings, 2);
         homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 2 } });
         const workspace = mountWorkspace(serverId);
-        const result = await executeWorkspaceUiAction({ actionId: 'workspace.tabs.close', input: { tabId: 'keep' } }, workspace.openApproval);
+        // A person's own close under an Ask policy confirms in place through the native review; it creates no Inbox Artifact.
+        const confirmation = policy === 'require' ? holdNativeConfirmation() : null;
+        const closing = executeWorkspaceUiAction({ actionId: 'workspace.tabs.close', input: { tabId: 'keep' } }, workspace.openApproval);
+        if (confirmation) {
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+            expect(workspace.state().tabs.keep).toBeDefined();
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
+            confirmation.settle(true);
+        }
+        const result = await closing;
         if (policy === 'disabled') {
             expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
             expect(workspace.state().tabs.keep).toBeDefined();
             expect(homes.artifacts(serverId).list()).toHaveLength(0);
         } else if (policy === 'require') {
-            expect(result.ok).toBe(true);
-            if (!result.ok) throw new Error(result.errorCode);
-            const pending = ActionApprovalRequestCreatedResultSchema.parse(result.result);
-            expect(homes.artifacts(serverId).readPlainBody(pending.artifactId)).not.toBeNull();
-            expect(workspace.state().tabs.keep).toBeDefined();
+            expect(result).toMatchObject({ ok: true });
+            expect(workspace.state().tabs.keep).toBeUndefined();
+            expect(workspace.state().tabs.close).toBeDefined();
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
         } else {
             expect(result).toMatchObject({ ok: true });
             expect(workspace.state().tabs.keep).toBeUndefined();

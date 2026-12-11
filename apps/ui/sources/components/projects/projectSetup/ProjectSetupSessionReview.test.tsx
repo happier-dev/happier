@@ -210,7 +210,9 @@ describe('Project setup review inside a Session', () => {
           expect.not.stringContaining('project_source_declaration_unavailable'), expect.any(Array)));
         const buttons = alert.mock.calls.at(-1)?.[2] as Array<{ onPress?: () => void }>;
         buttons[0]?.onPress?.();
-        expect(alert).toHaveBeenLastCalledWith(expect.any(String), 'project_source_declaration_unavailable');
+        const { formatActionFailureDetails } = await import('@/utils/errors/alertActionFailure');
+        // Technical details present the typed code through the one failure-details formatter (a labelled line, not the bare code).
+        expect(alert).toHaveBeenLastCalledWith(expect.any(String), formatActionFailureDetails({ code: 'project_source_declaration_unavailable' }));
         expect(screen.findByTestId(`${id}.settled`)).toBeNull();
       } else if (choice === 'changed') {
         expect(await decisionObservation.mock.results[0]?.value).toEqual({ kind: 'changed' });

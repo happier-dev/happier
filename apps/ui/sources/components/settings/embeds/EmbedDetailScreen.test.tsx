@@ -222,9 +222,10 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
         const screen = await renderCreate(harness, phone);
         await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
+        // The title Text also carries an optional trailing slot, so its children are a list, not the bare string.
         const bodyTitles = screen.root.findAll(node => typeof node.type === 'string'
             && node.props.accessibilityRole === 'header'
-            && node.props.children === t('settingsEmbeds.newTitle'));
+            && [node.props.children].flat().join('') === t('settingsEmbeds.newTitle'));
         expect(bodyTitles).toHaveLength(phone ? 0 : 1);
         expect(screen.getTextContent()).toContain(t('settingsEmbeds.createDescription'));
         expect(createRequests(harness.requests)).toHaveLength(0);

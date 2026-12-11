@@ -9,6 +9,7 @@ import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEnti
 import { renderSelectionListAccessory } from '@/components/ui/selectionList';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ProviderModelManager, buildProviderModelManagerSections, buildProviderModelVisibilityChanges, type ProviderModelManagerGroup } from './ProviderModelManager';
+import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { providerModelRowKey } from './modelRowKey';
 import { MODEL_ROWS_PER_SEGMENT } from './ProviderModelManagerPage';
 
@@ -219,7 +220,7 @@ describe('ProviderModelManager', () => {
         expect(shown!.options.map((option) => option.subtitle)).toEqual([undefined, undefined]);
 
         const row = await renderScreen(shown!.options[0]!.rightAccessory as React.ReactElement);
-        expect(row.getTextContent()).toContain('200k');
+        expect(row.getTextContent()).toContain(formatTokenCount(200_000));
         // The star is a control on every row, not only a mark on pinned ones.
         const star = row.findByTestId('provider-model-manager.favorite')!;
         await star.props.onPress();

@@ -19,7 +19,7 @@ const row = (
 });
 
 describe('deploymentEnvironmentBands (Services → Apps, lab envList)', () => {
-  it('bands every Project in the page order once the list holds more than one, and keeps unnamed last (R2-D9)', () => {
+  it('bands every Project by name once the list holds more than one, and keeps unnamed last (R2-D9)', () => {
     const rows = [
       row('source-shop', 'storefront', 'Staging', 'danger'),
       row('source-gone', null, 'Demo'),
@@ -28,9 +28,10 @@ describe('deploymentEnvironmentBands (Services → Apps, lab envList)', () => {
     ];
     const bands = deploymentEnvironmentBands(rows);
     // One band rule for Apps, Databases and Domains (UI refinements 2026-11-18): a one-Environment Project is a band too.
+    // Projects stand in name order, the stable order of the shared Project groups (338c87a9668), not first-seen order.
     expect(bands.axis.map((band) => [band.key, band.title])).toEqual([
-      ['source-shop', 'storefront'],
       ['source-maria', 'maria-db'],
+      ['source-shop', 'storefront'],
       ['other', expect.any(String)],
     ]);
     expect(rows.map((candidate) => bands.groupOf(candidate))).toEqual(['source-shop', 'other', 'source-maria', 'source-shop']);

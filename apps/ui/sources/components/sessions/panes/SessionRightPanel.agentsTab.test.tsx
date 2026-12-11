@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { renderScreen as renderPanelScreen, type RenderScreenResult } from '@/dev/testkit';
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { t } from '@/text';
 
 let initialTabId = 'git';
@@ -56,8 +57,16 @@ function getStyleValue(style: unknown, key: string): unknown {
     return undefined;
 }
 
+/** Pointer routing is the prop on native and `style.pointerEvents` on web (`resolveOverlayPointerEvents` owns the split). */
+function pointerEventsOf(node: { props: Record<string, unknown> } | null | undefined): unknown {
+    return node?.props.pointerEvents ?? getStyleValue(node?.props.style, 'pointerEvents');
+}
+
 import { installSessionPaneRuntimeTestHarness } from './sessionPaneRuntimeTestHarness';
-const runtime = installSessionPaneRuntimeTestHarness();
+// The Browser destination is published only where the Browser feature is enabled for the Home.
+const runtime = installSessionPaneRuntimeTestHarness({
+    features: () => createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } } }),
+});
 async function renderScreen(element: React.ReactElement) {
     const screen = await renderPanelScreen(<runtime.Wrapper />);
     await act(async () => runtime.pane.openRight({ tabId: initialTabId }));
@@ -126,7 +135,7 @@ describe('SessionRightPanel (core tabs)', () => {
 
         const gitSurface = findHostByTestId(screen, 'session-rightpanel-surface-git');
         expect(gitSurface).not.toBeNull();
-        expect(gitSurface?.props.pointerEvents).toBe('auto');
+        expect(pointerEventsOf(gitSurface)).toBe('auto');
         expect(findHostByTestId(screen, 'session-rightpanel-surface-files')).toBeNull();
         expect(findHostByTestId(screen, 'session-rightpanel-surface-navigation')).toBeNull();
         expect(findHostByTestId(screen, 'session-rightpanel-surface-agents')).toBeNull();
@@ -142,7 +151,7 @@ describe('SessionRightPanel (core tabs)', () => {
 
         const navigationSurface = findHostByTestId(screen, 'session-rightpanel-surface-navigation');
         expect(navigationSurface).not.toBeNull();
-        expect(navigationSurface?.props.pointerEvents).toBe('auto');
+        expect(pointerEventsOf(navigationSurface)).toBe('auto');
         expect(screen.findAllByType(SessionTranscriptNavigationPane)).toHaveLength(1);
         expect(screen.findByType(SessionTranscriptNavigationPane)?.props.sessionId).toBe('s1');
         expect(findHostByTestId(screen, 'session-rightpanel-surface-git')).toBeNull();
@@ -184,7 +193,7 @@ describe('SessionRightPanel (core tabs)', () => {
 
         const agentsSurfaces = screen.findAllByTestId('session-rightpanel-surface-agents').filter((node) => typeof node.type === 'string');
         expect(agentsSurfaces).toHaveLength(1);
-        expect(agentsSurfaces[0]?.props.pointerEvents).toBe('auto');
+        expect(pointerEventsOf(agentsSurfaces[0])).toBe('auto');
         expect(findHostByTestId(screen, 'session-rightpanel-surface-git')).toBeNull();
         expect(findHostByTestId(screen, 'session-rightpanel-surface-files')).toBeNull();
     });
@@ -197,7 +206,7 @@ describe('SessionRightPanel (core tabs)', () => {
 
         const gitSurface = findHostByTestId(screen, 'session-rightpanel-surface-git');
         expect(gitSurface).not.toBeNull();
-        expect(gitSurface?.props.pointerEvents).toBe('auto');
+        expect(pointerEventsOf(gitSurface)).toBe('auto');
         expect(runtime.pane.scopeState?.right.activeTabId).toBe('reviews');
         expect(findHostByTestId(screen, 'session-rightpanel-surface-files')).toBeNull();
         expect(findHostByTestId(screen, 'session-rightpanel-surface-agents')).toBeNull();

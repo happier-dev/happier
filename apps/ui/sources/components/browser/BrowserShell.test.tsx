@@ -1106,8 +1106,9 @@ describe('BrowserShell', () => {
 
     await screen.pressByTestIdAsync('private-preview-address-copy');
 
+    // The copy is an Action executed at the Machine through the Home; the clipboard write follows its result.
+    await vi.waitFor(() => expect(clipboard).toHaveBeenCalledExactlyOnceWith(destinationUrl));
     expect(copy).toHaveBeenCalledOnce();
-    expect(clipboard).toHaveBeenCalledExactlyOnceWith(destinationUrl);
     await screen.unmount();
 
     const locator = parseLocalServiceDeclarationPreviewLandingUrlV1(clipboard.mock.calls[0]![0]);

@@ -19,6 +19,9 @@ vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit
 vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
 vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
 
+// The first delete reaches the Action executor through a lazy import; load it outside the case's wait budget.
+await import('@/sync/ops/actions/defaultActionExecutor');
+
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 afterEach(async () => { await home?.dispose(); home = undefined; vi.restoreAllMocks(); vi.mocked(router.replace).mockClear(); });
 

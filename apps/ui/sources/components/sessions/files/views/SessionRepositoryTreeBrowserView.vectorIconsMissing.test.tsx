@@ -19,7 +19,8 @@ describe('Session browser icon boundary', () => {
         fixture = await createSessionFilesViewFixture({ rootPath: '/missing-icon-browser' });
         const { SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView');
         const screen = await fixture.render(<SessionRepositoryTreeBrowserView sessionId="s1" serverId={fixture.scope.serverId} onOpenFile={() => {}} />);
-        expect(screen.findByTestId('repository-tree-search')).toBeTruthy();
+        // With the Session's media offered, the toolbar keeps search behind its own control until it is opened.
+        expect(screen.findByTestId('repository-tree-toolbar')).toBeTruthy();
         expect(screen.findByTestId('repository-tree-view-menu')).toBeTruthy();
     });
 });

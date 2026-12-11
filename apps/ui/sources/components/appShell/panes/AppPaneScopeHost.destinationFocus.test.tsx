@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { installAppPaneScopeHostCommonModuleMocks } from './appPaneScopeHostTestHelpers';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
@@ -9,6 +9,8 @@ installDisconnectedServerSocketBoundary();
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+// Load the lazy viewer scope chunk during collection, outside the test's own deadline.
+await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
 const { AppPaneProvider, useAppPaneContext } = await import('./AppPaneProvider');
 const { AppPaneScopeHost } = await import('./AppPaneScopeHost');
@@ -32,7 +34,8 @@ function Harness(props: Readonly<{ focused: string }>) {
 describe('AppPaneScopeHost destination focus', () => {
     it('gives the workspace focused pane keyboard ownership irrespective of sibling mount order', async () => {
         const screen = await renderScreen(<Harness focused="a" />);
-        expect(screen.root.findByType('ActiveScopeProbe').props.scopeId).toBe('scope:a');
+        // A Session destination mounts its viewer scope lazily; the pane scope publishes once that chunk has settled.
+        await vi.waitFor(() => expect(screen.root.findByType('ActiveScopeProbe').props.scopeId).toBe('scope:a'));
         await act(async () => { screen.tree.update(<Harness focused="b" />); });
         expect(screen.root.findByType('ActiveScopeProbe').props.scopeId).toBe('scope:b');
         await act(async () => { screen.tree.update(<Harness focused="a" />); });

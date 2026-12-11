@@ -173,7 +173,8 @@ describe('WorkspaceRepositoryTreeList · Changed only', () => {
                 notes: new Map([['apps/ui/sources/components/settings/modal/SettingsModal.tsx', '1 of 2 changes']]) },
         });
         expect(textOf(screen.findHostByTestId(`${rowId('apps/ui/sources/components/settings/modal/SettingsModal.tsx')}-proposal-note`))).toBe('1 of 2 changes');
-        expect(screen.findAllByTestId(`${rowId('AGENTS.md')}-proposal-note`)).toHaveLength(0);
+        // The note is a row-local subscriber that carries its testID on its own element; only a drawn note is a host.
+        expect(screen.findAllHostsByTestId(`${rowId('AGENTS.md')}-proposal-note`)).toHaveLength(0);
         const agents = screen.findHostByTestId(`${rowId('AGENTS.md')}-select`);
         expect(agents?.props['aria-checked'] ?? agents?.props.accessibilityState?.checked).toBe(true);
     });

@@ -77,7 +77,9 @@ describe('BrowserLocalPreviewPublicLinkControls', () => {
         previewId: target.targetId, generatedAt: 1_000, refreshState: 'idle',
         policy: { enabled: true, allowedModes: ['secret_link'] }, exposures: [], diagnostics: [] } }
       : new Promise(() => {}));
-    const featureReads = () => home.requests.filter(request => request.serverId === serverId && request.path === '/v1/features').length;
+    // A signed-in Home reads its authenticated feature projection; either projection is the Home's one feature read.
+    const featureReads = () => home.requests.filter(request => request.serverId === serverId
+      && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')).length;
     const statusReads = () => transport.rpc.mock.calls.filter(([rpc]: readonly unknown[]) => typeof rpc === 'object' && rpc !== null
       && 'method' in rpc && rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS).length;
     const baseline = featureReads();

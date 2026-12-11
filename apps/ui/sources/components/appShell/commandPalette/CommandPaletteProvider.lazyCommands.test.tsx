@@ -10,6 +10,7 @@ import { executeCommandPaletteAction } from './commandPaletteActionRuntime';
 
 const testState = vi.hoisted(() => ({
     routerPush: vi.fn(),
+    routerNavigate: vi.fn(),
     keyboardHandlers: null as KeyboardShortcutHandlers | null,
     sessions: {} as Record<string, unknown>,
     enabledFeatures: new Set<string>(),
@@ -34,7 +35,7 @@ vi.mock('react-native', async () => {
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
-        router: { push: testState.routerPush },
+        router: { push: testState.routerPush, navigate: testState.routerNavigate },
         segments: [],
     }).module;
 });
@@ -138,6 +139,7 @@ describe('CommandPaletteProvider lazy command building', () => {
         vi.clearAllMocks();
         standardCleanup();
         testState.routerPush.mockClear();
+        testState.routerNavigate.mockClear();
         testState.keyboardHandlers = null;
         testState.sessions = {};
         testState.enabledFeatures.clear();
@@ -308,6 +310,8 @@ describe('CommandPaletteProvider lazy command building', () => {
         expect(browse).toBeTruthy();
 
         await browse!.action();
-        expect(testState.routerPush).toHaveBeenCalledWith('/external/browse');
+        // A compact destination is an explicit section navigation (`useOpenAppSection`), not a pushed page.
+        expect(testState.routerNavigate).toHaveBeenCalledWith('/external/browse');
+        expect(testState.routerPush).not.toHaveBeenCalled();
     });
 });

@@ -68,7 +68,9 @@ async function renderOpenDisclosure(entry: SessionAttributedFile, language: 'de'
     const { ChangedFileEvidenceDisclosure } = await import('./ChangedFileEvidenceDisclosure');
     const { OverlayPortalProvider, OverlayPortalHost } = await import('@/components/ui/popover/OverlayPortal');
     const i18n = await import('@/text');
-    // Finish importing the store-backed presentation graph before choosing the test locale.
+    // Finish importing the store-backed presentation graph before choosing the test locale. A locale
+    // bundle is chosen only once it is loaded (the owner never swaps in fallback copy), so load it first.
+    await i18n.preloadTranslationsForSettings(language);
     i18n.setPreferredLanguageFromSettings(language);
     const screen = await renderScreen(
         <OverlayPortalProvider>
