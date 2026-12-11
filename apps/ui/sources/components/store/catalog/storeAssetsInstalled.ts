@@ -44,6 +44,7 @@ export type InstalledAssetRow = Readonly<{
     title: string;
     artifact: DecryptedArtifact;
     pack: RegistryAssetPackPayloadV1 | null;
+    publishedPackId?: string;
 }>;
 
 type AssetInventoryState = Readonly<{ loaded: boolean; failed: boolean; retry(): void }>;
@@ -74,6 +75,7 @@ export function projectInstalledAssetRows(
             title,
             artifact,
             pack: parsed?.pack ?? null,
+            ...(parsed?.publishedPackId ? { publishedPackId: parsed.publishedPackId } : {}),
         };
     });
 }
@@ -170,7 +172,8 @@ export function useInstalledAssetPacks(enabled: boolean): readonly InstalledAsse
         if (!enabled || installed.rows.length === 0) return EMPTY_PACKS;
         const packs: InstalledAssetPackEntry[] = [];
         for (const row of installed.rows) {
-            if (row.pack) packs.push({ packId: row.packId, title: row.title, pack: row.pack });
+            if (row.pack) packs.push({ packId: row.packId, title: row.title, pack: row.pack,
+                ...(row.publishedPackId ? { publishedPackId: row.publishedPackId } : {}) });
         }
         return packs.length > 0 ? packs : EMPTY_PACKS;
     }, [enabled, installed.rows]);

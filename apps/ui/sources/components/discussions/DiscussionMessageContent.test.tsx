@@ -57,7 +57,10 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
         })).toBeNull();
     });
 
-    it('routes tapping a posted public sticker to the canonical Store pack listing', async () => {
+    it.each([
+        { packId: 'party-pack', sourceId: HAPPIER_COMMUNITY_SOURCE_ID },
+        { packId: 'community:configured/party-pack', sourceId: 'community:configured' },
+    ])('routes a posted sticker from $packId to its exact Store listing', async ({ packId, sourceId }) => {
         await renderScreen(
             <DiscussionMessageContent
                 serverId="srv-1"
@@ -75,7 +78,7 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
                                     key: 'pack:party-pack:2:ship',
                                     value: {
                                         kind: 'pack_asset',
-                                        packId: 'party-pack',
+                                        packId,
                                         assetId: 'ship',
                                         version: '2',
                                         label: 'Ship it',
@@ -97,7 +100,7 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
             buildStoreListingRoute({
                 type: 'registryItem',
                 kind: 'asset',
-                sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
+                sourceId,
                 itemId: 'party-pack',
                 version: '2',
             }),

@@ -2,10 +2,8 @@ import * as React from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
-import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
 import {
-    CommunityIndexSlugV1Schema,
-    CommunityIndexVersionV1Schema,
+    readRegistryPublishedAssetReferenceV1,
     HAPPIER_COMMUNITY_SOURCE_ID,
     type RegistryAssetMessageReferenceV1,
 } from '@happier-dev/protocol/registries';
@@ -31,18 +29,14 @@ import type { DiscussionTaskSource } from './useDiscussionTaskSources';
 export function resolvePublicPackAssetStoreReference(
     reference: RegistryAssetMessageReferenceV1,
 ): Extract<StoreListingReference, { type: 'registryItem'; kind: 'asset' }> | null {
-    if (ArtifactCreateIdV1Schema.safeParse(reference.packId).success) return null;
-    const slug = CommunityIndexSlugV1Schema.safeParse(reference.packId);
-    const version = CommunityIndexVersionV1Schema.safeParse(reference.version);
-    if (!slug.success || slug.data !== reference.packId || !version.success || version.data !== reference.version) {
-        return null;
-    }
+    const publication = readRegistryPublishedAssetReferenceV1(reference);
+    if (!publication) return null;
     return {
         type: 'registryItem',
         kind: 'asset',
-        sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
-        itemId: slug.data,
-        version: version.data,
+        sourceId: publication.sourceId ?? HAPPIER_COMMUNITY_SOURCE_ID,
+        itemId: publication.itemId,
+        version: publication.version,
     };
 }
 

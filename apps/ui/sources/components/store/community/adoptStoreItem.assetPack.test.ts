@@ -5,15 +5,24 @@ import { projectRegistryAssetPackListingV1, type RegistryAssetPackPayloadV1 } fr
 // pack reader run for real.
 const mockExecute = vi.fn();
 const mockCreateArtifactDocument = vi.fn();
+const mockPublishedAssetFetch = vi.fn<typeof fetch>();
+const mockHomeAssetRequest = vi.fn();
 vi.mock('@/sync/ops/actions/scopedHomeActionExecutor', () => ({
   scopedHomeActionExecutor: () => mockExecute,
 }));
 vi.mock('@/sync/ops/actions/actionAccountContext', () => ({
+  captureActionAccountTransport: async () => ({
+    accountLifetime: { isCurrent: () => true },
+    request: mockHomeAssetRequest,
+    dispose: () => {},
+  }),
   captureLazyActionAccountContext: vi.fn(async () => ({
     createArtifactDocument: mockCreateArtifactDocument,
     dispose: () => {},
   })),
 }));
+
+vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: mockPublishedAssetFetch }));
 
 const { adoptStoreAssetPack } = await import('./adoptStoreItem');
 const { parseInstalledAssetPackArtifact } =
@@ -40,6 +49,8 @@ const recipient = {
 beforeEach(() => {
   mockExecute.mockReset();
   mockCreateArtifactDocument.mockReset();
+  mockPublishedAssetFetch.mockReset();
+  mockHomeAssetRequest.mockReset();
 });
 
 it('installs a Store asset pack as the Account pack Artifact the installed pickers already read', async () => {
@@ -84,9 +95,58 @@ it('installs a Store asset pack as the Account pack Artifact the installed picke
       rawHeader: written.header,
       body: written.body,
     } as never),
-  ).toEqual({ packId: artifactId, title: 'Agent reactions', pack });
+  ).toEqual({ packId: artifactId, publishedPackId: 'community/agent-reactions', title: 'Agent reactions', pack });
   // The copy remembers where it came from, so Follow updates can find it.
   expect(written.header.storeCopy).toMatchObject({ lineage: { source } });
+});
+
+it('posts a Store sticker with a publication identity that survives uninstall and a different Account', async () => {
+  const { HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_COMMUNITY_CATALOG_URL, COMMUNITY_INDEX_HTTP_PATH_V1 } =
+    await import('@happier-dev/protocol/registries');
+  const { readDiscussionAssetMembers } = await import('@/components/discussions/readDiscussionAssetMember');
+  const { packExpressionItems } = await import('@/components/expressions/expressionCatalog');
+  const source = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: 'agent-reactions', version: '3' };
+  mockExecute.mockResolvedValue({
+    ok: true,
+    result: { item: {
+      summary: { ...source, kind: 'asset', title: 'Agent reactions',
+        assetPackMetadata: projectRegistryAssetPackListingV1(pack) },
+      payload: pack, fetchedAt: 1,
+    } },
+  });
+  const copies = new Map<string, { header: Record<string, unknown>; body: string }>();
+  mockCreateArtifactDocument.mockImplementation(async ({ artifactId, header, body }) => {
+    copies.set(artifactId, { header, body });
+    return { artifactId };
+  });
+  async function pick(account: typeof recipient) {
+    const id = await adoptStoreAssetPack(source, account);
+    const copy = copies.get(id)!;
+    const installed = parseInstalledAssetPackArtifact({ id, title: null, rawHeader: copy.header, body: copy.body });
+    expect(installed).not.toBeNull();
+    return { id, ref: packExpressionItems(installed!)[0]?.ref };
+  }
+
+  const first = await pick(recipient);
+  // Uninstall only removes the sender's private Artifact. The same published asset belongs to neither installer.
+  copies.delete(first.id);
+  const second = await pick({ ...recipient, scope: { ...recipient.scope, accountId: 'acct-2' } });
+  expect(second.id).not.toBe(first.id);
+  expect(first.ref).toMatchObject({ kind: 'pack_asset', assetId: 'shipped', version: '3', label: 'Shipped' });
+  expect(first.ref!.packId).not.toBe(first.id);
+  expect(second.ref).toEqual(first.ref);
+
+  const bytes = new Uint8Array([0, 0, 0]);
+  const publicationUrl = new URL(`${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/${source.itemId}/versions/3/shipped`,
+    HAPPIER_COMMUNITY_CATALOG_URL);
+  mockPublishedAssetFetch.mockImplementation(async (url, init) => {
+    expect(String(url)).toBe(publicationUrl.href);
+    expect(init?.credentials).toBe('omit');
+    return new Response(bytes, { headers: { 'content-type': 'image/png' } });
+  });
+  const reader = { serverId: 'distinct-home', accountId: 'recipient' };
+  await expect(readDiscussionAssetMembers(reader, [first.ref!])).resolves.toEqual([{ bytes, mediaType: 'image/png' }]);
+  expect(mockHomeAssetRequest).not.toHaveBeenCalled();
 });
 
 it('refuses a listing whose pinned version is no longer the asset pack it named', async () => {

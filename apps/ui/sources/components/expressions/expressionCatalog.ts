@@ -23,7 +23,7 @@ export function packExpressionItems(
   pack: ExpressionInstalledPack,
 ): readonly PackExpressionItem[] {
   return pack.pack.items.flatMap((member) => {
-    const ref = projectInstalledPackMember(pack.packId, pack.pack, member);
+    const ref = projectInstalledPackMember(pack, member);
     return ref
       ? [
           {

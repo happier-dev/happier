@@ -5,12 +5,15 @@ import {
 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import {
   RegistryAssetPackPayloadV1Schema,
+  RegistryCopyLineageV1Schema,
+  makeRegistryPublishedAssetPackIdV1,
   type RegistryAssetPackPayloadV1,
 } from '@happier-dev/protocol/registries';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 export type InstalledAssetPack = Readonly<{
   packId: string;
+  publishedPackId?: string;
   pack: RegistryAssetPackPayloadV1;
 }>;
 /** An installed asset pack with the display title shown in Store and expression pickers. */
@@ -51,7 +54,14 @@ export function parseInstalledAssetPackArtifact(
       ? artifact.rawHeader.title.trim()
       : '';
   const title = artifact.title?.trim() || headerTitle || artifact.id;
-  return { packId: artifact.id, title, pack: parsed.data };
+  const storeCopy = artifact.rawHeader.storeCopy;
+  const lineage = RegistryCopyLineageV1Schema.safeParse(
+    typeof storeCopy === 'object' && storeCopy !== null && 'lineage' in storeCopy ? storeCopy.lineage : undefined,
+  );
+  const publishedPackId = lineage.success && lineage.data.source.version === parsed.data.version
+    ? makeRegistryPublishedAssetPackIdV1(lineage.data.source)
+    : null;
+  return { packId: artifact.id, title, pack: parsed.data, ...(publishedPackId ? { publishedPackId } : {}) };
 }
 
 /** Projects all admitted Account `asset_pack.v1` Artifacts with loaded bodies into installed pack entries. */
@@ -80,13 +90,12 @@ export function packAssetKey({
  * member of an installed pack, or null when the member cannot be one (its label is blank once trimmed).
  */
 export function projectInstalledPackMember(
-  packId: string,
-  pack: RegistryAssetPackPayloadV1,
+  { packId, publishedPackId, pack }: InstalledAssetPack,
   member: InstalledAssetPackMember,
 ): PackAssetExpressionRefV1 | null {
   const ref = PackAssetExpressionRefV1Schema.safeParse({
     kind: 'pack_asset',
-    packId,
+    packId: publishedPackId ?? packId,
     assetId: member.id,
     version: pack.version,
     label: member.label.trim(),
@@ -104,10 +113,11 @@ export function resolveAssetPackPickerData(
   recent: readonly PackAssetExpressionRefV1[];
 }> {
   const items = new Map<string, PackAssetExpressionRefV1>();
-  for (const { packId, pack } of installed) {
+  for (const entry of installed) {
+    const { pack } = entry;
     if (pack.itemType !== itemType) continue;
     for (const member of pack.items) {
-      const ref = projectInstalledPackMember(packId, pack, member);
+      const ref = projectInstalledPackMember(entry, member);
       if (ref) items.set(packAssetKey(ref), ref);
     }
   }
