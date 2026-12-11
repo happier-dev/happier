@@ -9,6 +9,7 @@ import {
     type SessionDataKeyEnvelopePatchError,
 } from "@/app/session/encryption/sessionDataKeyEnvelopeService";
 import { type Fastify } from "../../types";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
 
@@ -82,6 +83,7 @@ export function registerSessionDataKeyEnvelopeRoutes(app: Fastify) {
             querystring: SessionDataKeyEnvelopePageQueryV1Schema,
             response: {
                 200: SessionDataKeyEnvelopePageV1Schema,
+                304: z.undefined(),
                 400: PageBadRequestErrorSchema,
                 403: ForbiddenErrorSchema,
                 404: NotFoundErrorSchema,
@@ -105,7 +107,7 @@ export function registerSessionDataKeyEnvelopeRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) return reply.code(statusForPageError(result.error)).send({ error: result.error });
-        return reply.send(result.page);
+        return sendJsonWithHttpEntityTag(request, reply, result.page);
     });
 
     app.patch("/v2/sessions/:sessionId/data-key/envelopes", {

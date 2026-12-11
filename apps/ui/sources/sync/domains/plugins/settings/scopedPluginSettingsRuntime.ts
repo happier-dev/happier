@@ -25,6 +25,14 @@ import {
     resolveServerProfileForPortableIdentity,
 } from '@/sync/domains/server/serverProfiles';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { serverFetch, type ExpectedActiveServerFetchBasis, type ServerFetch } from '@/sync/http/client';
 import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import {
@@ -429,20 +437,51 @@ async function readAccountRecord(
     try {
         const account = await readPluginSettingsAccountStorage(context, 'identity');
         if (!isCurrent(context)) return { status: 'unavailable' };
-        const response = await serverFetch(
-            `/v1/account/plugin-settings/${encodePluginId(input.pluginId)}`,
-            { method: 'GET', headers: requestHeaders(context) },
-            {
-                includeAuth: false,
-                retry: 'none',
-                expectedActiveServer: context.expectedActiveServer,
-            },
-        );
-        if (!isCurrent(context) || !response.ok) return { status: 'unavailable' };
-        const body = await response.json().catch(() => null);
-        if (!isCurrent(context)) return { status: 'unavailable' };
-        const parsed = PluginAccountSettingsReadResponseV1Schema.safeParse(body);
-        if (!parsed.success) return { status: 'unavailable' };
+        const path = `/v1/account/plugin-settings/${encodePluginId(input.pluginId)}`;
+        const conditionalScope = resolveHttpConditionalScope({
+            namespace: 'plugin-account-settings',
+            token: context.token,
+            credentials: context.credentials,
+            serverId: context.expectedActiveServer.serverId,
+            generation: context.expectedActiveServer.generation,
+            request: context.request,
+        });
+        const conditionalKey = buildHttpConditionalCacheKey(conditionalScope, path);
+        const wireData = await runCoalescedConditionalHttpRequest(conditionalKey, async () => {
+            const cached = readConditionalHttpCache<ReturnType<typeof PluginAccountSettingsReadResponseV1Schema.parse>>(conditionalKey);
+            const response = await serverFetch(
+                path,
+                {
+                    method: 'GET',
+                    headers: {
+                        ...requestHeaders(context),
+                        ...(cached ? { 'If-None-Match': cached.etag } : {}),
+                    },
+                },
+                {
+                    includeAuth: false,
+                    retry: 'none',
+                    expectedActiveServer: context.expectedActiveServer,
+                },
+            );
+            if (response.status === 304 && cached) {
+                return cached.value;
+            }
+            if (!response.ok) {
+                if (response.status === 401 || response.status === 403 || response.status === 404) {
+                    deleteConditionalHttpCacheEntry(conditionalKey);
+                }
+                return null;
+            }
+            const body = await response.json().catch(() => null);
+            const parsedWire = PluginAccountSettingsReadResponseV1Schema.safeParse(body);
+            if (!parsedWire.success) return null;
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(conditionalScope, conditionalKey, etag ? { etag, value: parsedWire.data } : null);
+            return parsedWire.data;
+        });
+        if (!isCurrent(context) || !wireData) return { status: 'unavailable' };
+        const parsed = { success: true as const, data: wireData };
         if (parsed.data.status === 'absent') return { status: 'absent' };
         if (parsed.data.status === 'deleted') return { status: 'deleted', revision: parsed.data.revision };
         if (parsed.data.content.t === 'plain') {
@@ -524,6 +563,17 @@ async function writeAccountRecord(input: Readonly<{
         const responseBody = await response.json().catch(() => null);
         const parsed = PluginAccountSettingsMutationResponseV1Schema.safeParse(responseBody);
         if (parsed.success) {
+            const conditionalScope = resolveHttpConditionalScope({
+                namespace: 'plugin-account-settings',
+                token: context.token,
+                credentials: context.credentials,
+                serverId: context.expectedActiveServer.serverId,
+                generation: context.expectedActiveServer.generation,
+                request: context.request,
+            });
+            deleteConditionalHttpCacheEntry(
+                buildHttpConditionalCacheKey(conditionalScope, `/v1/account/plugin-settings/${encodePluginId(input.pluginId)}`),
+            );
             if (isCurrent(context)) publishAcknowledgedScopedPluginSettingsChange({
                 pluginId: input.pluginId, target: input.target, lifetime: context.lifetime,
             });

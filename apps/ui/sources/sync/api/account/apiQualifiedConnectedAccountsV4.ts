@@ -13,6 +13,15 @@ import {
   type ServerFetch,
   type ExpectedActiveServerFetchBasis,
 } from '@/sync/http/client';
+import {
+  buildHttpConditionalCacheKey,
+  deleteConditionalHttpCacheEntry,
+  invalidateConditionalHttpCacheForScope,
+  readConditionalHttpCache,
+  resolveHttpConditionalScope,
+  runCoalescedConditionalHttpRequest,
+  writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { HappyError } from '@/utils/errors/errors';
 import { backoff } from '@/utils/timing/time';
 import { throwConnectedServiceApiError } from './connectedServiceApiError';
@@ -31,6 +40,8 @@ export type QualifiedConnectedAccountReadOptions = Readonly<{
   retry?: 'none';
 }>;
 
+const QUALIFIED_CONNECTED_ACCOUNTS_CACHE_NAMESPACE = 'qualified-connected-accounts-v4';
+
 async function readQualifiedSnapshot<T>(params: Readonly<{
   credentials: AuthCredentials;
   path: string;
@@ -38,39 +49,77 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
   expectedActiveServer?: ExpectedActiveServerFetchBasis;
 }> & QualifiedConnectedAccountReadOptions): Promise<T> {
   const request = params.request ?? createServerFetchForActiveServer(params.expectedActiveServer);
-  const read = async () => {
-    params.signal?.throwIfAborted();
-    const response = await request(
-      params.path,
-      {
-        method: 'GET',
-        ...(params.signal ? { signal: params.signal } : {}),
-        headers: { ...headers(params.credentials),
-          ...(params.requestPurpose ? { 'X-Happier-Request-Purpose': params.requestPurpose } : {}) },
-      },
-      {
-        includeAuth: false,
-        ...(params.retry ? { retry: params.retry } : {}),
-        ...(params.expectedActiveServer
-          ? { expectedActiveServer: params.expectedActiveServer }
-          : {}),
-      },
-    );
-    if (!response.ok) {
-      await throwConnectedServiceApiError(response);
-    }
-    const json: unknown = await response.json().catch(() => null);
-    try {
-      return params.parse(json);
-    } catch {
-      throw new HappyError(
-        'invalid response',
-        false,
-        { status: response.status, kind: 'server' },
+  const scope = resolveHttpConditionalScope({
+    namespace: QUALIFIED_CONNECTED_ACCOUNTS_CACHE_NAMESPACE,
+    token: params.credentials.token,
+    credentials: params.credentials,
+    serverId: params.expectedActiveServer?.serverId,
+    generation: params.expectedActiveServer?.generation,
+    request,
+  });
+  const cacheKey = buildHttpConditionalCacheKey(
+    scope,
+    `${params.requestPurpose ?? ''}\u0000${params.path}`,
+  );
+  const executeRead = async (effectiveSignal?: AbortSignal): Promise<T> => {
+    const read = async () => {
+      effectiveSignal?.throwIfAborted();
+      const cached = readConditionalHttpCache<T>(cacheKey);
+      const response = await request(
+        params.path,
+        {
+          method: 'GET',
+          ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+          headers: {
+            ...headers(params.credentials),
+            ...(params.requestPurpose ? { 'X-Happier-Request-Purpose': params.requestPurpose } : {}),
+            ...(cached ? { 'If-None-Match': cached.etag } : {}),
+          },
+        },
+        {
+          includeAuth: false,
+          ...(params.retry ? { retry: params.retry } : {}),
+          ...(params.expectedActiveServer
+            ? { expectedActiveServer: params.expectedActiveServer }
+            : {}),
+        },
       );
-    }
+      if (response.status === 304 && cached) {
+        return cached.value;
+      }
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403 || response.status === 404) {
+          deleteConditionalHttpCacheEntry(cacheKey);
+        }
+        await throwConnectedServiceApiError(response);
+      }
+      const json: unknown = await response.json().catch(() => null);
+      let parsed: T;
+      try {
+        parsed = params.parse(json);
+      } catch {
+        throw new HappyError(
+          'invalid response',
+          false,
+          { status: response.status, kind: 'server' },
+        );
+      }
+      const etag = response.headers?.get?.('etag')?.trim();
+      writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
+      return parsed;
+    };
+    return params.retry === 'none' ? read() : backoff(read, { signal: effectiveSignal });
   };
-  return params.retry === 'none' ? read() : backoff(read, { signal: params.signal });
+  // Preserve exact caller-owned AbortSignal identity on custom injected transports while still
+  // coalescing default transport calls and signal-less custom calls.
+  if (params.request && params.signal) {
+    return executeRead(params.signal);
+  }
+  return runCoalescedConditionalHttpRequest(
+    cacheKey,
+    (sharedSignal) => executeRead(params.signal ? sharedSignal : undefined),
+    params.signal,
+  );
 }
 
 async function mutateQualifiedSnapshot<T>(params: Readonly<{
@@ -100,6 +149,13 @@ async function mutateQualifiedSnapshot<T>(params: Readonly<{
   if (!response.ok) {
     await throwConnectedServiceApiError(response);
   }
+  invalidateConditionalHttpCacheForScope(resolveHttpConditionalScope({
+    namespace: QUALIFIED_CONNECTED_ACCOUNTS_CACHE_NAMESPACE,
+    token: params.credentials.token,
+    credentials: params.credentials,
+    serverId: params.expectedActiveServer?.serverId,
+    generation: params.expectedActiveServer?.generation,
+  }));
   const json: unknown = await response.json().catch(() => null);
   try {
     return params.parse(json);

@@ -66,6 +66,31 @@ type AccountPetAssetRow = Readonly<{
     digest: string;
 }>;
 
+const ACCOUNT_PET_PACKAGE_READ_SELECT = {
+    id: true,
+    accountId: true,
+    contentMode: true,
+    packageFormat: true,
+    manifest: true,
+    digest: true,
+    sizeBytes: true,
+    origin: true,
+    createdAt: true,
+    updatedAt: true,
+    assets: {
+        orderBy: { createdAt: "asc" as const },
+        take: 1,
+        select: {
+            id: true,
+            contentMode: true,
+            objectKey: true,
+            byteLength: true,
+            mediaType: true,
+            digest: true,
+        },
+    },
+} as const;
+
 type AccountPetPackageRow = Readonly<{
     id: string;
     accountId: string;
@@ -305,12 +330,7 @@ export function createPrismaAccountPetLibraryPersistence(
                     { updatedAt: "desc" },
                     { id: "asc" },
                 ],
-                include: {
-                    assets: {
-                        orderBy: { createdAt: "asc" },
-                        take: 1,
-                    },
-                },
+                select: ACCOUNT_PET_PACKAGE_READ_SELECT,
             }), { readOnly: true });
             return mapRows(rows);
         },
@@ -321,21 +341,14 @@ export function createPrismaAccountPetLibraryPersistence(
                     accountId,
                     deletedAt: null,
                 },
-                include: {
-                    assets: {
-                        orderBy: { createdAt: "asc" },
-                        take: 1,
-                    },
-                },
+                select: ACCOUNT_PET_PACKAGE_READ_SELECT,
             }), { readOnly: true });
             return row ? mapAccountPetRow(row) : null;
         },
         async readAccountPetByDigest(accountId, digest) {
             const row = await inTx(tx => tx.accountPetPackage.findFirst({
                 where: { accountId, digest, deletedAt: null },
-                include: {
-                    assets: { orderBy: { createdAt: "asc" }, take: 1 },
-                },
+                select: ACCOUNT_PET_PACKAGE_READ_SELECT,
             }), { readOnly: true });
             return row ? mapAccountPetRow(row) : null;
         },
@@ -349,6 +362,7 @@ export function createPrismaAccountPetLibraryPersistence(
                             accountId,
                             deletedAt: null,
                         },
+                        select: { id: true },
                     });
                     if (!row) {
                         return { ok: false, error: "not-found" };

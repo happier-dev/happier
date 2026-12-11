@@ -17,7 +17,14 @@ export async function friendRemove(ctx: Context, uid: string): Promise<UserProfi
         });
         const targetUser = await tx.account.findUnique({
             where: { id: uid },
-            include: {
+            select: {
+                id: true,
+                name: true,
+                firstName: true,
+                lastName: true,
+                username: true,
+                avatar: true,
+                publicKey: true,
                 AccountIdentity: {
                     select: { provider: true, providerLogin: true, profile: true, showOnProfile: true },
                     orderBy: { provider: "asc" },

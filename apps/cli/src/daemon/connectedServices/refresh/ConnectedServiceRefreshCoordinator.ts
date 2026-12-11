@@ -608,6 +608,7 @@ export class ConnectedServiceRefreshCoordinator {
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
     authority: object;
     targetBinding: ConnectedServiceChildSelection;
+    targetPid?: number;
     promise: Promise<ConnectedServiceDaemonAuthBridgeRefreshResult>;
     settlement: 'pending' | 'fulfilled' | 'rejected';
   }>();
@@ -812,6 +813,28 @@ export class ConnectedServiceRefreshCoordinator {
 
   unregisterPid(pid: number): void {
     this.runtimeRegistry.unregisterPid(pid);
+    for (const [key, distribution] of this.lastRefreshedDistributionByKey.entries()) {
+      if (this.distributingRefreshedBindings.has(key)) continue;
+      const nextRematerialized = distribution.rematerializedTargets.filter((target) => target.pid !== pid);
+      const nextFailed = distribution.failedTargets.filter((failure) => failure.target.pid !== pid);
+      if (nextRematerialized.length === 0 && nextFailed.length === 0) {
+        this.lastRefreshedDistributionByKey.delete(key);
+      } else if (
+        nextRematerialized.length !== distribution.rematerializedTargets.length
+        || nextFailed.length !== distribution.failedTargets.length
+      ) {
+        this.lastRefreshedDistributionByKey.set(key, {
+          ...distribution,
+          rematerializedTargets: nextRematerialized,
+          failedTargets: nextFailed,
+        });
+      }
+    }
+    for (const [key, attempt] of this.bridgeRefreshAttemptByBinding.entries()) {
+      if (attempt.kind === 'runtime_auth' && attempt.settlement !== 'pending' && attempt.targetPid === pid) {
+        this.bridgeRefreshAttemptByBinding.delete(key);
+      }
+    }
   }
 
   async applyQualifiedConnectedAccountConfigurationConsequence(
@@ -1093,10 +1116,31 @@ export class ConnectedServiceRefreshCoordinator {
 
   public retainScheduledQualifiedHealthAccounts(profiles: readonly QualifiedConnectedAccountProfileV4[]): void {
     const keys = new Set(profiles.map(profile => `qualified:${qualifiedAccountKey(profile.ref)}`));
+    const retainedLegacyBindingKeys = new Set<string>();
+    for (const profile of profiles) {
+      const legacyServiceId = resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(profile.ref.service);
+      if (legacyServiceId) {
+        retainedLegacyBindingKeys.add(bindingKey({ serviceId: legacyServiceId, profileId: profile.ref.accountId }));
+      }
+    }
     for (const key of this.scheduledHealthProbeAtByKey.keys()) {
       if (key.startsWith('qualified:') && !keys.has(key)) {
         this.scheduledHealthProbeAtByKey.delete(key);
         this.credentialHealthReprobeState.delete(key);
+        const strippedKey = key.slice('qualified:'.length);
+        if (!this.distributingRefreshedBindings.has(strippedKey)) {
+          this.lastRefreshedDistributionByKey.delete(strippedKey);
+        }
+      }
+    }
+    for (const [distKey, distribution] of this.lastRefreshedDistributionByKey.entries()) {
+      if (this.distributingRefreshedBindings.has(distKey)) continue;
+      if (
+        distribution.rematerializedTargets.length === 0
+        && distribution.failedTargets.length === 0
+        && !retainedLegacyBindingKeys.has(distKey)
+      ) {
+        this.lastRefreshedDistributionByKey.delete(distKey);
       }
     }
   }
@@ -1472,9 +1516,19 @@ export class ConnectedServiceRefreshCoordinator {
     }
     if (selection.credentialRevision !== input.expectedCredentialRevision) return unavailable;
     const promise = this.performRuntimeAuthBridgeRefresh(input, binding);
+    for (const [priorKey, priorAttempt] of this.bridgeRefreshAttemptByBinding.entries()) {
+      if (
+        priorAttempt.kind === 'runtime_auth'
+        && priorAttempt.settlement !== 'pending'
+        && priorAttempt.authority === input.authority
+        && priorAttempt.expectedCredentialRevision !== input.expectedCredentialRevision
+      ) {
+        this.bridgeRefreshAttemptByBinding.delete(priorKey);
+      }
+    }
     const attempt = { kind: 'runtime_auth' as const, refreshAttemptId: input.refreshAttemptId,
       expectedCredentialRevision: input.expectedCredentialRevision, authority: input.authority,
-      targetBinding: selection, promise, settlement: 'pending' as 'pending' | 'fulfilled' | 'rejected' };
+      targetBinding: selection, targetPid: target.pid, promise, settlement: 'pending' as 'pending' | 'fulfilled' | 'rejected' };
     this.bridgeRefreshAttemptByBinding.set(attemptKey, attempt);
     void promise.then(() => { attempt.settlement = 'fulfilled'; },
       () => { attempt.settlement = 'rejected'; });

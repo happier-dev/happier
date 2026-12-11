@@ -7,6 +7,7 @@ vi.mock('@/sync/http/client', () => ({ serverFetch }));
 vi.mock('./serverFeaturesClient', () => ({ getServerFeaturesSnapshot }));
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
     getActiveServerSnapshot: () => ({ serverId: 'server-a', serverUrl: 'https://relay.example', generation: 1 }),
+    getActiveServerHomeCarrier: () => null,
 }));
 vi.mock('@/sync/domains/server/serverProfiles', () => ({
     areServerProfileIdentifiersEquivalent: (left: string, right: string) => left === right,

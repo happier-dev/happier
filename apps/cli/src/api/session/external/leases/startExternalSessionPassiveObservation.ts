@@ -788,6 +788,21 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                     trackedPolicies.set(policy.sessionId, policy.observation);
                 }));
             }
+            if (!disposed && online && !signal.aborted && generation === restoreGeneration) {
+                for (const [sessionId, releasedGen] of releasedAtGenerationBySessionId) {
+                    if (releasedGen < restoreGeneration) {
+                        releasedAtGenerationBySessionId.delete(sessionId);
+                    }
+                }
+                for (const [sessionId, rev] of sessionReconcileRevisionBySessionId) {
+                    if (
+                        !trackedPolicies.has(sessionId)
+                        && sessionReconcileRevisionBaseline.get(sessionId) === rev
+                    ) {
+                        sessionReconcileRevisionBySessionId.delete(sessionId);
+                    }
+                }
+            }
         } catch (error) {
             if (!signal.aborted && online && generation === restoreGeneration) {
                 logExternalSessionsInternalError(
@@ -1299,7 +1314,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
 
     const ready = params.startPaused === true ? Promise.resolve() : resume();
 
-    return {
+    const handle = {
         ready,
         pause,
         resume,
@@ -1322,6 +1337,17 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
             activeController = null;
             await activeRestore?.catch(() => undefined);
             await lifecycleTransition.catch(() => undefined);
+            trackedPolicies.clear();
+            releasedAtGenerationBySessionId.clear();
+            sessionReconcileRevisionBySessionId.clear();
         },
     };
+    Object.defineProperty(handle, 'getRetainedStateCountsForTests', {
+        enumerable: false,
+        value: () => ({
+            releasedAtGenerationCount: releasedAtGenerationBySessionId.size,
+            sessionReconcileRevisionCount: sessionReconcileRevisionBySessionId.size,
+        }),
+    });
+    return handle;
 }

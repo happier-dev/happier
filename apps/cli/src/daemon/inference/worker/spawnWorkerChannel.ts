@@ -38,17 +38,28 @@ export function spawnVoiceInferenceWorkerChannel(family?: 'transformers_onnx'): 
 
   const managed = createManagedChildProcess(child);
   const dataListeners = new Set<(chunk: Buffer) => void>();
-  child.stdin?.on('error', () => {
+  const onStdinError = () => {
     // A native crash can close the pipe between the client's send() check and libuv's
     // asynchronous write completion. The managed child termination event is the canonical
     // failure signal that rejects in-flight work; keep the expected EPIPE from escaping as an
     // uncaught process exception while that termination is being observed.
-  });
-  child.stdout?.on('data', (chunk: Buffer) => {
+  };
+  const onStdoutData = (chunk: Buffer) => {
     for (const listener of dataListeners) {
       listener(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
-  });
+  };
+  child.stdin?.on('error', onStdinError);
+  child.stdout?.on('data', onStdoutData);
+  let detached = false;
+  const detachListeners = () => {
+    if (detached) return;
+    detached = true;
+    dataListeners.clear();
+    child.stdout?.off('data', onStdoutData);
+    child.stdin?.off('error', onStdinError);
+  };
+  void managed.waitForTermination().finally(detachListeners);
 
   return {
     pid: managed.pid,

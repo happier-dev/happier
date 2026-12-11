@@ -1,6 +1,13 @@
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import { ServerRetentionPolicyV2Schema } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
 
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { serverFetch } from '@/sync/http/client';
 import { getServerFeaturesSnapshot } from './serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -68,6 +75,18 @@ export async function getServerRetentionPolicy(params?: {
         const explicitUrl = explicit ? normalizeBaseUrl(explicitProfile?.serverUrl ?? '') : null;
         if (explicit && !explicitUrl) return fail();
 
+        const conditionalScope = resolveHttpConditionalScope({
+            namespace: 'server-retention-policy',
+            serverId: cacheKey,
+            endpointUrl: explicit ? explicitUrl : active.serverUrl,
+            generation: explicit ? '' : active.generation,
+        });
+        const conditionalKey = buildHttpConditionalCacheKey(conditionalScope, '/v2/retention-policy');
+        const conditionalCached = readConditionalHttpCache<ServerRetentionPolicyView>(conditionalKey);
+        const requestInit: RequestInit = conditionalCached
+            ? { method: 'GET', headers: { 'If-None-Match': conditionalCached.etag } }
+            : { method: 'GET' };
+
         try {
             const response = explicit
                 ? await runtimeFetchWithServerReachability({
@@ -75,21 +94,34 @@ export async function getServerRetentionPolicy(params?: {
                     ...(explicitProfile?.serverIdentityId ? { homeIdentityId: explicitProfile.serverIdentityId } : {}),
                     token: null,
                     url: joinBaseAndPath(explicitUrl!, '/v2/retention-policy'),
-                    init: { method: 'GET' },
+                    init: requestInit,
                 })
                 : await serverFetch(
                     '/v2/retention-policy',
-                    { method: 'GET' },
+                    requestInit,
                     { includeAuth: false, retry: 'none' },
                 );
+            if (response.status === 304 && conditionalCached) {
+                return succeed(conditionalCached.value);
+            }
             if (response.status === 404) {
+                deleteConditionalHttpCacheEntry(conditionalKey);
                 const features = await getServerFeaturesSnapshot({ serverId: requested || undefined });
                 const legacy = features.status === 'ready' ? readServerRetentionPolicy(features.features) : null;
                 return legacy ? succeed(legacy) : fail();
             }
-            if (!response.ok) return fail();
+            if (!response.ok) {
+                if (response.status === 401 || response.status === 403) {
+                    deleteConditionalHttpCacheEntry(conditionalKey);
+                }
+                return fail();
+            }
             const parsed = ServerRetentionPolicyV2Schema.safeParse(await response.json());
-            return parsed.success ? succeed(normalizeServerRetentionPolicyV2(parsed.data)) : fail();
+            if (!parsed.success) return fail();
+            const normalized = normalizeServerRetentionPolicyV2(parsed.data);
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(conditionalScope, conditionalKey, etag ? { etag, value: normalized } : null);
+            return succeed(normalized);
         } catch {
             return fail();
         }

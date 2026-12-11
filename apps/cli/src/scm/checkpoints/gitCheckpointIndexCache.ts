@@ -722,7 +722,18 @@ export async function persistCheckpointIndexCacheBestEffort(input: Readonly<{
             anchorTreeSha: input.anchorTreeSha,
         };
 
-        await source.writeFile(metaTempPath, Buffer.from(JSON.stringify(meta), 'utf8'));
+        const serializedMeta = JSON.stringify(meta);
+        if (input.reuseUnchangedCacheIndex) {
+            const existingMetaRaw = await source
+                .readFile(cacheMetaPath)
+                .then((buf) => buf.toString('utf8'))
+                .catch(() => null);
+            if (existingMetaRaw === serializedMeta) {
+                return;
+            }
+        }
+
+        await source.writeFile(metaTempPath, Buffer.from(serializedMeta, 'utf8'));
         await source.rename(metaTempPath, cacheMetaPath);
     } catch {
         try {

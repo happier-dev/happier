@@ -9,6 +9,14 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { useChangelog } from '@/hooks/inbox/useChangelog';
 import { useUpdates } from '@/hooks/inbox/useUpdates';
 import { useStorage, useFriendRequestCount, useLocalSetting } from '@/sync/domains/state/storage';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { serverFetch } from '@/sync/http/client';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -32,18 +40,54 @@ type ServerBadgeSnapshot = Readonly<{
     serverId: string;
 }>;
 
-async function fetchServerBadgeCount(): Promise<number | null> {
-    try {
-        const response = await serverFetch('/v1/account/activity/badge-snapshot', {
-            method: 'GET',
-        }, { retry: 'none' });
-        if (!response.ok) return null;
-        const json = await response.json();
-        const badgeCount = (json as { badgeCount?: unknown } | null | undefined)?.badgeCount;
-        return typeof badgeCount === 'number' && Number.isInteger(badgeCount) && badgeCount >= 0 ? badgeCount : null;
-    } catch {
-        return null;
-    }
+async function fetchServerBadgeCount(scopeParams: Readonly<{
+    serverId: string;
+    endpointUrl: string;
+    generation: number;
+    accountId?: string;
+}>): Promise<number | null> {
+    const scope = resolveHttpConditionalScope({
+        namespace: 'activity-badge-snapshot',
+        serverId: scopeParams.serverId,
+        endpointUrl: scopeParams.endpointUrl,
+        generation: scopeParams.generation,
+        accountId: scopeParams.accountId,
+    });
+    const cacheKey = buildHttpConditionalCacheKey(scope, '/v1/account/activity/badge-snapshot');
+
+    return runCoalescedConditionalHttpRequest(cacheKey, async () => {
+        try {
+            const cached = readConditionalHttpCache<number>(cacheKey);
+            const requestInit: RequestInit = cached
+                ? { method: 'GET', headers: { 'If-None-Match': cached.etag } }
+                : { method: 'GET' };
+            const response = await serverFetch('/v1/account/activity/badge-snapshot', requestInit, { retry: 'none' });
+            if (response.status === 304 && cached) {
+                const refreshedEtag = response.headers?.get?.('etag');
+                if (refreshedEtag && refreshedEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: refreshedEtag, value: cached.value });
+                }
+                return cached.value;
+            }
+            if (response.status === 401 || response.status === 403 || response.status === 404) {
+                deleteConditionalHttpCacheEntry(cacheKey);
+                return null;
+            }
+            if (!response.ok) return null;
+            const json = await response.json();
+            const badgeCount = (json as { badgeCount?: unknown } | null | undefined)?.badgeCount;
+            const parsed = typeof badgeCount === 'number' && Number.isInteger(badgeCount) && badgeCount >= 0 ? badgeCount : null;
+            if (parsed !== null) {
+                const etag = response.headers?.get?.('etag');
+                if (etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag, value: parsed });
+                }
+            }
+            return parsed;
+        } catch {
+            return null;
+        }
+    });
 }
 
 function canUseServerBadgeSnapshot(options: LocalActivityBadgeSnapshot['sessionOptions']): boolean {
@@ -95,7 +139,10 @@ function useActivityBadgeLocalSettingsInput(): LocalActivityBadgeSnapshotSelecto
  */
 function useActivityBadgeAccountSettingsByServerId(
     badgeHomeServerIds: readonly string[],
-): LocalActivityBadgeSnapshotSelectorParams['accountSettingsByServerId'] {
+): Readonly<{
+    accountSettingsByServerId: LocalActivityBadgeSnapshotSelectorParams['accountSettingsByServerId'];
+    badgeHomeScopes: ReadonlyMap<string, ServerAccountScope>;
+}> {
     const scopeResolutions = useServerCredentialAccountScopeResolutions(badgeHomeServerIds);
     const badgeHomeScopes = React.useMemo(() => {
         const scopes = new Map<string, ServerAccountScope>();
@@ -106,14 +153,19 @@ function useActivityBadgeAccountSettingsByServerId(
     }, [scopeResolutions]);
     const resolveExactHomeAccountSettings = useExactHomeAccountSettings(badgeHomeScopes);
 
-    return React.useMemo(() => {
-        const accountSettingsByServerId: Record<string, Partial<AccountSettings>> = {};
+    const accountSettingsByServerId = React.useMemo(() => {
+        const next: Record<string, Partial<AccountSettings>> = {};
         for (const serverId of badgeHomeServerIds) {
             const exactHomeAccountSettings = resolveExactHomeAccountSettings(serverId);
-            if (exactHomeAccountSettings) accountSettingsByServerId[serverId] = exactHomeAccountSettings;
+            if (exactHomeAccountSettings) next[serverId] = exactHomeAccountSettings;
         }
-        return accountSettingsByServerId;
+        return next;
     }, [badgeHomeServerIds, resolveExactHomeAccountSettings]);
+
+    return React.useMemo(
+        () => ({ accountSettingsByServerId, badgeHomeScopes }),
+        [accountSettingsByServerId, badgeHomeScopes],
+    );
 }
 
 function useLocalActivityBadgeSnapshot(
@@ -150,7 +202,8 @@ function SupportedActivityBadgeRuntime({ changelogHasUnread }: Readonly<{ change
         () => (badgeHomeServerIdsKey ? badgeHomeServerIdsKey.split('\u0000') : []),
         [badgeHomeServerIdsKey],
     );
-    const accountSettingsByServerId = useActivityBadgeAccountSettingsByServerId(badgeHomeServerIds);
+    const { accountSettingsByServerId, badgeHomeScopes } = useActivityBadgeAccountSettingsByServerId(badgeHomeServerIds);
+    const activeAccountId = badgeHomeScopes.get(activeServer.serverId)?.accountId;
     const { updateAvailable } = useUpdates();
     const isDesktopShell = isDesktopHost();
     const [serverBadgeSnapshot, setServerBadgeSnapshot] = React.useState<ServerBadgeSnapshot | null>(null);
@@ -190,7 +243,12 @@ function SupportedActivityBadgeRuntime({ changelogHasUnread }: Readonly<{ change
 
         let cancelled = false;
         setServerBadgeSnapshot(null);
-        void fetchServerBadgeCount().then((count) => {
+        void fetchServerBadgeCount({
+            serverId: activeServer.serverId,
+            endpointUrl: activeServer.serverUrl,
+            generation: activeServer.generation,
+            accountId: activeAccountId,
+        }).then((count) => {
             if (cancelled || count === null) return;
             setServerBadgeSnapshot({
                 count,
@@ -203,6 +261,7 @@ function SupportedActivityBadgeRuntime({ changelogHasUnread }: Readonly<{ change
             cancelled = true;
         };
     }, [
+        activeAccountId,
         activeServer.generation,
         activeServer.serverId,
         activeServer.serverUrl,

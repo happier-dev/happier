@@ -342,7 +342,18 @@ export async function writeArtifactPublicShare(input: Omit<SessionPublicShareWri
 } & PublicShareCommentSettingsV1) {
     return inTx(async (tx) => {
         await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.userId]);
-        const artifact = await tx.artifact.findFirst({ where: { id: input.artifactId, accountId: input.userId, ...artifactVisibleWhere }, include: { account: { select: { encryptionMode: true } } } });
+        const artifact = await tx.artifact.findFirst({
+            where: { id: input.artifactId, accountId: input.userId, ...artifactVisibleWhere },
+            select: {
+                id: true,
+                accountId: true,
+                kind: true,
+                dataEncryptionKey: true,
+                header: true,
+                body: true,
+                account: { select: { encryptionMode: true } },
+            },
+        });
         if (!artifact)
             return { type: "forbidden" as const };
         const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);

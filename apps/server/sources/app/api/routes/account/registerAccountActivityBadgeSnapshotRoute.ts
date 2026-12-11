@@ -1,5 +1,6 @@
 import { z } from "zod/mini";
 import { type Fastify } from "../../types";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { computeAuthenticatedAccountActivityBadgeCount } from "@/app/activity/accountActivityBadge";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 
@@ -12,6 +13,7 @@ export function registerAccountActivityBadgeSnapshotRoute(app: Fastify): void {
                     200: z.object({
                         badgeCount: z.number().check(z.int(), z.nonnegative()),
                     }),
+                    304: z.undefined(),
                 },
             },
             preHandler: app.authenticate,
@@ -21,7 +23,7 @@ export function registerAccountActivityBadgeSnapshotRoute(app: Fastify): void {
             const authentication = readSessionAccessAuthenticationFromRequest(request);
             const badgeCount = await computeAuthenticatedAccountActivityBadgeCount(accountId, authentication);
 
-            return reply.send({ badgeCount });
+            return sendJsonWithHttpEntityTag(request, reply, { badgeCount });
         },
     );
 }
