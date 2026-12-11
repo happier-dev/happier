@@ -15,7 +15,7 @@ import {
     type VerifiedAuthToken,
 } from "@/app/auth/auth";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
-import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
+import { enforceLoginEligibility, tryEnforceLoginEligibilitySync } from "@/app/auth/enforceLoginEligibility";
 import type { LoginEligibilityResult } from "@/app/auth/loginEligibilityResult";
 
 type MemoizedRequestTokenDisposition = Readonly<{
@@ -24,7 +24,33 @@ type MemoizedRequestTokenDisposition = Readonly<{
     disposition: AuthTokenVerificationDisposition;
 }>;
 
-const requestTokenDispositionByRequest = new WeakMap<object, MemoizedRequestTokenDisposition>();
+const requestTokenDispositionSymbol = Symbol("request-token-disposition");
+type RequestWithMemoizedTokenDisposition = {
+    [requestTokenDispositionSymbol]?: MemoizedRequestTokenDisposition;
+};
+const requestTokenDispositionFallbackWeakMap = new WeakMap<object, MemoizedRequestTokenDisposition>();
+let hasNonExtensibleMemoizedRequest = false;
+
+function readMemoizedRequestTokenDisposition(
+    request: object | null | undefined,
+): MemoizedRequestTokenDisposition | undefined {
+    if (!request) return undefined;
+    const direct = (request as RequestWithMemoizedTokenDisposition)[requestTokenDispositionSymbol];
+    if (direct !== undefined) return direct;
+    return hasNonExtensibleMemoizedRequest ? requestTokenDispositionFallbackWeakMap.get(request) : undefined;
+}
+
+function writeMemoizedRequestTokenDisposition(
+    request: object,
+    entry: MemoizedRequestTokenDisposition,
+): void {
+    if (Object.isExtensible(request)) {
+        (request as RequestWithMemoizedTokenDisposition)[requestTokenDispositionSymbol] = entry;
+    } else {
+        hasNonExtensibleMemoizedRequest = true;
+        requestTokenDispositionFallbackWeakMap.set(request, entry);
+    }
+}
 
 /**
  * Verify a request's bearer token disposition at most once per HTTP request
@@ -33,14 +59,14 @@ const requestTokenDispositionByRequest = new WeakMap<object, MemoizedRequestToke
  * Shared between rate-limit key generation (`onRequest`) and `verifyRequestPrincipal`
  * (`preHandler`) so an authenticated, rate-limited request avoids verifying the
  * same bearer token and AccountSignIn row twice. Scoped strictly to one request
- * object via WeakMap — never cached across requests.
+ * object — never cached across requests.
  */
 export async function verifyRequestTokenDispositionOnce(
     request: object | null | undefined,
     token: string,
     options: Readonly<{ allowLegacyHome: boolean }>,
 ): Promise<AuthTokenVerificationDisposition> {
-    const cached = request ? requestTokenDispositionByRequest.get(request) : undefined;
+    const cached = readMemoizedRequestTokenDisposition(request);
     if (
         cached
         && cached.token === token
@@ -50,7 +76,7 @@ export async function verifyRequestTokenDispositionOnce(
     }
     const disposition = await auth.verifyTokenDisposition(token, options);
     if (request) {
-        requestTokenDispositionByRequest.set(request, {
+        writeMemoizedRequestTokenDisposition(request, {
             token,
             allowLegacyHome: options.allowLegacyHome,
             disposition,
@@ -211,9 +237,9 @@ function parseStrictAuthenticationEvidenceSet(
     return parsed;
 }
 
-function resolveVerifiedAuthProvenance(
+function resolveVerifiedAuthTokenKind(
     verified: VerifiedTokenProvenance,
-): AuthTokenProvenanceAny | null {
+): AuthTokenKind | null {
     const kind = parseClosedAuthTokenKind(verified.authTokenKind);
     const authority = parseClosedAuthTokenAuthority(verified.authTokenMintedAuthority ?? verified.authority);
     if (!kind || !authority || AUTH_TOKEN_KIND_AUTHORITIES[kind] !== authority) return null;
@@ -224,13 +250,12 @@ function resolveVerifiedAuthProvenance(
     // provenance reader or invent authentication evidence for it.
     if (verified.apiTokenPrincipal) {
         if (verified.legacy || kind !== "api_token") return null;
-        return { v: 1, kind, authority };
+        return kind;
     }
     if (verified.legacy || verified.authenticationEvidence === undefined) {
-        return { v: 1, kind, authority };
+        return kind;
     }
-    const evidence = parseStrictAuthenticationEvidenceSet(verified.authenticationEvidence);
-    return evidence ? { v: 2, kind, authority, evidence } : null;
+    return parseStrictAuthenticationEvidenceSet(verified.authenticationEvidence) ? kind : null;
 }
 
 /**
@@ -293,16 +318,27 @@ export async function verifyRequestPrincipal(input: Readonly<{
     const token = input.bearerToken !== undefined ? input.bearerToken : readBearerCredential(input.authorizationHeader);
     if (token === null) return { status: "absent" };
 
-    const cachedEntry = input.request ? requestTokenDispositionByRequest.get(input.request) : undefined;
-    const disposition = cachedEntry !== undefined
+    let disposition: AuthTokenVerificationDisposition;
+    const cachedEntry = readMemoizedRequestTokenDisposition(input.request);
+    if (
+        cachedEntry !== undefined
         && cachedEntry.token === token
         && cachedEntry.allowLegacyHome === input.allowLegacyHomeToken
-        ? cachedEntry.disposition
-        : await verifyRequestTokenDispositionOnce(
-            input.request,
+    ) {
+        disposition = cachedEntry.disposition;
+    } else {
+        disposition = await auth.verifyTokenDisposition(
             token,
             input.allowLegacyHomeToken ? ALLOW_LEGACY_HOME_OPTIONS : STRICT_HOME_OPTIONS,
         );
+        if (input.request) {
+            writeMemoizedRequestTokenDisposition(input.request, {
+                token,
+                allowLegacyHome: input.allowLegacyHomeToken,
+                disposition,
+            });
+        }
+    }
     if (disposition.status === "rejected_restricted") {
         return { status: "rejected_restricted", kind: disposition.authTokenKind };
     }
@@ -312,31 +348,32 @@ export async function verifyRequestPrincipal(input: Readonly<{
     // Provenance is resolved before eligibility or any consumer can observe the
     // subject, so a missing or future marker cannot default to an ordinary
     // Account credential.
-    const provenance = resolveVerifiedAuthProvenance(verified);
-    if (!provenance) return { status: "invalid" };
+    const kind = resolveVerifiedAuthTokenKind(verified);
+    if (!kind) return { status: "invalid" };
     const effectiveAuthority = parseClosedAuthTokenAuthority(verified.authority);
     if (!effectiveAuthority) return { status: "invalid" };
 
-    const sessionRuntimePrincipal = provenance.kind === "ephemeral_session_runner"
+    const sessionRuntimePrincipal = kind === "ephemeral_session_runner"
         ? verified.ephemeralSessionRunnerPrincipal ?? null
         : null;
     if (
-        provenance.kind === "ephemeral_session_runner"
+        kind === "ephemeral_session_runner"
         && (
             sessionRuntimePrincipal === null
             || sessionRuntimePrincipal.accountId !== verified.userId
         )
     ) return { status: "invalid" };
 
-    const eligibility = await enforceLoginEligibility({
-        accountId: verified.userId,
-        readEnv: input.readEnv,
-        verifiedCredential: disposition.credential,
-    });
+    const eligibility = tryEnforceLoginEligibilitySync(verified.userId, disposition.credential)
+        ?? await enforceLoginEligibility({
+            accountId: verified.userId,
+            readEnv: input.readEnv,
+            verifiedCredential: disposition.credential,
+        });
     if (!eligibility.ok) return { status: "ineligible", eligibility };
 
     const extras = verified.extras;
-    const terminalPairingClaimConsumed = provenance.kind === "terminal" && verified.signIn
+    const terminalPairingClaimConsumed = kind === "terminal" && verified.signIn
         && extras !== null && typeof extras === "object"
         && "terminalPairingClaimConsumedV1" in extras && extras.terminalPairingClaimConsumedV1 === true
         && "session" in extras && extras.session === verified.signIn.id
@@ -359,10 +396,10 @@ export async function verifyRequestPrincipal(input: Readonly<{
         terminalCredential?: VerifiedAuthToken["terminalCredential"];
     } = {
         accountId: verified.userId,
-        kind: provenance.kind,
+        kind,
         authority: effectiveAuthority,
         legacy: verified.legacy,
-        apiTokenPrincipal: resolveVerifiedApiTokenPrincipal(verified, provenance.kind),
+        apiTokenPrincipal: resolveVerifiedApiTokenPrincipal(verified, kind),
         sessionRuntimePrincipal,
     };
     if (verified.tokenEpoch !== undefined) principal.tokenEpoch = verified.tokenEpoch;

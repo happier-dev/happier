@@ -63,11 +63,20 @@ const admissionStrength: Readonly<Record<AccountAdmissionIntent, number>> = {
   exclusive: 2,
 };
 
+const EMPTY_IDS: readonly string[] = Object.freeze([]);
+
+function normalizeSortedUniqueIds(ids: readonly string[]): readonly string[] {
+  if (ids.length === 0) return EMPTY_IDS;
+  if (ids.length === 1) return [ids[0]!];
+  return [...new Set(ids)].sort();
+}
+
 function sameIds(left: readonly string[], right: readonly string[]): boolean {
-  return (
-    left.length === right.length &&
-    left.every((id, index) => id === right[index])
-  );
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
 }
 
 /** One census serves pre-attempt discovery and transactional currentness checks. */
@@ -77,7 +86,7 @@ export async function readSessionAccountCursorAudienceInTx(
   additionalAccountIds: readonly string[],
   options?: SessionAccountCursorLockOptions,
 ) {
-  const ids = [...new Set(sessionIds)].sort();
+  const ids = normalizeSortedUniqueIds(sessionIds);
   if (
     resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres' &&
     !options?.includeLifecyclePublications &&
@@ -300,7 +309,7 @@ export async function prepareSessionAccountCursorLocks(
   );
   if (dialect === 'sqlite')
     return async () => {};
-  const ids = [...new Set(sessionIds)].sort();
+  const ids = normalizeSortedUniqueIds(sessionIds);
   let fastAudience: Readonly<{
     projectionSessionIds: readonly string[];
     accountIds: readonly string[];
@@ -868,21 +877,26 @@ export async function acquireSessionAccountCursorLocksWithMutationContextInTx(
   sessionNotFound?: true;
 }> | null> {
   if (!sessionAccountCursorLocksHoldSessionRows()) return null;
-  const requestedSessionIds = [params.sessionId];
-  const reusable = (
+  const scopes = (
     getTransactionContext(tx, { optional: true }) as SessionAudienceContext | undefined
-  )?.[heldSessionAudiences]?.find(
-    (scope) =>
-      sameIds(scope.sessionIds, requestedSessionIds) &&
-      admissionStrength[scope.intent] >= admissionStrength.content,
-  );
-  if (reusable) {
-    return null;
+  )?.[heldSessionAudiences];
+  if (scopes !== undefined) {
+    for (let i = 0; i < scopes.length; i += 1) {
+      const scope = scopes[i]!;
+      if (
+        scope.sessionIds.length === 1 &&
+        scope.sessionIds[0] === params.sessionId &&
+        admissionStrength[scope.intent] >= admissionStrength.content
+      ) {
+        return null;
+      }
+    }
   }
+  const requestedSessionIds = [params.sessionId];
   const combined = await tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
     tx,
     requestedSessionIds,
-    [],
+    EMPTY_IDS,
     { reuseHeldAudience: true },
     {
       actorUserId: params.actorUserId,
@@ -937,8 +951,8 @@ export async function acquireSessionAccountCursorLocksInTx(
       }
     }
   }
-  const requestedSessionIds = sessionIds.length <= 1 ? [...sessionIds] : [...new Set(sessionIds)].sort();
-  const requestedAccountIds = additionalAccountIds.length <= 1 ? [...additionalAccountIds] : [...new Set(additionalAccountIds)].sort();
+  const requestedSessionIds = normalizeSortedUniqueIds(sessionIds);
+  const requestedAccountIds = normalizeSortedUniqueIds(additionalAccountIds);
   const requestedIntent = options?.intent ?? 'content';
   const matchHeldScopes = (context: SessionAudienceContext | undefined) =>
     options?.publicationOnlyAccountIds?.length ? undefined : context?.[heldSessionAudiences]?.filter(
@@ -1072,8 +1086,8 @@ export async function fenceSessionAccountCursorAudienceInTx(
   }
   const context = getTransactionContext(tx) as SessionAudienceContext;
   (context[heldSessionAudiences] ??= []).push({
-    sessionIds: [...new Set(sessionIds)].sort(),
-    additionalAccountIds: [...new Set(additionalAccountIds)].sort(),
+    sessionIds: normalizeSortedUniqueIds(sessionIds),
+    additionalAccountIds: normalizeSortedUniqueIds(additionalAccountIds),
     intent: options?.intent ?? 'content',
     includeLifecyclePublications:
       options?.includeLifecyclePublications === true,

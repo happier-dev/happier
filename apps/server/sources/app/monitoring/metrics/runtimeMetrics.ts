@@ -71,7 +71,7 @@ function reportLongBlock(now: number): void {
 export function trackRuntimeHttpRequest(response: ServerResponse, route: string, startedAtMs: number): void {
     if (isShutdown()) return;
     inFlightHttpRoutes.set(response, { route, startedAtMs });
-    startLongBlockSampling();
+    if (longBlockTimer === undefined) startLongBlockSampling();
     // A closed client may never produce a Fastify onResponse callback.
     response.on("close", finishClosedHttpRequest);
 }
@@ -81,12 +81,15 @@ function finishClosedHttpRequest(this: ServerResponse): void {
 }
 
 export function finishRuntimeHttpRequest(response: ServerResponse): string | undefined {
+    if (inFlightHttpRoutes.size === 0) return undefined;
     const request = inFlightHttpRoutes.get(response);
-    if (!request) return;
+    if (!request) return undefined;
     // Recovery can finish the blocking request before the timer callback runs.
     reportLongBlock(performance.now());
     inFlightHttpRoutes.delete(response);
-    stopLongBlockSamplingIfIdle();
+    if (inFlightHttpRoutes.size === 0 && inFlightSocketEvents.size === 0) {
+        stopLongBlockSampling();
+    }
     response.removeListener("close", finishClosedHttpRequest);
     return request.route;
 }

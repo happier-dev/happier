@@ -1,5 +1,6 @@
 import type { DbProvider } from './databaseProvider';
 import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteConnectionConfig";
+import { readRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
 import { parseFloatEnv, parseIntEnv } from "./env";
 
 type EnvLike = Record<string, string | undefined>;
@@ -39,12 +40,11 @@ export type DatabaseTransactionTimeouts = Readonly<{
     maxWaitMs: number;
 }>;
 
-/**
- * Reads only the timeout and maxWait bounds needed on the happy path of `inTx()`.
- * Keeps live env reactivity while avoiding 10 unnecessary `process.env` retry-config
- * lookups when a transaction commits on its first attempt.
- */
-export function readDatabaseTransactionTimeoutsFromEnv(
+let frozenTransactionTimeoutsEnv: Readonly<NodeJS.ProcessEnv> | null = null;
+let frozenTransactionTimeoutsNonSqlite: DatabaseTransactionTimeouts | null = null;
+let frozenTransactionTimeoutsSqlite: DatabaseTransactionTimeouts | null = null;
+
+function computeDatabaseTransactionTimeoutsFromEnv(
     env: EnvLike,
     provider: DbProvider,
 ): DatabaseTransactionTimeouts {
@@ -66,6 +66,44 @@ export function readDatabaseTransactionTimeoutsFromEnv(
         { min: 1_000, max: 600_000 },
     );
     return { timeoutMs, maxWaitMs };
+}
+
+/**
+ * Reads only the timeout and maxWait bounds needed on the happy path of `inTx()`.
+ * Under the frozen startup runtime env, caches the immutable result by env identity
+ * so steady-state transactions avoid 4 C++ `process.env` reads per `inTx()`.
+ * When unfrozen (tests) or passed a custom env object, reads live values immediately.
+ */
+export function readDatabaseTransactionTimeoutsFromEnv(
+    env: EnvLike,
+    provider: DbProvider,
+): DatabaseTransactionTimeouts {
+    if (env === process.env) {
+        const frozenBase = readRuntimeHomeBaseEnv();
+        if (frozenBase !== null) {
+            if (frozenBase !== frozenTransactionTimeoutsEnv) {
+                frozenTransactionTimeoutsEnv = frozenBase;
+                frozenTransactionTimeoutsNonSqlite = null;
+                frozenTransactionTimeoutsSqlite = null;
+            }
+            if (provider === "sqlite") {
+                return frozenTransactionTimeoutsSqlite
+                    ?? (frozenTransactionTimeoutsSqlite = Object.freeze(
+                        computeDatabaseTransactionTimeoutsFromEnv(frozenBase, provider),
+                    ));
+            }
+            return frozenTransactionTimeoutsNonSqlite
+                ?? (frozenTransactionTimeoutsNonSqlite = Object.freeze(
+                    computeDatabaseTransactionTimeoutsFromEnv(frozenBase, provider),
+                ));
+        }
+        if (frozenTransactionTimeoutsEnv !== null) {
+            frozenTransactionTimeoutsEnv = null;
+            frozenTransactionTimeoutsNonSqlite = null;
+            frozenTransactionTimeoutsSqlite = null;
+        }
+    }
+    return computeDatabaseTransactionTimeoutsFromEnv(env, provider);
 }
 
 export function readDatabaseTransactionConfigFromEnv(

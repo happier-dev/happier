@@ -50,6 +50,13 @@ type PromHistogramInternals = {
     hashMap?: Record<string, PromHistogramBucketEntry | undefined>;
 };
 
+type CompiledBucketIncrementer = (bucketValues: Record<string, number>, value: number) => void;
+type CompiledDualBucketIncrementer = (
+    bv1: Record<string, number>,
+    bv2: Record<string, number>,
+    value: number,
+) => void;
+
 type HistogramBucketPlan = Readonly<{
     boundCount: number;
     b0: number;
@@ -64,7 +71,45 @@ type HistogramBucketPlan = Readonly<{
     bounds: readonly number[];
     boundKeys: readonly string[];
     useBinary: boolean;
+    incrementCompiled: CompiledBucketIncrementer | null;
+    incrementDualCompiled: CompiledDualBucketIncrementer | null;
 }>;
+
+function compileBalancedBucketTree(
+    bounds: readonly number[],
+    boundKeys: readonly string[],
+    dual: boolean,
+): string {
+    const emitLeaf = (idx: number): string => {
+        const k = JSON.stringify(boundKeys[idx]!);
+        return dual ? `bv1[${k}] += 1; bv2[${k}] += 1; return;` : `bv[${k}] += 1; return;`;
+    };
+    const build = (lo: number, hi: number): string => {
+        if (lo === hi) return emitLeaf(lo);
+        const mid = (lo + hi) >>> 1;
+        return `if (v <= ${bounds[mid]!}) { ${build(lo, mid)} } else { ${build(mid + 1, hi)} }`;
+    };
+    return `if (v > ${bounds[bounds.length - 1]!}) return;
+${build(0, bounds.length - 1)}`;
+}
+
+function tryCompileHistogramBucketIncrementer(
+    bounds: readonly number[],
+    boundKeys: readonly string[],
+): Readonly<{ single: CompiledBucketIncrementer; dual: CompiledDualBucketIncrementer }> | null {
+    const len = bounds.length;
+    if (len === 0 || len > 64) return null;
+    for (let i = 0; i < len; i += 1) {
+        if (!Number.isFinite(bounds[i])) return null;
+    }
+    try {
+        const single = new Function("bv", "v", compileBalancedBucketTree(bounds, boundKeys, false)) as CompiledBucketIncrementer;
+        const dual = new Function("bv1", "bv2", "v", compileBalancedBucketTree(bounds, boundKeys, true)) as CompiledDualBucketIncrementer;
+        return { single, dual };
+    } catch {
+        return null;
+    }
+}
 
 const histogramBucketPlanCache = new WeakMap<object, HistogramBucketPlan>();
 
@@ -74,6 +119,7 @@ function getHistogramBucketPlan(histogram: object, upperBounds: readonly number[
     const boundCount = upperBounds.length;
     const bounds = upperBounds.slice();
     const boundKeys = bounds.map(String);
+    const compiled = tryCompileHistogramBucketIncrementer(bounds, boundKeys);
     plan = {
         boundCount,
         b0: boundCount > 0 ? bounds[0]! : Number.NEGATIVE_INFINITY,
@@ -88,6 +134,8 @@ function getHistogramBucketPlan(histogram: object, upperBounds: readonly number[
         bounds,
         boundKeys,
         useBinary: boundCount > 16,
+        incrementCompiled: compiled?.single ?? null,
+        incrementDualCompiled: compiled?.dual ?? null,
     };
     histogramBucketPlanCache.set(histogram, plan);
     return plan;
@@ -175,16 +223,14 @@ class BoundFastCounter implements FastCounterHandle {
 
     inc(value?: number): void {
         let delta = 1;
-        if (value !== undefined) {
-            if (value !== null) {
-                if (!Number.isFinite(value)) {
-                    throw new TypeError(`Value is not a valid number: ${String(value)}`);
-                }
-                if (value < 0) {
-                    throw new Error("It is not possible to decrease a counter");
-                }
-                delta = value;
+        if (value !== undefined && value !== null) {
+            if (!Number.isFinite(value)) {
+                throw new TypeError(`Value is not a valid number: ${String(value)}`);
             }
+            if (value < 0) {
+                throw new Error("It is not possible to decrease a counter");
+            }
+            delta = value;
         }
         const hashMap = this.raw.hashMap!;
         let entry = this.entry;
@@ -199,6 +245,23 @@ class BoundFastCounter implements FastCounterHandle {
             this.lastHashMap = hashMap;
         }
         entry.value += delta;
+    }
+
+    /** Internal fast +1 increment for HTTP onResponse hot path (avoids argument validation). */
+    incOne(): void {
+        const hashMap = this.raw.hashMap!;
+        let entry = this.entry;
+        if (hashMap !== this.lastHashMap || entry === null) {
+            let existing = hashMap[this.hash];
+            if (existing === undefined) {
+                existing = { value: 0, labels: this.frozenLabels };
+                hashMap[this.hash] = existing;
+            }
+            entry = existing;
+            this.entry = existing;
+            this.lastHashMap = hashMap;
+        }
+        entry.value += 1;
     }
 }
 
@@ -252,8 +315,148 @@ class BoundFastHistogram implements FastHistogramHandle {
         }
         entry.sum += value;
         entry.count += 1;
-        incrementHistogramBucket(this.plan, bucketValues, value);
+        const compiled = this.plan.incrementCompiled;
+        if (compiled !== null) {
+            compiled(bucketValues, value);
+        } else {
+            incrementHistogramBucket(this.plan, bucketValues, value);
+        }
     }
+
+    /** Internal fast accessor for paired same-bucket histograms (e.g. HTTP base + hot family). */
+    resolveBucketEntry(): PromHistogramBucketEntry {
+        const hashMap = this.raw.hashMap!;
+        let entry = this.entry;
+        if (hashMap !== this.lastHashMap || entry === null || this.bucketValues === null) {
+            let existing = hashMap[this.hash];
+            if (existing === undefined) {
+                existing = {
+                    labels: this.frozenLabels,
+                    bucketValues: { ...this.templateBucketValues },
+                    sum: 0,
+                    count: 0,
+                };
+                hashMap[this.hash] = existing;
+            }
+            entry = existing;
+            this.entry = existing;
+            this.bucketValues = existing.bucketValues;
+            this.lastHashMap = hashMap;
+        }
+        return entry;
+    }
+
+    getBucketPlan(): HistogramBucketPlan {
+        return this.plan;
+    }
+}
+
+function plansHaveIdenticalBounds(a: HistogramBucketPlan, b: HistogramBucketPlan): boolean {
+    if (a === b) return true;
+    if (a.boundCount !== b.boundCount) return false;
+    for (let i = 0; i < a.boundCount; i += 1) {
+        if (a.bounds[i] !== b.bounds[i]) return false;
+    }
+    return true;
+}
+
+/**
+ * Observe the same value into two bound histograms in one validation and one
+ * compiled binary-tree bucket lookup whenever both share identical bucket bounds.
+ */
+export function createPairedFastHistogramObserver(
+    first: FastHistogramHandle,
+    second: FastHistogramHandle,
+): (value: number) => void {
+    if (first instanceof BoundFastHistogram && second instanceof BoundFastHistogram) {
+        const planA = first.getBucketPlan();
+        const planB = second.getBucketPlan();
+        const dual = planA.incrementDualCompiled;
+        if (dual !== null && plansHaveIdenticalBounds(planA, planB)) {
+            return function observePairedHistograms(value: number): void {
+                if (!Number.isFinite(value)) {
+                    throw new TypeError(`Value is not a valid number: ${String(value)}`);
+                }
+                const e1 = first.resolveBucketEntry();
+                const e2 = second.resolveBucketEntry();
+                e1.sum += value;
+                e1.count += 1;
+                e2.sum += value;
+                e2.count += 1;
+                dual(e1.bucketValues, e2.bucketValues, value);
+            };
+        }
+    }
+    return function observeFallbackPair(value: number): void {
+        first.observe(value);
+        second.observe(value);
+    };
+}
+
+/**
+ * Fuses base (and optional hot-family) HTTP counter + histogram updates into
+ * a single monomorphic callback with zero per-request validation overhead and
+ * automatic refresh across `register.resetMetrics()`.
+ */
+export function createFusedCounterHistogramRecorder(
+    baseCounter: FastCounterHandle,
+    baseHistogram: FastHistogramHandle,
+    hotCounter: FastCounterHandle | null,
+    hotHistogram: FastHistogramHandle | null,
+): (duration: number) => void {
+    if (hotCounter === null || hotHistogram === null) {
+        if (baseCounter instanceof BoundFastCounter && baseHistogram instanceof BoundFastHistogram) {
+            const single = baseHistogram.getBucketPlan().incrementCompiled;
+            if (single !== null) {
+                return function recordSingleHttpMetric(duration: number): void {
+                    baseCounter.incOne();
+                    if (!Number.isFinite(duration)) {
+                        throw new TypeError(`Value is not a valid number: ${String(duration)}`);
+                    }
+                    const e1 = baseHistogram.resolveBucketEntry();
+                    e1.sum += duration;
+                    e1.count += 1;
+                    single(e1.bucketValues, duration);
+                };
+            }
+        }
+        return function recordSingleFallback(duration: number): void {
+            baseCounter.inc();
+            baseHistogram.observe(duration);
+        };
+    }
+    if (
+        baseCounter instanceof BoundFastCounter
+        && hotCounter instanceof BoundFastCounter
+        && baseHistogram instanceof BoundFastHistogram
+        && hotHistogram instanceof BoundFastHistogram
+    ) {
+        const planA = baseHistogram.getBucketPlan();
+        const planB = hotHistogram.getBucketPlan();
+        const dual = planA.incrementDualCompiled;
+        if (dual !== null && plansHaveIdenticalBounds(planA, planB)) {
+            return function recordPairedHttpMetrics(duration: number): void {
+                baseCounter.incOne();
+                hotCounter.incOne();
+                if (!Number.isFinite(duration)) {
+                    throw new TypeError(`Value is not a valid number: ${String(duration)}`);
+                }
+                const e1 = baseHistogram.resolveBucketEntry();
+                const e2 = hotHistogram.resolveBucketEntry();
+                e1.sum += duration;
+                e1.count += 1;
+                e2.sum += duration;
+                e2.count += 1;
+                dual(e1.bucketValues, e2.bucketValues, duration);
+            };
+        }
+    }
+    const observePaired = createPairedFastHistogramObserver(baseHistogram, hotHistogram);
+    return function recordPairedFallback(duration: number): void {
+        baseCounter.inc();
+        hotCounter.inc();
+        observePaired(duration);
+    };
 }
 
 /**
@@ -337,6 +540,7 @@ export function optimizeZeroLabelHistogram<T extends string>(histogram: Histogra
     const origObserve = histogram.observe.bind(histogram) as (...args: unknown[]) => void;
     const emptyLabels: Readonly<Record<string, string | number>> = Object.freeze({});
     const plan = getHistogramBucketPlan(histogram, raw.upperBounds);
+    const compiledIncrement = plan.incrementCompiled;
     const templateBucketValues = raw.bucketValues;
     let lastHashMap: Record<string, PromHistogramBucketEntry | undefined> | null = null;
     let entry: PromHistogramBucketEntry | null = null;
@@ -371,7 +575,11 @@ export function optimizeZeroLabelHistogram<T extends string>(histogram: Histogra
         }
         entry.sum += first;
         entry.count += 1;
-        incrementHistogramBucket(plan, bucketValues, first);
+        if (compiledIncrement !== null) {
+            compiledIncrement(bucketValues, first);
+        } else {
+            incrementHistogramBucket(plan, bucketValues, first);
+        }
     };
     return histogram;
 }

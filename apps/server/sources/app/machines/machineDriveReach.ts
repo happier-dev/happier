@@ -6,9 +6,9 @@ import {
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
-const unrestricted: MachineReachV1 = { kind: 'any' };
-const denied: MachineReachV1 = { kind: 'machines', machineIds: [] };
-const ownMachine: MachineReachV1 = { kind: 'own_machine' };
+const unrestricted: MachineReachV1 = Object.freeze({ kind: 'any' });
+const denied: MachineReachV1 = Object.freeze({ kind: 'machines', machineIds: Object.freeze([] as string[]) as string[] });
+const ownMachine: MachineReachV1 = Object.freeze({ kind: 'own_machine' });
 
 export type MachineDrivePolicy = Readonly<{
     rule: MachineReachV1;
@@ -17,7 +17,10 @@ export type MachineDrivePolicy = Readonly<{
 
 export type VerifiedMachineDriveReach = Readonly<MachineDrivePolicy & { machineId: string }>;
 
-const deniedPolicy: MachineDrivePolicy = { rule: denied, restricted: true };
+const deniedPolicy: MachineDrivePolicy = Object.freeze({ rule: denied, restricted: true });
+const unrestrictedPolicy: MachineDrivePolicy = Object.freeze({ rule: unrestricted, restricted: false });
+const restrictedOwnMachinePolicy: MachineDrivePolicy = Object.freeze({ rule: ownMachine, restricted: true });
+const predecessorOwnMachinePolicy: MachineDrivePolicy = Object.freeze({ rule: ownMachine, restricted: false });
 
 const requestVerifiedMachineDriveReach = new WeakMap<object, VerifiedMachineDriveReach>();
 
@@ -71,6 +74,14 @@ function resolveMachineDrivePolicy(row: Readonly<{
     account: Readonly<{ machineDriveReach: unknown }>;
 }>): MachineDrivePolicy {
     const restricted = row.accessClass === 'restricted';
+    if (row.driveReach == null) {
+        if (restricted) return restrictedOwnMachinePolicy;
+        if (row.account.machineDriveReach == null) {
+            return row.installationKeyIsPredecessor && row.signInId === null
+                ? predecessorOwnMachinePolicy
+                : unrestrictedPolicy;
+        }
+    }
     const defaultRule = restricted ? ownMachine
         : row.account.machineDriveReach ?? (row.installationKeyIsPredecessor && row.signInId === null ? ownMachine : null);
     return { rule: resolveStoredMachineDriveReach(row.driveReach, defaultRule), restricted };
@@ -95,6 +106,11 @@ export function resolveJoinedMachineDriveReach(row: Readonly<{
 }>): MachineDrivePolicy | undefined {
     if (row.machineId === null) return undefined;
     if (row.machineRevokedAt != null || row.machineReplacedByMachineId != null) return deniedPolicy;
+    const restricted = row.machineAccessClass === 'restricted';
+    if (row.machineDriveReach == null) {
+        if (restricted) return restrictedOwnMachinePolicy;
+        if (row.accountMachineDriveReach == null) return unrestrictedPolicy;
+    }
     return resolveMachineDrivePolicy({
         accessClass: row.machineAccessClass,
         driveReach: parseRawMachineDriveReachJson(row.machineDriveReach),

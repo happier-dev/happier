@@ -918,18 +918,25 @@ export function orderAsDeclared<T extends object>(schema: object, value: T): T {
 }
 
 const MAX_DIRECT_JSON_DEPTH = 64;
+const UNSAFE_JSON_STRING_RE = /[\x00-\x1f"\\\ud800-\udfff]/;
+const SMALL_ARRAY_INDEX_STRINGS: readonly string[] = Array.from({ length: 256 }, (_, i) => String(i));
 
 function stringifyJsonString(str: string): string {
     const len = str.length;
     if (len === 0) return '""';
-    if (len > 96) return JSON.stringify(str);
-    for (let i = 0; i < len; i += 1) {
-        const code = str.charCodeAt(i);
-        if (code < 0x20 || code === 0x22 || code === 0x5c || (code >= 0xd800 && code <= 0xdfff)) {
-            return JSON.stringify(str);
+    if (len <= 48) {
+        for (let i = 0; i < len; i += 1) {
+            const code = str.charCodeAt(i);
+            if (code < 0x20 || code === 0x22 || code === 0x5c || (code >= 0xd800 && code <= 0xdfff)) {
+                return JSON.stringify(str);
+            }
         }
+        return '"' + str + '"';
     }
-    return '"' + str + '"';
+    if (len <= 4096) {
+        return UNSAFE_JSON_STRING_RE.test(str) ? JSON.stringify(str) : '"' + str + '"';
+    }
+    return JSON.stringify(str);
 }
 
 function stringifyJsonValue(value: unknown, depth: number, key: string): string | undefined {
@@ -950,10 +957,25 @@ function stringifyJsonValue(value: unknown, depth: number, key: string): string 
         if (len === 0) return '[]';
         let out = '[';
         for (let i = 0; i < len; i += 1) {
-            const elem = stringifyJsonValue(value[i], depth + 1, String(i));
+            const elem = stringifyJsonValue(value[i], depth + 1, i < 256 ? SMALL_ARRAY_INDEX_STRINGS[i]! : String(i));
             out += i === 0 ? (elem ?? 'null') : ',' + (elem ?? 'null');
         }
         return out + ']';
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+        const record = value as Record<string, unknown>;
+        let out = '{';
+        let first = true;
+        for (const k in record) {
+            const elem = stringifyJsonValue(record[k], depth + 1, k);
+            if (elem !== undefined) {
+                const keyJson = stringifyJsonString(k);
+                out += first ? keyJson + ':' + elem : ',' + keyJson + ':' + elem;
+                first = false;
+            }
+        }
+        return out + '}';
     }
     return JSON.stringify(value);
 }
@@ -2097,7 +2119,7 @@ function classifySerializerFieldSpec(schema: object): Readonly<{
             return empty;
         }
         if (type === 'boolean' && !hasChecks && !nullable) return { ...empty, kind: 3 };
-        if ((type === 'unknown' || type === 'any') && !hasChecks && !nullable) return { ...empty, kind: 4 };
+        if ((type === 'unknown' || type === 'any') && !hasChecks) return { ...empty, kind: 4 };
         if (type === 'literal' && !hasChecks && !nullable && Array.isArray(def.values) && def.values.length === 1) {
             const lit = (def.values as unknown[])[0];
             if (lit !== null && typeof lit !== 'string' && typeof lit !== 'number' && typeof lit !== 'boolean') return empty;
@@ -2129,6 +2151,163 @@ function createLeafZodFallbackSerializer(schema: object): FastResponseSerializer
         const s = stringifyJsonValue(parsed.data, d, k);
         return s === undefined ? FAST_RESPONSE_OMIT : s;
     };
+}
+
+function tryCompileDirectObjectSerializer(
+    mode: 'strip' | 'strict',
+    fields: readonly CompiledSerializerField[],
+): FastResponseSerializer | null {
+    const isStrict = mode === 'strict';
+    const keyCount = fields.length;
+    const paramNames: string[] = [
+        'INVALID', 'OMIT', 'getProto', 'objProto', 'isSafeProto',
+        'hasOwn', 'isFiniteNum', 'isSafeInt', 'str', 'val',
+    ];
+    const paramValues: unknown[] = [
+        FAST_RESPONSE_INVALID,
+        FAST_RESPONSE_OMIT,
+        Object.getPrototypeOf,
+        Object.prototype,
+        isSafeFlatObjectPrototype,
+        Object.hasOwn,
+        Number.isFinite,
+        Number.isSafeInteger,
+        stringifyJsonString,
+        stringifyJsonValue,
+    ];
+
+    let requiredCount = 0;
+    let hasOptional = false;
+    for (let i = 0; i < keyCount; i += 1) {
+        if (fields[i]!.optional) hasOptional = true;
+        else requiredCount += 1;
+    }
+
+    const lines: string[] = [
+        'if (d > 64 || v === null || typeof v !== "object" || Array.isArray(v)) return INVALID;',
+        'const proto = getProto(v);',
+        'if (proto !== objProto && proto !== null && !isSafeProto(proto)) return INVALID;',
+        'if (typeof v.toJSON === "function") return INVALID;',
+        'let out = "{";',
+        'let first = true;',
+        'let f, s;',
+    ];
+    if (isStrict) {
+        lines.push(hasOptional ? `let pd = ${requiredCount};` : `const pd = ${requiredCount};`);
+    }
+
+    let guaranteedEmitted = false;
+    for (let i = 0; i < keyCount; i += 1) {
+        const field = fields[i]!;
+        const kLit = JSON.stringify(field.key);
+        const qpLit = JSON.stringify(field.quotedPrefix);
+        const cqpLit = JSON.stringify(field.commaQuotedPrefix);
+        const emitLine = guaranteedEmitted
+            ? `out += ${cqpLit} + s;`
+            : `if (first) { out += ${qpLit} + s; first = false; } else { out += ${cqpLit} + s; }`;
+
+        lines.push(`f = v[${kLit}];`);
+        if (field.optional) {
+            lines.push('if (f !== undefined) {');
+            if (isStrict) lines.push('pd += 1;');
+        } else {
+            lines.push('if (f === undefined) return INVALID;');
+        }
+
+        const k = field.kind;
+        if (k === 1) {
+            lines.push('if (typeof f !== "string") return INVALID;');
+            lines.push('s = str(f);');
+            lines.push(emitLine);
+        } else if (k === 2) {
+            lines.push('if (typeof f !== "number" || !isFiniteNum(f)) return INVALID;');
+            lines.push('s = "" + f;');
+            lines.push(emitLine);
+        } else if (k === 3) {
+            lines.push('if (typeof f !== "boolean") return INVALID;');
+            lines.push('s = f ? "true" : "false";');
+            lines.push(emitLine);
+        } else if (k === 4) {
+            lines.push(`s = val(f, d + 1, ${kLit});`);
+            lines.push(`if (s !== undefined) { ${emitLine} }`);
+        } else if (k === 5) {
+            lines.push('if (f === null) s = "null"; else if (typeof f === "string") s = str(f); else return INVALID;');
+            lines.push(emitLine);
+        } else if (k === 6) {
+            lines.push('if (typeof f !== "number" || f < 0 || !isSafeInt(f)) return INVALID;');
+            lines.push('s = "" + f;');
+            lines.push(emitLine);
+        } else if (k === 7) {
+            lines.push('if (typeof f !== "string" || f.length === 0) return INVALID;');
+            lines.push('s = str(f);');
+            lines.push(emitLine);
+        } else if (k === 8) {
+            const litCode = JSON.stringify(field.literalValue);
+            lines.push(`if (f !== ${litCode}) return INVALID;`);
+            if (guaranteedEmitted) {
+                lines.push(`out += ${JSON.stringify(field.commaQuotedPrefix + field.literalJson)};`);
+            } else {
+                lines.push(`if (first) { out += ${JSON.stringify(field.quotedPrefix + field.literalJson)}; first = false; } else { out += ${JSON.stringify(field.commaQuotedPrefix + field.literalJson)}; }`);
+            }
+        } else if (k === 9) {
+            const enumMap = field.enumMap!;
+            if (enumMap.size <= 32) {
+                const cases: string[] = [];
+                for (const [ev, ej] of enumMap.entries()) {
+                    cases.push(`case ${JSON.stringify(ev)}: s = ${JSON.stringify(ej)}; break;`);
+                }
+                lines.push(`switch (f) { ${cases.join(" ")} default: return INVALID; }`);
+            } else {
+                const eName = `e${i}`;
+                paramNames.push(eName);
+                paramValues.push(enumMap);
+                lines.push(`s = ${eName}.get(f); if (s === undefined) return INVALID;`);
+            }
+            lines.push(emitLine);
+        } else {
+            const sName = `s${i}`;
+            paramNames.push(sName);
+            paramValues.push(field.serialize);
+            lines.push(`s = ${sName}(f, d + 1, ${kLit});`);
+            lines.push('if (s === INVALID) return INVALID;');
+            lines.push(`if (s !== OMIT) { ${emitLine} }`);
+        }
+
+        if (field.optional) {
+            if (isStrict || field.isDefault) {
+                lines.push('} else {');
+                if (isStrict) lines.push(`if (hasOwn(v, ${kLit})) pd += 1;`);
+                if (field.isDefault) {
+                    const sName = `sd${i}`;
+                    paramNames.push(sName);
+                    paramValues.push(field.serialize);
+                    lines.push(`s = ${sName}(undefined, d + 1, ${kLit});`);
+                    lines.push('if (s === INVALID) return INVALID;');
+                    lines.push(`if (s !== OMIT) { ${emitLine} }`);
+                }
+                lines.push('}');
+            } else {
+                lines.push('}');
+            }
+        } else if (k !== 0 && k !== 4) {
+            guaranteedEmitted = true;
+        }
+    }
+
+    if (isStrict) {
+        lines.push('let own = 0; for (const _k in v) own += 1; if (own !== pd) return INVALID;');
+    }
+    lines.push('return out + "}";');
+
+    try {
+        const factory = new Function(
+            ...paramNames,
+            `return function serializeDirectObject(v, d) {\n${lines.join("\n")}\n};`,
+        );
+        return factory(...paramValues) as FastResponseSerializer;
+    } catch {
+        return null;
+    }
 }
 
 function tryCompileFastResponseSerializer(schema: object, depth = 0): FastResponseSerializer | null {
@@ -2440,7 +2619,7 @@ function tryCompileFastResponseSerializer(schema: object, depth = 0): FastRespon
                 if (len === 0) return '[]';
                 let out = '[';
                 for (let i = 0; i < len; i += 1) {
-                    const res = elementSerializer(v[i], d + 1, String(i));
+                    const res = elementSerializer(v[i], d + 1, i < 256 ? SMALL_ARRAY_INDEX_STRINGS[i]! : String(i));
                     if (res === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
                     const elem = res === FAST_RESPONSE_OMIT ? 'null' : res;
                     out += i === 0 ? elem : ',' + elem;
@@ -2468,7 +2647,7 @@ function tryCompileFastResponseSerializer(schema: object, depth = 0): FastRespon
             if (outLen === 0) return '[]';
             let out = '[';
             for (let i = 0; i < outLen; i += 1) {
-                const res = elementSerializer(checked[i], d + 1, String(i));
+                const res = elementSerializer(checked[i], d + 1, i < 256 ? SMALL_ARRAY_INDEX_STRINGS[i]! : String(i));
                 if (res === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
                 const elem = res === FAST_RESPONSE_OMIT ? 'null' : res;
                 out += i === 0 ? elem : ',' + elem;
@@ -2558,6 +2737,15 @@ function tryCompileFastResponseSerializer(schema: object, depth = 0): FastRespon
                 default: return field.serialize(raw, d, field.key);
             }
         };
+
+        // Compiled monomorphic direct-property serializer for strip/strict objects (zero field loop,
+        // zero megamorphic record[field.key] loads, zero switch dispatch, static leading-comma elimination).
+        // Uses ONLY static schema metadata (JSON-escaped keys & field kinds), never runtime data, and
+        // fails closed to the loop serializer below if dynamic function compilation is disallowed.
+        if ((mode === 'strip' || mode === 'strict') && objectChecks === null && keyCount <= 128) {
+            const compiledDirect = tryCompileDirectObjectSerializer(mode, fields);
+            if (compiledDirect !== null) return compiledDirect;
+        }
 
         // Fast single-loop serializer for strip/strict schemas (zero hash lookups, zero for..in on strip, zero cloning!)
         if (mode === 'strip' && objectChecks === null) {
@@ -2822,7 +3010,7 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
     let compiledSchema: core.$ZodType | null | undefined;
     let fastCompiled = false;
     let fastSerialize: FastResponseSerializer | null = null;
-    let fastValidate: FastResponseValidator | null = null;
+    let fastValidate: FastResponseValidator | null | undefined;
     let orderedRootResolved = false;
     let orderedRootOrder: DeclaredOrder | null = null;
     let orderedRootInner: InnerSchema = null;
@@ -2872,7 +3060,6 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
         }
         if (!fastCompiled) {
             fastSerialize = getFastResponseSerializer(compiledSchema);
-            fastValidate = getFastResponseValidator(compiledSchema);
             fastCompiled = true;
         }
         if (fastSerialize !== null) {
@@ -2880,6 +3067,9 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
             if (typeof fastJson === 'string') {
                 return fastJson;
             }
+        }
+        if (fastValidate === undefined) {
+            fastValidate = getFastResponseValidator(compiledSchema);
         }
         if (fastValidate !== null) {
             const fast = fastValidate(data);

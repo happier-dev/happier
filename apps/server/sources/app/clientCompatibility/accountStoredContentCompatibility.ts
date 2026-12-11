@@ -1,5 +1,5 @@
 import { CLIENT_UPGRADE_REQUIRED_ERROR_CODE, CLIENT_UPGRADE_REQUIRED_HTTP_STATUS, type AccountStoredContentUpgradeRequiredV1 } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
-import { ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_SESSION_ACCESS_WITNESS_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_MACHINE_POOL_CHANGE_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_SAVED_SECRET_RESOURCE_CHANGE_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_PROFILE_PRESERVING_SETTINGS_WRITER_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2, parseAccountStoredContentCompatibilityHttpHeadersV1, parseAccountStoredContentCompatibilitySocketAuthV1, type AccountStoredContentCompatibilityDeclarationParseResult, type AccountStoredContentCompatibilityDeclarationV1, type AccountStoredContentCompatibilityServerRequirementsV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_SESSION_ACCESS_WITNESS_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_MACHINE_POOL_CHANGE_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_SAVED_SECRET_RESOURCE_CHANGE_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_PROFILE_PRESERVING_SETTINGS_WRITER_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2, parseAccountStoredContentCompatibilityHttpHeadersV1, parseAccountStoredContentCompatibilitySocketAuthV1, type AccountStoredContentCompatibilityDeclarationParseResult, type AccountStoredContentCompatibilityDeclarationV1, type AccountStoredContentCompatibilityServerRequirementsV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Socket } from 'socket.io';
 
@@ -88,30 +88,74 @@ export function buildProfilePreservingSettingsWriterUpgradeRequired():
     };
 }
 
+const FROZEN_BASE_UPGRADE_REQUIRED: AccountStoredContentUpgradeRequiredV1 = Object.freeze({
+    error: CLIENT_UPGRADE_REQUIRED_ERROR_CODE,
+    requirement: Object.freeze({
+        v: 1 as const,
+        kind: 'account-stored-content' as const,
+        minimumProtocolVersion: ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2,
+    }),
+});
+
+const LEGACY_MISSING_ACCOUNT_STORED_CONTENT_COMPATIBILITY: AccountStoredContentCompatibilityEvaluation = Object.freeze({
+    supportsCurrentProtocol: false,
+    supportsPluginDataProtocol: false,
+    supportsSessionAccessWitnessProtocol: false,
+    supportsMachinePoolChangeProtocol: false,
+    supportsSavedSecretResourceChangeProtocol: false,
+    outcome: 'legacy-missing',
+    declaration: null,
+    upgradeRequired: FROZEN_BASE_UPGRADE_REQUIRED,
+});
+
+const LEGACY_MALFORMED_ACCOUNT_STORED_CONTENT_COMPATIBILITY: AccountStoredContentCompatibilityEvaluation = Object.freeze({
+    supportsCurrentProtocol: false,
+    supportsPluginDataProtocol: false,
+    supportsSessionAccessWitnessProtocol: false,
+    supportsMachinePoolChangeProtocol: false,
+    supportsSavedSecretResourceChangeProtocol: false,
+    outcome: 'legacy-malformed',
+    declaration: null,
+    upgradeRequired: FROZEN_BASE_UPGRADE_REQUIRED,
+});
+
+function buildFrozenAcceptedEvaluation(protocolVersion: number): AccountStoredContentCompatibilityEvaluation {
+    return Object.freeze({
+        supportsCurrentProtocol: true,
+        supportsPluginDataProtocol: protocolVersion >= ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,
+        supportsSessionAccessWitnessProtocol:
+            protocolVersion >= ACCOUNT_STORED_CONTENT_SESSION_ACCESS_WITNESS_PROTOCOL_VERSION,
+        supportsMachinePoolChangeProtocol:
+            protocolVersion >= ACCOUNT_STORED_CONTENT_MACHINE_POOL_CHANGE_PROTOCOL_VERSION,
+        supportsSavedSecretResourceChangeProtocol:
+            protocolVersion >= ACCOUNT_STORED_CONTENT_SAVED_SECRET_RESOURCE_CHANGE_PROTOCOL_VERSION,
+        outcome: 'accepted' as const,
+        declaration: Object.freeze({ v: 1 as const, protocolVersion }),
+        upgradeRequired: null,
+    });
+}
+
+const ACCEPTED_V2_ACCOUNT_STORED_CONTENT_COMPATIBILITY = buildFrozenAcceptedEvaluation(2);
+const ACCEPTED_V3_ACCOUNT_STORED_CONTENT_COMPATIBILITY = buildFrozenAcceptedEvaluation(3);
+const ACCEPTED_V4_ACCOUNT_STORED_CONTENT_COMPATIBILITY = buildFrozenAcceptedEvaluation(4);
+
 export function evaluateAccountStoredContentCompatibility(
     parseResult: AccountStoredContentCompatibilityDeclarationParseResult,
 ): AccountStoredContentCompatibilityEvaluation {
-    if (
-        parseResult.status === 'missing'
-        || parseResult.status === 'malformed'
-    ) {
-        return {
-            supportsCurrentProtocol: false,
-            supportsPluginDataProtocol: false,
-            supportsSessionAccessWitnessProtocol: false,
-            supportsMachinePoolChangeProtocol: false,
-            supportsSavedSecretResourceChangeProtocol: false,
-            outcome: `legacy-${parseResult.status}`,
-            declaration: null,
-            upgradeRequired: buildAccountStoredContentUpgradeRequired(),
-        };
+    if (parseResult.status === 'missing') {
+        return LEGACY_MISSING_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
+    }
+    if (parseResult.status === 'malformed') {
+        return LEGACY_MALFORMED_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
     }
 
     const declaration = parseResult.declaration;
-    if (
-        declaration.protocolVersion
-        < ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2
-    ) {
+    const protocolVersion = declaration.protocolVersion;
+    if (protocolVersion === 4) return ACCEPTED_V4_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
+    if (protocolVersion === 3) return ACCEPTED_V3_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
+    if (protocolVersion === 2) return ACCEPTED_V2_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
+
+    if (protocolVersion < ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2) {
         return {
             supportsCurrentProtocol: false,
             supportsPluginDataProtocol: false,
@@ -127,17 +171,13 @@ export function evaluateAccountStoredContentCompatibility(
     return {
         supportsCurrentProtocol: true,
         supportsPluginDataProtocol:
-            declaration.protocolVersion
-            >= ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,
+            protocolVersion >= ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,
         supportsSessionAccessWitnessProtocol:
-            declaration.protocolVersion
-            >= ACCOUNT_STORED_CONTENT_SESSION_ACCESS_WITNESS_PROTOCOL_VERSION,
+            protocolVersion >= ACCOUNT_STORED_CONTENT_SESSION_ACCESS_WITNESS_PROTOCOL_VERSION,
         supportsMachinePoolChangeProtocol:
-            declaration.protocolVersion
-            >= ACCOUNT_STORED_CONTENT_MACHINE_POOL_CHANGE_PROTOCOL_VERSION,
+            protocolVersion >= ACCOUNT_STORED_CONTENT_MACHINE_POOL_CHANGE_PROTOCOL_VERSION,
         supportsSavedSecretResourceChangeProtocol:
-            declaration.protocolVersion
-            >= ACCOUNT_STORED_CONTENT_SAVED_SECRET_RESOURCE_CHANGE_PROTOCOL_VERSION,
+            protocolVersion >= ACCOUNT_STORED_CONTENT_SAVED_SECRET_RESOURCE_CHANGE_PROTOCOL_VERSION,
         outcome: 'accepted',
         declaration,
         upgradeRequired: null,
@@ -147,30 +187,32 @@ export function evaluateAccountStoredContentCompatibility(
 export function captureAccountStoredContentCompatibilityForHttpRequest(
     request: FastifyRequest,
 ): AccountStoredContentCompatibilityEvaluation {
-    const evaluation = evaluateAccountStoredContentCompatibility(
-        parseAccountStoredContentCompatibilityHttpHeadersV1(request.headers),
-    );
+    const headers = request.headers;
+    let evaluation: AccountStoredContentCompatibilityEvaluation;
+    // Node IncomingMessage (and fastify.inject) guarantees lowercase unique keys in `request.raw.headers`.
+    if (request.raw && request.raw.headers === headers) {
+        const raw = headers[ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER];
+        if (raw === undefined) {
+            evaluation = LEGACY_MISSING_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
+        } else if (raw === '4') {
+            evaluation = ACCEPTED_V4_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
+        } else if (raw === '3') {
+            evaluation = ACCEPTED_V3_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
+        } else if (raw === '2') {
+            evaluation = ACCEPTED_V2_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
+        } else {
+            evaluation = evaluateAccountStoredContentCompatibility(
+                parseAccountStoredContentCompatibilityHttpHeadersV1(headers),
+            );
+        }
+    } else {
+        evaluation = evaluateAccountStoredContentCompatibility(
+            parseAccountStoredContentCompatibilityHttpHeadersV1(headers),
+        );
+    }
     request.accountStoredContentCompatibility = evaluation;
     return evaluation;
 }
-
-const LEGACY_MISSING_ACCOUNT_STORED_CONTENT_COMPATIBILITY: AccountStoredContentCompatibilityEvaluation = Object.freeze({
-    supportsCurrentProtocol: false,
-    supportsPluginDataProtocol: false,
-    supportsSessionAccessWitnessProtocol: false,
-    supportsMachinePoolChangeProtocol: false,
-    supportsSavedSecretResourceChangeProtocol: false,
-    outcome: 'legacy-missing',
-    declaration: null,
-    upgradeRequired: Object.freeze({
-        error: CLIENT_UPGRADE_REQUIRED_ERROR_CODE,
-        requirement: Object.freeze({
-            v: 1 as const,
-            kind: 'account-stored-content' as const,
-            minimumProtocolVersion: ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2,
-        }),
-    }),
-});
 
 export function readAccountStoredContentCompatibilityForHttpRequest(
     request: Pick<FastifyRequest, 'accountStoredContentCompatibility'>,

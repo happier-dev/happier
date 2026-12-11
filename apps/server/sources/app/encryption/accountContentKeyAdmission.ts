@@ -101,17 +101,42 @@ function bytesEqual(
     );
 }
 
+const HEX_NIBBLE_TABLE = (() => {
+    const table = new Int8Array(128);
+    table.fill(-1);
+    for (let c = 48; c <= 57; c += 1) table[c] = c - 48;       // 0-9
+    for (let c = 65; c <= 70; c += 1) table[c] = c - 55;       // A-F
+    for (let c = 97; c <= 102; c += 1) table[c] = c - 87;      // a-f
+    return table;
+})();
+
+function decodeHexInto(
+    hex: string,
+    target: Uint8Array,
+    offset: number,
+    byteLength: number,
+): boolean {
+    if (hex.length !== byteLength * 2) return false;
+    for (let i = 0; i < byteLength; i += 1) {
+        const c0 = hex.charCodeAt(i * 2);
+        const c1 = hex.charCodeAt(i * 2 + 1);
+        if ((c0 | c1) > 127) return false;
+        const hi = HEX_NIBBLE_TABLE[c0]!;
+        const lo = HEX_NIBBLE_TABLE[c1]!;
+        if ((hi | lo) < 0) return false;
+        target[offset + i] = (hi << 4) | lo;
+    }
+    return true;
+}
+
 function decodeAccountSigningPublicKey(
     publicKeyHex: string | null,
 ): Uint8Array<ArrayBuffer> | null {
-    if (
-        typeof publicKeyHex !== "string"
-        || publicKeyHex.length !== ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 * 2
-        || !/^[0-9a-f]+$/iu.test(publicKeyHex)
-    ) {
+    if (typeof publicKeyHex !== "string") {
         return null;
     }
-    return copyBytes(Buffer.from(publicKeyHex, "hex"));
+    const out = new Uint8Array(ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1);
+    return decodeHexInto(publicKeyHex, out, 0, ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1) ? out : null;
 }
 
 // This cache belongs to the V1 verifier and its fixed signing domain. It holds
@@ -122,6 +147,38 @@ const VERIFIED_CONTENT_KEY_BINDINGS_V1_MAX_ENTRIES = 4_096;
 const verifiedBindingsV1 = new LRUTtlMap<string, ContentPublicKeyFingerprint>({
     maxSize: VERIFIED_CONTENT_KEY_BINDINGS_V1_MAX_ENTRIES,
 });
+
+const CONTENT_PUBLIC_KEY_OFFSET = ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1;
+const CONTENT_SIGNATURE_OFFSET = CONTENT_PUBLIC_KEY_OFFSET + ACCOUNT_CONTENT_PUBLIC_KEY_BYTES_V1;
+const BINDING_KEY_TOTAL_BYTES = CONTENT_SIGNATURE_OFFSET + ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1;
+// Synchronous scratch buffer for snapshotting the fixed-size 128-byte tuple into an
+// injective 1-byte latin1 cache key without 3x base64 encoding + string concatenation.
+const bindingKeyScratch = Buffer.allocUnsafe(BINDING_KEY_TOTAL_BYTES);
+
+function verifySnapshottedBindingInScratch(): VerifiedAccountContentKeyBinding | null {
+    const key = bindingKeyScratch.toString('latin1');
+    const cachedFingerprint = verifiedBindingsV1.get(key);
+    if (cachedFingerprint) {
+        return {
+            contentPublicKey: copyBytes(bindingKeyScratch.subarray(CONTENT_PUBLIC_KEY_OFFSET, CONTENT_SIGNATURE_OFFSET)),
+            contentPublicKeySignature: copyBytes(bindingKeyScratch.subarray(CONTENT_SIGNATURE_OFFSET, BINDING_KEY_TOTAL_BYTES)),
+            contentPublicKeyFingerprint: cachedFingerprint,
+        };
+    }
+
+    const accountSigningPublicKey = copyBytes(bindingKeyScratch.subarray(0, CONTENT_PUBLIC_KEY_OFFSET));
+    const contentPublicKey = copyBytes(bindingKeyScratch.subarray(CONTENT_PUBLIC_KEY_OFFSET, CONTENT_SIGNATURE_OFFSET));
+    const signature = copyBytes(bindingKeyScratch.subarray(CONTENT_SIGNATURE_OFFSET, BINDING_KEY_TOTAL_BYTES));
+    const verified = verifyAccountContentKeyBindingV1({ accountSigningPublicKey, contentPublicKey, signature });
+    if (!verified) return null;
+    const binding = {
+        contentPublicKey: verified.contentPublicKey,
+        contentPublicKeySignature: verified.signature,
+        contentPublicKeyFingerprint: verified.contentPublicKeyFingerprint,
+    };
+    verifiedBindingsV1.set(key, binding.contentPublicKeyFingerprint);
+    return binding;
+}
 
 /**
  * Server-side adapter over the canonical Protocol binding verifier. Protocol
@@ -140,28 +197,11 @@ export function verifyAccountContentKeyBinding(params: Readonly<{
         || params.contentPublicKeySignature.byteLength !== ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1
     ) return null;
 
-    // Snapshot once so the bytes used as the key are the bytes verified.
-    const accountSigningPublicKey = copyBytes(params.accountSigningPublicKey);
-    const contentPublicKey = copyBytes(params.contentPublicKey);
-    const signature = copyBytes(params.contentPublicKeySignature);
-    // Fixed-length base64 segments (44 + 44 + 88 chars) are injective over the exact byte tuple.
-    const key = Buffer.from(accountSigningPublicKey.buffer).toString('base64')
-        + Buffer.from(contentPublicKey.buffer).toString('base64')
-        + Buffer.from(signature.buffer).toString('base64');
-    const cachedFingerprint = verifiedBindingsV1.get(key);
-    if (cachedFingerprint) {
-        return { contentPublicKey, contentPublicKeySignature: signature, contentPublicKeyFingerprint: cachedFingerprint };
-    }
-
-    const verified = verifyAccountContentKeyBindingV1({ accountSigningPublicKey, contentPublicKey, signature });
-    if (!verified) return null;
-    const binding = {
-        contentPublicKey: verified.contentPublicKey,
-        contentPublicKeySignature: verified.signature,
-        contentPublicKeyFingerprint: verified.contentPublicKeyFingerprint,
-    };
-    verifiedBindingsV1.set(key, binding.contentPublicKeyFingerprint);
-    return binding;
+    // Snapshot once into the fixed scratch buffer so the bytes used as the key are the bytes verified.
+    bindingKeyScratch.set(params.accountSigningPublicKey, 0);
+    bindingKeyScratch.set(params.contentPublicKey, CONTENT_PUBLIC_KEY_OFFSET);
+    bindingKeyScratch.set(params.contentPublicKeySignature, CONTENT_SIGNATURE_OFFSET);
+    return verifySnapshottedBindingInScratch();
 }
 
 export function verifyAccountContentKeyBindingForAccountPublicKey(
@@ -171,15 +211,19 @@ export function verifyAccountContentKeyBindingForAccountPublicKey(
         contentPublicKeySignature: Uint8Array;
     }>,
 ): VerifiedAccountContentKeyBinding | null {
-    const accountSigningPublicKey = decodeAccountSigningPublicKey(
-        params.accountPublicKeyHex,
-    );
-    if (!accountSigningPublicKey) return null;
-    return verifyAccountContentKeyBinding({
-        accountSigningPublicKey,
-        contentPublicKey: params.contentPublicKey,
-        contentPublicKeySignature: params.contentPublicKeySignature,
-    });
+    if (
+        typeof params.accountPublicKeyHex !== "string"
+        || params.contentPublicKey.byteLength !== ACCOUNT_CONTENT_PUBLIC_KEY_BYTES_V1
+        || params.contentPublicKeySignature.byteLength !== ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1
+    ) {
+        return null;
+    }
+    if (!decodeHexInto(params.accountPublicKeyHex, bindingKeyScratch, 0, ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1)) {
+        return null;
+    }
+    bindingKeyScratch.set(params.contentPublicKey, CONTENT_PUBLIC_KEY_OFFSET);
+    bindingKeyScratch.set(params.contentPublicKeySignature, CONTENT_SIGNATURE_OFFSET);
+    return verifySnapshottedBindingInScratch();
 }
 
 function verifyStoredAccountContentKeyBinding(account: Readonly<{

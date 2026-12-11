@@ -12,6 +12,7 @@ import {
 import {
     bindFastCounterLabels,
     bindFastHistogramLabels,
+    createFusedCounterHistogramRecorder,
     type FastCounterHandle,
     type FastHistogramHandle,
 } from "@/app/monitoring/metrics/registry";
@@ -56,10 +57,7 @@ const COMMON_HTTP_STATUS_STRINGS: Readonly<Record<number, string>> = Object.free
 });
 
 class CachedHttpMetricHandles {
-    readonly baseCounter: FastCounterHandle;
-    readonly baseHistogram: FastHistogramHandle;
-    readonly hotCounter: FastCounterHandle | null;
-    readonly hotHistogram: FastHistogramHandle | null;
+    readonly record: (duration: number) => void;
 
     constructor(
         baseCounter: FastCounterHandle,
@@ -67,12 +65,30 @@ class CachedHttpMetricHandles {
         hotCounter: FastCounterHandle | null,
         hotHistogram: FastHistogramHandle | null,
     ) {
-        this.baseCounter = baseCounter;
-        this.baseHistogram = baseHistogram;
-        this.hotCounter = hotCounter;
-        this.hotHistogram = hotHistogram;
+        this.record = createFusedCounterHistogramRecorder(
+            baseCounter,
+            baseHistogram,
+            hotCounter,
+            hotHistogram,
+        );
     }
 }
+
+class RouteMethodMetricSlots {
+    readonly route: string;
+    getSlot: RouteStatusHandlesSlot | undefined = undefined;
+    postSlot: RouteStatusHandlesSlot | undefined = undefined;
+
+    constructor(route: string) {
+        this.route = route;
+    }
+}
+
+const httpRouteMetricSlotsSymbol = Symbol("http-route-metric-slots");
+type RouteOptionsWithMetricSlots = {
+    url?: string;
+    [httpRouteMetricSlotsSymbol]?: RouteMethodMetricSlots;
+};
 
 // Bounded by finite registered Fastify route templates × HTTP methods × status codes
 // (unmatched paths share one 'unmatched' route label).
@@ -104,24 +120,49 @@ function getRouteMetricSlotMap(method: string): Map<string, RouteStatusHandlesSl
     return byRoute;
 }
 
-function getCachedHttpMetricHandles(method: string, route: string, statusCode: number): CachedHttpMetricHandles {
-    const byRoute = method === "GET"
+function getSlotHandleForStatus(slot: RouteStatusHandlesSlot, statusCode: number): CachedHttpMetricHandles | undefined {
+    if (statusCode === 200) return slot.status200;
+    if (statusCode === 204) return slot.status204;
+    if (statusCode === 304) return slot.status304;
+    return slot.other?.get(statusCode);
+}
+
+function getCachedHttpMetricHandles(
+    method: string,
+    route: string,
+    statusCode: number,
+    routeOptions?: RouteOptionsWithMetricSlots,
+): CachedHttpMetricHandles {
+    const isGet = method === "GET";
+    const isPost = !isGet && method === "POST";
+    let routeMethodSlots = routeOptions !== undefined ? routeOptions[httpRouteMetricSlotsSymbol] : undefined;
+    if (routeMethodSlots !== undefined && routeMethodSlots.route === route) {
+        const directSlot = isGet ? routeMethodSlots.getSlot : isPost ? routeMethodSlots.postSlot : undefined;
+        if (directSlot !== undefined) {
+            const hit = getSlotHandleForStatus(directSlot, statusCode);
+            if (hit !== undefined) return hit;
+        }
+    }
+
+    const byRoute = isGet
         ? getRouteMetricSlots
-        : method === "POST"
+        : isPost
             ? postRouteMetricSlots
             : getRouteMetricSlotMap(method);
     let slot = byRoute.get(route);
     if (slot !== undefined) {
-        if (statusCode === 200) {
-            if (slot.status200 !== undefined) return slot.status200;
-        } else if (statusCode === 204) {
-            if (slot.status204 !== undefined) return slot.status204;
-        } else if (statusCode === 304) {
-            if (slot.status304 !== undefined) return slot.status304;
-        } else {
-            const existing = slot.other?.get(statusCode);
-            if (existing !== undefined) return existing;
+        if (routeOptions !== undefined && (isGet || isPost)) {
+            if (routeMethodSlots === undefined || routeMethodSlots.route !== route) {
+                routeMethodSlots = new RouteMethodMetricSlots(route);
+                if (!Object.isFrozen(routeOptions)) {
+                    routeOptions[httpRouteMetricSlotsSymbol] = routeMethodSlots;
+                }
+            }
+            if (isGet) routeMethodSlots.getSlot = slot;
+            else routeMethodSlots.postSlot = slot;
         }
+        const hit = getSlotHandleForStatus(slot, statusCode);
+        if (hit !== undefined) return hit;
     }
 
     const status = COMMON_HTTP_STATUS_STRINGS[statusCode] ?? String(statusCode);
@@ -144,6 +185,16 @@ function getCachedHttpMetricHandles(method: string, route: string, statusCode: n
             slot = {};
             byRoute.set(route, slot);
         }
+        if (routeOptions !== undefined && (isGet || isPost)) {
+            if (routeMethodSlots === undefined || routeMethodSlots.route !== route) {
+                routeMethodSlots = new RouteMethodMetricSlots(route);
+                if (!Object.isFrozen(routeOptions)) {
+                    routeOptions[httpRouteMetricSlotsSymbol] = routeMethodSlots;
+                }
+            }
+            if (isGet) routeMethodSlots.getSlot = slot;
+            else routeMethodSlots.postSlot = slot;
+        }
         if (statusCode === 200) slot.status200 = entry;
         else if (statusCode === 204) slot.status204 = entry;
         else if (statusCode === 304) slot.status304 = entry;
@@ -160,9 +211,10 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
         : withWebLatencyTrace;
 
     // Add metrics hooks
-    app.addHook('onRequest', (request, reply, done) => {
-        request.startTime = Date.now();
-        trackRuntimeHttpRequest(reply.raw, request.routeOptions?.url || 'unmatched', request.startTime);
+    app.addHook('onRequest', function monitoringOnRequest(request, reply, done) {
+        const startedAt = Date.now();
+        request.startTime = startedAt;
+        trackRuntimeHttpRequest(reply.raw, request.routeOptions?.url || 'unmatched', startedAt);
         // Continue Fastify inside the diagnostic scope so authentication and DB
         // reads share it too. Caller headers and query values never supply ids.
         startRequestTrace(request.id, done);
@@ -180,24 +232,41 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
         });
     }
 
-    app.addHook('onResponse', (request, reply, done) => {
+    app.addHook('onResponse', function monitoringOnResponse(request, reply, done) {
         const startedAt = request.startTime;
         const duration = startedAt ? (Date.now() - startedAt) / 1000 : 0;
         const method = request.method;
+        const routeOptions = request.routeOptions as RouteOptionsWithMetricSlots | undefined;
         // Labels retain their values for the process lifetime. Unmatched paths
         // share one label rather than retaining caller-controlled URL identities.
-        const route = finishRuntimeHttpRequest(reply.raw) ?? (request.routeOptions?.url || 'unmatched');
+        const route = finishRuntimeHttpRequest(reply.raw) ?? (routeOptions?.url || 'unmatched');
         if (isWebLatencyTraceEnabled()) {
             recordWebLatencyPhase(`http.${method}.${route}`, duration * 1000);
         }
 
-        const handles = getCachedHttpMetricHandles(method, route, reply.statusCode);
-        handles.baseCounter.inc();
-        handles.baseHistogram.observe(duration);
-        if (handles.hotCounter !== null) {
-            handles.hotCounter.inc();
-            handles.hotHistogram!.observe(duration);
+        const statusCode = reply.statusCode;
+        const routeSlots = routeOptions !== undefined ? routeOptions[httpRouteMetricSlotsSymbol] : undefined;
+        let handles: CachedHttpMetricHandles | undefined;
+        if (routeSlots !== undefined && routeSlots.route === route) {
+            const slot = method === "GET"
+                ? routeSlots.getSlot
+                : method === "POST"
+                    ? routeSlots.postSlot
+                    : undefined;
+            if (slot !== undefined) {
+                handles = statusCode === 200
+                    ? slot.status200
+                    : statusCode === 304
+                        ? slot.status304
+                        : statusCode === 204
+                            ? slot.status204
+                            : slot.other?.get(statusCode);
+            }
         }
+        if (handles === undefined) {
+            handles = getCachedHttpMetricHandles(method, route, statusCode, routeOptions);
+        }
+        handles.record(duration);
         done();
     });
 

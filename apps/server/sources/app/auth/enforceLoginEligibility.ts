@@ -3,7 +3,12 @@ import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import type { LoginEligibilityResult } from "@/app/auth/loginEligibilityResult";
 import { isActiveHomeAccountStatus, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { resolveIdentityRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
-import { observeLoginEligibilityStage, recordLoginEligibilityCache } from "@/app/monitoring/metrics/authMetrics";
+import {
+    observeLoginEligibilityStage,
+    observeLoginEligibilityTotalOk,
+    recordLoginEligibilityCache,
+    recordLoginEligibilityPositiveCacheHit,
+} from "@/app/monitoring/metrics/authMetrics";
 import { inTx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { advanceSignInPolicyGeneration, readEnvSignInPolicyGeneration, readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
@@ -109,6 +114,33 @@ export function invalidateLoginEligibilityPositiveCache(): void {
     loginEligibilityInflight = new Map();
 }
 
+/**
+ * Synchronous fast path for already-verified same-admission credentials when
+ * the existing positive eligibility cache is warm. Never adds a new TTL or
+ * caches Account lifecycle; returns `null` on any miss or validation mismatch
+ * so the caller falls through to `enforceLoginEligibility`.
+ */
+export function tryEnforceLoginEligibilitySync(
+    rawAccountId: string,
+    verifiedCredential: VerifiedAuthToken,
+): LoginEligibilityResult | null {
+    const accountId = typeof rawAccountId === "string"
+        ? (rawAccountId.length > 0 && rawAccountId.charCodeAt(0) > 32 && rawAccountId.charCodeAt(rawAccountId.length - 1) > 32
+            ? rawAccountId
+            : rawAccountId.trim())
+        : String(rawAccountId).trim();
+    if (!accountId || verifiedCredential.userId !== accountId) {
+        return null;
+    }
+    const positiveCache = getLoginEligibilityPositiveCache();
+    if (positiveCache?.get(accountId) === true) {
+        recordLoginEligibilityPositiveCacheHit();
+        observeLoginEligibilityTotalOk(0);
+        return LOGIN_ELIGIBILITY_OK;
+    }
+    return null;
+}
+
 export async function enforceLoginEligibility(params: {
     accountId: string;
     /**
@@ -196,12 +228,8 @@ export async function enforceLoginEligibility(params: {
     // The cache TTL and size are deployment keys, never live Home settings.
     const positiveCache = getLoginEligibilityPositiveCache();
     if (positiveCache?.get(accountId) === true) {
-        recordLoginEligibilityCache({ cache: "positive_result", result: "hit" });
-        observeLoginEligibilityStage({
-            stage: "total",
-            result: "ok",
-            durationMs: Date.now() - startedAt,
-        });
+        recordLoginEligibilityPositiveCacheHit();
+        observeLoginEligibilityTotalOk(Date.now() - startedAt);
         return LOGIN_ELIGIBILITY_OK;
     }
     recordLoginEligibilityCache({ cache: "positive_result", result: "miss" });

@@ -62,6 +62,17 @@ export function recordLoginEligibilityCache(params: Readonly<{
     loginEligibilityCacheHandles[params.cache][params.result].inc();
 }
 
+const loginEligibilityPositiveCacheHitHandle = loginEligibilityCacheHandles.positive_result.hit;
+const loginEligibilityTotalOkHandle = loginEligibilityStageHandles.total.ok;
+
+export function recordLoginEligibilityPositiveCacheHit(): void {
+    loginEligibilityPositiveCacheHitHandle.inc();
+}
+
+export function observeLoginEligibilityTotalOk(durationMs: number): void {
+    loginEligibilityTotalOkHandle.observe(durationMs / 1000);
+}
+
 export function observeLoginEligibilityStage(params: Readonly<{
     stage: LoginEligibilityStage;
     result: LoginEligibilityStageResult;
