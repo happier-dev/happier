@@ -91,6 +91,53 @@ async function serve(
 }
 
 describe('Community Index publisher client', () => {
+  it('refuses disabled publication before requesting a connected publisher credential', async () => {
+    const cloudEndpoint = 'https://cloud.example.test';
+    const cloudIdentityId = 'srv_cloud_community';
+    const actionsSettingsV1 = ActionsSettingsV1Schema.parse({
+      v: 1, actions: { [COMMUNITY_INDEX_ACTION_IDS_V1.publish]: { enabled: false } },
+    });
+    const cloudRequests: ServedHomeRequest[] = [];
+    served = await serveActionHomes({
+      homes: [
+        { key: 'cloud', serverUrl: cloudEndpoint, serverIdentityId: cloudIdentityId, accountId, currentAccount: true },
+        { key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true, settings: { actionsSettingsV1 } },
+      ],
+      route: request => {
+        if (request.home !== 'cloud') return undefined;
+        if (request.path === '/v1/account-directory/community-index/publisher-credential') {
+          cloudRequests.push(request);
+          return Response.json({ token: 'scoped-publisher-token' });
+        }
+        if (request.path === '/v1/community-index/listings') {
+          cloudRequests.push(request);
+          return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
+        }
+        return undefined;
+      },
+    });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    await TokenStorage.accountDirectoryAuthCredentials.set({ endpoint: cloudEndpoint, serverIdentityId: cloudIdentityId }, {
+      token: `header.${btoa(JSON.stringify({ sub: accountId }))}.sig`,
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const storage = getStorage();
+    await storage.getState().activateSettingsScope(scope);
+    storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1 } }));
+    try {
+      const [destination] = resolveStorePublishDestinations({
+        scope, homeCommunityIndexEnabled: false, cloudCommunityPublishEnabled: true,
+        homeLabel: 'Home', accountServiceLabel: 'Community',
+        accountServiceTarget: { endpoint: cloudEndpoint, serverIdentityId: cloudIdentityId },
+      });
+      await expect(publishCommunityListingToDestination(destination!, pack)).resolves.toMatchObject({ ok: false, code: 'action' });
+      expect(cloudRequests).toEqual([]);
+    } finally {
+      storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }) } }));
+    }
+  });
+
   it('respects disabled Store publishing before sending public content', async () => {
     const seen: ServedHomeRequest[] = [];
     const actionsSettingsV1 = ActionsSettingsV1Schema.parse({

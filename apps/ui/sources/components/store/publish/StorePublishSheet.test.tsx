@@ -277,6 +277,7 @@ describe('Publish to Store', () => {
           kind: 'account_service',
           id: `account-service:${cloudIdentityId}`,
           label: 'Happier Community (Cloud)',
+          scope: { serverId: homeId, accountId },
           endpoint: cloudEndpoint,
           serverIdentityId: cloudIdentityId,
         },

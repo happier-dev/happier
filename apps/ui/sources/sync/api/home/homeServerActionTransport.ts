@@ -134,6 +134,8 @@ export function homeDomainFailureKindForHttpStatus(status: number, domainCode?: 
     return 'unknown';
 }
 
+export { classifyAnswer as classifyHomeDomainHttpFailure };
+
 function classifyAnswer<TCode extends string>(
     status: number,
     body: unknown,

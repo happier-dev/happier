@@ -22,9 +22,12 @@ import {
 import { z } from 'zod/mini';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureAccountDirectoryCredentialCustody } from '@/auth/storage/tokenStorage';
 import { createAccountDirectoryClient } from '@/sync/api/accountDirectory/accountDirectoryClient';
-import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure, type HomeDomainActionExecutor } from '@/sync/api/home/homeDomainActions';
+import { classifyHomeDomainHttpFailure, type HomeDomainResult } from '@/sync/api/home/homeServerActionTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
@@ -37,6 +40,7 @@ export type StorePublishDestination =
       kind: 'account_service';
       id: string;
       label: string;
+      scope: ServerAccountScope;
       endpoint: string;
       serverIdentityId: string;
     }>;
@@ -78,6 +82,7 @@ export function resolveStorePublishDestinations(input: Readonly<{
       kind: 'account_service',
       id: `account-service:${accountService.serverIdentityId}`,
       label: input.accountServiceLabel,
+      scope: input.scope,
       endpoint: accountService.endpoint,
       serverIdentityId: accountService.serverIdentityId,
     });
@@ -127,9 +132,13 @@ export async function readMyCommunityListings(
   signal?: AbortSignal,
 ): Promise<CommunityIndexPublisherResult<z.output<typeof CommunityIndexMineV1Schema>>> {
   if (destination.kind === 'account_service') {
-    return sendAccountServiceCommunityIndexRequest(destination, {
+    const response = await bindAccountServiceCommunityIndex(destination)({
       path: `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, method: 'GET', body: undefined,
-    }, CommunityIndexMineV1Schema, signal);
+    }, signal);
+    if (!response.ok) return projectPublisherFailure(response.failure.httpStatus, response.failure.details)
+      ?? { ok: false, code: 'failed' };
+    const parsed = CommunityIndexMineV1Schema.safeParse(response.value);
+    return parsed.success ? { ok: true, value: parsed.data } : { ok: false, code: 'failed' };
   }
   let transport: Awaited<ReturnType<typeof captureActionAccountTransport>> | undefined;
   try {
@@ -156,8 +165,9 @@ async function executeCommunityIndexAction<T>(
   input: unknown,
   schema: z.ZodMiniType<T>,
   signal?: AbortSignal,
+  homeDomainAction?: HomeDomainActionExecutor,
 ): Promise<CommunityIndexPublisherResult<T>> {
-  const result = await scopedHomeActionExecutor(scope).confirmed(actionId, input, {
+  const result = await scopedHomeActionExecutor(scope, homeDomainAction ? { homeDomainAction } : undefined).confirmed(actionId, input, {
     surface: 'ui', authority: 'present_user', ...(signal ? { signal } : {}),
   });
   if (result.ok) {
@@ -168,49 +178,49 @@ async function executeCommunityIndexAction<T>(
   return projectPublisherFailure(failure.httpStatus, failure.details) ?? { ok: false, code: 'action', failure: result };
 }
 
-async function sendAccountServiceCommunityIndexRequest<T>(
+function bindAccountServiceCommunityIndex(
   target: Extract<StorePublishDestination, { kind: 'account_service' }>,
-  request: HomeDomainHttpRequestV1,
-  schema: z.ZodMiniType<T>,
-  signal?: AbortSignal,
-): Promise<CommunityIndexPublisherResult<T>> {
-  let token: string;
-  try {
-    const issued = await createAccountDirectoryClient(target).requestCommunityIndexPublisherCredential(signal);
-    token = issued.token;
-  } catch {
-    return { ok: false, code: 'failed' };
-  }
+): (request: HomeDomainHttpRequestV1, signal?: AbortSignal) => Promise<HomeDomainResult<unknown, string>> {
+  const custody = captureAccountDirectoryCredentialCustody(target);
+  const directory = createAccountDirectoryClient(target, undefined, custody);
   const fetchAtEndpoint = createServerFetchAtEndpoint({
     endpointUrl: target.endpoint,
     serverId: target.serverIdentityId,
     credentials: null,
+    isCurrent: custody.isCurrent,
   });
-  let response: Response;
-  try {
-    response = await fetchAtEndpoint(
-      request.path,
-      {
-        method: request.method,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/json',
-          ...(request.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+  return async (request, signal) => {
+    let issued = false;
+    try {
+      const { token } = await directory.requestCommunityIndexPublisherCredential(signal);
+      const response = await custody.issue(() => fetchAtEndpoint(
+        request.path,
+        {
+          method: request.method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json',
+            ...(request.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          },
+          ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+          ...(signal ? { signal } : {}),
         },
-        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-        ...(signal ? { signal } : {}),
-      },
-      { includeAuth: false, retry: 'none' },
-    );
-  } catch {
-    return { ok: false, code: 'failed' };
-  }
-  const payload = await response.json().catch(() => undefined);
-  if (!response.ok) {
-    return projectPublisherFailure(response.status, payload) ?? { ok: false, code: 'failed' };
-  }
-  const parsed = schema.safeParse(payload);
-  return parsed.success ? { ok: true, value: parsed.data } : { ok: false, code: 'failed' };
+        { includeAuth: false, retry: 'none', onIssued: () => { issued = true; } },
+      ));
+      const payload: unknown = await response.json().catch(() => undefined);
+      if (request.method === 'GET' && !custody.isCurrent()) {
+        return { ok: false, failure: { kind: 'unauthorized', code: 'action_account_scope_changed', retryable: false } };
+      }
+      return response.ok ? { ok: true, value: payload } : classifyHomeDomainHttpFailure(response.status, payload);
+    } catch (error) {
+      const disposition = classifyHttpMutationRequestFailure({ error, issued, ...(signal ? { signal } : {}) });
+      if (disposition === 'cancelled') return { ok: false, failure: { kind: 'unknown', code: 'cancelled', retryable: false } };
+      if (request.method !== 'GET' && disposition === 'outcome_unknown') {
+        return { ok: false, failure: { kind: 'outcome_unknown', code: null, retryable: false } };
+      }
+      return { ok: false, failure: { kind: 'unreachable', code: null, retryable: true } };
+    }
+  };
 }
 
 function executePublisherMutation<T>(
@@ -223,13 +233,11 @@ function executePublisherMutation<T>(
   if (destination.kind === 'home') {
     return executeCommunityIndexAction(destination.scope, actionId, input, schema, signal);
   }
-  let request: HomeDomainHttpRequestV1;
-  try {
-    request = bindHomeDomainActionHttpRequestV1(actionId, input);
-  } catch {
-    return Promise.resolve({ ok: false, code: 'invalid_payload' });
-  }
-  return sendAccountServiceCommunityIndexRequest(destination, request, schema, signal);
+  const request = bindAccountServiceCommunityIndex(destination);
+  return executeCommunityIndexAction(destination.scope, actionId, input, schema, signal, async ({ actionId, input, signal }) => {
+    const result = await request(bindHomeDomainActionHttpRequestV1(actionId, input), signal);
+    return result.ok ? result.value : homeDomainActionFailureFromDomainFailure(actionId, result.failure);
+  });
 }
 
 export function publishCommunityListingToDestination(
