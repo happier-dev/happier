@@ -10269,6 +10269,13 @@ consent, and private operands stay in the original invocation, retaining its
 Machine, Session and automation attribution. The origin closes
 with that invocation; an unavailable origin returns a typed refusal.
 
+When a saved-profile MCP client requests progress for a blocking tool call,
+the approval owner emits `notifications/progress` on that call's token. Its
+`params._meta["happier.dev/approval"]` carries `kind: "approval_request_created"`,
+`artifactId`, and `actionId`. The original call stays open for the separately
+authenticated decision and receives its existing terminal result. The progress
+event contains no Action operands or private result.
+
 Retained local Account authentication hosts keep their existing live approval
 lifetime. Their retained client sends the decision and collects its typed result
 on the same host that owns the authentication attempt.

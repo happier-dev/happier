@@ -542,6 +542,8 @@ In the 0.3 development source, Actions that already declare an operation return 
 
 Ordinary approval requests return their existing `approval_request_created` handle immediately, including Account-target plugin Actions. Inputs declared confidential still use live-only approval custody and can keep a tool call open. Actions without an operation declaration retain their existing completion behavior.
 
+In 0.3 development, a client using a saved Happier profile can request progress on a blocking tool call. Read `params._meta["happier.dev/approval"]` on `notifications/progress` to get the `approval_request_created` event with its `artifactId` and `actionId`. Keep the tool call open while a person reviews the request in the Inbox. The original call settles after the decision, with `approval_result_held` when the caller lacks custody of the private result. Private input and output stay out of progress notifications.
+
 ### Approval decisions require a present user
 
 External MCP hosts can create and inspect approval requests, but they cannot approve or reject them. `approval.request.decide` remains discoverable in the shared action catalog and truthfully returns `present_user_required` to automation callers.

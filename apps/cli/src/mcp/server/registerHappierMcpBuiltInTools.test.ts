@@ -20,6 +20,7 @@ import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/j
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ProgressNotificationParamsSchema } from '@modelcontextprotocol/sdk/types.js';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { workflowInputErrorV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -81,15 +82,20 @@ describe('registerHappierMcpBuiltInTools', () => {
     });
   });
 
-  it('delivers the typed native MCP result after a separate person approves its pending Ask', async () => {
+  it.each([
+    { surface: 'agent', actionId: 'links.openExternal', input: { url: 'https://example.test/approved' }, output: { status: 'opened' } },
+    { surface: 'mcp', actionId: 'connectedServices.authentication.submitManual', input: {
+      attemptId: 'manual-attempt', fields: { token: 'live-only-fixture-token' },
+    }, output: { status: 'connected', attemptId: 'manual-attempt', account: {
+      service: { pluginId: 'happier.review.coderabbit', localId: 'coderabbit-account' }, accountId: 'connected-fixture',
+    } } },
+  ] as const)('delivers the $surface result after a separate person approves its pending Ask', async ({ surface, actionId, input, output }) => {
     const coordinator = createBlockingApprovalCoordinator();
-    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
-      'links.openExternal': { approvalRequiredSurfaces: ['agent'] },
-    } });
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
     let stored: ApprovalRequest | null = null;
-    const opened: string[] = [];
-    // Artifact persistence and the OS URL opener are system boundaries. The
-    // request, decision, live waiter, tool bridge and MCP framing remain real.
+    const effects: unknown[] = [];
+    // Artifact persistence, the OS opener and the connected service are system
+    // boundaries. Ask, live settlement and MCP framing remain real.
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'native-ask' }; },
       approvalsGet: async () => stored,
@@ -109,34 +115,55 @@ describe('registerHappierMcpBuiltInTools', () => {
       },
       approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
       isApprovalExecutionOriginCurrent: async () => true,
-      externalUrlOpen: async ({ url }) => { opened.push(url); return { status: 'opened' }; },
+      externalUrlOpen: async ({ url }) => { effects.push({ url }); return { status: 'opened' }; },
+      connectedServiceAction: async ({ input }) => { effects.push(input); return output; },
     });
-    const bridge = createActionToolExecutorBridge({ surface: 'agent',
+    const bridge = createActionToolExecutorBridge({ surface,
       executor: { execute: (actionId, input, context) => executor.execute(actionId, input, { ...context,
+        authority: 'account_automation',
         serverId: 'home', runtimeAccountId: 'account', defaultSessionMachineId: 'machine', actionsSettings: settings }) } });
-    const catalog = createHappierToolInventory({ surface: 'agent', actionsSettings: settings });
+    const catalog = createHappierToolInventory({ surface, actionsSettings: settings });
     const inventory = prepareHappierMcpToolInventory({ sessionId: 'caller', inventory: {
       ...catalog, tools: catalog.tools.filter(tool => tool.name === 'action_execute'),
     } });
     const server = new McpServer({ name: 'native-ask', version: '1' });
-    registerHappierMcpBuiltInTools(server, { sessionId: 'caller', surface: 'agent', actionsSettings: settings, toolInventory: inventory,
+    registerHappierMcpBuiltInTools(server, { sessionId: 'caller', surface, actionsSettings: settings, toolInventory: inventory,
       deps: { ...bridge, changeTitle: async () => ({ success: true }),
         resolveActionOptions: args => bridge.resolveActionOptions(args, 'caller') } });
     const client = new Client({ name: 'native-ask-caller', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const approvalProgress: unknown[] = [];
+    const progressMetadata = ProgressNotificationParamsSchema.pick({ _meta: true });
     try {
       await server.connect(serverTransport);
       await client.connect(clientTransport);
-      const result = client.callTool({ name: 'action_execute', arguments: {
-        actionId: 'links.openExternal', input: { url: 'https://example.test/approved' },
-      } });
+      const result = client.callTool({ name: 'action_execute', arguments: { actionId, input } }, undefined, {
+        onprogress: notice => {
+          const approval = progressMetadata.parse(notice)._meta?.['happier.dev/approval'];
+          if (approval) approvalProgress.push(approval);
+        },
+      });
+      void result.catch(() => undefined);
       await vi.waitFor(() => expect(coordinator.getLiveWaiterCount('native-ask')).toBe(1));
-      expect(opened).toEqual([]);
+      if (surface === 'mcp') {
+        await vi.waitFor(() => expect(approvalProgress).toEqual([{ kind: 'approval_request_created', artifactId: 'native-ask', actionId }]));
+      }
+      expect(effects).toEqual([]);
       expect(await executor.execute('approval.request.decide', { artifactId: 'native-ask', decision: 'approve' }, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       })).toMatchObject({ ok: true });
-      expect(await result).toMatchObject({ isError: false, content: [{ type: 'text', text: JSON.stringify({ status: 'opened' }) }] });
-      expect(opened).toEqual(['https://example.test/approved']);
+      const response = await result;
+      if (surface === 'mcp') {
+        expect(response).toMatchObject({ isError: true, content: [
+          { type: 'text', text: expect.stringContaining('"errorCode":"approval_result_held"') },
+        ] });
+        expect(JSON.stringify(response)).not.toContain('connected-fixture');
+        expect(JSON.stringify(stored)).not.toContain('live-only-fixture-token');
+      } else {
+        expect(response).toMatchObject({ isError: false, content: [{ type: 'text', text: JSON.stringify(output) }] });
+      }
+      expect(effects).toEqual([input]);
+      expect(approvalProgress).toHaveLength(surface === 'mcp' ? 1 : 0);
       expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
     } finally { coordinator.dispose(); await client.close(); await server.close(); }
   });

@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '../runtime/sessionMcpToolsBridge';
 import type { RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { CallToolResultSchema, type CallToolResult, type ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema, type CallToolResult, type ProgressNotification, type ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { createHappierToolInventory, type HappierToolInventory, type BuiltInHappierToolsSurface } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
-import type { ActionId, ActionsSettingsV1, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1 } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -63,13 +63,10 @@ type DispatchDeps = Parameters<typeof dispatchBuiltInHappierTool>[0]['deps'];
 type McpRequestHandlerExtra = Readonly<{
     _meta?: Readonly<{ progressToken?: unknown }>;
     signal?: AbortSignal;
-    sendNotification?: (notification: Readonly<{
-        method: 'notifications/progress';
-        params: Readonly<{ progressToken: string | number; progress: number }>;
-    }>) => Promise<void>;
+    sendNotification?: (notification: ProgressNotification) => Promise<void>;
 }>;
 
-function startMcpToolProgressKeepalive(extra: unknown): () => void {
+function startMcpToolProgress(extra: unknown) {
     const request = extra && typeof extra === 'object' ? extra as McpRequestHandlerExtra : null;
     const progressToken = request?._meta?.progressToken;
     const sendNotification = request?.sendNotification;
@@ -79,7 +76,7 @@ function startMcpToolProgressKeepalive(extra: unknown): () => void {
         || typeof sendNotification !== 'function'
         || signal?.aborted === true
     ) {
-        return () => undefined;
+        return;
     }
 
     let progress = 0;
@@ -91,19 +88,20 @@ function startMcpToolProgressKeepalive(extra: unknown): () => void {
         if (timer) clearInterval(timer);
         signal?.removeEventListener('abort', stop);
     };
-    timer = setInterval(() => {
-        progress += 1;
+    const send = (metadata?: ProgressNotification['params']['_meta']) => {
+        if (stopped) return;
         void sendNotification({
             method: 'notifications/progress',
-            params: { progressToken, progress },
+            params: { progressToken, progress: ++progress, ...(metadata ? { _meta: metadata } : {}) },
         }).catch((error) => {
             stop();
-            logger.debug('[happierMCP] Failed to send tool progress keepalive', error);
+            logger.debug('[happierMCP] Failed to send tool progress', error);
         });
-    }, MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS);
+    };
+    timer = setInterval(send, MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS);
     timer.unref?.();
     signal?.addEventListener('abort', stop, { once: true });
-    return stop;
+    return { send, stop };
 }
 
 function buildSessionAgentApprovalOrigin(params: Readonly<{
@@ -346,7 +344,14 @@ export function registerHappierMcpBuiltInTools(
             tool.name,
             meta,
             async (args: unknown, extra?: unknown): Promise<CallToolResult> => {
-                const stopProgressKeepalive = startMcpToolProgressKeepalive(extra);
+                const progress = startMcpToolProgress(extra);
+                const operationOwnerUpdate: ActionExecutorContext['operationOwnerUpdate'] = params.surface === 'mcp' && progress ? {
+                    update({ progress: update }) {
+                        if (update?.phase !== 'waiting_for_approval' || !update.approval) return;
+                        const { kind, artifactId, actionId } = update.approval;
+                        progress.send({ 'happier.dev/approval': { kind, artifactId, actionId } });
+                    },
+                } : undefined;
                 try {
                     const sessionId = params.resolveSessionId ? params.resolveSessionId(args) : params.sessionId;
                     const metadata = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta;
@@ -385,6 +390,7 @@ export function registerHappierMcpBuiltInTools(
                         requiredDirectActionIds: readRequiredDirectActionIds(currentSessionWorkspace),
                         ...(approvalOrigin ? { approvalOrigin } : {}),
                         actionRequestId,
+                        ...(operationOwnerUpdate ? { operationOwnerUpdate } : {}),
                         ...((extra as McpRequestHandlerExtra | undefined)?.signal
                             ? { signal: (extra as McpRequestHandlerExtra).signal } : {}),
                         deps: params.deps,
@@ -450,7 +456,7 @@ export function registerHappierMcpBuiltInTools(
                 } catch (error) {
                     return formatHappierMcpThrownToolFailure(error);
                 } finally {
-                    stopProgressKeepalive();
+                    progress?.stop();
                 }
             },
         );

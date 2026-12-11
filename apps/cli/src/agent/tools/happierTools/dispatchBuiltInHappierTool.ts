@@ -13,7 +13,7 @@ import {
   resolveActionToolCatalogAvailability,
 } from './actionToolCatalog';
 import type { HappierBuiltInToolDispatchResult } from './types';
-import type { ResolveActionOptionsInput } from './createActionToolExecutorBridge';
+import type { ActionToolExecutionOptions, ResolveActionOptionsInput } from './createActionToolExecutorBridge';
 import { projectSessionBoundActionToolInputSchema } from './actionToolContext';
 import {
   actionExecuteToolInputSchema,
@@ -25,6 +25,8 @@ import {
   buildHappierVisualOnDemandGuidance,
   isSessionVisualAuthoringActionId,
 } from './runtime/visualActionPromptGuidance';
+
+type DispatchExecutionOptions = Pick<ActionToolExecutionOptions, 'approvalOrigin' | 'actionRequestId' | 'signal' | 'operationOwnerUpdate'>;
 
 type DispatchDeps = Readonly<{
   changeTitle: (
@@ -40,11 +42,7 @@ type DispatchDeps = Readonly<{
     toolName: string,
     args: unknown,
     defaultSessionId: string | undefined,
-    options?: Readonly<{
-      approvalOrigin?: ApprovalRequestOriginV1 | null;
-      actionRequestId?: string | null;
-      signal?: AbortSignal;
-    }>,
+    options?: DispatchExecutionOptions,
   ) => Promise<HappierBuiltInToolDispatchResult>;
   resolveActionOptions?: (args: ResolveActionOptionsInput) => Promise<
     | Readonly<{
@@ -126,14 +124,11 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
   surface?: import('./actionToolCatalog').HappierBuiltInToolSurface;
   actionsSettings?: ActionsSettingsV1 | null;
   getActionsSettings?: (() => ActionsSettingsV1 | null) | null;
-  approvalOrigin?: ApprovalRequestOriginV1 | null;
-  actionRequestId?: string | null;
-  signal?: AbortSignal;
   registry?: import('@/plugins/projection/registry/types').ResolvedContributionRegistry;
   pluginToolCatalog?: readonly import('@/plugins/runtime/toolCatalog').ProjectedPluginToolCatalogEntry[];
   requiredDirectActionIds?: readonly ActionId[];
   deps: DispatchDeps;
-}>): Promise<HappierBuiltInToolDispatchResult> {
+}> & DispatchExecutionOptions): Promise<HappierBuiltInToolDispatchResult> {
   const isActionEnabled = params.deps.isActionEnabled ?? (() => true);
   const surface = params.surface ?? 'agent';
   const readActionsSettings = () => params.getActionsSettings?.() ?? params.actionsSettings ?? null;
@@ -148,11 +143,12 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
     pluginToolCatalog: params.pluginToolCatalog,
   });
   const actionDisabled = (details: unknown) => err('action_disabled', 'Action is disabled', details);
-  const executionOptions = params.approvalOrigin || params.actionRequestId || params.signal
+  const executionOptions = params.approvalOrigin || params.actionRequestId || params.signal || params.operationOwnerUpdate
     ? {
         ...(params.approvalOrigin ? { approvalOrigin: params.approvalOrigin } : {}),
         ...(params.actionRequestId ? { actionRequestId: params.actionRequestId } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
+        ...(params.operationOwnerUpdate ? { operationOwnerUpdate: params.operationOwnerUpdate } : {}),
       }
     : undefined;
 

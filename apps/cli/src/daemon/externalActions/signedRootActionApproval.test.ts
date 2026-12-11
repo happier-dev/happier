@@ -79,10 +79,11 @@ it.each(['teams.invitations.create', 'teams.invitations.reissue', 'connectedServ
 
 it.each([
   ...(['account.apiTokens.revoke', 'connectedServices.authentication.beginConnect', 'connectedServices.authentication.submitManual', 'connectedServices.authentication.completeOAuth'] as const)
-    .map(actionId => ({ actionId, approvalActionId: actionId })),
-  { actionId: 'action.invoke', approvalActionId: 'scm.reviewWorkspace.materializePrepared' },
+    .map(actionId => ({ actionId, approvalActionId: actionId, surface: 'cli' as const })),
+  { actionId: 'action.invoke', approvalActionId: 'scm.reviewWorkspace.materializePrepared', surface: 'cli' },
+  { actionId: 'connectedServices.authentication.submitManual', approvalActionId: 'connectedServices.authentication.submitManual', surface: 'mcp' },
 ] as const)(
-  'reports $approvalActionId approval while retaining $actionId result on the original request', async ({ actionId, approvalActionId }) => {
+  'reports $approvalActionId approval while retaining $actionId result on the original $surface request', async ({ actionId, approvalActionId, surface }) => {
   const owner = createSignedRootActionApprovalAcknowledgement();
   const approval = { kind: 'approval_request_created' as const, artifactId: 'manual-approval',
     actionId: approvalActionId };
@@ -91,7 +92,7 @@ it.each([
   const notices: unknown[] = [];
   let settled = false;
   const result: ActionExecuteResult = { ok: true, result: { status: 'connected', attemptId: 'manual-attempt' } };
-  const execution = owner.execute({ actionId, surface: 'cli', signal: new AbortController().signal,
+  const execution = owner.execute({ actionId, surface, signal: new AbortController().signal,
     onApprovalRequested: notice => { notices.push(notice); },
     // The injected execution port represents admitted native work. Keep its
     // approval publication and effect completion in their real order.

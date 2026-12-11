@@ -75,7 +75,14 @@ export function createSignedRootActionApprovalAcknowledgement() {
       onApprovalRequested?: (approval: ActionApprovalRequestCreatedResult) => void;
       run(signal: AbortSignal, progress?: ActionExecutorContext['operationOwnerUpdate']): Promise<ActionExecuteResult>;
     }>): Promise<ActionExecuteResult> {
-      if (args.surface !== 'cli') return await args.run(args.signal);
+      const reportApproval = (update: ApprovalUpdate) => {
+        if (update.progress?.phase === 'waiting_for_approval' && update.progress.approval) {
+          args.onApprovalRequested?.(update.progress.approval);
+        }
+      };
+      if (args.surface === 'mcp') {
+        return await args.run(args.signal, args.onApprovalRequested ? { update: reportApproval } : undefined);
+      }
       return await retain<ActionExecuteResult>({
         actionId: args.actionId, signal: args.signal, preserveContributedResult: true,
         run: (signal, acknowledge) => args.run(signal ?? args.signal, { update: (update) => {
@@ -85,9 +92,7 @@ export function createSignedRootActionApprovalAcknowledgement() {
           }
           // The original request still owns completion. Report Ask to its
           // live CLI presenter, including Actions with private results.
-          if (update.progress?.phase === 'waiting_for_approval' && update.progress.approval) {
-            args.onApprovalRequested?.(update.progress.approval);
-          }
+          reportApproval(update);
         } }),
       });
     },

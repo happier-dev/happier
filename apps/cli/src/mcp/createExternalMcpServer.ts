@@ -7,7 +7,8 @@ import { isActionExecutableFromStandaloneMcp } from '@happier-dev/protocol/actio
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
-import type { ActionId } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
@@ -57,6 +58,14 @@ import { logger } from '@/ui/logger';
 
 const REGISTRY_ACTION_ID_SET: ReadonlySet<string> = new Set(REGISTRY_ACTION_IDS_V1);
 const publicActionIdCache = new Map<string, boolean>();
+
+function relaySignedRootApproval(observer: ActionExecutorContext['operationOwnerUpdate']) {
+  if (!observer) return;
+  return (approval: ActionApprovalRequestCreatedResult) => {
+    observer.update({ progress: { phase: 'waiting_for_approval', approval } });
+  };
+}
+
 function isPublicActionIdCached(id: string): boolean {
   const cached = publicActionIdCache.get(id);
   if (cached !== undefined) return cached;
@@ -261,7 +270,7 @@ export function createExternalMcpServer(params: Readonly<{
                 ? { expectedContributorOccurrenceId: request.expectedContributorOccurrenceId } : {}) } : request.input,
               surface: 'mcp', target: actionTarget,
               ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
-            }, { ...options, target });
+            }, { ...options, target, onApprovalRequested: relaySignedRootApproval(context?.operationOwnerUpdate) });
             return { matched: true, result };
           }
           if (daemonControlTarget === null) return { matched: true, result: daemonRelayUnavailable(request.actionId, 'target_absent') };
@@ -412,6 +421,7 @@ export function createExternalMcpServer(params: Readonly<{
             }, {
               ...(daemonControlTarget ? { target: daemonControlTarget } : {}),
               ...(context?.signal ? { signal: context.signal } : {}),
+              onApprovalRequested: relaySignedRootApproval(context?.operationOwnerUpdate),
             });
             if (actionId === 'session.target.primary.set' && result.ok) {
               const cursor = result.result;

@@ -48,6 +48,7 @@ type ActionExecutorLike = Readonly<{
       actionRequestId?: string | null;
       signal?: AbortSignal;
       onWaitSnapshot?: (snapshot: unknown) => void | Promise<void>;
+      operationOwnerUpdate?: ActionExecutorContext['operationOwnerUpdate'];
       expectedContributorOccurrenceId?: string;
       sessionListAccess?: 'current_session' | 'led_subtree';
       reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1;
@@ -84,6 +85,7 @@ export type ResolveActionOptionsInput = Readonly<{
 export type ActionToolExecutionOptions = Readonly<{
   signal?: AbortSignal;
   onWaitSnapshot?: (snapshot: unknown) => void | Promise<void>;
+  operationOwnerUpdate?: ActionExecutorContext['operationOwnerUpdate'];
   approvalOrigin?: ApprovalRequestOriginV1 | null;
   /** Host-stamped invocation identity; independent from descriptive transcript provenance. */
   actionRequestId?: string | null;
@@ -162,6 +164,7 @@ async function buildActionExecutorContext(params: Readonly<{
   sessionListAccess?: 'current_session' | 'led_subtree';
   reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1;
   onWaitSnapshot?: (snapshot: unknown) => void | Promise<void>;
+  operationOwnerUpdate?: ActionExecutorContext['operationOwnerUpdate'];
 }>> {
   const shouldReadCallerPermissionMode = (params.surface === 'agent' || params.surface === 'voice')
     && typeof params.resolveCallerPermissionMode === 'function';
@@ -240,6 +243,7 @@ async function buildActionExecutorContext(params: Readonly<{
     ...(signal ? { signal } : {}),
     ...(nativeRealtimeInput ? { nativeRealtimeInput: true as const } : {}),
     ...(params.options?.onWaitSnapshot ? { onWaitSnapshot: params.options.onWaitSnapshot } : {}),
+    ...(params.options?.operationOwnerUpdate ? { operationOwnerUpdate: params.options.operationOwnerUpdate } : {}),
     ...(actionRequestId ? { actionRequestId } : {}),
     ...(callerPermissionMode ? { callerPermissionMode } : {}),
     ...(hasActiveTurnPermissionWitnessResolver
