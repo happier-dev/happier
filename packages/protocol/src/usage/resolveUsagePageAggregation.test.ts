@@ -1010,6 +1010,50 @@ describe('resolveUsagePageAggregation', () => {
     expect(arrived.results[0]?.coach).toMatchObject({ asOfMs: nowMs, currentness: 'current' });
     expect(UsageQueryBatchResultSchema.safeParse(arrived).success).toBe(true);
   });
+  it('keeps accounting-backed Coach findings stale after a failed compact replacement', () => {
+    const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 300 }, session: 'session',
+      includeSessionEvidence: true, includeCoach: true, includeWorkEvidence: false });
+    const cost = accounting.totals.cost;
+    const rich = UsageAnalyticsQueryResponseSchema.parse({ ...accounting, contributions: [100, 200].map((cacheRead, index) => {
+      const requestTokens = { ...tokens, cacheRead, cacheWrite: 100, total: tokens.total + cacheRead + 100 };
+      return { id: `request-${index}`, sessionId: 'session', turnId: `turn-${index}`, modelId: 'claude-sonnet-4-5',
+        agentId: 'claude', source: 'native', observedAtMs: 150 + index * 50, eventCount: 1,
+        machineId: null, projectKey: null, workspaceId: null, tokens: requestTokens, tokenCategories: requestTokens, cost };
+    }) });
+    const evidence = { query, asOfMs: 300, detail: { status: 'partial' as const },
+      coachSessionCoverage: { selected: 1, admitted: 1 } };
+    const first = resolveUsagePageAggregation({ queries: [query], nowMs: 300,
+      accounting: [{ query, value: rich, status: 'available', asOfMs: 300 }], howYouWork: [evidence],
+    }, bundledUsageModelPriceCatalog);
+    const original = first.results[0]!.coach!;
+    expect(original.findings.map(row => row.detectorId)).toEqual(['context_bloat', 'cache_economics']);
+    const compact = projectUsageAnalyticsSummary(rich, usageQueryToAnalyticsRequest(query, 300));
+    const previous = { ...first, results: first.results.map(slice => ({ ...slice, accounting: compact })) };
+    const failedRead = { queries: [query], nowMs: 310, previous,
+      accounting: [{ query, status: 'error' as const, errorCode: 'database_transaction_timeout' }],
+      howYouWork: [{ ...evidence, asOfMs: 310 }],
+    };
+    const failedBatch = resolveUsagePageAggregation(failedRead, bundledUsageModelPriceCatalog);
+    const failed = failedBatch.results[0]!;
+    expect(failed.accounting?.totals).toEqual(compact.totals);
+    expect(failed.sources).toContainEqual(expect.objectContaining({ source: 'accounting', errorCode: 'database_transaction_timeout' }));
+    expect(failed.coach).toMatchObject({ currentness: 'stale', asOfMs: original.asOfMs,
+      findings: original.findings.map(finding => ({ evidenceKey: finding.evidenceKey, currentness: 'stale', remedy: null, action: null })) });
+    expect(UsageQueryBatchResultSchema.safeParse(failedBatch).success).toBe(true);
+    const retried = resolveUsagePageAggregation({ ...failedRead, previous: failedBatch,
+      accounting: [{ ...failedRead.accounting[0]!, value: failed.accounting }],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    expect(retried.coach?.findings).toEqual(failed.coach?.findings);
+    const withdrawn = resolveUsagePageAggregation({ ...failedRead,
+      howYouWork: [{ query, asOfMs: 310, detail: { status: 'unknown' }, coachSessionCoverage: { selected: 1, admitted: 0 } }],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    expect(withdrawn.coach?.findings).toEqual([]);
+    const recovered = resolveUsagePageAggregation({ ...failedRead, previous: failedBatch,
+      accounting: [{ query, status: 'available', value: rich, asOfMs: 310 }],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    expect(recovered.coach).toMatchObject({ currentness: 'current', asOfMs: 310,
+      findings: original.findings.map(finding => ({ evidenceKey: finding.evidenceKey, currentness: 'current' })) });
+  });
   it('keeps relative accounting comparisons exact while older private charts and Coach evidence are retained during refresh', () => {
     const nowMs = Date.UTC(2026, 9, 13, 12);
     const laterMs = nowMs + 797_526;

@@ -833,8 +833,9 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const sourceStates = (input.sources ?? []).filter(source => !source.source.startsWith('quota:')
       || query.includeQuota !== false && !input.quotaByQuery && !quota?.sources);
     const priorAccountingSource = prior?.accounting ? prior.sources.find(source => source.source === 'accounting') : undefined;
-    const snapshot = projectPrices(retainAccountingOnReadFailure(observed, prior?.accounting,
-      priorAccountingSource?.asOfMs, prior && readUsageAccountingReadAtMs(prior)));
+    const retainedAccounting = retainAccountingOnReadFailure(observed, prior?.accounting,
+      priorAccountingSource?.asOfMs, prior && readUsageAccountingReadAtMs(prior));
+    const snapshot = projectPrices(retainedAccounting);
     const readPeriod = observed?.period ?? (input.nowMs !== undefined ? resolveUsageQueryPeriod(query, input.nowMs)
       : 'relative' in query.period ? snapshot?.value?.coverage?.range ?? query.period : query.period);
     // A failed refresh retains the prior accounting window as well as its
@@ -966,8 +967,22 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const coachEndMs = endMs ?? coachAsOfMs;
     const coachCurrentness = coachAsOfMs === null ? 'unknown' : detailSnapshot?.errorCode || snapshot?.status === 'error' || snapshot?.status === 'stale' ? 'stale'
       : snapshot?.status === 'available' || admittedDetail ? 'current' : 'unknown';
+    const priorCoachInputs = (prior as ProjectedUsageSlice | undefined)?.[usagePageProjections]?.coach.inputs;
+    // Compact delivery retains accounting totals, but lacks the requests needed
+    // to re-evaluate Coach. Keep the witnessed evaluation if private admission
+    // is unchanged. Newly read or withdrawn private evidence still takes effect.
+    const retainedCoachAccounting = retainedAccounting?.status === 'error' && retainedAccounting.value !== undefined
+      && retainedAccounting.value === prior?.accounting && retainedAccounting.value.contributions === undefined
+      && canRetainUsageReadFailure(retainedAccounting.errorCode) && canRetainDetail && admittedDetail
+      && priorCoachInputs?.hasDetail === true
+      && priorCoachInputs.selectedSessions === detailSnapshot?.coachSessionCoverage?.selected
+      && priorCoachInputs.admittedSessions === detailSnapshot?.coachSessionCoverage?.admitted
+      && priorCoachInputs.unreadSessions === detailSnapshot?.coachSessionCoverage?.notRead
+      && sameStrictJsonValue(priorCoachInputs.permissions ?? null, admittedDetail.permissions ?? null)
+      && sameStrictJsonValue(priorCoachInputs.evidence ?? null, coachEvidence ?? null) ? prior?.coach : undefined;
     // Source-only initial progress has no observed Coach evidence to retain.
-    const retainedCoach = coachPreferences === null || retainedDetail?.coach?.asOfMs === null ? undefined : retainedDetail?.coach;
+    const priorCoach = retainedDetail?.coach ?? retainedCoachAccounting;
+    const retainedCoach = coachPreferences === null || priorCoach?.asOfMs === null ? undefined : priorCoach;
     const coachSessionCoverage = (detailAuthorized ? detailSnapshot?.coachSessionCoverage : undefined) ?? retainedCoach?.sessionCoverage;
     const coachFacts = projectAdmittedUsageInputs<UsagePageProjections['coach']['value']>(admitted?.coach, {
       accounting: snapshot?.value, evidence: coachEvidence, hasDetail: admittedDetail !== undefined,
