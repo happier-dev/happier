@@ -118,11 +118,21 @@ type MachineSetupApprovalEntry = Readonly<{ target: MachineSetupApplyTargetV1; r
 /** The admitting host's prepared review for each Apply target, as delivered at `request.preview.deploymentReview`. */
 function readMachineSetupApprovalEntries(targets: readonly MachineSetupApprovalTarget[], preview: unknown): MachineSetupApprovalEntry[] {
     const scripts = readRecord(readRecord(preview).deploymentReview).scripts;
-    const reviews = Array.isArray(scripts) ? scripts.map(readRecord) : [];
+    const reviewsByKey = new Map<string, Record<string, unknown>>();
+    if (Array.isArray(scripts)) {
+        for (const raw of scripts) {
+            const candidate = readRecord(raw);
+            if (typeof candidate.targetIndex === 'number'
+                && typeof candidate.homeId === 'string'
+                && typeof candidate.machineId === 'string') {
+                const key = `${candidate.targetIndex}\u0000${candidate.homeId}\u0000${candidate.machineId}`;
+                if (!reviewsByKey.has(key)) reviewsByKey.set(key, candidate);
+            }
+        }
+    }
     return targets.flatMap((target, targetIndex) => {
         if (!('recipePlans' in target)) return [];
-        const entry = reviews.find(candidate => candidate.targetIndex === targetIndex
-            && candidate.homeId === target.homeId && candidate.machineId === target.machineId);
+        const entry = reviewsByKey.get(`${targetIndex}\u0000${target.homeId}\u0000${target.machineId}`);
         const review = readMachineSetupPlanScriptReviewFacts(entry?.review);
         const resolved = Array.isArray(entry?.resolvedSources) ? entry.resolvedSources.map(source =>
             source === null ? { success: true as const, data: null } : MachineSetupResolvedSourceEntryV1Schema.safeParse(source)) : null;
@@ -187,8 +197,9 @@ function MachineSetupRecipePreview(props: Readonly<{ request?: ApprovalSummaryIn
     const entries = React.useMemo(() => readMachineSetupApprovalEntries(targets, props.preview), [targets, props.preview]);
     const scripts = useMachineSetupApprovalScripts(entries, props.serverId);
     const machines = useMachineListForServer(props.serverId ?? '', targets.length > 0 && props.serverId !== null, true, 'name');
+    const machinesById = React.useMemo(() => new Map((machines ?? []).map(machine => [machine.id, machine])), [machines]);
     const nameOf = React.useCallback((machineId: string) =>
-        getMachineDisplayName(machines?.find(machine => machine.id === machineId), machines ?? []) ?? t('common.unknown'), [machines]);
+        getMachineDisplayName(machinesById.get(machineId), machines ?? []) ?? t('common.unknown'), [machines, machinesById]);
     const groups = groupMachineSetupChanges(targets, scripts);
     return groups.length > 0 ? <>{groups.map(group => (
         <MachineSetupChangeGroupRow key={group.kind} group={group} testID={`approvals.preview.${group.kind}`}

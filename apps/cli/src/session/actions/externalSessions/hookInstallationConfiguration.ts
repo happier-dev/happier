@@ -964,11 +964,14 @@ export async function readExternalSessionHookInstallationConfigSnapshot(
         input.targets,
     );
     if (!targets) return { ok: false, code: 'invalid_target_path' };
+    const persistence = input.persistence ?? {};
+    const reads = await Promise.all(targets.map((target) => readTarget(target, persistence)));
     const snapshotTargets: ExternalSessionHookInstallationConfigSnapshot[
         'targets'
     ][number][] = [];
-    for (const target of targets) {
-        const read = await readTarget(target, input.persistence ?? {});
+    for (let i = 0; i < targets.length; i += 1) {
+        const target = targets[i]!;
+        const read = reads[i]!;
         if (read.kind === 'invalid') {
             return { ok: false, code: 'invalid_config' };
         }
@@ -1175,13 +1178,15 @@ async function prepareMutations(input: Readonly<{
     | Readonly<{ ok: false; code: ExternalSessionHookInstallationActionErrorCode }>
 > {
     const persistence = input.actionInput.persistence ?? {};
+    const targetReads = await Promise.all(input.targets.map((target) => readTarget(target, persistence)));
     const mutations: TargetMutation[] = [];
     const inputIdentities: Array<Readonly<{
         targetId: string;
         inputIdentity: string;
     }>> = [];
-    for (const target of input.targets) {
-        const targetRead = await readTarget(target, persistence);
+    for (let i = 0; i < input.targets.length; i += 1) {
+        const target = input.targets[i]!;
+        const targetRead = targetReads[i]!;
         if (targetRead.kind === 'invalid') {
             return { ok: false, code: 'invalid_config' };
         }

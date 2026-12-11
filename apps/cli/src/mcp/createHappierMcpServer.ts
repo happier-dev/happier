@@ -1213,16 +1213,22 @@ export function createHappierMcpServer(
         if (result.ok) {
           const images: { type: 'image'; data: string; mimeType: string }[] = [];
           if (typeof requestedActionId === 'string' && requestedActionId.startsWith('browser.context.')) {
-            for (const media of readFastToolBrowserResultMedia(result.result)) {
+            const browserMedia = readFastToolBrowserResultMedia(result.result);
+            if (browserMedia.length > 0) {
               if (!client.sessionId) throw new SessionMediaUnavailableError();
-              const verified = await verifySessionStructuredImageInput({
-                cwd: workingDirectory ?? process.cwd(),
-                sessionId: client.sessionId,
-                image: browserMediaToStructuredImageInput(media),
-                maxBytes: configuration.filesUploadMaxFileBytes,
-              });
-              if (verified.status !== 'verified') throw new BrowserMediaUnavailableError();
-              images.push({ type: 'image', data: verified.bytes.toString('base64'), mimeType: verified.mimeType });
+              const sessionId = client.sessionId;
+              const cwd = workingDirectory ?? process.cwd();
+              const verifiedImages = await Promise.all(browserMedia.map(async (media) => {
+                const verified = await verifySessionStructuredImageInput({
+                  cwd,
+                  sessionId,
+                  image: browserMediaToStructuredImageInput(media),
+                  maxBytes: configuration.filesUploadMaxFileBytes,
+                });
+                if (verified.status !== 'verified') throw new BrowserMediaUnavailableError();
+                return { type: 'image' as const, data: verified.bytes.toString('base64'), mimeType: verified.mimeType };
+              }));
+              images.push(...verifiedImages);
             }
           }
           if (typeof requestedActionId === 'string' && requestedActionId.trim() === 'computer.capture') {

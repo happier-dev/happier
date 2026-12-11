@@ -100,24 +100,36 @@ export function createRoleActionExecutor(params: Readonly<{
         .filter(report => report.ownerAccountId === params.accountId && report.sessionId !== request.sessionId);
       if (reports.length === 0) return { updatedSessionIds: [] };
       const current = readSessionRolesV1(metadata) ?? undefined;
-      const inventory = await measurePhase('sources', async () => {
-        const inventory = await listEntries(context.signal);
-        if (inventory.status !== 'ready') refuse('role_source_incomplete');
-        return inventory;
-      });
-      const settingsOverrides = await measurePhase('settings', () => readSettingsOverrides(context.signal));
-      if (!params.readRoleSnapshotInputs) refuse('target_unavailable');
-      const engineInputs = await measurePhase('engine', () => params.readRoleSnapshotInputs!(metadata as Record<string, unknown>, context));
+      const readRoleSnapshotInputs = params.readRoleSnapshotInputs;
+      const [inventoryOutcome, settingsOutcome, engineOutcome] = await Promise.all([
+        measurePhase('sources', async () => {
+          const inventory = await listEntries(context.signal);
+          if (inventory.status !== 'ready') refuse('role_source_incomplete');
+          return inventory;
+        }).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })),
+        measurePhase('settings', () => readSettingsOverrides(context.signal))
+          .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })),
+        readRoleSnapshotInputs
+          ? measurePhase('engine', () => readRoleSnapshotInputs(metadata as Record<string, unknown>, context))
+              .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+          : Promise.resolve({ ok: true as const, value: null }),
+      ]);
+      if (!inventoryOutcome.ok) throw inventoryOutcome.error;
+      if (!settingsOutcome.ok) throw settingsOutcome.error;
+      if (!readRoleSnapshotInputs) refuse('target_unavailable');
+      if (!engineOutcome.ok) throw engineOutcome.error;
+      const inventory = inventoryOutcome.value;
+      const settingsOverrides = settingsOutcome.value;
+      const engineInputs = engineOutcome.value!;
       const roles = resolveRolesSnapshotV1({ roleSourceInventory: inventory, settingsOverrides, sessionRoles: current, ...engineInputs });
       const configuration = SessionRoleConfigurationV1Schema.parse(snapshotSessionRolesAtSpawnV1({
         leadSessionId: request.sessionId, roles, notes: current?.notes,
       }));
-      const updatedSessionIds: string[] = [];
-      for (const report of reports) {
+      const updatedSessionIds = await Promise.all(reports.map(async (report) => {
         context.signal?.throwIfAborted();
         await measurePhase('recipient', () => writeReportSessionRoles(report.sessionId, configuration, context), report.sessionId);
-        updatedSessionIds.push(report.sessionId);
-      }
+        return report.sessionId;
+      }));
       return { updatedSessionIds };
     }
     if (actionId === 'session.role.set') {
@@ -149,11 +161,13 @@ export function createRoleActionExecutor(params: Readonly<{
       if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) refuse('session_target_unavailable');
       writeSessionRoleIdV1ToMetadata(metadata as Record<string, unknown>, roleId);
       const snapshot = readSessionRolesV1(metadata) ?? undefined;
-      const settingsOverrides = await readSettingsOverrides(context.signal);
       // Built-ins and complete inherited bodies are already authoritative.
       // Fresh external policy needs only the requested and current identities.
       const roleIds = editSourceIds(snapshot, [roleId, snapshot?.roleId]);
-      const inventory = roleIds.length ? await listEntries(context.signal, { roleIds }) : undefined;
+      const [settingsOverrides, inventory] = await Promise.all([
+        readSettingsOverrides(context.signal),
+        roleIds.length ? listEntries(context.signal, { roleIds }) : Promise.resolve(undefined),
+      ]);
       const readCandidate = () => {
         const metadata = readSessionMetadata();
         if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) refuse('session_target_unavailable');
@@ -206,8 +220,10 @@ export function createRoleActionExecutor(params: Readonly<{
       // These edits need the selected/edited roles' policy, not every unrelated
       // document. Built-in policy and overrides are already held by the Session.
       const roleIds = editSourceIds(snapshot, [snapshot?.roleId, 'roleId' in request ? request.roleId : undefined]);
-      const inventory = roleIds.length ? await listEntries(context.signal, { roleIds }) : undefined;
-      const settingsOverrides = await readSettingsOverrides(context.signal);
+      const [inventory, settingsOverrides] = await Promise.all([
+        roleIds.length ? listEntries(context.signal, { roleIds }) : Promise.resolve(undefined),
+        readSettingsOverrides(context.signal),
+      ]);
       const layers = { roleSourceInventory: inventory, settingsOverrides };
       const readCandidate = () => {
         const metadata = readSessionMetadata();

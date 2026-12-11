@@ -181,9 +181,7 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 const oauthAccounts = profile.data.connectedAccountsV4.filter(row => row.kind !== 'token');
                 if (oauthAccounts.length === 0) return true;
                 const machineIds = storage.getState().machineListByServerId[account.serverId]?.map(machine => machine.id) ?? [];
-                let allConfirmed = true;
-                for (const connected of oauthAccounts) {
-                    let confirmed = false;
+                const confirmations = await Promise.all(oauthAccounts.map(async (connected: (typeof oauthAccounts)[number]) => {
                     for (const machineId of machineIds) {
                         const result = await runConnectedAccountControlCommand({
                             serverId: account.serverId, machineId, assertCurrent: () => account.assertCurrent(),
@@ -192,13 +190,12 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                             signal: context.signal,
                         }).catch(() => null);
                         if (result?.status === 'remoteOnly' && result.remoteStatus === 'remoteRevoked') {
-                            confirmed = true;
-                            break;
+                            return true;
                         }
                     }
-                    if (!confirmed) allConfirmed = false;
-                }
-                return allConfirmed;
+                    return false;
+                }));
+                return confirmations.every(Boolean);
             },
             deleteCurrentAccount: options => deleteCurrentAccount(account.credentials, {
                 ...options,

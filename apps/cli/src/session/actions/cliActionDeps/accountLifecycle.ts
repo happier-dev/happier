@@ -34,25 +34,22 @@ async function revokeOauthBeforeErasure(params: Readonly<{ credentials: StoredCr
     if (accounts.length === 0) return true;
     const machines = await fetchAccountMachineReplacements({ credentials: params.credentials, serverUrl: params.serverUrl });
     if (!machines?.length) return false;
-    let allConfirmed = true;
-    for (const account of accounts) {
-      let confirmed = false;
+    const confirmations = await Promise.all(accounts.map(async (account) => {
       for (const machine of machines) {
         const command = ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId: machine.id,
           command: { operation: 'revokeAccount', account: account.ref, cleanupGroupReferences: false,
             remoteOnlyForErasure: true } });
         const result = await callMachineRpc({ credentials: params.credentials, serverUrl: params.serverUrl,
-          machineId: machine.id, method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
+          machineId: command.machineId, method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
           request: command, signal: params.signal }).then(value => ConnectedAccountDaemonControlResponseSchema.safeParse(value))
           .catch(() => null);
         if (result?.success && result.data.status === 'remoteOnly' && result.data.remoteStatus === 'remoteRevoked') {
-          confirmed = true;
-          break;
+          return true;
         }
       }
-      if (!confirmed) allConfirmed = false;
-    }
-    return allConfirmed;
+      return false;
+    }));
+    return confirmations.every(Boolean);
   } catch {
     return false;
   }

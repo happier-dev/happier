@@ -479,32 +479,76 @@ function projectObjectInputSchema(input: JsonSchemaObject, document: JsonSchemaO
         const rawBranches = schema[key];
         if (!Array.isArray(rawBranches)) continue;
         const branches = rawBranches.map(branch => projectObjectInputSchema(asObject(branch) ?? {}, document, visited));
-        const names = new Set(branches.flatMap(branch => Object.keys(asObject(branch.properties) ?? {})));
+        const branchProperties = branches.map(branch => asObject(branch.properties) ?? {});
+        const names = new Set<string>();
+        for (const fields of branchProperties) {
+            for (const fieldName of Object.keys(fields)) names.add(fieldName);
+        }
         const projectedProperties: Record<string, unknown> = {};
         for (const name of names) {
-            const alternatives = branches.flatMap(branch => {
-                const fields = asObject(branch.properties) ?? {};
-                if (Object.hasOwn(fields, name)) return [fields[name]];
-                if (key === 'allOf') return [];
-                // An open alternative can accept a field declared by another
-                // branch, so its additional-property schema must also be allowed.
-                return branch.additionalProperties === false ? [] : [branch.additionalProperties ?? {}];
-            });
+            const alternatives: unknown[] = [];
+            for (let i = 0; i < branches.length; i += 1) {
+                const fields = branchProperties[i]!;
+                if (Object.hasOwn(fields, name)) {
+                    alternatives.push(fields[name]);
+                } else if (key !== 'allOf') {
+                    // An open alternative can accept a field declared by another
+                    // branch, so its additional-property schema must also be allowed.
+                    const branch = branches[i]!;
+                    if (branch.additionalProperties !== false) {
+                        alternatives.push(branch.additionalProperties ?? {});
+                    }
+                }
+            }
             if (alternatives.length <= 1) {
                 projectedProperties[name] = alternatives[0];
             } else {
-                const unique = [...new Map(alternatives.map(value => [JSON.stringify(value), value])).values()];
-                projectedProperties[name] = unique.length === 1 ? unique[0] : { [key === 'allOf' ? 'allOf' : 'anyOf']: unique };
+                const first = alternatives[0];
+                let allSameRef = true;
+                for (let i = 1; i < alternatives.length; i += 1) {
+                    if (alternatives[i] !== first) {
+                        allSameRef = false;
+                        break;
+                    }
+                }
+                if (allSameRef) {
+                    projectedProperties[name] = first;
+                } else {
+                    const uniqueByJson = new Map<string, unknown>();
+                    for (const value of alternatives) {
+                        const serialized = JSON.stringify(value);
+                        if (!uniqueByJson.has(serialized)) uniqueByJson.set(serialized, value);
+                    }
+                    const unique = [...uniqueByJson.values()];
+                    projectedProperties[name] = unique.length === 1 ? unique[0] : { [key === 'allOf' ? 'allOf' : 'anyOf']: unique };
+                }
             }
         }
-        properties = Object.fromEntries([...new Set([...Object.keys(properties), ...names])].map(name => {
-            if (!Object.hasOwn(properties, name)) return [name, projectedProperties[name]];
-            if (!Object.hasOwn(projectedProperties, name)) return [name, properties[name]];
-            return [name, { allOf: [properties[name], projectedProperties[name]] }];
-        }));
-        const branchRequired = branches.map(requiredFields);
-        for (const name of branchRequired.flat()) {
-            if (key === 'allOf' || branchRequired.every(fields => fields.includes(name))) required.add(name);
+        const mergedProperties: Record<string, unknown> = { ...properties };
+        for (const name of names) {
+            if (!Object.hasOwn(mergedProperties, name)) {
+                mergedProperties[name] = projectedProperties[name];
+            } else {
+                mergedProperties[name] = { allOf: [mergedProperties[name], projectedProperties[name]] };
+            }
+        }
+        properties = mergedProperties;
+        if (key === 'allOf') {
+            for (const branch of branches) {
+                for (const name of requiredFields(branch)) required.add(name);
+            }
+        } else if (branches.length > 0) {
+            const branchRequiredSets = branches.map(branch => new Set(requiredFields(branch)));
+            for (const name of branchRequiredSets[0]!) {
+                let inAll = true;
+                for (let i = 1; i < branchRequiredSets.length; i += 1) {
+                    if (!branchRequiredSets[i]!.has(name)) {
+                        inAll = false;
+                        break;
+                    }
+                }
+                if (inAll) required.add(name);
+            }
         }
         const closed = (branch: JsonSchemaObject) => branch.additionalProperties === false && branch.patternProperties === undefined;
         if (result.additionalProperties === undefined && branches.length > 0

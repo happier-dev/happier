@@ -162,12 +162,17 @@ export async function continueConfidentialActionInputs(input: ConfidentialContin
     }
     if (execution.ok && input.remember) {
       const choices = new Map(input.remember.map(entry => [entry.path, entry]));
+      const tasks: Promise<void>[] = [];
       for (const [index, entry] of continuation.choices.entries()) {
         const choice = choices.get(entry.path);
         if (choice !== undefined && entry.choice.kind === 'once') {
-          remember[index] = { path: entry.path, ...await rememberOnceValue(input, entry.choice.value, choice.name, choice.storeIn) };
+          const value = entry.choice.value;
+          tasks.push(rememberOnceValue(input, value, choice.name, choice.storeIn).then(result => {
+            remember[index] = { path: entry.path, ...result };
+          }));
         }
       }
+      await Promise.all(tasks);
     }
     return { execution, remember };
   } finally {

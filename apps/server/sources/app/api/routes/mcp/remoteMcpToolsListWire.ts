@@ -33,8 +33,10 @@ export interface RemoteMcpGzipTail {
 
 export interface RemoteMcpToolsListCatalog {
     readonly wireTools: readonly RemoteMcpWireTool[];
+    readonly wireToolJsonStrings: readonly string[];
     readonly wireToolsUtf8Buffer: Buffer;
     readonly compactWireTools: readonly RemoteMcpWireTool[];
+    readonly compactWireToolJsonStrings: readonly string[];
     readonly compactWireToolsUtf8Buffer: Buffer;
     getGzipTail(): RemoteMcpGzipTail;
     getCompactGzipTail(): RemoteMcpGzipTail;
@@ -449,9 +451,11 @@ export function createRemoteMcpToolsListCatalog(
     tools: readonly RemoteMcpWireTool[],
 ): RemoteMcpToolsListCatalog {
     const wireTools = Object.freeze([...tools]);
-    const wireToolsUtf8Buffer = Buffer.from(JSON.stringify(wireTools), "utf8");
+    const wireToolJsonStrings = Object.freeze(wireTools.map((tool) => JSON.stringify(tool)));
+    const wireToolsUtf8Buffer = Buffer.from(`[${wireToolJsonStrings.join(",")}]`, "utf8");
     let cachedGzipTail: RemoteMcpGzipTail | null = null;
     let cachedCompactTools: readonly RemoteMcpWireTool[] | null = null;
+    let cachedCompactToolJsonStrings: readonly string[] | null = null;
     let cachedCompactUtf8Buffer: Buffer | null = null;
     let cachedCompactGzipTail: RemoteMcpGzipTail | null = null;
     let cachedCompactBrotliPrefixLoader: ((resultPrefixUtf8: Buffer) => Promise<Buffer>) | null = null;
@@ -475,19 +479,31 @@ export function createRemoteMcpToolsListCatalog(
         return cachedCompactTools;
     };
 
+    const getCompactToolJsonStrings = (): readonly string[] => {
+        if (cachedCompactToolJsonStrings !== null) {
+            return cachedCompactToolJsonStrings;
+        }
+        cachedCompactToolJsonStrings = Object.freeze(getCompactTools().map((tool) => JSON.stringify(tool)));
+        return cachedCompactToolJsonStrings;
+    };
+
     const getCompactUtf8Buffer = (): Buffer => {
         if (cachedCompactUtf8Buffer !== null) {
             return cachedCompactUtf8Buffer;
         }
-        cachedCompactUtf8Buffer = Buffer.from(JSON.stringify(getCompactTools()), "utf8");
+        cachedCompactUtf8Buffer = Buffer.from(`[${getCompactToolJsonStrings().join(",")}]`, "utf8");
         return cachedCompactUtf8Buffer;
     };
 
     return Object.freeze({
         wireTools,
+        wireToolJsonStrings,
         wireToolsUtf8Buffer,
         get compactWireTools() {
             return getCompactTools();
+        },
+        get compactWireToolJsonStrings() {
+            return getCompactToolJsonStrings();
         },
         get compactWireToolsUtf8Buffer() {
             return getCompactUtf8Buffer();
@@ -610,17 +626,17 @@ function parseRemoteMcpToolsListParams(rawParams: unknown): ParsedToolsListOptio
     };
 }
 
-function filterToolsByQuery(
-    tools: readonly RemoteMcpWireTool[],
+function filterToolJsonStringsByQuery(
+    toolJsonStrings: readonly string[],
     searchHaystacks: readonly string[],
     query: string,
-): readonly RemoteMcpWireTool[] {
+): readonly string[] {
     const tokens = query.toLowerCase().split(/\s+/u).filter(Boolean);
     if (tokens.length === 0) {
-        return tools;
+        return toolJsonStrings;
     }
-    const matched: RemoteMcpWireTool[] = [];
-    for (let i = 0; i < tools.length; i += 1) {
+    const matched: string[] = [];
+    for (let i = 0; i < toolJsonStrings.length; i += 1) {
         const haystack = searchHaystacks[i]!;
         let allMatch = true;
         for (let t = 0; t < tokens.length; t += 1) {
@@ -630,7 +646,7 @@ function filterToolsByQuery(
             }
         }
         if (allMatch) {
-            matched.push(tools[i]!);
+            matched.push(toolJsonStrings[i]!);
         }
     }
     return matched;
@@ -713,8 +729,10 @@ export async function sendRemoteMcpToolsListResponse(input: Readonly<{
     }
 
     // Paginated and/or query-filtered path.
-    const baseTools = parsed.compact ? catalog.compactWireTools : catalog.wireTools;
-    const matched = parsed.query.length > 0 ? filterToolsByQuery(baseTools, catalog.getSearchHaystacks(), parsed.query) : baseTools;
+    const baseToolJsonStrings = parsed.compact ? catalog.compactWireToolJsonStrings : catalog.wireToolJsonStrings;
+    const matched = parsed.query.length > 0
+        ? filterToolJsonStringsByQuery(baseToolJsonStrings, catalog.getSearchHaystacks(), parsed.query)
+        : baseToolJsonStrings;
 
     const offset = parsed.decodedCursor?.o ?? 0;
     if (offset > 0 && offset >= matched.length) {
@@ -737,8 +755,8 @@ export async function sendRemoteMcpToolsListResponse(input: Readonly<{
     const pageSize = isPaginated
         ? (parsed.limit ?? parsed.decodedCursor?.l ?? DEFAULT_REMOTE_MCP_TOOLS_LIST_PAGE_SIZE)
         : matched.length;
-    const pageTools = isPaginated ? matched.slice(offset, offset + pageSize) : matched;
-    const nextOffset = offset + pageTools.length;
+    const pageJsonSlices = isPaginated ? matched.slice(offset, offset + pageSize) : matched;
+    const nextOffset = offset + pageJsonSlices.length;
     const nextCursor = isPaginated && nextOffset < matched.length
         ? encodeToolsListCursor({
             v: 1,
@@ -749,7 +767,7 @@ export async function sendRemoteMcpToolsListResponse(input: Readonly<{
         })
         : undefined;
 
-    const pageToolsUtf8 = Buffer.from(JSON.stringify(pageTools), "utf8");
+    const pageToolsUtf8 = Buffer.from(`[${pageJsonSlices.join(",")}]`, "utf8");
     const suffixUtf8 = nextCursor === undefined
         ? TOOLS_LIST_RESPONSE_SUFFIX_UTF8
         : Buffer.from(`,"nextCursor":${JSON.stringify(nextCursor)}}}`, "utf8");

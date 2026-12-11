@@ -1,8 +1,9 @@
+import { openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { readMachineOutcomeSummaries, type MachineResourceOutcomeV1 } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
 import { kvGet, kvList } from '@/sync/api/account/apiKv';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerFetch } from '@/sync/http/client';
-import { openUiAccountKvJsonRow } from '@/sync/ops/account/accountKvJsonTransport';
+import { createUiAccountKvCipherForStorageContext } from '@/sync/ops/account/accountKvJsonTransport';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
 // The Account KV list endpoint admits up to 1000 rows per page.
@@ -24,8 +25,9 @@ export async function readMachineResourcesOutcomes(
     };
     const request: ServerFetch = (path, init, options) => account.request(path, { ...init, signal: ownedSignal }, options);
     const requestOptions = { request, retry: 'none' as const };
-    const open = (row: Parameters<typeof openUiAccountKvJsonRow>[0]['row']) =>
-      openUiAccountKvJsonRow({ credentials, row, context: { mode: accountMode, encryption }, requireCurrent });
+    const cipher = createUiAccountKvCipherForStorageContext(credentials, { mode: accountMode, encryption });
+    const open = (row: Readonly<{ value: string | null; version: number }>) =>
+      openAccountKvJsonRow({ row, cipher, requireCurrent });
     const outcomes = await readMachineOutcomeSummaries({
       async read(key) {
         const row = await kvGet(credentials, key, requestOptions);
@@ -36,9 +38,10 @@ export async function readMachineResourcesOutcomes(
         let afterKey: string | undefined;
         for (;;) {
           const { items } = await kvList(credentials, { ...requestOptions, prefix, afterKey, limit: KV_PAGE_SIZE });
-          for (const row of items) {
-            const opened = await open(row);
-            if (!opened.tombstone) rows.push({ key: row.key, ...opened });
+          const openedItems = await Promise.all(items.map(open));
+          for (let i = 0; i < items.length; i += 1) {
+            const opened = openedItems[i]!;
+            if (!opened.tombstone) rows.push({ key: items[i]!.key, ...opened });
           }
           if (items.length < KV_PAGE_SIZE) return rows;
           afterKey = items[items.length - 1]!.key;

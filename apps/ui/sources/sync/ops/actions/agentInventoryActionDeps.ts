@@ -146,7 +146,14 @@ function readInventoryLimit(raw: unknown): number | null {
 }
 
 function dedupeById(items: readonly Readonly<{ id: string }>[]): readonly Readonly<{ id: string }>[] {
-    return items.filter((entry, index, all) => all.findIndex((candidate) => candidate.id === entry.id) === index);
+    const seen = new Set<string>();
+    const unique: Readonly<{ id: string }>[] = [];
+    for (const entry of items) {
+        if (seen.has(entry.id)) continue;
+        seen.add(entry.id);
+        unique.push(entry);
+    }
+    return unique;
 }
 
 export type AgentSessionModesListArgs = Readonly<{

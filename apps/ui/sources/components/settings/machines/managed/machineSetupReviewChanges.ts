@@ -93,7 +93,7 @@ export function groupMachineSetupChanges(
     targets: readonly MachineSetupReviewChangeTarget[],
     sourcePresentations?: readonly MachineSetupTargetSourcePresentations[],
 ): MachineSetupChangeGroup[] {
-    const groups = new Map<MachineSetupChangeKind, { lines: Map<string, { machineIds: string[] } & MachineSetupChangeLine>; weights: Map<string, number>; added: number; removed: number }>();
+    const groups = new Map<MachineSetupChangeKind, { lines: Map<string, { machineIds: string[]; seenMachineIds: Set<string> } & MachineSetupChangeLine>; weights: Map<string, number>; added: number; removed: number }>();
     const add = (kind: MachineSetupChangeKind, { machineId, ...change }: LineFacts, weight = 1) => {
         const group = groups.get(kind) ?? { lines: new Map(), weights: new Map(), added: 0, removed: 0 };
         groups.set(kind, group);
@@ -104,21 +104,34 @@ export function groupMachineSetupChanges(
         if (change.removes) group.removed += nextWeight - previousWeight; else group.added += nextWeight - previousWeight;
         const known = group.lines.get(key);
         if (known) {
-            if (!known.machineIds.includes(machineId)) known.machineIds.push(machineId);
+            if (!known.seenMachineIds.has(machineId)) {
+                known.seenMachineIds.add(machineId);
+                known.machineIds.push(machineId);
+            }
             return;
         }
-        group.lines.set(key, { ...change, machineIds: [machineId] });
+        group.lines.set(key, { ...change, machineIds: [machineId], seenMachineIds: new Set([machineId]) });
     };
+    const presentationsByTarget = sourcePresentations
+        ? (() => {
+            const index = new Map<string, MachineSetupTargetSourcePresentations>();
+            for (const presentation of sourcePresentations) {
+                const key = `${presentation.homeId}\u0000${presentation.machineId}`;
+                if (!index.has(key)) index.set(key, presentation);
+            }
+            return index;
+        })()
+        : undefined;
     for (const target of targets) visitMachineSetupTargetChanges(
         target,
         add,
-        sourcePresentations?.find((presentation) =>
-            presentation.homeId === target.homeId && presentation.machineId === target.machineId,
-        ),
+        presentationsByTarget?.get(`${target.homeId}\u0000${target.machineId}`),
     );
     return MACHINE_SETUP_CHANGE_KINDS.flatMap(kind => {
         const group = groups.get(kind);
-        return group ? [{ kind, lines: [...group.lines.values()], added: group.added, removed: group.removed }] : [];
+        return group
+            ? [{ kind, lines: [...group.lines.values()].map(({ seenMachineIds: _seen, ...line }) => line), added: group.added, removed: group.removed }]
+            : [];
     });
 }
 

@@ -30,8 +30,10 @@ import { putSessionAccessGrantInTx, sessionAccessGrantMutationCursorLockOptions 
 import { acquireSessionAccessTransitionCursorLocksInTx } from "@/app/session/access/sessionAccessTransitionEffects";
 import {
     qualifySessionTeamAuthenticationInTx,
+    qualifySessionTeamAuthenticationsInTx,
     type SessionAccessAuthentication,
 } from "@/app/session/access/sessionAccessAuthentication";
+import type { TeamAuthenticationQualificationV1 } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { resolveTeamCredentialBrokerMachineForSaveInTx } from "./brokerMachineEligibility";
 import {
     readTeamCredentialBrokerPlacement,
@@ -46,7 +48,11 @@ import {
     TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
     type TeamCredentialEntitlementDecision,
 } from "./resourceAccess";
-import { resolveTeamCredentialResourceSourceInTx, type TeamCredentialResourceSourceResolution } from "./resourceSourceResolver";
+import {
+    resolveTeamCredentialResourceSourceInTx,
+    resolveTeamCredentialResourceSourcesInTx,
+    type TeamCredentialResourceSourceResolution,
+} from "./resourceSourceResolver";
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { publishNativeCredentialPolicyChangesInTx } from './nativePolicyChanges';
 import { projectTeamCredentialResourceDisplayNameForRecipient } from './privateLabels';
@@ -88,7 +94,114 @@ async function admitSessionBindingOwnerInTx(
 }
 
 function existingSessionCredentialPolicy(tx: Tx, sessionId: string, primaryTeamId: string | null): SessionTeamCredentialPolicyContext {
-    return { primaryTeamId, isVisibleToTeam: async teamId => (await assertSessionTeamReadableGrantInTx({ tx, sessionId, teamId })).ok };
+    const visibilityByTeamId = new Map<string, boolean>();
+    return {
+        primaryTeamId,
+        isVisibleToTeam: async (teamId) => {
+            const cached = visibilityByTeamId.get(teamId);
+            if (cached !== undefined) return cached;
+            const visible = (await assertSessionTeamReadableGrantInTx({ tx, sessionId, teamId })).ok;
+            visibilityByTeamId.set(teamId, visible);
+            return visible;
+        },
+    };
+}
+
+type PreloadedSessionTeamCredentialValidation = Readonly<{
+    resources: Map<string, SessionCredentialResourceRow>;
+    entitlements: Map<string, TeamCredentialEntitlementDecision>;
+    qualificationsByTeamId: ReadonlyMap<string, TeamAuthenticationQualificationV1>;
+    sourcesByResourceId: Map<string, TeamCredentialResourceSourceResolution>;
+}>;
+
+/**
+ * Sequentially resolves resource sources for a batch inside one Prisma tx
+ * without issuing concurrent queries on the same transaction connection.
+ */
+async function resolveResourceSourcesSequentiallyInTx(
+    tx: Tx,
+    resources: readonly SessionCredentialResourceRow[],
+): Promise<Map<string, TeamCredentialResourceSourceResolution>> {
+    const byResourceId = new Map<string, TeamCredentialResourceSourceResolution>();
+    const accountItems: Array<{ resourceId: string; custodianAccountId: string; source: TeamCredentialSourceBindingV1 }> = [];
+    const poolItems: Array<{ resourceId: string; custodianAccountId: string; source: TeamCredentialSourceBindingV1 }> = [];
+    const providerItems: Array<{ resourceId: string; custodianAccountId: string; source: TeamCredentialSourceBindingV1 }> = [];
+    for (const resource of resources) {
+        const parsed = readTeamCredentialSourceBinding(resource.sourceBindingJson);
+        if (!parsed.success) continue;
+        if (parsed.data.kind === "connected_account") {
+            accountItems.push({ resourceId: resource.id, custodianAccountId: resource.custodianAccountId, source: parsed.data });
+        } else if (parsed.data.kind === "connected_pool") {
+            poolItems.push({ resourceId: resource.id, custodianAccountId: resource.custodianAccountId, source: parsed.data });
+        } else {
+            providerItems.push({ resourceId: resource.id, custodianAccountId: resource.custodianAccountId, source: parsed.data });
+        }
+    }
+    for (const group of [providerItems, accountItems, poolItems]) {
+        if (group.length === 0) continue;
+        const resolved = await resolveTeamCredentialResourceSourcesInTx(
+            tx,
+            group.map(({ custodianAccountId, source }) => ({ custodianAccountId, source })),
+        );
+        group.forEach((item, idx) => {
+            byResourceId.set(item.resourceId, resolved[idx]!);
+        });
+    }
+    return byResourceId;
+}
+
+async function preloadSessionTeamCredentialValidationInTx(
+    tx: Tx,
+    input: Readonly<{
+        accountId: string;
+        resourceIds: readonly string[];
+        authentication: SessionAccessAuthentication;
+    }>,
+): Promise<PreloadedSessionTeamCredentialValidation> {
+    const resources = new Map<string, SessionCredentialResourceRow>();
+    for (const chunk of portableQueryChunks({ values: input.resourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.teamCredentialResource.findMany({
+            where: { id: { in: [...chunk] } },
+            select: sessionCredentialResourceSelect(),
+        });
+        for (const row of rows) resources.set(row.id, row);
+    }
+    const loadedList = input.resourceIds
+        .map((id) => resources.get(id))
+        .filter((row): row is SessionCredentialResourceRow => row !== undefined);
+    const entitlements = new Map<string, TeamCredentialEntitlementDecision>();
+    let qualificationsByTeamId: ReadonlyMap<string, TeamAuthenticationQualificationV1> = new Map();
+    let sourcesByResourceId = new Map<string, TeamCredentialResourceSourceResolution>();
+    if (loadedList.length > 0) {
+        const resolvedEntitlements = await resolveTeamCredentialEntitlementsForResourcesInTx(
+            tx,
+            loadedList.map((resource) => ({ resource, accountId: input.accountId })),
+        );
+        const entitledResources: SessionCredentialResourceRow[] = [];
+        loadedList.forEach((resource, idx) => {
+            const decision = resolvedEntitlements[idx]!;
+            entitlements.set(resource.id, decision);
+            if (decision.ok) entitledResources.push(resource);
+        });
+        if (entitledResources.length > 0) {
+            const uniqueTeams = new Map<string, { id: string; authenticationPolicy: unknown }>();
+            for (const resource of entitledResources) {
+                if (!uniqueTeams.has(resource.teamId)) {
+                    uniqueTeams.set(resource.teamId, {
+                        id: resource.teamId,
+                        authenticationPolicy: resource.team.authenticationPolicy,
+                    });
+                }
+            }
+            qualificationsByTeamId = await qualifySessionTeamAuthenticationsInTx(tx, {
+                accountId: input.accountId,
+                teams: [...uniqueTeams.values()],
+                authentication: input.authentication,
+            });
+            sourcesByResourceId = await resolveResourceSourcesSequentiallyInTx(tx, entitledResources);
+        }
+    }
+    return { resources, entitlements, qualificationsByTeamId, sourcesByResourceId };
 }
 
 /** Persist accepted Session selection intent in the same transaction as its owner. */
@@ -165,31 +278,13 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
                 ? [intent.resourceId]
                 : []))]
         : [];
-    let preloadedResources: Map<string, SessionCredentialResourceRow> | undefined;
-    let preloadedEntitlements: Map<string, TeamCredentialEntitlementDecision> | undefined;
-    if (nonConsentResourceIds.length >= 2) {
-        preloadedResources = new Map();
-        for (const chunk of portableQueryChunks({ values: nonConsentResourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-            const rows = await tx.teamCredentialResource.findMany({
-                where: { id: { in: [...chunk] } },
-                select: sessionCredentialResourceSelect(),
-            });
-            for (const row of rows) preloadedResources.set(row.id, row);
-        }
-        const loadedList = nonConsentResourceIds
-            .map((id) => preloadedResources!.get(id))
-            .filter((row): row is SessionCredentialResourceRow => row !== undefined);
-        if (loadedList.length > 0) {
-            const resolvedEntitlements = await resolveTeamCredentialEntitlementsForResourcesInTx(
-                tx,
-                loadedList.map((resource) => ({ resource, accountId: input.accountId })),
-            );
-            preloadedEntitlements = new Map();
-            loadedList.forEach((resource, idx) => {
-                preloadedEntitlements!.set(resource.id, resolvedEntitlements[idx]!);
-            });
-        }
-    }
+    const preloaded = nonConsentResourceIds.length >= 2 && input.authentication
+        ? await preloadSessionTeamCredentialValidationInTx(tx, {
+            accountId: input.accountId,
+            resourceIds: nonConsentResourceIds,
+            authentication: input.authentication,
+        })
+        : undefined;
     const validatedResourceRouteByKey = new Map<
         string,
         Awaited<ReturnType<typeof validateAdmittedSessionTeamCredentialResourceInTx>>
@@ -216,14 +311,18 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             if (cached !== undefined) {
                 resolved = cached;
             } else {
-                if (preloadedResources) {
-                    const resource = preloadedResources.get(intent.resourceId);
+                if (preloaded) {
+                    const resource = preloaded.resources.get(intent.resourceId);
                     resolved = resource
                         ? await validateLoadedSessionTeamCredentialResourceInTx(
                             tx,
                             { ...bindingInput, policy },
                             resource,
-                            preloadedEntitlements!.get(intent.resourceId)!,
+                            preloaded.entitlements.get(intent.resourceId)!,
+                            {
+                                qualification: preloaded.qualificationsByTeamId.get(resource.teamId),
+                                source: preloaded.sourcesByResourceId.get(resource.id),
+                            },
                         )
                         : { ok: false, reason: "access_removed" };
                 } else {
@@ -876,12 +975,46 @@ export async function validateSessionTeamCredentialNativeCensusInTx(tx: Tx, inpu
     });
     if (target && candidates.includes(target) && !uses.some(use => use.row === target)) return { ok: false, code: 'resource_changed' };
     const entitlements = await resolveTeamCredentialEntitlementsForResourcesInTx(tx, uses);
+    const entitledResources: SessionCredentialResourceRow[] = [];
+    const teamsByAccountId = new Map<string, Map<string, { id: string; authenticationPolicy: unknown }>>();
+    for (const [index, { resource, accountId }] of uses.entries()) {
+        if (!entitlements[index]!.ok) continue;
+        entitledResources.push(resource);
+        let teams = teamsByAccountId.get(accountId);
+        if (!teams) {
+            teams = new Map();
+            teamsByAccountId.set(accountId, teams);
+        }
+        if (!teams.has(resource.teamId)) {
+            teams.set(resource.teamId, { id: resource.teamId, authenticationPolicy: resource.team.authenticationPolicy });
+        }
+    }
+    const qualificationsByAccountId = new Map<string, ReadonlyMap<string, TeamAuthenticationQualificationV1>>();
+    for (const [accountId, teams] of teamsByAccountId) {
+        qualificationsByAccountId.set(accountId, await qualifySessionTeamAuthenticationsInTx(tx, {
+            accountId,
+            teams: [...teams.values()],
+            authentication: input.authentication,
+        }));
+    }
+    const sourcesByResourceId = entitledResources.length > 0
+        ? await resolveResourceSourcesSequentiallyInTx(tx, entitledResources)
+        : new Map<string, TeamCredentialResourceSourceResolution>();
+    const policyBySessionId = new Map<string, SessionTeamCredentialPolicyContext>();
     const desiredBindings: SessionTeamCredentialNativeSelectionBinding[] = [];
     for (const [index, { row, resource, accountId, primaryTeamId }] of uses.entries()) {
+        let sessionPolicy = policyBySessionId.get(row.sessionId);
+        if (!sessionPolicy) {
+            sessionPolicy = existingSessionCredentialPolicy(tx, row.sessionId, primaryTeamId);
+            policyBySessionId.set(row.sessionId, sessionPolicy);
+        }
         const current = await validateLoadedSessionTeamCredentialResourceInTx(tx, { accountId, resourceId: row.resourceId,
             expectedResourceRevision: row.resourceRevision, deliveryMode: 'vendor-native',
-            policy: existingSessionCredentialPolicy(tx, row.sessionId, primaryTeamId), authentication: input.authentication,
-        }, resource, entitlements[index]!);
+            policy: sessionPolicy, authentication: input.authentication,
+        }, resource, entitlements[index]!, {
+            qualification: qualificationsByAccountId.get(accountId)?.get(resource.teamId),
+            source: sourcesByResourceId.get(resource.id),
+        });
         if (current.ok) desiredBindings.push(row);
         else if (row === target) return { ok: false, code: 'resource_changed' };
         // Withdrawn use does not authorize materialization, but its descriptor
@@ -1031,16 +1164,47 @@ export async function validateSessionTeamCredentialBindingIntentsInTx(
     const session = await admitSessionBindingOwnerInTx(tx, input);
     if (!session.ok) return session;
     const policy = existingSessionCredentialPolicy(tx, input.sessionId, session.primaryTeamId);
+    const distinctResourceIds = [...new Set(input.intents.flatMap((intent) => intent.resourceId !== null ? [intent.resourceId] : []))];
+    const preloaded = distinctResourceIds.length >= 2
+        ? await preloadSessionTeamCredentialValidationInTx(tx, {
+            accountId: input.accountId,
+            resourceIds: distinctResourceIds,
+            authentication: input.authentication,
+        })
+        : undefined;
+    const validatedResourceRouteByKey = new Map<string, SessionTeamCredentialResourceValidationResult>();
     for (const intent of input.intents) {
         if (intent.resourceId === null) continue;
-        const result = await validateAdmittedSessionTeamCredentialResourceInTx(tx, {
-            accountId: input.accountId,
-            resourceId: intent.resourceId,
-            expectedResourceRevision: intent.expectedResourceRevision,
-            deliveryMode: intent.deliveryMode,
-            authentication: input.authentication,
-            policy,
-        });
+        const validationKey = `${intent.resourceId}\u0000${intent.expectedResourceRevision}\u0000${intent.deliveryMode}`;
+        let result = validatedResourceRouteByKey.get(validationKey);
+        if (result === undefined) {
+            const bindingInput = {
+                accountId: input.accountId,
+                resourceId: intent.resourceId,
+                expectedResourceRevision: intent.expectedResourceRevision,
+                deliveryMode: intent.deliveryMode,
+                authentication: input.authentication,
+                policy,
+            };
+            if (preloaded) {
+                const resource = preloaded.resources.get(intent.resourceId);
+                result = resource
+                    ? await validateLoadedSessionTeamCredentialResourceInTx(
+                        tx,
+                        bindingInput,
+                        resource,
+                        preloaded.entitlements.get(intent.resourceId)!,
+                        {
+                            qualification: preloaded.qualificationsByTeamId.get(resource.teamId),
+                            source: preloaded.sourcesByResourceId.get(resource.id),
+                        },
+                    )
+                    : { ok: false, reason: "access_removed" };
+            } else {
+                result = await validateAdmittedSessionTeamCredentialResourceInTx(tx, bindingInput);
+            }
+            validatedResourceRouteByKey.set(validationKey, result);
+        }
         const validated = validateResolvedSessionTeamCredentialBindingIntent(result, intent);
         if (!validated.ok) return validated;
     }
@@ -1232,6 +1396,10 @@ async function validateLoadedSessionTeamCredentialResourceInTx(
     input: Parameters<typeof validateAdmittedSessionTeamCredentialResourceInTx>[1],
     resource: SessionCredentialResourceRow,
     entitlement: TeamCredentialEntitlementDecision,
+    preloaded?: Readonly<{
+        qualification?: TeamAuthenticationQualificationV1;
+        source?: TeamCredentialResourceSourceResolution;
+    }>,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
     if (!entitlement.ok) return entitlement;
     if (input.deliveryMode === "brokered" && !entitlement.mayBroker) return { ok: false, reason: "access_removed" };
@@ -1252,7 +1420,7 @@ async function validateLoadedSessionTeamCredentialResourceInTx(
     // 10-29 next-boundary rule; ORCH 2026-10-30 22:00Z). Entitlement,
     // Session-use policy, source and Machine checks below still apply.
     if (!input.qualifiedAtAdmission) {
-        const qualification = await qualifySessionTeamAuthenticationInTx(tx, {
+        const qualification = preloaded?.qualification ?? await qualifySessionTeamAuthenticationInTx(tx, {
             accountId: input.accountId,
             team: { id: resource.teamId, authenticationPolicy: resource.team.authenticationPolicy },
             authentication: input.authentication,
@@ -1273,7 +1441,7 @@ async function validateLoadedSessionTeamCredentialResourceInTx(
     }
     const parsedSourceBinding = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!parsedSourceBinding.success) return { ok: false, reason: "resource_corrupt" };
-    const source = await resolveTeamCredentialResourceSourceInTx(tx, {
+    const source = preloaded?.source ?? await resolveTeamCredentialResourceSourceInTx(tx, {
         custodianAccountId: resource.custodianAccountId,
         source: parsedSourceBinding.data,
     });
