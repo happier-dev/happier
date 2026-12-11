@@ -244,6 +244,7 @@ import { managedServiceHandle } from '../../../../../../../packages/plugins/open
 import { resolveCodexAttachTarget, createCodexAttachArgs, resolveCodexAttachReachability } from '../../../../../../../packages/plugins/codex/src/agent/surfaces/sessions/attachDescriptor';
 import { resolveOpenCodeAttachTarget, createOpenCodeAttachArgs, resolveOpenCodeAttachReachability } from '../../../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/attach/descriptor';
 import { createNativeAgentRuntimeSessionPlanFixture as createNativeAgentRuntimeSessionPlan, createNativeSessionClientTestPort, createExternalContributionFixtures, createLease, createSessionHostServiceOwners, createNativeAgentLaunchPreparationFixture } from './nativeAgentSession.composed.testkit';
+import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { createClaudeExternalSessionsContribution } from '../../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
 import { PLUGIN_MANIFEST as CLAUDE_ACCOUNTING_MANIFEST } from '../../../../../../../packages/plugins/claude/src/manifest';
 import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
@@ -9273,6 +9274,63 @@ describe('native Agent session host adapter', () => {
         });
         expect(resolveForSession).not.toHaveBeenCalled();
         await created.operations.resetOrDisposeRuntime();
+    });
+
+    it('projects the admitted external Agent tools bridge in a standalone Session runner', async () => {
+        const agentId = 'acme-retained-tools-agent';
+        const directory = '/tmp/acme-retained-tools-agent';
+        const { backend } = createExternalContributionFixtures(agentId);
+        const agent = projectManifestAgentContribution({
+            admittedAgentId: agentId,
+            pluginId: 'acme.agent-plugin',
+            provenance: 'external',
+            source: { kind: 'path' },
+            definition: {
+                id: 'agent',
+                title: 'Retained tools Agent',
+                runtime: { kind: 'custom' },
+                primary: 'sessions',
+                capabilities: {
+                    sessions: { open: ['create'], delivery: ['newTurn'], cancel: false },
+                    tools: { delivery: 'native_extension' },
+                },
+            },
+        });
+        let services: AgentSessionRuntimeContext['session']['services'] | undefined;
+        const plan = await createNativeAgentRuntimeSessionPlan({
+            runtime: {
+                sessions: {
+                    async open(_request, context) {
+                        services = context.session.services;
+                        return {
+                            send: async () => ({ status: 'admitted' }),
+                            watch: () => ({ dispose() {} }),
+                            dispose() {},
+                        };
+                    },
+                },
+            },
+            lease: createLease(agentId),
+            backend,
+            agent,
+            sessionInput: buildPluginSessionBindingInput({
+                credentials, directory, backendTarget: { kind: 'backend', backendId: agentId },
+            }),
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+        });
+        if (!plan.config.createSessionRuntime) throw new Error('expected a session runtime factory');
+        const created = await plan.config.createSessionRuntime({
+            directory, metadata: {}, machineId: 'machine-1',
+            session: createNativeSessionClientTestPort('retained-tools-session'),
+            transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+            getPermissionMode: () => 'default', setThinking: () => undefined,
+            memoryRecallGuidanceEnabled: false,
+        } as never);
+        try {
+            expect(services?.happierTools?.resolveNativeBridge).toBeTypeOf('function');
+        } finally {
+            await created.operations.resetOrDisposeRuntime();
+        }
     });
 
     it.each([

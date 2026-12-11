@@ -5914,7 +5914,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     publications: publications.services,
                     readToolExecutionCapability: () => runtime?.toolExecution?.capability ?? null,
                     beforeToolExecution: toolName => beforeToolExecution?.(toolName),
-                    toolsDelivery: resolveAgentToolsDelivery(identity.agentId),
+                    toolsDelivery: resolveAgentToolsDelivery(identity.agentId, params.agent.catalogEntry),
                     subagents: readAgentSessionSubagentObservationPublisher(services),
                 }), nativeLaunch,
                 // Read before the Session's first Agent launch consumes the hand-off.

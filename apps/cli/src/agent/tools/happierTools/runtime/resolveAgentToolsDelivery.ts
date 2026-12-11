@@ -1,18 +1,19 @@
 import type { AgentToolsDelivery } from '@happier-dev/protocol';
 
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
-import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
+import type { ResolvedCatalogEntry, ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 
 export type { AgentToolsDelivery } from '@happier-dev/protocol';
 
 /**
  * The resolved Agent catalog is the single current projection for bundled and
- * installed Agent facts. An absent declaration never inherits delivery from an
- * Agent id, runtime kind, or tool inventory.
+ * installed Agent facts. A retained runtime supplies the entry it was admitted
+ * with, including null when the Agent has no entry.
  */
 export function resolveAgentToolsDelivery(
   agentId: string,
-  catalog: Pick<ResolvedContributionRegistry, 'catalogEntriesById'> = readAgentCatalogSnapshot({ agentId }),
+  source: Pick<ResolvedContributionRegistry, 'catalogEntriesById'> | ResolvedCatalogEntry | null = readAgentCatalogSnapshot({ agentId }),
 ): AgentToolsDelivery {
-  return catalog.catalogEntriesById[agentId]?.toolDelivery ?? 'unsupported';
+  const entry = source && 'catalogEntriesById' in source ? source.catalogEntriesById[agentId] : source;
+  return entry?.toolDelivery ?? 'unsupported';
 }

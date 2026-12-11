@@ -961,7 +961,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                 ? { terminalHost: sessionOwners.terminalHost }
                                                 : {}),
                                             ...(nativeHome ? { nativeHome } : {}),
-                                            toolsDelivery: resolveAgentToolsDelivery(nativeIdentity.agentId),
+                                            toolsDelivery: resolveAgentToolsDelivery(nativeIdentity.agentId, params.agent.catalogEntry),
                                         }), nativeLaunch });
                                         const ui = createPluginInvocationPresentation({
                                             currentSession,
