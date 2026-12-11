@@ -5,7 +5,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProje
 import { RPC_ERROR_CODES} from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -93,6 +93,8 @@ type PickerStorageModuleFactory = (importOriginal: <T>() => Promise<T>) => unkno
 export type PickerProjectionSeamOptions = Readonly<{
     describe: MachineContributionRegistryProjectionDescribeFn;
     ownIsolationStatus?: (machineId: string) => import('@happier-dev/protocol/machines/agentIsolationV1').MachineAgentIsolationOwnStatusV1;
+    /** Answers any other Machine RPC; `signal` aborts when the client cancels the call. Unset: Method not found. */
+    machineRpc?: (call: Readonly<{ machineId: string; method: string; params: unknown }>, signal: AbortSignal) => unknown;
     /** Home profiles the account-scope resolver may bind; defaults to `srv_picker_2`. */
     serverProfiles?: readonly ServerProfileMockProfile[];
 }>;
@@ -184,6 +186,13 @@ export async function installPickerCommonModuleMocks(options: PickerCommonModule
                     for (const listener of socket.listeners('connect')) listener();
                     return socket;
                 });
+                const cancellations = new Map<string, AbortController>();
+                const emit = socket.emit;
+                socket.emit = vi.fn<typeof socket.emit>((event, ...args) => {
+                    if (event !== SOCKET_RPC_EVENTS.CANCEL) return emit.call(socket, event, ...args);
+                    cancellations.get(SocketRpcCancellationPayloadSchema.parse(args[0]).requestId)?.abort();
+                    return socket;
+                });
                 vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload: unknown) => {
                     if (event !== SOCKET_RPC_EVENTS.CALL) throw new Error(`Unexpected Socket ACK event: ${event}`);
                     if (!payload || typeof payload !== 'object' || !('method' in payload)
@@ -205,6 +214,16 @@ export async function installPickerCommonModuleMocks(options: PickerCommonModule
                     machineRpcRequests.push({ serverId: profile.id, accountId, machineId, method, params: payload.params });
                     if (method === RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS && seam.ownIsolationStatus) {
                         return { ok: true, result: await seam.ownIsolationStatus(machineId) };
+                    }
+                    if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE && seam.machineRpc) {
+                        const requestId = 'requestId' in payload ? SocketRpcRequestIdSchema.parse(payload.requestId) : null;
+                        const controller = new AbortController();
+                        if (requestId) cancellations.set(requestId, controller);
+                        try {
+                            return { ok: true, result: await seam.machineRpc({ machineId, method, params: payload.params }, controller.signal) };
+                        } finally {
+                            if (requestId) cancellations.delete(requestId);
+                        }
                     }
                     if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
                         return { ok: false, error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };

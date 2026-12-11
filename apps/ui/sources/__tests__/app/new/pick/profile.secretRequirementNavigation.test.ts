@@ -19,6 +19,7 @@ import {
     installPickerCommonModuleMocks,
     PICKER_THEME_COLORS,
     PICKER_NAV_STATE,
+    type PickerProjectionSeamOptions,
 } from './testHarness';
 import {
     createMissingRequiredSecretScenario,
@@ -39,7 +40,6 @@ import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngi
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 
 enableReactActEnvironment();
 
@@ -65,6 +65,8 @@ const settingsState = {
 };
 const machineContributionRegistryProjectionDescribe = createProjectionDescribeMock();
 
+const previewEnvRpc: { current?: PickerProjectionSeamOptions['machineRpc'] } = {};
+
 const picker = await installPickerCommonModuleMocks({
     reactNative: async () =>
         (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }),
@@ -88,7 +90,8 @@ const picker = await installPickerCommonModuleMocks({
             useNavigation: () => navigationMock,
         }),
     modal: async () => profileSecretRequirementModalMock.module,
-    projectionSeam: { describe: machineContributionRegistryProjectionDescribe },
+    projectionSeam: { describe: machineContributionRegistryProjectionDescribe,
+        get machineRpc() { return previewEnvRpc.current; } },
 });
 
 async function renderProfilePicker() {
@@ -134,6 +137,7 @@ describe('ProfilePickerScreen (native secret requirement)', () => {
         standardCleanup();
         (await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool')).serverScopedRpcSocketPool.resetForTests();
         (await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool')).resetScopedMachineTransportCacheForTests();
+        previewEnvRpc.current = undefined;
     });
 
     it('cancels superseded profile checks and prevents navigation after unmount', async () => {
@@ -141,12 +145,11 @@ describe('ProfilePickerScreen (native secret requirement)', () => {
         routerMock.push.mockClear();
         const { screen, onPressProfile, profile } = await renderProfilePicker();
         const signals: AbortSignal[] = [];
-        installSessionActionRpcBoundary((request, context) => {
-            if (!request.method.endsWith('preview-env')) return {};
-            signals.push(context.signal);
+        previewEnvRpc.current = (call, signal) => {
+            if (!call.method.endsWith('preview-env')) return {};
+            signals.push(signal);
             return new Promise<never>(() => {});
-        });
-        (await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool')).serverScopedRpcSocketPool.resetForTests();
+        };
         const first = onPressProfile(profile);
         await vi.waitFor(() => expect(signals).toHaveLength(1));
         const second = onPressProfile(profile);
