@@ -25,7 +25,8 @@ export type ShareSheetHost = Readonly<{
     suggestions(kind: string): string;
     noMatchingPeople(query: string): string;
     PrincipalVisual: React.ComponentType<Readonly<{ principal: SharePrincipalPresentation; testID: string; size?: number }>>;
-    Icon: React.ComponentType<Readonly<{ name: 'link' | 'copy' | 'info' | 'users' | 'plus' }>>;
+    /** `line`: the glyph sits on a line of text (a summary fact), at that line's size rather than a row's leading mark. */
+    Icon: React.ComponentType<Readonly<{ name: 'link' | 'copy' | 'info' | 'users' | 'plus'; size?: 'line' }>>;
     SecondaryText: React.ComponentType<Readonly<{ children: React.ReactNode }>>;
     Description: React.ComponentType<Readonly<{ children: React.ReactNode }>>;
     /** The public link's state beside its row; `opens`: the row leads to its own page, so it ends in a chevron. */

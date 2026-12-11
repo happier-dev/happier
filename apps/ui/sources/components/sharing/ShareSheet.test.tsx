@@ -513,6 +513,16 @@ describe('ShareSheet full presentation', () => {
         expect(publicCaret()).toEqual([false, false]);
     });
 
+    it('keeps a host\'s own section about who can open it in the People pane, not under the footer', async () => {
+        const { View } = await import('react-native');
+        const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={model} actions={actions}
+            adapter={{ ...adapter, publicLink: { stateLabel: 'Off', placement: 'tab', renderContent: () => null } }}
+            peopleSection={<View testID="folder-section" />} onRequestClose={() => {}}
+            presentation="full" testID="document-share-editor" />);
+        const pane = screen.findByTestId('document-share-pane:people')!;
+        expect(pane.findAll(node => node.props?.testID === 'folder-section').length).toBeGreaterThan(0);
+    });
+
     it('retains an adapter before-grant disclosure when browsing a pushed directory step', async () => {
         const disclosureAdapter = { ...adapter, showLeadingOnDirectorySteps: true,
             sections: () => ({ leading: [{ kind: 'static' as const, id: 'trust', options: [{

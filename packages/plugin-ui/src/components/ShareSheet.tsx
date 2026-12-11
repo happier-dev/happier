@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
+import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierShareSheet, HappierShareSummary } from '../presentation/sharing/ShareSheet.js';
 import { buildShareSheetSelectionStep, ShareHelp, shareSheetStepId } from './buildShareSheetSelectionStep.js';
 import { useShareSheetHost } from './useShareSheetHost.js';
@@ -26,6 +27,8 @@ export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
      * popover passes its height here and keeps its own surface unscrolled instead of nesting a second scroller.
      */
     maxHeight?: number;
+    /** The host's own section about where the item lives (a shared folder): it closes the people, above the summary. */
+    peopleSection?: React.ReactNode;
 }>;
 
 /**
@@ -151,20 +154,24 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         {linkTab ? <>
             <View style={tab === 'people' ? paneShown : PANE_HIDDEN} testID={`${idPrefix}${adapter.namespace}-pane:people`}>
                 {list}
+                {directoryKind ? null : props.peopleSection}
                 {!directoryKind && adapter.summary?.length ? <HappierShareSummary host={presentationHost}
                     testID={`${idPrefix}${adapter.namespace}-summary`}
-                    facts={adapter.summary.map(fact => ({ text: fact.text, icon: <host.Icon name={fact.icon} /> }))} /> : null}
+                    facts={adapter.summary.map(fact => ({ text: fact.text, icon: <host.Icon name={fact.icon} size="line" /> }))} /> : null}
             </View>
-            {linkOpened || tab === 'link' ? <ScrollView style={tab === 'link' ? paneShown : PANE_HIDDEN}
+            {/* The link editor stands on the rows' text edge, as the People rows and the summary do. */}
+            {linkOpened || tab === 'link' ? <ScrollView style={tab === 'link' ? paneShown : PANE_HIDDEN} contentContainerStyle={LINK_PANE_CONTENT}
                 testID={`${idPrefix}${adapter.namespace}-pane:link`} keyboardShouldPersistTaps="handled">
                 {linkTab(sectionContext)}
             </ScrollView> : null}
             {publish ? <host.NavigationRow icon="store" title={publish.label} subtitle={publish.description}
                 testID={`${idPrefix}${adapter.namespace}-publish-to-store`} onPress={publish.onOpen} /> : null}
-        </> : list}
+        </> : <>{list}{directoryKind ? null : props.peopleSection}</>}
     </HappierShareSheet>;
 }
 
 const PANE_FILL = { flex: 1, minHeight: 0 } as const;
 const PANE_FIT = { flexShrink: 1, minHeight: 0 } as const;
 const PANE_HIDDEN = { display: 'none' } as const;
+const LINK_PANE_CONTENT = { paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
+    paddingVertical: HAPPIER_PAGE_METRICS.groupHeadingGapPx } as const;

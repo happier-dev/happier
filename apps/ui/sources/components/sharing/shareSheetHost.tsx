@@ -56,24 +56,11 @@ function SharePrincipalVisual(props: Readonly<{ principal: SharePrincipalPresent
     </View>;
 }
 
-function ShareHandoffIcon(props: Readonly<{ name: 'link' | 'copy' }>): React.ReactElement {
+/** The sheet's glyphs: a line's size, except people as a directory row's leading mark. */
+function ShareSheetIcon(props: React.ComponentProps<ShareSheetHost['Icon']>): React.ReactElement {
     const { theme } = useUnistyles();
-    return <Icon name={props.name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
-}
-
-function ShareHelpIcon(): React.ReactElement {
-    const { theme } = useUnistyles();
-    return <Icon name="info" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
-}
-
-function ShareDirectoryIcon(): React.ReactElement {
-    const { theme } = useUnistyles();
-    return <Icon name="users" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />;
-}
-
-function ShareAddIcon(): React.ReactElement {
-    const { theme } = useUnistyles();
-    return <Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+    const rowMark = props.name === 'users' && props.size !== 'line';
+    return <Icon name={props.name} size={rowMark ? ICON_SIZE.lg : ICON_SIZE.sm} color={theme.colors.text.secondary} />;
 }
 
 function SharePublicLinkState(props: Readonly<{ stateLabel: string; opens?: boolean }>): React.ReactElement {
@@ -102,8 +89,7 @@ export const SHARE_SHEET_HOST: ShareSheetHost = {
     suggestions: kind => t('shareSheet.suggestions', { kind }),
     noMatchingPeople: query => t('shareSheet.noMatchingPeople', { query }),
     PrincipalVisual: SharePrincipalVisual,
-    Icon: props => props.name === 'info' ? <ShareHelpIcon /> : props.name === 'users' ? <ShareDirectoryIcon />
-        : props.name === 'plus' ? <ShareAddIcon /> : <ShareHandoffIcon name={props.name} />,
+    Icon: ShareSheetIcon,
     SecondaryText: props => <Text style={styles.helpLine}>{props.children}</Text>,
     Description: props => <Text variant="body" style={styles.description}>{props.children}</Text>,
     PublicLinkState: SharePublicLinkState,

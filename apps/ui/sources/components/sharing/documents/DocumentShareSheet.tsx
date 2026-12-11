@@ -177,14 +177,15 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     return <>
         {linkedWorkflows.run}
         <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}
-            presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose} testID={props.testID ?? DEFAULT_TEST_ID} />
-        {!controller.loading && !controller.issue ? (
-            <DocumentSharedFolderSection
-                scope={props.scope}
-                artifactId={props.artifactId}
-                editable={controller.model.editable}
-            />
-        ) : null}
+            presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose} testID={props.testID ?? DEFAULT_TEST_ID}
+            // The folder it lives in is part of who can open it: it sits with the people, above the footer.
+            peopleSection={!controller.loading && !controller.issue ? (
+                <DocumentSharedFolderSection
+                    scope={props.scope}
+                    artifactId={props.artifactId}
+                    editable={controller.model.editable}
+                />
+            ) : null} />
     </>;
 }
 
