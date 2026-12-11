@@ -150,6 +150,7 @@ import { readWorkflowAgentRevision, type WorkflowAgentRevision } from '@/sync/do
 import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/useWorkflowAgentAuthoring';
 import { useSideChat, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
 import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
+import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
 import type { WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
@@ -599,9 +600,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [agentSession, setAgentSession] = React.useState<Readonly<{ sessionId: string; serverId: string; scopeKey: string | null; definitionId: string; sourceKey: string }> | null>(null);
     const locallyCreatedSession = agentSession?.scopeKey === accountScopeKey && agentSession.sourceKey === authoringSourceKey
         && agentSession.definitionId === editableDefinitionId ? agentSession : null;
-    const authoringSessionId = selectedRecordSession?.sessionId ?? locallyCreatedSession?.sessionId
+    const pinnedAuthoringSession = selectedRecordSession ?? locallyCreatedSession;
+    // A Create receipt can supply revisions without having a record association at Session birth.
+    const authoringSessionId = pinnedAuthoringSession?.sessionId
         ?? (routeAgentSourceIsCurrent && props.source.kind === 'saved' ? agentSeed?.sessionId ?? null : null);
-    const authoringServerId = selectedRecordSession?.serverId ?? locallyCreatedSession?.serverId ?? activeAccountScope?.serverId ?? null;
+    const authoringServerId = pinnedAuthoringSession?.serverId ?? activeAccountScope?.serverId ?? null;
     const authoringHomeIsActive = authoringServerId !== null && focusedAccountScope !== null
         && areServerProfileIdentifiersEquivalent(authoringServerId, focusedAccountScope.serverId);
     const liveAgentRevision = useWorkflowAgentRevision(authoringHomeIsActive ? authoringSessionId : null, editableDefinitionId, `${authoringSourceKey}\u0000${accountScopeKey ?? ''}`);
@@ -2333,11 +2336,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const recordRef = workflowSideChatRecord(saved.definitionId);
         const sourceIsCurrent = captureSourceGeneration();
         const isCurrent = () => sourceIsCurrent() && (accountLifetime?.isCurrent() ?? true);
-        if (authoringSessionId && authoringServerId && sideChat) {
-            const result = await sideChat.open({ sessionId: authoringSessionId, serverId: authoringServerId }, recordRef, isCurrent);
+        if (pinnedAuthoringSession && sideChat) {
+            const { sessionId, serverId } = pinnedAuthoringSession;
+            const result = await sideChat.open({ sessionId, serverId }, recordRef, isCurrent);
             if (isSideChatOpenPresented(result) || !isCurrent()) return;
             if (result.status === 'unavailable' && result.reason !== 'not_found') {
-                Modal.alert(t('common.error'), t('sideChat.unavailable'));
+                Modal.alert(t('common.error'), resolveSideChatFailureMessage(result.reason));
                 return;
             }
         }
@@ -2347,8 +2351,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             definitionId: saved.definitionId,
             revision: saved.revision,
         }), { recordRef, onCreated: onAgentSessionCreated });
-    }, [accountLifetime, authoringServerId, authoringSessionId, canEditDefinition, captureSourceGeneration,
-        onAgentSessionCreated, openAgentAuthoring, readShareName, saved, sideChat]);
+    }, [accountLifetime, canEditDefinition, captureSourceGeneration, onAgentSessionCreated,
+        openAgentAuthoring, pinnedAuthoringSession, readShareName, saved, sideChat]);
     React.useEffect(() => {
         // The guard must receive the accepted draft and trigger snapshot before
         // replacement. Edits made during Save stay here until they are saved.

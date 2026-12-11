@@ -2550,7 +2550,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         });
         await act(async () => { next.onCreated?.({ sessionId: 'copy-author', serverId: boundary.scope.serverId }); });
         await act(async () => readBodyProps()!.onEditWithAgent!());
-        expect(openSideChatSession).toHaveBeenCalledWith({ sessionId: 'copy-author', serverId: boundary.scope.serverId }, next.recordRef);
+        expect(openSideChatSession).toHaveBeenCalledWith({ sessionId: 'copy-author', serverId: boundary.scope.serverId }, next.recordRef, expect.any(Function));
     });
 
     it.each(['add', 'remove'] as const)('Copy retires original pending trigger %s and its Undo history before normal Save', async (kind) => {
@@ -4712,12 +4712,13 @@ describe('WorkflowEditorHostScreen composition', () => {
         await act(async () => readBodyProps()?.onSelectBlock('step-1'));
         expect(readBodyProps()?.highlightedBlockIds).toEqual([]);
     });
-    it('Edit with an agent seeds the saved identity and revision into Side Chat, never the local draft', async () => {
+    it('Edit from a Create receipt starts a pinned Side Chat with the saved revision and preserves the local draft', async () => {
         await prepareSessionDraftPersistenceStorage();
         const definitionId = SAVED_TRIGGER_WORKFLOW_ID;
         const base = { definitionId, definition: createWorkflowDefinitionFixture(),
             revision: { headerVersion: 4, bodyVersion: 8 }, metadata: { title: 'Saved' }, changedBlockIds: [] };
-        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, agentRevision: base }} />);
+        const agentRevisionSeedId = storeWorkflowAgentRevision(base, 'create-session');
+        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, agentRevisionSeedId }} />);
         const draft = readBodyProps()?.draftStore.get();
         if (!draft) throw new Error('Expected saved draft');
         await act(async () => readBodyProps()?.onChange({ ...draft, name: 'Unsaved local name' }));
@@ -4725,7 +4726,10 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()?.menuActions?.find((action) => action.id === 'agent')).toBeUndefined();
         await act(async () => readBodyProps()?.onEditWithAgent?.());
         expect(readCustomModal('workflow-agent-authoring-sheet')).toBeUndefined();
+        expect(openSideChatSession).not.toHaveBeenCalled();
+        expect(readBodyProps()?.draftStore.get().name).toBe('Unsaved local name');
         const authoringDraft = readSideChatDraft();
+        expect(authoringDraft.recordRef).toEqual({ kind: 'workflow', id: definitionId });
         const seed = readNewSessionDraftProjectionFromRepository({ draftId: String(authoringDraft.params.draftId), scope: { serverId: 'server-a', accountId: 'account-a' } });
         // The person's text names the saved workflow only; its identity and revision ride the seed's
         // current-screen context, never the local draft (F2).
@@ -4770,7 +4774,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const authoringDraft = readSideChatDraft();
         await act(async () => authoringDraft.onCreated?.({ sessionId: 'author-session', serverId: 'server-a' }));
         await act(async () => readBodyProps()?.onEditWithAgent?.());
-        expect(openSideChatSession).toHaveBeenCalledWith({ sessionId: 'author-session', serverId: 'server-a' }, authoringDraft.recordRef);
+        expect(openSideChatSession).toHaveBeenCalledWith({ sessionId: 'author-session', serverId: 'server-a' }, authoringDraft.recordRef, expect.any(Function));
     });
     it('does not attach a pending authoring Session to another editor source', async () => {
         await prepareSessionDraftPersistenceStorage();
