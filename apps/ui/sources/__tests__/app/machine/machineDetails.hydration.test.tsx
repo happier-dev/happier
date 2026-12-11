@@ -123,12 +123,12 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
                 }
                 expect(account.accountLifetime.isCurrent()).toBe(false);
                 released.resolve();
-                // The Action carries the typed cause from the superseded hold publication.
                 if (interruption === 'abort') expect(await stopped).toMatchObject({
-                    ok: false, errorCode: 'session_metadata_publication_superseded',
-                    details: { success: false, stopped: false, holdRecorded: false },
+                    ok: false, errorCode: 'cancelled',
                 });
                 else expect(await stopped).toMatchObject({ success: false, reason: 'failed', errorCode: 'action_account_scope_changed' });
+                expect(network.httpRequests.filter(request => request.method === 'PATCH'
+                    && request.url.includes(`/sessions/${session.id}`))).toEqual([]);
                 expect(network.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION
                     || request.method === 'killSession')).toEqual([]);
             } finally {

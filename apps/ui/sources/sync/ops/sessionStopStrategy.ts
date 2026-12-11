@@ -391,7 +391,7 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
     let daemonFallback: Extract<DaemonMachineSessionStopAttempt, { type: 'fallback' }> | null = null;
     const serverId = params.scope?.serverId ?? params.serverId ?? null;
     const assertCurrent = () => {
-        params.signal?.throwIfAborted();
+        if (params.signal?.aborted) throw createRpcCallError({ error: 'cancelled', errorCode: 'cancelled' });
         if (params.isCurrent && !params.isCurrent()) {
             throw createRpcCallError({ error: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' });
         }
