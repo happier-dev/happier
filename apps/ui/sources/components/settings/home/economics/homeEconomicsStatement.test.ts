@@ -210,7 +210,7 @@ describe('Economics statement', () => {
       revenue: [{ currency: 'usd', grossCents: 2_000, feeCents: 100, netCents: 1_900, feeEstimated: false }],
       costs: cost({ voiceCents: 300, measuredMask }),
       fixedCosts: [],
-    }, 'en-US');
+    }, 'en');
 
     expect(statement.incomplete).toBe(true);
     expect(line(statement, 'cost-of-service')).toMatchObject({ estimated: true, amountSub: expect.any(String) });
