@@ -79,9 +79,9 @@ type ModalCardFrameProps = Readonly<{
     completion?: React.ReactNode;
     footer?: React.ReactNode;
     /**
-     * A flow's way back one step, declared once: a phone flow sheet (`header: 'question'`) draws it as the head's
-     * chevron opposite the close (deploy-flow-final f-*-390); everywhere else the footer draws it as the ghost Back
-     * beside its primary (`ModalCardFooterActions`).
+     * A flow's way back one step, declared once and drawn once: a phone flow sheet (`header: 'question'`) draws it as
+     * the head's chevron opposite the close (deploy-flow-final f-*-390); everywhere else, a band header on a phone sheet
+     * included, the footer draws it as the ghost Back beside its primary (`ModalCardFooterActions`).
      */
     back?: ModalCardFlowBack;
     scrollHost?: 'overlay' | 'body' | 'bounded';

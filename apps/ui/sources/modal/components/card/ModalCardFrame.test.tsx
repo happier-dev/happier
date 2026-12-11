@@ -4,6 +4,7 @@ import Color from 'color';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { SheetDismissProvider } from './sheetDragDismiss';
 
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
 
@@ -283,17 +284,37 @@ describe('ModalCardFrame', () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
         const { ModalCardFooterActions } = await import('./ModalCardFooterActions');
         const back = { onPress: vi.fn(), title: 'Back', testID: 'flow.back' };
-        const frame = (presentation: 'card' | 'sheet') => React.createElement(ModalCardFrame, {
-            children: React.createElement('Child'), header: 'question', title: 'How should it build?', onClose: vi.fn(), presentation, back,
-            footer: React.createElement(ModalCardFooterActions, { note: 'Deploys main on vps-1 · free' },
-                React.createElement('Primary', { testID: 'flow.primary' })),
-        });
+        // The modal host marks a phone sheet for its footer (`SheetDismissProvider`); the frame alone does not.
+        const frame = (presentation: 'card' | 'sheet') => React.createElement(SheetDismissProvider, { isBottomSheet: presentation === 'sheet', onDismiss: null },
+            React.createElement(ModalCardFrame, {
+                children: React.createElement('Child'), header: 'question', title: 'How should it build?', onClose: vi.fn(), presentation, back,
+                footer: React.createElement(ModalCardFooterActions, { note: 'Deploys main on vps-1 · free' },
+                    React.createElement('Primary', { testID: 'flow.primary' })),
+            }));
         const wide = await renderScreen(frame('card'));
         expect(wide.findByTestId('flow.back')).toBeTruthy();
         expect(wide.findByTestId('flow.back-head')).toBeFalsy();
         const phone = await renderScreen(frame('sheet'));
         expect(phone.findByTestId('flow.back-head')).toBeTruthy();
         expect(phone.findByTestId('flow.back')).toBeFalsy();
+        expect(phone.findAllByTestId('flow.back-head').filter(node => typeof node.type === 'string')).toHaveLength(1);
+    });
+
+    it('keeps a band-header phone sheet\'s Back: the head draws none, so the footer draws it once, under the primary', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const { ModalCardFooterActions } = await import('./ModalCardFooterActions');
+        const back = { onPress: vi.fn(), title: 'Back', testID: 'flow.back' };
+        const screen = await renderScreen(React.createElement(SheetDismissProvider, { isBottomSheet: true, onDismiss: null },
+            React.createElement(ModalCardFrame, {
+                children: React.createElement('Child'), header: 'band', title: 'Connect', onClose: vi.fn(), presentation: 'sheet', back,
+                footer: React.createElement(ModalCardFooterActions, null, React.createElement('Primary', { testID: 'flow.primary' })),
+            })));
+        expect(screen.findAllByTestId('flow.back').filter(node => typeof node.type === 'string')).toHaveLength(1);
+        expect(screen.findByTestId('flow.back-head')).toBeFalsy();
+        // The way out takes its own line below the primary on a phone pair.
+        const order = screen.findAll(node => node.props.testID === 'flow.primary' || node.props.testID === 'flow.back')
+            .map(node => node.props.testID);
+        expect(order.indexOf('flow.primary')).toBeLessThan(order.indexOf('flow.back'));
     });
 
     it.each([

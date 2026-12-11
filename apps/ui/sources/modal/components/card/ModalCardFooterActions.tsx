@@ -14,7 +14,8 @@ export type ModalCardFlowBack = Readonly<{ onPress: () => void; title?: string; 
 
 /**
  * The card frame hands a flow's Back to its footer here when the footer draws it: beside the primary, as the quiet
- * ghost action. A phone flow sheet draws it as the head's chevron instead, and hands the footer nothing.
+ * ghost action (on a phone pair, on its own line under the primary). A phone flow sheet with a question head draws it
+ * as the head's chevron instead and hands the footer nothing; the frame is the one decider, the footer draws what it is given.
  */
 export const ModalCardFlowBackContext = React.createContext<ModalCardFlowBack | null>(null);
 
@@ -45,7 +46,7 @@ export function ModalCardFooterActions(props: Readonly<{
   const phoneSheet = useIsBottomSheet();
   const phone = useDeviceType() === 'phone';
   const flowBack = React.useContext(ModalCardFlowBackContext);
-  const back = flowBack && !phoneSheet
+  const back = flowBack
     ? <RoundButton display="ghost" onPress={flowBack.onPress} title={flowBack.title ?? t('common.back')}
         {...(flowBack.testID === undefined ? {} : { testID: flowBack.testID })}
         {...(flowBack.disabled === undefined ? {} : { disabled: flowBack.disabled })} />
