@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 import { importDesignHtml } from '../../../../../../packages/plugins/design/src/artifacts/designMarkup';
+import { compileDesignRenderDocument } from '../../../../../../packages/plugins/design/src/render/compileDesignRenderDocument';
 import { compileDesignRasterExpression } from '../../../../../../packages/plugins/design/src/render/mountedDesignRender';
 import { withFiniteRenderDocument } from './finiteRender';
 import { createMountedRenderReverseDispatcher } from '../automation/reverseDispatch';
@@ -53,6 +54,17 @@ describe.skipIf(!managedRuntimeHome)('installed managed Chrome for Testing', () 
             if (!runtime.ok || !runtime.renderFiniteBatch) throw new Error('Managed Chrome for Testing is unavailable');
             const html = '<!doctype html><style>body{margin:0}div{width:48px;height:24px;color:rgb(10,20,30)}</style><div data-sc-layer="title">Title</div>';
             const viewport = { width: 390, height: 420 };
+            const lintTree = importDesignHtml('<div class="art"></div><p class="clear">Needs contrast</p><p class="overlay">Over the art</p>');
+            const layerId = (name: string) => Object.entries(lintTree.nodes).find(([, node]) =>
+                node.kind === 'element' && node.attributes.class === name)?.[0];
+            const lintDocument = compileDesignRenderDocument({
+                viewport, tokens: {},
+                frame: { frameId: 'title', frameRevision: 1, styles: { 'background-color': '#fff' }, layerTree: lintTree,
+                    stylesheet: 'p { position:absolute; margin:0; color:#aaa; font-size:16px }'
+                        + ' .art { position:absolute; left:200px; top:0; width:150px; height:150px; background:linear-gradient(red,blue) }'
+                        + ' .clear { left:0; top:0 } .overlay { left:210px; top:10px }',
+                },
+            });
             const rasterExpression = compileDesignRasterExpression({
                 viewport, tokens: {},
                 frame: { frameId: 'title', frameRevision: 1, stylesheet: '', styles: {},
@@ -61,6 +73,7 @@ describe.skipIf(!managedRuntimeHome)('installed managed Chrome for Testing', () 
             const result = await runtime.renderFiniteBatch([
                 { html, viewport: { width: 1440, height: 900 }, operation: { kind: 'styles', nodeIds: ['title', 'absent'], properties: ['color', 'not-a-css-property'] } },
                 { rasterExpression, viewport, operation: { kind: 'screenshot' } },
+                { html: lintDocument, viewport, operation: { kind: 'lint/geometry' } },
             ]);
             if (!result.ok) throw new Error(result.errorCode);
             expect(result.cleanupFailed).toBeUndefined();
@@ -70,6 +83,12 @@ describe.skipIf(!managedRuntimeHome)('installed managed Chrome for Testing', () 
                     missingNodeIds: ['absent'], unsupportedProperties: ['not-a-css-property'],
                 } },
                 { kind: 'screenshot' },
+                { kind: 'lint/geometry', nodes: expect.arrayContaining([
+                    expect.objectContaining({ nodeId: layerId('clear'), text: expect.objectContaining({
+                        backgrounds: expect.arrayContaining(['rgb(255, 255, 255)']),
+                    }) }),
+                    expect.objectContaining({ nodeId: layerId('overlay'), text: expect.objectContaining({ backgrounds: [] }) }),
+                ]) },
             ] });
             if (!result.ok || result.observations[1]?.kind !== 'screenshot') throw new Error('Missing screenshot');
             const png = Buffer.from(result.observations[1].pngBase64, 'base64');

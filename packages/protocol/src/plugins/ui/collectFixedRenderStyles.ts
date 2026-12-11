@@ -44,14 +44,14 @@ export function collectDesignGeometry(root: Element): RenderGeometryObservationV
     const origin = root.getBoundingClientRect();
     const nodes: RenderGeometryObservationV1['nodes'] = [];
     const paints = new Map<Element, { backgrounds: string[]; uncertain: boolean }>();
-    let hasImagePaint = false;
+    const complexPaintBounds: DOMRect[] = [];
     for (const element of [root, ...Array.from(root.querySelectorAll('[data-sc-layer]'))]) {
         const style = view.getComputedStyle(element);
         const bounds = element.getBoundingClientRect();
         if (style.display === 'none' || bounds.width <= 0 || bounds.height <= 0) continue;
         const isImage = element instanceof view.HTMLImageElement;
         const complexPaint = style.backgroundImage !== 'none' && style.backgroundImage !== '';
-        hasImagePaint ||= isImage || complexPaint;
+        if ((isImage || complexPaint) && style.visibility !== 'hidden') complexPaintBounds.push(bounds);
         const parent = element.parentElement && paints.get(element.parentElement);
         const backgrounds = [...(parent ? parent.backgrounds : []), style.backgroundColor];
         const uncertain = Boolean((parent && parent.uncertain) || complexPaint || (style.opacity !== '' && style.opacity !== '1')
@@ -72,7 +72,13 @@ export function collectDesignGeometry(root: Element): RenderGeometryObservationV
             ...(missingAlt && { missingAlt: true }),
         });
     }
-    // Solid computed colors cannot establish the backdrop of text over images or gradients.
-    if (hasImagePaint) for (const node of nodes) if (node.text) node.text.backgrounds = [];
+    // Overlapping paint may sit behind the text without being its ancestor.
+    for (const { text, bounds } of nodes) {
+        if (!text?.backgrounds.length) continue;
+        const x = bounds.x + origin.x;
+        const y = bounds.y + origin.y;
+        if (complexPaintBounds.some(paint => paint.left < x + bounds.width && paint.right > x
+            && paint.top < y + bounds.height && paint.bottom > y)) text.backgrounds = [];
+    }
     return { kind: 'lint/geometry', nodes };
 }
