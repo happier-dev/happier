@@ -2688,6 +2688,7 @@ async function verifyCommon(
         const effectiveAccessClass = await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
             { machineId: binding.machineId, actorAccountId: binding.accountId }));
         const refusal = readRestrictedRequesterAccountRefusalV1({
+            ...binding,
             restrictedTarget: readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass),
         }, 'forwarded_context');
         if (refusal) return refuseExternalActionExecutionRequest('custody_before_principal', proof, refusal);

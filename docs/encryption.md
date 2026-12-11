@@ -4658,6 +4658,12 @@ against the verified Account signing key. Issuance remains pending.
 
 ### Restricted Machine Action admission (unreleased 0.3)
 
+The signed Environment telemetry collector codec carries scoped Action material.
+It refuses requester Account credentials. Home rechecks the requester's Source
+access when relaying Queries reads, including for readers whose Machine access
+class is unresolved. Unresolved Machine access continues to withhold Account
+credentials.
+
 Home admits a Restricted installation's foreign `session.spawn_new` relay when
 the enrolled installation bearer and the existing signed Action root name the
 same Home, custodian, Machine and installation. The signed proof also binds the

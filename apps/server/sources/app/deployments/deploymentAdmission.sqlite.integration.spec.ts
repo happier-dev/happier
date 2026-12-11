@@ -133,7 +133,9 @@ describe('current Source deployment authority', () => {
         const observeSourceAdmission = () => {
             let reads = 0;
             const stop = observeSqliteRequests({ before: request => {
-                if (request.model === 'ProjectSource' && request.action === 'findUnique') reads++;
+                // The resource admission includes retained Sources. Artifact audience reads select active Sources.
+                const { where } = (request.args ?? {}) as { where?: { deletedAt?: unknown } };
+                if (request.model === 'ProjectSource' && request.action === 'findMany' && where?.deletedAt === undefined) reads++;
             } });
             return { count: () => reads, stop };
         };
@@ -241,10 +243,28 @@ describe('current Source deployment authority', () => {
             }
             const executionAuthorization = sealManagedControllerActionCodecV1({ authorization: signed, material,
                 installationPublicKey: collectorKey, randomBytes: nacl.randomBytes, ...(mode === 'e2ee' ? { collectorKeyPins } : {}) });
-            await post(readerToken, route, { ...body, executionAuthorization });
-            expect(relayed.map(row => ({ machineId: row.machineId, installationId: row.installationId })))
+            expect(await db.machineGrant.count({ where: { machineId: collector.id } })).toBe(0);
+            expect(signed.binding.restrictedTarget).toBe(true);
+            const outsiderRead = await admit(outsiderToken, makeRead(outsider.id, collector.id).body);
+            expect(outsiderRead.statusCode, outsiderRead.body).toBe(403);
+            expect(relayed).toEqual([]);
+
+            const teammateRead = await post(readerToken, route, { ...body, executionAuthorization });
+            expect(relayed.map(row => ({ machineId: row.machineId, installationId: row.installationId })), teammateRead.body)
                 .toEqual([{ machineId: collector.id, installationId: collector.installationId }]);
-            expect((await admit(outsiderToken, makeRead(outsider.id, collector.id).body)).statusCode).toBe(403);
+            const verifyPath = `${route}/execution-authorization/verify`;
+            const verifyBody = { v: 1, binding: signed.binding, admittedMachineRole: signed.binding.admittedMachineRole };
+            const verification = await app.inject({ method: 'POST', url: verifyPath, payload: verifyBody, headers: {
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: signed.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: ACTION_INVOKE_ACTION_ID_V1,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(signed.binding.target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: signed.token, effectActionId: ACTION_INVOKE_ACTION_ID_V1, target: signed.binding.target,
+                    installationId: signed.binding.installationId, requestId: signed.binding.requestId,
+                    method: 'POST', path: verifyPath, body: verifyBody, privateKey: collectorSigning.secretKey,
+                }),
+            } });
+            expect(verification.statusCode, verification.body).toBe(200);
             expect((await admit(readerToken, makeRead(teammate.id, unrelated.id).body)).statusCode).toBe(403);
             const nonRead = { ...body, envelope: { ...body.envelope, deploymentReadAdmission: {
                 ...body.envelope.deploymentReadAdmission, action: parseQualifiedPluginActionId(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1),
@@ -339,7 +359,9 @@ describe('current Source deployment authority', () => {
             expect((await readArtifact(regression, admittedReceipt.artifactId))?.deploymentChildArtifactRead).toMatchObject({
                 content: { contentArtifactId: admittedReceipt.artifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
                 requesterAccountId: teammate.id });
-            expect(await readArtifact(regression, artifact.artifact.id)).toBeNull();
+            expect((await readArtifact(regression, artifact.artifact.id))?.deploymentChildArtifactRead).toMatchObject({
+                content: { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 },
+                requesterAccountId: teammate.id });
             expect(await readArtifact(regression, otherEnvironmentReceipt.artifactId)).toBeNull();
             expect(await readArtifact(regression, admittedReceipt.artifactId, 'deployments.receipts.get')).toBeNull();
             expect(await readArtifact(signed, admittedReceipt.artifactId)).toBeNull();

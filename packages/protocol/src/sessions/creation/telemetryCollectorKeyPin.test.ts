@@ -75,6 +75,16 @@ function refusal(run: () => unknown) {
 }
 
 describe('Environment-pinned collector key at the codec sealing owner', () => {
+  it('refuses to seal an Account bearer for a collector codec root', () => {
+    expect(refusal(() => sealExternalActionRequesterAccountContextV1({
+      authorization: telemetryRoot('plain'),
+      credentials: { token: 'requester-fixture' },
+      purpose: { kind: 'external_action' },
+      installationPublicKey: collector.publicKey,
+      randomBytes: tweetnacl.randomBytes,
+    }))).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+  });
+
   it('carries only the exact admitted Artifact key to the pinned collector', () => {
     const root = telemetryRoot('e2ee');
     const reference = { contentArtifactId: 'environment-artifact', contentHeaderVersion: 1, contentBodyVersion: 2 };

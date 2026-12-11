@@ -329,8 +329,8 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   ...installationContextRootShape(),
   purpose: RequesterAccountContextPurposeV1Schema, credentials: SessionRequesterBootstrapCredentialsV1Schema,
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
-}).check(z.refine(({ authorization }) => authorization.binding.restrictedSessionSpawnCodec !== true,
-  { message: 'A Restricted Session birth cannot carry requester Account credentials' })));
+}).check(z.refine(({ authorization }) => !readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'),
+  { message: 'This Action binding cannot carry requester Account credentials' })));
 const RestrictedSessionBirthV1Schema = lazyZodSchema(() => z.strictObject({
   ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema.check(z.refine(value => value.t === 'encrypted')),
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),

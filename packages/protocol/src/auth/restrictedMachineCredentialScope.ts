@@ -13,12 +13,13 @@ export const RestrictedMachineCredentialScopeV1Schema = lazyZodSchema(() => z.st
 }));
 export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachineCredentialScopeV1Schema>;
 
-/** The account credential codec cannot target a Restricted installation. The existing Session birth codec carries scoped material. */
+/** The signed Session birth and telemetry collector codecs carry scoped installation material only. */
 export function readRestrictedRequesterAccountRefusalV1(
-  binding: Readonly<{ restrictedTarget?: true; restrictedSessionSpawnCodec?: true }>,
+  binding: Readonly<{ restrictedTarget?: true; restrictedSessionSpawnCodec?: true; telemetryCollectorCodec?: true }>,
   carrier: 'account_credentials' | 'forwarded_context',
 ) {
-  if (!binding.restrictedTarget || (carrier === 'forwarded_context' && binding.restrictedSessionSpawnCodec)) return null;
+  const scopedCodec = binding.restrictedSessionSpawnCodec || binding.telemetryCollectorCodec;
+  if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
   return { ok: false, errorCode: 'requester_account_material_unavailable',
     error: 'requester_account_material_unavailable', effectAttempted: false } as const satisfies ActionExecuteFailure;
 }
