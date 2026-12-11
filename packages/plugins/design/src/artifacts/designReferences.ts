@@ -275,7 +275,7 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
   });
   const stylesheet = css?.toString() ?? source;
   return {
-    layerTree: selection ? selectWithDefinitions(selection, nodes, renamed, stylesheet)
+    layerTree: selection ? selectWithDefinitions(selection, nodes, parent, renamed, stylesheet)
       : { roots: tree.roots, nodes },
     stylesheet,
   };
@@ -285,6 +285,7 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
 function selectWithDefinitions(
   selection: DesignLayerTreeV1,
   nodes: DesignLayerTreeV1['nodes'],
+    parents: ReadonlyMap<string, string | null>,
   renamed: ReadonlyMap<string, string>,
   stylesheet: string,
 ): DesignLayerTreeV1 {
@@ -322,7 +323,12 @@ function selectWithDefinitions(
   };
   const defs = unusedId('selection-defs');
   const svg = unusedId('selection-svg');
-  selected[defs] = { kind: 'element', namespace: 'svg', tag: 'defs', attributes: {}, styles: {}, children: definitionRoots };
+  // A referenced definition may already be inside another definition retained by this selection.
+  const roots = definitionRoots.filter(id => {
+    const parent = parents.get(id);
+    return !parent || !Object.hasOwn(selected, parent);
+  });
+  selected[defs] = { kind: 'element', namespace: 'svg', tag: 'defs', attributes: {}, styles: {}, children: roots };
   selected[svg] = { kind: 'element', namespace: 'svg', tag: 'svg', attributes: { width: '0', height: '0' },
     styles: { position: 'absolute' }, children: [defs] };
   return { roots: [svg, ...selection.roots], nodes: selected };

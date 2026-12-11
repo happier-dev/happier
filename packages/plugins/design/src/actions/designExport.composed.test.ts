@@ -330,6 +330,26 @@ describe('Design export through the registered Actions', () => {
         } finally { await kit.dispose(); }
     });
 
+    it('keeps a gradient nested in a selected layer’s mask as one definition', async () => {
+        const snapshot = structuredClone(work);
+        const layerTree = importDesignHtml(
+            '<div style="mask-image:url(#fade)">Selected</div>'
+            + '<svg width="0" height="0"><defs><mask id="fade">'
+            + '<defs><linearGradient id="opacity"><stop offset="0" stop-color="white"></stop></linearGradient></defs>'
+            + '<rect width="100" height="100" fill="url(#opacity)"></rect></mask></defs></svg>',
+        );
+        snapshot.frames.frame!.layerTree = layerTree;
+        const { kit } = await startFixture({ snapshot });
+        try {
+            const { code } = await kit.invokeAction(DESIGN_ACTION_IDS.exportCode, {
+                ref: workRef, frameId: 'frame', nodeId: layerTree.roots[0], format: 'html-css',
+            }, { accountScope, surface: 'ui' }) as { code: string };
+            const gradientIds = [...code.matchAll(/<linearGradient id="([^"]+)"/gu)].map(match => match[1]);
+            expect(gradientIds).toHaveLength(1);
+            expect(code).toContain(`fill="url(#${gradientIds[0]})"`);
+        } finally { await kit.dispose(); }
+    });
+
     it('uses the selected placement and mode and preserves vector layers as native SVG', async () => {
         const { kit, reads } = await startFixture();
         try {
