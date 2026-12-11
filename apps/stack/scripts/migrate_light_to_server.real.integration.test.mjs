@@ -56,7 +56,9 @@ test('Light database copy to PostgreSQL derives generated values and commits all
   t.after(() => rm(temp, { recursive: true, force: true }));
   const pgliteDbDir = join(temp, 'pglite');
   const target = await startDisposablePostgres(t);
-  t.diagnostic(await target.sql('SHOW server_version'));
+  const version = await target.sql('SHOW server_version');
+  t.diagnostic(version);
+  assert.match(version, /^17\.12\b/);
   await applyHappyServerMigrations({
     serverDir, dbProvider: 'postgres', quiet: true,
     env: { ...process.env, DATABASE_URL: target.url, DIRECT_URL: target.url },
@@ -81,11 +83,11 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     INSERT INTO "SessionMessage" ("id", "sessionId", "seq", "content", "updatedAt")
       VALUES ('message-id', 'session-id', 1, '{"t":"encrypted","c":"YWJj"}', now());
   `);
-  const copy = ({ directory = pgliteDbDir, recovery } = {}) => runServerDatabaseTask({
+  const copy = ({ directory = pgliteDbDir, recovery, force } = {}) => runServerDatabaseTask({
     serverDir, provider: 'postgres', task: 'copy-light-to-server',
     source: { provider: 'pglite', pgliteDbDir: directory },
     target: { provider: 'postgres', databaseUrl: target.url },
-    recovery,
+    recovery, force,
   });
   const counts = () => target.sql(`SELECT
     (SELECT count(*) FROM "Account"),
@@ -156,9 +158,69 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     }
   });
 
-  await t.test('copies the Account, Session, Message, and session key envelope and lets PostgreSQL derive attention', async () => {
+  await t.test('refuses Team-linked Sessions before publishing recovery or inserting any rows, even with force', async () => {
+    const directory = join(temp, 'team-pglite');
+    await cp(pgliteDbDir, directory, { recursive: true });
+    await writeSource(`
+      INSERT INTO "Team" ("id", "name", "externalSharingPolicy", "updatedAt")
+        VALUES ('team-id', 'Team', 'disabled', now());
+      UPDATE "Session" SET "primaryTeamId" = 'team-id' WHERE "id" = 'session-id';
+    `, directory);
+    const envPath = join(temp, 'team-target-env');
+    const keyPath = join(temp, 'team-target-master-secret');
+    const originalEnv = [
+      'HAPPIER_STACK_SERVER_COMPONENT=happier-server',
+      `DATABASE_URL=${target.url}`,
+      `HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=${keyPath}`,
+      '',
+    ].join('\n');
+    await writeFile(envPath, originalEnv);
+    // A nontransactional sequence exposes an Account insert attempt even if the copy rolls back.
+    await target.sql(`
+      CREATE SEQUENCE copy_account_attempts;
+      CREATE FUNCTION record_copy_account_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM nextval('copy_account_attempts'); RETURN NEW; END
+      $$;
+      CREATE TRIGGER record_copy_account_attempt BEFORE INSERT ON "Account"
+        FOR EACH ROW EXECUTE FUNCTION record_copy_account_attempt();
+    `);
+    try {
+      const error = await copy({
+        directory,
+        force: true,
+        recovery: { sourceSecret: 'team-source-secret', baseDir: temp, envPath, keyrings: [] },
+      }).then(() => null, cause => cause);
+      assert.equal(error?.code, 'EMIGRATIONTEAMSESSIONS', error?.message);
+      assert.match(error.message, /Team-linked Sessions.*keep.*source stack/i);
+      assert.equal(await target.sql('SELECT is_called FROM copy_account_attempts'), 'f');
+      assert.equal(await counts(), '0|0|0|0|0');
+      assert.equal(await readFile(envPath, 'utf8'), originalEnv);
+      await assert.rejects(readFile(keyPath), { code: 'ENOENT' });
+    } finally {
+      await target.sql(`
+        DROP TRIGGER record_copy_account_attempt ON "Account";
+        DROP FUNCTION record_copy_account_attempt();
+        DROP SEQUENCE copy_account_attempts;
+      `);
+    }
+  });
+
+  await t.test('clears provenance FKs and copies the Session, Message, and envelope with derived attention', async () => {
+    await writeSource(`
+      INSERT INTO "AccountApiToken" ("id", "accountId", "displayPrefix", "secretDigest", "label")
+        VALUES ('token-id', 'account-id', 'fixture', 'fixture-digest', 'Fixture token');
+      INSERT INTO "ManagedMachine" ("id", "homeId", "custodianAccountId", "admittedActionRequestId",
+        "admittedInput", "launch", "retention", "wakeOnAcceptedMessage", "updatedAt")
+        VALUES ('birth-id', 'home-id', 'account-id', 'request-id', '{}', '{}', '{}', false, now());
+      UPDATE "Session" SET "createdByApiTokenId" = 'token-id', "managedCreationId" = 'birth-id'
+        WHERE "id" = 'session-id';
+    `);
     assert.deepEqual(await copy(), { accounts: 1, machines: 0, sessions: 1, accessKeys: 0, messages: 1 });
     assert.equal(await counts(), '1|1|1|0|0');
+    assert.equal(await target.sql(`SELECT "createdByApiTokenId" IS NULL, "managedCreationId" IS NULL
+      FROM "Session" WHERE "id" = 'session-id'`), 't|t');
+    assert.equal(await target.sql(`SELECT (SELECT count(*) FROM "AccountApiToken"),
+      (SELECT count(*) FROM "ManagedMachine")`), '0|0');
     assert.equal(await target.sql(`SELECT "needsAttention" FROM "Session" WHERE "id" = 'session-id'`), 't');
     assert.equal(await target.sql(`SELECT "content"->>'c' FROM "SessionMessage" WHERE "id" = 'message-id'`), 'YWJj');
     assert.equal(await target.sql(`SELECT encode("encryptedDataKey", 'hex') FROM "SessionDataKeyEnvelope"

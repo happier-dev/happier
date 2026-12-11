@@ -97,7 +97,7 @@ test('light-to-server preserves the target master secret when it cannot admit th
   assert.equal(await readFile(targetSecretPath, 'utf8'), 'target-secret\n');
 });
 
-async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, { managedDatabase = false } = {}) {
+async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, { managedDatabase = false, primaryTeamId = null } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'hstack-migrate-copy-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repositoryDir = join(root, 'repo');
@@ -118,7 +118,7 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
           }
           return ${targetSessionCount};
         },
-        findMany: async () => provider === 'pglite' ? [{ id: 'source-session' }] : [],
+        findMany: async () => provider === 'pglite' ? [{ id: 'source-session', primaryTeamId: ${JSON.stringify(primaryTeamId)} }] : [],
         createMany: async () => {
           const { writeFile } = await import('node:fs/promises');
           await writeFile(${JSON.stringify(copiedSessionPath)}, 'copied');
@@ -180,6 +180,17 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
   await writeFile(targetSecretPath, 'target-secret\n');
   return { ...fixture, targetSecretPath, copiedSessionPath };
 }
+
+test('light-to-server reports a Team migration refusal to the operator even with force', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 0, { primaryTeamId: 'source-team' });
+  const result = await runMigration(fixture, '--force');
+
+  assert.equal(result.code, 1, result.stdout);
+  assert.match(result.stderr, /Team-linked Sessions.*keep.*source stack/i);
+  assert.match(result.stderr, /EMIGRATIONTEAMSESSIONS/);
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
+});
 
 test('light-to-server installs and pins the source master secret', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createCopyFixture(t, 0);

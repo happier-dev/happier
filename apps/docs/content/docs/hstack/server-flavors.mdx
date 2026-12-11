@@ -132,6 +132,8 @@ For an external S3 destination, copy public files to the configured bucket separ
 
 Notes:
 - This preserves IDs (session URLs remain valid on the target server).
+- In 0.3 development, this command refuses any source with Team-linked Sessions before copying data, even with `--force`. Keep those Sessions on the source stack to preserve their Team sharing restrictions.
+- Copied Sessions lose their API-token and managed-Machine creation references because the copy excludes those records.
 - If a database write fails during the copy, PostgreSQL rolls back the rows from that copy attempt.
 - Set the destination database and encryption settings in the named target stack's configuration. The migration uses that stack's managed PostgreSQL instance when the stack has no explicit database URL. Set `DATABASE_URL` whenever you configure a separate `DIRECT_URL` for schema migrations.
 - The source needs its existing master secret, either as `HANDY_MASTER_SECRET` in the source stack configuration or in its light data directory. If the managed target uses a secret file, hstack installs the source secret there before copying rows. An unmanaged target requires `HANDY_MASTER_SECRET` in its stack configuration. A directly configured target secret must match the source before the copy can start.

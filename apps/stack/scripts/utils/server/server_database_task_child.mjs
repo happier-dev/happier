@@ -239,16 +239,32 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery, 
   if (occupied && !recovery) {
     throw new Error('[migrate] cannot merge into an occupied target unless its effective master secret matches the source');
   }
+  // Admit the same snapshot rows that will be copied, before publishing any recovery material.
+  const sessionRows = await sourceDb.session.findMany();
+  if (sessionRows.some(row => row.primaryTeamId != null)) {
+    throw Object.assign(new Error(
+      '[migrate] The source contains Team-linked Sessions. Keep them on the source stack to preserve their Team sharing policy.',
+    ), { code: 'EMIGRATIONTEAMSESSIONS' });
+  }
   if (recovery) await publishRecovery(recovery, occupied, target);
-  const copyAll = async (model, projectRows) => {
+  const copyAll = async (model) => {
     const rows = await sourceDb[model].findMany();
-    if (rows.length) await targetDb[model].createMany({ data: projectRows ? projectRows(rows) : rows, skipDuplicates: true });
+    if (rows.length) await targetDb[model].createMany({ data: rows, skipDuplicates: true });
     return rows.length;
   };
   const accounts = await copyAll('account');
   const machines = await copyAll('machine');
-  // PostgreSQL derives this generated column from the copied Session fields.
-  const sessions = await copyAll('session', rows => rows.map(({ needsAttention: _generated, ...row }) => row));
+  if (sessionRows.length) {
+    // PostgreSQL derives needsAttention. The optional provenance FKs default to NULL
+    // because this copy does not carry the token or managed Machine records they reference.
+    const data = sessionRows.map(({
+      needsAttention: _generated,
+      createdByApiTokenId: _apiToken,
+      managedCreationId: _managedCreation,
+      ...row
+    }) => row);
+    await targetDb.session.createMany({ data, skipDuplicates: true });
+  }
   // The released Prisma 6 schema kept the owner's key on Session itself.
   if (access.kind !== 'legacy-prisma6' || sourceDb.sessionDataKeyEnvelope) {
     await copyAll('sessionDataKeyEnvelope');
@@ -271,7 +287,7 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery, 
     if (messages % (batchSize * 20) === 0) process.stderr.write(`[migrate] staged ${messages} messages...\n`);
   }
   await copyAll('sessionPendingMessage');
-  return { accounts, sessions, messages, machines, accessKeys };
+  return { accounts, sessions: sessionRows.length, messages, machines, accessKeys };
 }
 
 const TASKS = {

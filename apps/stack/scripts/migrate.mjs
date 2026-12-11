@@ -25,6 +25,7 @@ function usage() {
     'Notes:',
     '- This migrates chat data from happier-server-light (PG_Light via embedded PGlite) to happier-server (Docker Postgres).',
     '- It preserves IDs, so existing session URLs keep working on the new server.',
+    '- Migration refuses a source with Team-linked Sessions to preserve Team sharing policy.',
     '- If --include-files is set, it copies public files into the target stack’s local files directory.',
   ].join('\n');
 }
