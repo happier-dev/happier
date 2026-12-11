@@ -171,7 +171,8 @@ export function createDeploymentFlowCostObserver() {
                 .reduce((sum, [, count]) => sum + count, 0);
             expect(historyEnvironmentReads, 'receipt history consumes the phase Environment already loaded by its native owner').toBe(0);
             const transitionReads = Object.entries(producers).filter(([key]) => !/^(fixture|neighbor) /u.test(key)
-                && /HTTP get \/v1\/artifacts\/[^/]+\n/u.test(key) && key.includes('writeTransition'))
+                && /HTTP (?:get|post) \/v1\/artifacts\/[^/]+\n/u.test(key)
+                && key.includes('fetchStored') && key.includes('writeTransition'))
                 .reduce((sum, [, count]) => sum + count, 0);
             const transitions = requests.filter(cost => cost.method === 'POST' && cost.route.endsWith('/transitions'));
             expect(transitionReads, 'one Artifact load per receipt content transition, reusing its admitted update resource')

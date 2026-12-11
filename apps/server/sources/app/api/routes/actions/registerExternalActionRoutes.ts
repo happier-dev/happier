@@ -177,6 +177,7 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
         publisherMachineId: body.machineId, publisherInstallationId: source.installationId,
         target: body.envelope.target,
         preparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: body.envelope }),
+        deploymentNativeAdmission: projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope: body.envelope }),
     }) : null;
     const requester = workflowAdmission?.principal ?? (body.executionAuthorization ? null : principal);
     if (!requester || !await hasCurrentExternalActionWorkflowOriginInTx(db, { accountId: requester.accountId, machineId: body.machineId,

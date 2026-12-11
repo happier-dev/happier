@@ -1044,6 +1044,13 @@ class AuthModule {
                 details: { deploymentReview: 'stale' },
             });
             reviewedPublication = admittedCandidate;
+        } else if (context.workflowAdmission?.reviewedDeploymentCandidate && nativeAdmission && nativeSource) {
+            reviewedPublication = {
+                environmentId: nativeAdmission.environmentId,
+                source: nativeSource,
+                contentArtifactId: context.workflowAdmission.reviewedDeploymentCandidate.contentArtifactId,
+                reviewed: context.workflowAdmission.reviewedDeploymentCandidate,
+            };
         }
         let metadataEnvironmentId: string | undefined;
         let deploymentObservationReceiptId: string | undefined;

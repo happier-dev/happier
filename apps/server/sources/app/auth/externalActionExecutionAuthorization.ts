@@ -421,6 +421,7 @@ export function isOriginalTerminalExecutionAction(actionId: string,
 export type WorkflowExternalActionAdmission = Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1 & Readonly<{ admittedMachineRole: 'manage' }>;
     principal: ExternalActionServerPrincipalV1 & Pick<VerifiedApiTokenPrincipal, 'authenticationEvidence'>;
+    reviewedDeploymentCandidate?: NonNullable<NonNullable<ExternalActionExecutionAuthorizationBindingV1['deploymentCandidatePublication']>['reviewed']>;
 }>;
 
 function isReviewedSetupAgentInstall(actionId: string, origin: ExternalActionExecutionAuthorizationBindingV1['workflowActionOrigin']): boolean {
@@ -1016,6 +1017,7 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
     publisherInstallationId: string;
     target?: ExternalActionTargetV1;
     preparationAdmission?: ExternalActionExecutionAuthorizationBindingV1['deploymentPreparationAdmission'];
+    deploymentNativeAdmission?: ExternalActionExecutionAuthorizationBindingV1['deploymentNativeAdmission'];
 }>): Promise<WorkflowExternalActionAdmission | null> {
     const binding = await auth.verifyExternalActionExecutionAuthorization(input.authorization.token);
     const reviewedChild = input.origin.reviewedChild;
@@ -1052,6 +1054,7 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
     if (target.kind !== 'machine') return null;
     if (scope?.operation !== 'setup') return null;
     const child = input.preparationAdmission;
+    let reviewedDeploymentCandidate: WorkflowExternalActionAdmission['reviewedDeploymentCandidate'];
     if (declaredAgent) {
         // The receiver opens the leaf against this same digest. Home only
         // matches the proof to an operand the exact Apply Plan admitted.
@@ -1061,6 +1064,13 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
     } else if (input.actionId === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) {
         if (child?.operation !== 'template' || child.machineId !== target.machineId
             || !scope.catalogApps?.some(admitted => sameManagedInput(admitted, child))) return null;
+    } else if (input.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+        const admittedDeployment = input.deploymentNativeAdmission && !('kind' in input.deploymentNativeAdmission)
+            ? scope.deployments.find(admitted => admitted.machineId === target.machineId
+                && admitted.environment.id === input.deploymentNativeAdmission!.environmentId)
+            : undefined;
+        if (!admittedDeployment) return null;
+        reviewedDeploymentCandidate = admittedDeployment.candidate;
     } else if (child?.operation !== 'setup'
         || !child.machineTargets?.includes(target.machineId)
         || !child.machineTargets.every(machineId => scope.machineTargets?.includes(machineId))
@@ -1079,7 +1089,8 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
     }
     const captured = projectAcceptedDeploymentPrincipal(receiverBinding);
     const principal = captured && projectExternalActionBoundPrincipal({ ...receiverBinding, workflowActionOrigin: input.origin }, captured);
-    return principal ? { binding: { ...receiverBinding, admittedMachineRole: binding.admittedMachineRole }, principal } : null;
+    return principal ? { binding: { ...receiverBinding, admittedMachineRole: binding.admittedMachineRole }, principal,
+        ...(reviewedDeploymentCandidate ? { reviewedDeploymentCandidate } : {}) } : null;
 }
 
 function readHandoffContinuationIssuanceAction(path: string): string | null {

@@ -38,7 +38,9 @@ export function readControllerDeploymentWorkflowCaller(actionId: string, context
   if (caller?.kind !== 'workflowRun' || context.executionRunWorkflowRunId !== caller.runId
     || context.externalActionCredential || context.rpcSessionAuthorization) return null;
   const carried = context.externalActionExecutionAuthorization;
-  return !carried || actionId === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
+  return !carried || (actionId === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
+    || actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+    || actionId === 'deployments.deploy')
     && carried === caller.authorization.externalActionExecutionAuthorization
     && carried.binding.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 ? caller : null;
 }

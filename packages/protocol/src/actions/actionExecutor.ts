@@ -3557,10 +3557,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const compactTeardown = confirmation?.reviewDigest !== undefined && actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
       && !('contentArtifactId' in readRecord(semanticInput));
     let deploymentConfirmation: ReturnType<typeof admitPresentUserConfirmationV1> = null;
-    if (!existingAdmission && options?.approvalReplay === true) {
-      // Initial UI confirmation already verified the reviewed candidate before durable approval creation;
-      // replay still enforces that the replayed operands keep the signed root's pinned candidate.
-      if (authorizedCandidate !== undefined && (isSharedRequesterActionV1(ctx)
+    if (!existingAdmission && (options?.approvalReplay === true || deploymentAuthorization?.binding.workflowActionOrigin !== undefined)) {
+      // Initial UI confirmation or combined Workflow parent already verified the reviewed candidate;
+      // replay/child execution still enforces that operands keep the signed root's pinned candidate.
+      if (authorizedCandidate !== undefined && (options?.approvalReplay === true && isSharedRequesterActionV1(ctx)
         || !sameStrictJsonValue(projectDeploymentReviewedCandidateV1(admittedInput) ?? null, authorizedCandidate))) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
       }

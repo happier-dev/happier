@@ -71,7 +71,7 @@ import { createWorkflowRunMachineTransport } from '../../../../apps/cli/src/daem
 import { retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../../../../apps/cli/src/daemon/workflows/requesterCustody';
 import { createWorkflowRunStorageClient } from '../../../../apps/cli/src/daemon/workflows/workflowRunStorageClient';
 import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence, resolveWorkflowSessionConversation } from '../../../../apps/cli/src/daemon/workflows/invocationRecoveryObserver';
-import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createWorkflowInvocationRecoveryFactWriter, createWorkflowRunRecoveryReader } from '../../../../apps/cli/src/daemon/workflows/recovery';
 import { createWorkflowRunActionOwner } from '../../../../apps/cli/src/session/actions/workflowRunActions';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
@@ -228,6 +228,7 @@ vi.mock('node:fs/promises', async importOriginal => {
 });
 vi.mock('../../../../apps/cli/src/daemon/identity/store', async importOriginal => {
     const actual = await importOriginal<typeof import('../../../../apps/cli/src/daemon/identity/store')>();
+    const { readMachineSecretGrantTestSeedForIdentity } = await import('../../../../apps/cli/src/deployments/secrets/machineSecretGrant.testkit');
     return { ...actual,
         readInstallationIdentityIfExistsSync: () => { nativeBoundary.costRead?.('identity');
             return nativeBoundary.installationScope?.getStore()?.identity ?? nativeBoundary.identity; },
@@ -235,6 +236,13 @@ vi.mock('../../../../apps/cli/src/daemon/identity/store', async importOriginal =
             nativeBoundary.costRead?.('identity');
             const current = nativeBoundary.installationScope?.getStore() ?? nativeBoundary;
             return current.machineId && current.identity ? current.identity : await actual.readOrCreateInstallationIdentity();
+        },
+        readOrCreateInstallationXWingSeed: async (expected, path) => {
+            const current = nativeBoundary.installationScope?.getStore()?.identity ?? nativeBoundary.identity;
+            if (current && current.installationId === expected.installationId && current.publicKey === expected.publicKey) {
+                return await readMachineSecretGrantTestSeedForIdentity(current);
+            }
+            return await actual.readOrCreateInstallationXWingSeed(expected, path);
         },
     };
 });
@@ -499,9 +507,10 @@ async function createNativeSetupApp(server: ServerBoundary, machine: Machine, ca
         prepared = await runWithServerHttpBaseUrl(server.baseUrl, () => dependencies.prepareDeploymentAction({
             actionId: 'deployments.deploy', input: nativeInput, context: nativeContext }));
     } finally { preparationHttp.mockRestore(); }
-    flow?.assertCandidatePublication();
     if ('errorCode' in prepared) throw new Error(`native_app_preparation_${prepared.errorCode}_${JSON.stringify({
+        failureCause: prepared.failureCause, details: prepared.details,
         preparationReads, docker: await docker.readInvocations() })}`);
+    flow?.assertCandidatePublication();
     if (!('input' in prepared)) throw new Error('native_app_preparation_not_prepared');
     const secretAdmissions = preparationReads.filter(read => read.path.endsWith('/secret-launch-admission'));
     expect(secretAdmissions.length).toBeGreaterThan(0);
@@ -750,10 +759,15 @@ describe('explicit present-user Workflow parent approval replay', () => {
     });
 });
 
-function reviewedSetupSources(presetRevision = 1): NonNullable<DeploymentPublishInputV1['preparedChildren']['setup']>[number]['targets'][number]['sources'] {
+function reviewedSetupSources(presetRevision = 1): MachineSetupDesiredV1['sources'] {
     return [{ kind: 'accountPreset', presetId: 'reviewed-preset', presetRevision, contentEncryptionMode: 'plain',
         setup: { scripts: [{ body: 'echo machine-setup', affects: 'none' }] } },
         { kind: 'direct', setup: {} }];
+}
+
+function reviewedSetupWireSources(presetRevision = 1, contentEncryptionMode: 'plain' | 'e2ee' = 'plain'): MachineSetupApplyInputV1['targets'][number]['sources'] {
+    return projectManagedOpaqueSetupSourcesV1(reviewedSetupSources(presetRevision).map(source => source.kind === 'accountPreset'
+        ? { ...source, contentEncryptionMode } : source));
 }
 
 async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_removed' | 'second_reply_lost' | 'recoverable_reply_lost' | 'correspondence_write_lost'
@@ -785,6 +799,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     const nativeLaunchIndex = nativeBoundary.launches.length;
     const receivingDiagnostics: Array<Readonly<Record<string, string | boolean>>> = [];
     const receivingOperations = new Map<string, ReturnType<typeof createHostActionOperationRuntime>>();
+    const completedStubOperations = new Map<string, ActionOperationSnapshotV1>();
     if (catalog) {
         const createReader = workflowApprovedOperationOwner.createWorkflowApprovedOperationReader;
         const readerObservation = vi.spyOn(workflowApprovedOperationOwner, 'createWorkflowApprovedOperationReader')
@@ -1028,19 +1043,20 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     const rootId = randomUUID();
     const steps: Array<{ actionId: 'machines.setup.apply'; input: MachineSetupApplyInputV1 }> = (deploymentAdmission ? [] : [first, second]).map(machine => ({ actionId: 'machines.setup.apply' as const,
         input: { homeId: server.homeId, machineId: machine.id, targets: [{ homeId: server.homeId, machineId: machine.id,
-            desiredRevision: 0, recipePlans: [], exclusions: [], sources: reviewedSetupSources() }] } }));
+            desiredRevision: 0, recipePlans: [], exclusions: [], sources: reviewedSetupWireSources(1, mode) }] } }));
     const setupInput: MachineSetupApplyInputV1 = { homeId: server.homeId, machineId: host.id,
         targets: steps.flatMap(step => step.input.targets) };
     if (authoredSetup === 'app_missing') {
         const target = setupInput.targets[0];
-        const source = target?.sources[0];
-        if (!target || !source) throw new Error('authored_app_source_required');
+        const direct = target?.sources.find(source => source.kind === 'direct');
+        if (!target || !direct || direct.kind !== 'direct') throw new Error('authored_app_source_required');
         const project = await server.createDeploymentProject();
         const item: MachinePresetItemV1 = { kind: 'app', authoredKey: randomUUID(), definition: { name: 'Authored app',
             project: { kind: 'existing', projectSourceId: project.projectSourceId },
             definition: { from: 'compose', document: 'services:\n  app:\n    image: nginx:alpine\n', profiles: [], services: ['app'] },
             bindings: [] } };
-        target.sources = [{ ...source, setup: { ...source.setup, items: [item] } }, ...target.sources.slice(1)];
+        target.sources = [{ ...direct, setup: { ...direct.setup, items: [item] } },
+            ...target.sources.filter(source => source.kind !== 'direct')];
         setupInput.machineId = target.machineId;
         setupInput.targets = [target];
     }
@@ -1072,16 +1088,11 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     }
     if (nativeApp && registeredSetup) {
         const target = setupInput.targets[0];
-        const source = target?.sources[0];
-        if (!target || !source) throw new Error('setup_app_source_required');
-        target.sources = [{ ...source, setup: { ...source.setup, items: [nativeApp.item] } }, ...target.sources.slice(1)];
+        const direct = target?.sources.find(source => source.kind === 'direct');
+        if (!target || !direct || direct.kind !== 'direct') throw new Error('setup_app_source_required');
+        target.sources = [{ ...direct, setup: { ...direct.setup, items: [nativeApp.item] } },
+            ...target.sources.filter(source => source.kind !== 'direct')];
         target.appChildren = [nativeApp.child];
-    }
-    if (registeredSetup && !authoredSetup && !nativeApp) {
-        for (const target of setupInput.targets) {
-            target.sources = projectManagedOpaqueSetupSourcesV1(target.sources.map(source => source.kind === 'accountPreset'
-                ? { ...source, contentEncryptionMode: mode } : source) as Parameters<typeof projectManagedOpaqueSetupSourcesV1>[0]);
-        }
     }
     if (registeredSetup && !authoredSetup) runId = deriveWorkflowReplacementId(['machines.setup.apply', server.homeId, server.accountId, parentRequestId]);
     let publishFixture: Readonly<{ input: DeploymentPublishInputV1 }> | undefined;
@@ -1458,17 +1469,22 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     let installedHostRunOperation: Parameters<typeof createWorkflowRunMachineTransport>[0]['runActionOperation'];
     const receiver = async (machine: Machine, installation: NonNullable<typeof nativeBoundary.identity>) => {
       const nativeReceiver = !deploymentAdmission && nativeApp !== undefined && nativeApp !== null && machine.id === first.id;
+      const localPreset = reviewedSetupSources().find(source => source.kind === 'accountPreset');
       const desired: MachineSetupDesiredV1 = deploymentWalk ? createEmptyMachineSetupDesiredV1()
         : { version: 1, revision: 0, sources: registeredSetup
-        ? ((setupInput.targets.find(target => target.machineId === machine.id)?.sources ?? reviewedSetupSources()).some(source => source.kind === 'accountPresetOpaque')
-            ? reviewedSetupSources()
-            : (setupInput.targets.find(target => target.machineId === machine.id)?.sources ?? reviewedSetupSources())).map(source => ({
-            ...source, setup: { ...source.setup, ...(source.setup.items ? {
-                // This is admitted state before first Apply. App intent first
-                // joins the Machine copy at successful native settlement.
-                items: source.setup.items.filter(item => item.kind !== 'app'),
-            } : {}) },
-        })) : reviewedSetupSources(), exclusions: [] };
+        ? (setupInput.targets.find(target => target.machineId === machine.id)?.sources ?? reviewedSetupWireSources(1, mode)).map(source => {
+            const local = source.kind === 'accountPresetOpaque' && localPreset?.kind === 'accountPreset'
+                ? { ...localPreset, presetRevision: source.presetRevision, contentEncryptionMode: source.contentEncryptionMode }
+                : source;
+            if (local.kind === 'accountPresetOpaque') throw new Error('expected_local_preset_source');
+            return {
+                ...local, setup: { ...local.setup, ...(local.setup.items ? {
+                    // This is admitted state before first Apply. App intent first
+                    // joins the Machine copy at successful native settlement.
+                    items: local.setup.items.filter(item => item.kind !== 'app'),
+                } : {}) },
+            };
+        }) : reviewedSetupSources(), exclusions: [] };
       const model: ApiMachine = { id: machine.id, encryptionMode: mode, metadataVersion: 0,
         daemonState: null, daemonStateVersion: 0, metadata: { host: 'worker', platform: 'linux', happyCliVersion: 'dev',
           homeDir: '/users/worker', happyHomeDir: '/users/worker/.happier',
@@ -1668,6 +1684,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
           serverId: profileId, resolveAccountId: async () => server.accountId }) : undefined;
       if (retainedOperations) receivingOperations.set(machine.id, retainedOperations);
       const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        actionAutomations: receivingReadDeps.actionAutomations,
         ...(retainedOperations ? { runActionOperation: retainedOperations.runActionOperation } : {}),
         ...(nativeApp && machine.id === first.id ? { ...nativeApp.dependencies,
             runActionOperation: createHostActionOperationRuntime({ machineId: machine.id, serverId: profileId,
@@ -1691,10 +1708,16 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             return { ...decision, request: StoredApprovalRequestSchema.parse(decision.request) };
         },
         machineSetupApply: async ({ input }) => {
-            const preset = input.targets[0]?.sources.find(source => source.kind === 'accountPreset');
-            if (!preset || preset.kind !== 'accountPreset') throw new Error('expected_reviewed_preset_child');
+            const preset = input.targets[0]?.sources.find(source => source.kind === 'accountPreset' || source.kind === 'accountPresetOpaque');
+            if (!preset || (preset.kind !== 'accountPreset' && preset.kind !== 'accountPresetOpaque')) throw new Error('expected_reviewed_preset_child');
             effects.push({ machineId: machine.id, presetRevision: preset.presetRevision });
-            return { operationId: randomUUID() };
+            const operationId = randomUUID();
+            completedStubOperations.set(`${machine.id}:${operationId}`, ActionOperationSnapshotV1Schema.parse({
+                version: 1, operationId, revision: 1, actionId: 'machines.setup.apply', state: 'succeeded',
+                scope: { accountId: server.accountId, machineId: machine.id }, title: 'Apply machine setup',
+                createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported', result: { operationId },
+            }));
+            return { operationId };
         },
       }));
       return { executor, installed: undefined, accountExecutor: executor };
@@ -1938,7 +1961,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     }) : undefined;
     effectiveHostDeps = createActionExecutorBoundaryFixture({
         actionAutomations: hostActionDeps.actionAutomations,
-        ...(deploymentStorage ? { runActionOperation: operations.runActionOperation } : {}),
+        ...(deploymentStorage || publishFixture || nativeApp ? { runActionOperation: operations.runActionOperation } : {}),
         ...(authoredSetup ? { prepareMachineSetupApply: hostActionDeps.prepareMachineSetupApply,
             runActionOperation: operations.runActionOperation } : {}),
         readApprovedOperation: hostActionDeps.readApprovedOperation,
@@ -1968,7 +1991,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
                     if (!requestId) throw new Error('installed_sender_request_id_required');
                     result = await dispatchOriginalAccountAction({ actionId: 'machines.setup.apply',
                         input: { ...args.input, targets: args.input.targets.map(target => ({ ...target,
-                            sources: target.sources.map(source => source.kind === 'accountPreset'
+                            sources: target.sources.map(source => source.kind === 'accountPreset' || source.kind === 'accountPresetOpaque'
                                 ? { ...source, presetRevision: source.presetRevision + 1 } : source) })) },
                         requestId, target: { kind: 'machine', machineId: args.input.machineId },
                         credentials, serverHttpBaseUrl: server.baseUrl, serverIdentityId: server.homeId,
@@ -2226,6 +2249,40 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
                 ...(request.signal ? { signal: request.signal } : {}) }),
             readWorkflowDefinition: async () => { throw new Error('inline_fixture_workflow_has_no_definition_reference'); },
         }));
+    const observeSetupOperation = async (
+        operation: { machineId: string; operationId: string },
+        observation: { signal?: AbortSignal },
+    ) => {
+        if (operation.machineId === host.id) {
+            const local = ActionOperationGetV1ResponseSchema.parse(await operations.handlers.getV2({
+                operationId: operation.operationId, waitForTerminal: true,
+                ...(observation.signal ? { signal: observation.signal } : {}),
+            }));
+            if (local.kind === 'found') return local.operation;
+        }
+        if (registeredSetup) {
+            const result = ActionOperationGetV1ResponseSchema.parse(await callExactMachineRpc({
+                credentials, machineId: operation.machineId, serverUrl: server.baseUrl, authorityCeiling: 'account_automation',
+                method: ACTION_OPERATION_RPC_METHODS_V2.get,
+                request: { operationId: operation.operationId, waitForTerminal: true, includeSetupReview: true },
+                timeoutMs: null, ...(observation.signal ? { signal: observation.signal } : {}),
+            }));
+            if (result.kind !== 'found') throw new Error('action_operation_observation_unavailable');
+            return result.operation;
+        }
+        const retained = receivingOperations.get(operation.machineId);
+        if (retained) {
+            const result = ActionOperationGetV1ResponseSchema.parse(await retained.handlers.getV2({
+                operationId: operation.operationId, waitForTerminal: true,
+                ...(observation.signal ? { signal: observation.signal } : {}),
+            }));
+            if (result.kind !== 'found') throw new Error('action_operation_observation_unavailable');
+            return result.operation;
+        }
+        const completed = completedStubOperations.get(`${operation.machineId}:${operation.operationId}`);
+        if (!completed) throw new Error('action_operation_observation_unavailable');
+        return completed;
+    };
     const coordinate = async (snapshot: WorkflowAcceptedSnapshotV1 = requireSetup().approved) => {
         const { claim, checkpoint, runEncryption, initializedRun } = requireSetup();
         // Every call reconstructs the real durable store and reader, proving
@@ -2246,6 +2303,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             action: { executor: parentExecutor, buildContext: async execution => ({
                 ...await resolveWorkflowContext(execution),
                 serverId: profileId, serverIdentityId: server.homeId, runtimeAccountId: server.accountId }),
+                observeOperation: observeSetupOperation,
                 observeRun: async () => { throw new Error('no_agent_run_in_this_operation'); } },
         });
         const previousCoordinatingRunId = coordinatingRunId;
@@ -2257,19 +2315,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         const action = { executor: parentExecutor, buildContext: async (execution: Parameters<typeof resolveWorkflowContext>[0]) => ({
             ...await resolveWorkflowContext(execution), serverId: profileId, serverIdentityId: server.homeId,
             runtimeAccountId: server.accountId }),
-            ...(registeredSetup ? { observeOperation: async (
-                operation: { machineId: string; operationId: string },
-                observation: { signal?: AbortSignal },
-            ) => {
-                const result = ActionOperationGetV1ResponseSchema.parse(await callExactMachineRpc({
-                    credentials, machineId: operation.machineId, serverUrl: server.baseUrl, authorityCeiling: 'account_automation',
-                    method: ACTION_OPERATION_RPC_METHODS_V2.get,
-                    request: { operationId: operation.operationId, waitForTerminal: true, includeSetupReview: true },
-                    timeoutMs: null, ...(observation.signal ? { signal: observation.signal } : {}),
-                }));
-                if (result.kind !== 'found') throw new Error('action_operation_observation_unavailable');
-                return result.operation;
-            } } : {}),
+            ...(registeredSetup ? { observeOperation: observeSetupOperation } : {}),
             observeRun: async () => { throw new Error('setup_has_no_agent_run'); } };
         const coordinator = createProductionWorkflowRunCoordinator({ token: server.token, accountId: server.accountId,
             machineId: host.id, storage,
@@ -3675,8 +3721,8 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(accepted).toMatchObject({ machineId: expectedHost.id,
             workspaceTarget: { project: { machineId: expectedHost.id } },
             approvedOperation: { steps: [
-                { input: { machineId: run.first.id, targets: [{ sources: reviewedSetupSources() }] } },
-                { input: { machineId: run.second.id, targets: [{ sources: reviewedSetupSources() }] } },
+                { input: { machineId: run.first.id, targets: [{ sources: reviewedSetupWireSources() }] } },
+                { input: { machineId: run.second.id, targets: [{ sources: reviewedSetupWireSources() }] } },
             ] } });
         expect(run.host.id).not.toBe(run.first.id);
         expect(run.host.id).not.toBe(run.second.id);
@@ -3702,7 +3748,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
             blocks: accepted.definition.blocks.map((block, index) => index === 1 && block.kind === 'action'
                 ? { ...block, input: { ...block.input, targets: { kind: 'literal', value: [{
                     homeId: run.server.homeId, machineId: run.second.id, desiredRevision: 0,
-                    recipePlans: [], sources: reviewedSetupSources(2),
+                    recipePlans: [], sources: reviewedSetupWireSources(2),
                 }] } } } : block),
         } };
         const pending = run.coordinate(changed);
@@ -3710,7 +3756,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
             throw new Error(`changed_input_settled_without_hold_${outcome.state}_${run.receiverRefusals.join(',')}`);
         })]);
         expect(await run.approvalsGet({ artifactId })).toMatchObject({ status: 'open', actionId: 'machines.setup.apply',
-            actionArgs: { machineId: run.second.id, targets: [{ sources: reviewedSetupSources(2) }] } });
+            actionArgs: { machineId: run.second.id, targets: [{ sources: reviewedSetupWireSources(2) }] } });
         expect(run.approvalCoordinator.getLiveWaiterCount(artifactId)).toBe(1);
         expect(run.parentPrompts).toHaveLength(1);
         expect(run.prompts).toHaveLength(1);
@@ -3796,9 +3842,9 @@ describe('server-stored combined Workflow approval across two receiving Action f
         const invocations = await run.reconcileInvocations();
         expect(invocations).toMatchObject([
             { index: { lifecycle: 'completed' }, progress: { execution: { actionId: 'machines.setup.apply',
-                input: { machineId: run.first.id, targets: [{ sources: reviewedSetupSources() }] } } } },
+                input: { machineId: run.first.id, targets: [{ sources: reviewedSetupWireSources() }] } } } },
             { index: { lifecycle: 'outcome_uncertain' }, progress: { execution: { actionId: 'machines.setup.apply',
-                input: { machineId: run.second.id, targets: [{ sources: reviewedSetupSources() }] } } },
+                input: { machineId: run.second.id, targets: [{ sources: reviewedSetupWireSources() }] } } },
                 observation: { kind: 'outcome_uncertain' } },
         ]);
         // This setup fixture has no retained completion correspondence. Its real
