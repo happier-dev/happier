@@ -30,7 +30,7 @@ const querySchemas = {
   breakdown: asQuerySchemas(analytics.breakdown),
   retention: asQuerySchemas(analytics.retention),
   live: asQuerySchemas(analytics.live),
-  funnel: asQuerySchemas({ input: HostedAnalyticsFunnelReadInputV1Schema, result: analytics.funnelRead.result }),
+  funnel: asQuerySchemas({ input: HostedAnalyticsFunnelReadInputV1Schema, result: analytics.funnelRead.hostedResult }),
   overview: asQuerySchemas({ input: HostedAnalyticsOverviewInputV1Schema, result: HostedAnalyticsOverviewResultV1Schema }),
 } as const;
 export type HostedAnalyticsQueryOperationV1 = keyof typeof querySchemas;

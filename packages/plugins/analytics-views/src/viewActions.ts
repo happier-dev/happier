@@ -115,8 +115,10 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 return readAnalyticsViewSeries(context, input, runStatement);
             },
             async observeRead({ viewRef }: AnalyticsViewSeriesInputV1, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
-                const { queryRef } = await readAnalyticsViewSeriesDefinition(context, viewRef);
-                return context.services.actions.observe(queryReadAction, queryRef, invalidate, { signal: context.signal });
+                const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
+                return isDatabaseQueryAnalyticsViewV1(view)
+                    ? context.services.actions.observe(queryReadAction, view.source.savedQuery, invalidate, { signal: context.signal })
+                    : context.services.actions.observe('artifact.get', { artifactId: view.artifactId }, invalidate, { signal: context.signal });
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.update]: {

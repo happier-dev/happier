@@ -7,6 +7,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { isDatabaseQueryAnalyticsViewV1, type AnalyticsViewSeriesInputV1 } from './viewContract.js';
 import { projectAnalyticsViewSeries, type AnalyticsViewSeriesResult } from './viewSeries.js';
+import { readProductAnalyticsSeries } from './viewProductAnalytics.js';
 import { readAnalyticsView } from './viewStorage.js';
 
 export async function readAnalyticsViewSeriesDefinition(
@@ -16,18 +17,18 @@ export async function readAnalyticsViewSeriesDefinition(
     if (!pluginJsonValuesEqual(view.revision, viewRef.revision)) {
         throw new PluginError({ code: 'version_mismatch' });
     }
-    if (!isDatabaseQueryAnalyticsViewV1(view)) {
-        throw new PluginError({ code: 'analytics_view_invalid' });
-    }
-    return { queryRef: view.source.savedQuery, mapping: view.presentation.series, parameters: view.parameters };
+    return view;
 }
 
 export async function readAnalyticsViewSeries(
     context: PluginInvocationContext,
-    { viewRef, range }: AnalyticsViewSeriesInputV1,
+    input: AnalyticsViewSeriesInputV1,
     runStatement: PluginContributionRef,
 ): Promise<AnalyticsViewSeriesResult> {
-    const { queryRef, mapping, parameters } = await readAnalyticsViewSeriesDefinition(context, viewRef);
+    const { viewRef, range } = input;
+    const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
+    if (!isDatabaseQueryAnalyticsViewV1(view)) return readProductAnalyticsSeries(view, input, context);
+    const { parameters, presentation: { series: mapping }, source: { savedQuery: queryRef } } = view;
     const provenance = { queryRef };
     if (!mapping) return { unavailable: 'period_measure_mapping_required', provenance } as const;
     const operand: DatabaseStatementReadSavedQueryInputV1 = {

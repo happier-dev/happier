@@ -3,7 +3,7 @@ import type { DatabaseCellV1, DatabaseStatementResultV1, TELEMETRY_ANALYTICS_SCH
 
 import type { ProtocolSchemaOutput, WorkflowMetricSeriesResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
-import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
+import type { AnalyticsViewSeriesInputV1, AnalyticsViewSeriesMappingV1 } from './viewContract.js';
 
 export type AnalyticsViewSeriesResult = ProtocolSchemaOutput<typeof WorkflowMetricSeriesResultV1ProtocolSchema>;
 
@@ -197,7 +197,7 @@ export function projectDatabaseViewChartRows({ mapping, range, observedAtMs, res
 
 type MetricPoint = Readonly<{ period: Period; value: number }>;
 type MetricProvenance = Readonly<{
-    queryRef: SavedDatabaseQueryRefV1 | Readonly<{ dataViewId: string; revision: number }>;
+    queryRef: SavedDatabaseQueryRefV1 | AnalyticsViewSeriesInputV1['viewRef'] | Readonly<{ dataViewId: string; revision: number }>;
     completeness: DatabaseStatementResultV1['completeness'];
 }>;
 
@@ -229,35 +229,56 @@ function completeSeries({ periods, provenance, start, end, completeEnd, duration
 
 /** Translate native telemetry buckets into the same period contract as a mapped SQL View. */
 export function projectNativeAnalyticsTrendSeries({
-    viewRef, measure, bucketMs, range, result,
-}: Readonly<{
-    viewRef: Readonly<{ dataViewId: string; revision: number }>;
+    measure, result, ...window
+}: NativeSeriesWindow & Readonly<{
     measure: 'events' | 'uniqueActors';
-    bucketMs: number;
-    range: Period;
     result: ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result>;
 }>): AnalyticsViewSeriesResult {
+    return projectNativeAnalyticsSeries(window, result.buckets, bucket => bucket[measure], measure === 'events');
+}
+
+export function projectNativeAnalyticsConversionSeries({
+    result, ...window
+}: NativeSeriesWindow & Readonly<{
+    result: ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.hostedResult>;
+}>): AnalyticsViewSeriesResult {
+    if (!result.conversionBuckets) return { unavailable: 'series_unavailable', provenance: { queryRef: window.viewRef } };
+    return projectNativeAnalyticsSeries(window, result.conversionBuckets, bucket => bucket.conversionFromStart, false);
+}
+
+type NativeSeriesWindow = Readonly<{
+    viewRef: Exclude<MetricProvenance['queryRef'], SavedDatabaseQueryRefV1>;
+    bucketMs: number;
+    range: Period;
+    observedAtMs?: number;
+}>;
+
+function projectNativeAnalyticsSeries<T extends { at: number }>(
+    { viewRef, bucketMs, range, observedAtMs = range.to }: NativeSeriesWindow,
+    buckets: readonly T[], readValue: (bucket: T) => number | null, fillEmpty: boolean,
+): AnalyticsViewSeriesResult {
     const provenance = { queryRef: viewRef, completeness: { complete: true } } satisfies MetricProvenance;
     const start = Math.ceil(range.from / bucketMs) * bucketMs;
-    const completeEnd = Math.floor(range.to / bucketMs) * bucketMs;
+    const end = Math.min(range.to, observedAtMs);
+    const completeEnd = Math.floor(end / bucketMs) * bucketMs;
     const periods: MetricPoint[] = [];
     let next = start;
     const appendEmptyEventBuckets = (until: number) => {
-        if (measure !== 'events') return;
+        if (!fillEmpty) return;
         // A successful native trend omits empty event buckets, but a suppressed actor count is unknown.
         for (; next < until; next += bucketMs) {
             periods.push({ period: { from: next, to: next + bucketMs }, value: 0 });
         }
     };
-    for (const bucket of result.buckets) {
+    for (const bucket of buckets) {
         const from = bucket.at;
         if (from < start || from >= completeEnd) continue;
         if (from % bucketMs !== 0 || from < next) return { unavailable: 'period_start_unaligned', provenance };
         appendEmptyEventBuckets(from);
-        const value = bucket[measure];
+        const value = readValue(bucket);
         next = from + bucketMs;
         if (value !== null) periods.push({ period: { from, to: next }, value });
     }
     appendEmptyEventBuckets(completeEnd);
-    return completeSeries({ periods, provenance, start, end: range.to, completeEnd, duration: bucketMs, range });
+    return completeSeries({ periods, provenance, start, end, completeEnd, duration: bucketMs, range });
 }

@@ -112,7 +112,7 @@ export async function consentToHostedAnalyticsView(
     const publication = source.kind === 'database_query'
         ? { source: await readHostedDatabaseQuerySource(context, source.savedQuery, current.parameters ?? [],
             queryReadAction, connectionReadAction, series), consent }
-        : { source: deliveryIntent === 'alert' && source.definition.operation === 'trend' && !databaseView
+        : { source: (source.definition.operation === 'funnel' || (deliveryIntent === 'alert' && source.definition.operation === 'trend')) && !databaseView
             ? { ...source, definition: { ...source.definition, measure: current.presentation.measure } } : source,
             consent: { cloudMayReadSource: true,
                 ...(consent.deliveryBinding === undefined ? {} : { deliveryBinding: consent.deliveryBinding }) } };

@@ -26,6 +26,7 @@ const ProductAnalyticsViewRefV1Schema = defineProtocolObject({
     query: defineProtocolUnion([
         defineProtocolObject({ operation: defineProtocolLiteral('trend'), input: analytics.trend.input }, closed),
         defineProtocolObject({ operation: defineProtocolLiteral('breakdown'), input: analytics.breakdown.input }, closed),
+        defineProtocolObject({ operation: defineProtocolLiteral('funnel'), input: analytics.funnelRead.hostedInput }, closed),
     ]),
 }, closed);
 export const DataViewRefV1Schema = defineProtocolUnion([DatabaseQueryViewRefV1Schema, ProductAnalyticsViewRefV1Schema]);
@@ -59,7 +60,7 @@ const AnalyticsViewTitleV1Schema = defineProtocolString({ minLength: 1 });
 
 const ProductAnalyticsPresentationV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('chart'),
-    measure: defineProtocolUnion([defineProtocolLiteral('events'), defineProtocolLiteral('uniqueActors')]),
+    measure: defineProtocolUnion([defineProtocolLiteral('events'), defineProtocolLiteral('uniqueActors'), defineProtocolLiteral('conversionFromStart')]),
 }, closed);
 
 function analyticsViewSchema<const Fields extends Record<string, ProtocolComposableSchema<unknown, unknown>>>(fields: Fields) {
@@ -85,7 +86,12 @@ type ViewDefinition = Pick<AnalyticsViewDefinitionInputV1, 'source' | 'presentat
 function resolveViewDefinition({ source, presentation, parameters }: ViewDefinition) {
     if (source.kind === 'database-query' && !('measure' in presentation)) return { source, presentation, parameters };
     if (source.kind === 'product-analytics' && 'measure' in presentation && parameters === undefined) {
-        return { source, presentation };
+        if (source.query.operation === 'funnel'
+            ? source.collectorMachineId === undefined && source.query.input.bucketMs !== undefined
+                && presentation.measure === 'conversionFromStart'
+            : presentation.measure !== 'conversionFromStart') {
+            return { source, presentation };
+        }
     }
     throw new PluginError({ code: 'analytics_view_invalid' });
 }

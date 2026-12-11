@@ -75,7 +75,8 @@ const hostedFunnelReadInput = z.strictObject({
     ...selection,
     funnelId: z.optional(text),
     steps: z.optional(DeploymentTelemetryFunnelStepsV1Schema),
-}).check(range(), z.refine(value => !(value.steps && value.funnelId)));
+    bucketMs: z.optional(positive),
+}).check(range(), z.refine(value => !(value.steps && value.funnelId) && (value.bucketMs === undefined || value.steps !== undefined)));
 export const HostedAnalyticsFunnelReadInputV1Schema = projectZodProtocolSchema(hostedFunnelReadInput);
 const funnelSetInput = z.strictObject({
     ...address,
@@ -122,12 +123,17 @@ const liveResult = z.strictObject({
 });
 const funnelStep = z.strictObject({ index: integer, event: text, actors: integer,
     conversionFromStart: z.number(), dropoffFromPrevious: z.number(), medianSecondsFromPrevious: z.nullable(z.number()) });
-const funnelReadResult = z.strictObject({
+const funnelReadResultFields = {
     definition: z.nullable(DeploymentTelemetryFunnelV1Schema),
     steps: z.array(funnelStep),
     medianSecondsToConvert: z.optional(z.nullable(z.number())),
     activeFunnelId: z.optional(text),
     funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
+};
+const funnelReadResult = z.strictObject(funnelReadResultFields);
+const hostedFunnelReadResult = z.strictObject({
+    ...funnelReadResultFields,
+    conversionBuckets: z.optional(z.array(z.strictObject({ at: integer, conversionFromStart: z.number() }))),
 });
 
 const exportEvent = z.strictObject({
@@ -185,7 +191,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         input: projectZodProtocolSchema(z.strictObject({ ...address, actorId: text })),
         result: projectZodProtocolSchema(z.strictObject({ deleted: integer })),
     },
-    funnelRead: { input: projectZodProtocolSchema(funnelReadInput), result: projectZodProtocolSchema(funnelReadResult) },
+    funnelRead: { input: projectZodProtocolSchema(funnelReadInput), hostedInput: HostedAnalyticsFunnelReadInputV1Schema, result: projectZodProtocolSchema(funnelReadResult), hostedResult: projectZodProtocolSchema(hostedFunnelReadResult) },
     funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },
 };
 

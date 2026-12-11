@@ -19,6 +19,10 @@ import {
 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryResultV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
@@ -206,17 +210,20 @@ describe('hosted analytics Data View source', () => {
         }
     });
 
-    it('evaluates a published alert using the saved chart measure', async () => {
+    it.each(['trend', 'funnel'] as const)('evaluates a published %s alert and backtest using the saved measure', async operation => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
         const { environment } = await createSource(owner.id);
         const id = randomUUID();
         const bucketMs = 60_000;
         const scheduledFor = Math.floor(Date.now() / bucketMs) * bucketMs;
         const from = scheduledFor - 2 * bucketMs;
+        const window = { serverId, environmentId: environment.id, since: from - bucketMs, until: scheduledFor - bucketMs, bucketMs };
+        const steps = [{ event: 'checkout_started' }, { event: 'purchase' }];
         const authored = encodeAnalyticsViewArtifact({ title: 'Audience', hostedDataViewId: id,
-            source: { kind: 'product-analytics', query: { operation: 'trend', input: {
-                serverId, environmentId: environment.id, since: from - bucketMs, until: scheduledFor - bucketMs, bucketMs,
-            } } }, presentation: { kind: 'chart', measure: 'uniqueActors' } });
+            source: { kind: 'product-analytics', query: operation === 'trend'
+                ? { operation, input: window }
+                : { operation, input: { ...window, steps } } },
+            presentation: { kind: 'chart', measure: operation === 'trend' ? 'uniqueActors' : 'conversionFromStart' } });
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, headerVersion: 1, bodyVersion: 1,
             header: decodeBase64(encodePlainArtifactStoredContent(authored.header)),
@@ -224,6 +231,10 @@ describe('hosted analytics Data View source', () => {
             dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
         const revision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
         const kit = await createPluginTestkit({ manifest: analyticsViewsPlugin.manifest, module: analyticsViewsPlugin });
+        const periods = [
+            { period: { from, to: from + bucketMs }, value: operation === 'trend' ? 12 : 0.4 },
+            { period: { from: from + bucketMs, to: scheduledFor }, value: operation === 'trend' ? 15 : 0 },
+        ];
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
             const sql = String(url.searchParams.get('query') ?? init.body).trim();
@@ -233,39 +244,55 @@ describe('hosted analytics Data View source', () => {
                 { isTotal: 0, bucket: from, events: 40, actors: 12 },
                 { isTotal: 0, bucket: from + bucketMs, events: 60, actors: 15 },
             ].map(row => JSON.stringify(row)).join('\n'));
+            if (sql.includes('windowFunnel')) return new Response([
+                { bucket: from, step: 1, actors: 10, median: null },
+                { bucket: from, step: 2, actors: 4, median: 1 },
+                { bucket: from + bucketMs, step: 1, actors: 12, median: null },
+            ].map(row => JSON.stringify(row)).join('\n'));
             throw new Error('Unexpected ClickHouse query');
         });
         try {
-            await withAuthenticatedTestApp(automationRoutes, async app => {
+            await withAuthenticatedTestApp(async app => {
+                await automationRoutes(app);
+                registerHostedAnalyticsRoutes(app);
+            }, async app => {
                 const execute = async (action: string, input: unknown): Promise<unknown> => {
                     if (action === 'artifact.get') return { artifact: { ...authored, artifactId: artifact.id,
                         revision, ownerAccountId: owner.id, access: 'owner', publicAudience: 'none', seq: artifact.seq,
                         createdAt: artifact.createdAt.getTime(), updatedAt: artifact.updatedAt.getTime() } };
+                    if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
+                        const response = await app.inject({ method: 'POST', url: HOSTED_ANALYTICS_QUERY_PATH_V1,
+                            headers: { 'x-test-user-id': owner.id }, payload: input as object });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return HostedAnalyticsQueryResultV1Schema.parse(response.json());
+                    }
                     if (action !== 'dataViews.hosted.publish') return unavailable();
                     const response = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1,
                         headers: { 'x-test-user-id': owner.id }, payload: input as object });
                     expect(response.statusCode, response.body).toBe(200);
                     return response.json();
                 };
+                const invocation = { requesterAccount: { accountId: owner.id }, authority: 'present_user', surface: 'ui', services: { actions: {
+                    execute: execute as ActionsService['execute'], observe: unavailable,
+                    executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+                    executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+                } } } as const;
                 await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, {
                     viewRef: { artifactId: artifact.id, revision }, deliveryIntent: 'alert', consent: {
                         cloudMayReadSource: true, deliveryBinding: { connectionId: 'approved-telegram', connectionRevision: 1,
                             destinationDigest: 'a'.repeat(64), credentialResourceId: 'approved-login', credentialRevision: 1 },
                     },
-                }, { requesterAccount: { accountId: owner.id }, authority: 'present_user', surface: 'ui', services: { actions: {
-                    execute: execute as ActionsService['execute'], observe: unavailable,
-                    executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
-                    executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
-                } } })).resolves.toEqual({ id, revision: artifact.bodyVersion });
+                }, invocation)).resolves.toEqual({ id, revision: artifact.bodyVersion });
+                const series = await kit.invokeAction(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId, {
+                    viewRef: { artifactId: artifact.id, revision }, range: { from, to: scheduledFor },
+                }, invocation);
+                expect(series).toMatchObject({ periods });
             });
             const view = await db.dataView.findUniqueOrThrow({ where: { id } });
             const outcome = await runHostedAnalyticsViewSource({ view, expectedRevision: artifact.bodyVersion,
                 requesterAccountId: owner.id, env: process.env, signal: new AbortController().signal,
                 leaseExpiresAt: new Date(Date.now() + 20_000), alertSeries: { scheduledFor, seasonality: 'none' } });
-            expect(outcome).toMatchObject({ status: 200, body: { ok: true, metricSeries: {
-                periods: [{ period: { from, to: from + bucketMs }, value: 12 },
-                    { period: { from: from + bucketMs, to: scheduledFor }, value: 15 }],
-            } } });
+            expect(outcome).toMatchObject({ status: 200, body: { ok: true, metricSeries: { periods } } });
         } finally {
             vi.unstubAllGlobals();
             await kit.dispose();

@@ -1,7 +1,7 @@
 import type { DataView } from '@prisma/client';
 import { z } from 'zod/mini';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
-import { projectNativeAnalyticsTrendSeries, type AnalyticsViewSeriesResult } from '@happier-dev/plugins-analytics-views/view-series';
+import { projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries, type AnalyticsViewSeriesResult } from '@happier-dev/plugins-analytics-views/view-series';
 import type { HostedViewAlertSeriesRequest } from './hostedDatabaseViewSource';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 import { decryptString } from '@/modules/encrypt';
@@ -10,7 +10,7 @@ import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 export const HostedAnalyticsViewSourceSchema = z.strictObject({
     operation: z.enum(['trend', 'breakdown', 'retention', 'funnel']),
     input: z.unknown(),
-    measure: z.optional(z.enum(['events', 'uniqueActors'])),
+    measure: z.optional(z.enum(['events', 'uniqueActors', 'conversionFromStart'])),
 });
 
 interface HostedAnalyticsViewSourceInput {
@@ -66,19 +66,23 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
     }
 
     let query = source.input;
-    let projectionInput: Omit<Parameters<typeof projectNativeAnalyticsTrendSeries>[0], 'result'> | undefined;
-    if (input.alertSeries && (source.operation !== 'trend' || source.measure === undefined)) {
-        return refuse(409, 'period_measure_mapping_required');
-    }
+    let projectionInput: { viewRef: { dataViewId: string; revision: number }; bucketMs: number; range: { from: number; to: number } }
+        | undefined;
+    const seriesSchema = source.operation === 'trend' && (source.measure === 'events' || source.measure === 'uniqueActors')
+        ? TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.input
+        : source.operation === 'funnel' && source.measure === 'conversionFromStart'
+            ? TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.hostedInput
+            : undefined;
+    if (input.alertSeries && !seriesSchema) return refuse(409, 'period_measure_mapping_required');
     const scheduledFor = input.alertSeries?.scheduledFor ?? input.digestScheduledFor;
-    if (scheduledFor !== undefined && source.operation === 'trend' && source.measure !== undefined) {
-        const trend = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.input.safeParse(source.input);
-        if (!trend.success) return refuse(409, 'data_view_source_unavailable');
+    if (scheduledFor !== undefined && seriesSchema) {
+        const series = seriesSchema.safeParse(source.input);
+        if (!series.success || series.data.bucketMs === undefined) return refuse(409, 'data_view_source_unavailable');
         const to = scheduledFor;
-        const from = Math.max(0, to - (trend.data.until - trend.data.since));
-        query = { ...trend.data, since: from, until: to };
+        const from = Math.max(0, to - (series.data.until - series.data.since));
+        query = { ...series.data, since: from, until: to };
         projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision },
-            measure: source.measure, bucketMs: trend.data.bucketMs, range: { from, to } };
+            bucketMs: series.data.bucketMs, range: { from, to } };
     }
 
     const deadline = AbortSignal.timeout(Math.max(0, Math.min(20_000, leaseExpiresAt.getTime() - Date.now())));
@@ -96,8 +100,9 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
     ]).finally(() => { if (onAbort) querySignal.removeEventListener('abort', onAbort); });
     if ('code' in response.body) return refuse(response.status, response.body.code);
     const rowKey = RESULT_ROW_KEYS[source.operation];
-    const rowCount = (response.body.result as Record<typeof rowKey, unknown[]>)[rowKey].length;
-    const completeEventPeriods = projectionInput?.measure === 'events'
+    const rows = response.body.result as Record<typeof rowKey, unknown[]> & { conversionBuckets?: unknown[] };
+    const rowCount = rows.conversionBuckets?.length ?? rows[rowKey].length;
+    const completeEventPeriods = projectionInput && source.measure === 'events'
         ? Math.floor(projectionInput.range.to / projectionInput.bucketMs)
             - Math.ceil(projectionInput.range.from / projectionInput.bucketMs)
         : 0;
@@ -107,8 +112,15 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
     });
     if (projectionCiphertext.byteLength > view.outputBytesLimit) return refuse(413, 'data_view_output_limit_exceeded');
     if (!projectionInput) return { status: 200, body: { ok: true, projectionCiphertext, rowCount } };
-    const trend = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.safeParse(response.body.result);
-    if (!trend.success) return refuse(422, 'data_view_result_unavailable');
-    const metricSeries = projectNativeAnalyticsTrendSeries({ ...projectionInput, result: trend.data });
+    let metricSeries: AnalyticsViewSeriesResult;
+    if (source.measure === 'conversionFromStart') {
+        const funnel = TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.hostedResult.safeParse(response.body.result);
+        if (!funnel.success) return refuse(422, 'data_view_result_unavailable');
+        metricSeries = projectNativeAnalyticsConversionSeries({ ...projectionInput, result: funnel.data });
+    } else {
+        const trend = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.safeParse(response.body.result);
+        if (!trend.success || source.measure === undefined) return refuse(422, 'data_view_result_unavailable');
+        metricSeries = projectNativeAnalyticsTrendSeries({ ...projectionInput, measure: source.measure, result: trend.data });
+    }
     return { status: 200, body: { ok: true, projectionCiphertext, rowCount, metricSeries } };
 }

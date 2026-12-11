@@ -128,7 +128,10 @@ export function createClickHouseAnalyticsStore(options: {
     ingestTimeoutMs?: number;
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
-}): AnalyticsStore & { existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
+}): Omit<AnalyticsStore, 'queryFunnel' | 'ingest'> & {
+    queryFunnel(input: Parameters<AnalyticsStore['queryFunnel']>[0] & { bucketMs?: number | undefined }):
+        Promise<Awaited<ReturnType<AnalyticsStore['queryFunnel']>> & { conversionBuckets?: { at: number; conversionFromStart: number }[] }>;
+    existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     clearAccount(accountId: string): Promise<void>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
     hasQuiescentInserts(inserts: readonly InsertObservation[]): Promise<boolean> } {
@@ -426,31 +429,47 @@ export function createClickHouseAnalyticsStore(options: {
             // windowFunnel can find possible conversions, but cannot distinguish ingest order
             // within a millisecond or ensure that overlapping step rules consume distinct events.
             // Use its first two steps to skip the ordered scan for actors who cannot convert.
-            const rows = await query<{ step: number; actors: number; median: number | null; conversionMedian: number | null }>(`
-                SELECT step, count() AS actors,
+            const bucketMs = input.bucketMs;
+            if (bucketMs !== undefined) params.bucketMs = bucketMs;
+            const bucket = bucketMs === undefined ? 'toInt64(0)' : `intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64}`;
+            const rows = await query<{ bucket: number; step: number; actors: number; median: number | null; conversionMedian: number | null }>(`
+                SELECT bucket, step, count() AS actors,
                     if(step = 1, NULL, quantileExactInclusive(0.5)(elapsed) / 1000.) AS median,
                     if(step = {finalStep:UInt64} AND step > 1,
                         quantileExactInclusive(0.5)(elapsedFromStart) / 1000., NULL) AS conversionMedian
                 FROM (
-                    SELECT if(prefix = 1, [toUInt64(0)], arrayFold(
+                    SELECT bucket, if(prefix = 1, [toUInt64(0)], arrayFold(
                         (progress, event) -> if(event.4[length(progress) + 1], arrayPushBack(progress, event.1), progress),
                         arraySort(event -> (event.1, event.2, event.3), events), CAST([], 'Array(UInt64)')
                     )) AS times
                     FROM (
                         WITH [${matches.map(match => `(${match})`).join(', ')}] AS matches
-                        SELECT windowFunnel({duration:UInt64})(toUInt64(toUnixTimestamp64Milli(at)),
+                        SELECT ${bucket} AS bucket, windowFunnel({duration:UInt64})(toUInt64(toUnixTimestamp64Milli(at)),
                             matches[1], matches[2]) AS prefix,
                             groupArray((toUInt64(${millisecond}), inserted_at, position, matches)) AS events
                         FROM analytics_events FINAL WHERE ${where} AND actor_id != ''
                             AND name IN (${eventNames.join(', ')})
                             AND arrayExists(match -> match, matches)
-                        GROUP BY actor_id HAVING prefix > 0
+                        GROUP BY actor_id, bucket HAVING prefix > 0
                     )
                 )
                 ARRAY JOIN arrayEnumerate(times) AS step, arrayDifference(times) AS elapsed,
                     arrayMap(time -> time - times[1], times) AS elapsedFromStart
-                GROUP BY step
+                GROUP BY bucket, step ORDER BY bucket, step
                 SETTINGS max_threads = 1, max_block_size = 8192`, { ...params, duration: input.until - input.since, finalStep: input.steps.length }, input.signal);
+            if (bucketMs !== undefined) {
+                const conversions = new Map<number, { started: number; finished: number }>();
+                for (const row of rows) {
+                    if (row.step === 1) conversions.set(row.bucket, { started: row.actors, finished: 0 });
+                    if (row.step === input.steps.length) {
+                        const counts = conversions.get(row.bucket);
+                        if (counts) counts.finished = row.actors;
+                    }
+                }
+                return { steps: [], medianSecondsToConvert: null, conversionBuckets: [...conversions].map(
+                    ([at, { started, finished }]) => ({ at, conversionFromStart: finished / started }),
+                ) };
+            }
             const byStep = new Map(rows.map(row => [row.step - 1, row]));
             const start = byStep.get(0)?.actors ?? 0;
             return { steps: input.steps.map(({ event }, index) => {

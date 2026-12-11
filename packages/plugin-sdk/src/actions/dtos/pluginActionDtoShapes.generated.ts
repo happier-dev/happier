@@ -951,6 +951,18 @@ export type ActionDtoShape_03c787cc7314c2da = [
         expectedGeneration: string;
     }
 ][0];
+export type ActionDtoShape_03cfffb17f0817cc = [
+    {
+        since: number;
+        until: number;
+        serverId: string;
+        environmentId: string;
+        funnelId?: string | undefined;
+        steps?: ActionDtoShape_74b9838988dd5502;
+        bucketMs?: number | undefined;
+        filters?: ActionDtoShape_9cadffb674f24187;
+    }
+][0];
 export type ActionDtoShape_03d19e54a2d72af4 = [
     {
         source: 'native';
@@ -17664,6 +17676,9 @@ export type ActionDtoShape_4b1f6ee474272fca = [
         teamId: string;
         selection: ActionDtoShape_ed91dcaaebfe74ca;
     }
+][0];
+export type ActionDtoShape_4b24477adcab9ba5 = [
+    ActionDtoShape_940d6271423f8ded | ActionDtoShape_9f0251e720c8e5d0 | ActionDtoShape_0861b01a608a92ca | ActionDtoShape_92e43236ba909334 | ActionDtoShape_ec536b7453d367fe | ActionDtoShape_6bb62665c7f1a070 | ActionDtoShape_b42df12c1ee7c99b | ActionDtoShape_03cfffb17f0817cc | ActionDtoShape_0fd63930db9fd209 | ActionDtoShape_b7fc151ffcf0e0ed
 ][0];
 export type ActionDtoShape_4b25e8b6c6891361 = [
     {
@@ -40824,17 +40839,6 @@ export type ActionDtoShape_aee603c9a30bbe3d = [
         remindAt?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_aeea5f40fd269c27 = [
-    {
-        since: number;
-        until: number;
-        serverId: string;
-        environmentId: string;
-        funnelId?: string | undefined;
-        steps?: ActionDtoShape_74b9838988dd5502;
-        filters?: ActionDtoShape_9cadffb674f24187;
-    }
-][0];
 export type ActionDtoShape_aef178aeca83a8ae = [
     {
         profiles: string[];
@@ -52455,9 +52459,6 @@ export type ActionDtoShape_e41c3db375876d82 = [
 ][0];
 export type ActionDtoShape_e41c7bdf0ed255df = [
     null | ActionDtoShape_21c9a730baef9264
-][0];
-export type ActionDtoShape_e41d92737e2eebe5 = [
-    ActionDtoShape_940d6271423f8ded | ActionDtoShape_9f0251e720c8e5d0 | ActionDtoShape_0861b01a608a92ca | ActionDtoShape_92e43236ba909334 | ActionDtoShape_ec536b7453d367fe | ActionDtoShape_6bb62665c7f1a070 | ActionDtoShape_b42df12c1ee7c99b | ActionDtoShape_aeea5f40fd269c27 | ActionDtoShape_0fd63930db9fd209 | ActionDtoShape_b7fc151ffcf0e0ed
 ][0];
 export type ActionDtoShape_e43d478bdb932b79 = [
     null | ActionDtoShape_b11203e5d2a2f88c
