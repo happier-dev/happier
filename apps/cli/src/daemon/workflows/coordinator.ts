@@ -2,7 +2,6 @@ import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowL
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
-import { validateWorkflowDecisionModeResultV1 } from './decisionMode';
 import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -65,9 +64,8 @@ import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutRe
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
-import { readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode } from './stepExecution';
+import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
@@ -4345,20 +4343,13 @@ function validateStepResult(
   result: WorkflowJsonValue | undefined,
   encoding: 'raw_text' | 'typed',
 ): WorkflowJsonValue {
-  if (step.decisionMode !== undefined) {
-    const decision = validateWorkflowDecisionModeResultV1(step.decisionMode, result, encoding);
-    if (!decision.ok) {
-      throw new WorkflowLeafFailure('interrupted', 'invalid_result_contract', true, decision.reason);
-    }
-    return decision.value;
-  }
   const observation = encoding === 'typed'
     ? { encoding, value: result ?? null }
     : typeof result === 'string'
       ? { encoding, value: result }
       : null;
   if (!observation) throw new WorkflowLeafFailure('interrupted', 'invalid_result_contract', true);
-  const decoded = decodeExecutionRunResultObservation(observation, step.result);
+  const decoded = decodeWorkflowStepResultObservation(step, observation);
   if (!decoded.ok) {
     throw new WorkflowLeafFailure('interrupted', observation.encoding === 'raw_text'
       ? readWorkflowSessionReplyFailureCode(observation.value, 'invalid_result_contract') : 'invalid_result_contract',

@@ -1,6 +1,5 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { decodeExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
-import { validateWorkflowDecisionModeResultV1 } from './decisionMode';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
@@ -1927,11 +1926,6 @@ describe('workflow detached Execution Run step executor', () => {
         kind: 'completed',
         result: testCase.expected,
         resultEncoding: 'typed',
-      });
-      if (stepResult.kind !== 'completed') throw new Error('expected completed');
-      expect(validateWorkflowDecisionModeResultV1(testCase.mode, stepResult.result, stepResult.resultEncoding ?? 'typed')).toEqual({
-        ok: true,
-        value: typeof testCase.expected === 'object' ? testCase.expected : { value: testCase.expected },
       });
       expect(actionExecutor.execute).toHaveBeenNthCalledWith(1, 'execution.run.start', expect.objectContaining({
         resultContract: expect.objectContaining({ kind: 'json' }),

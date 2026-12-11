@@ -2,6 +2,8 @@ import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { SessionInitialTriggerV1Schema, type SessionInitialTriggerV1 } from '../triggers/workflowTriggerActionsV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { WorkflowDefinitionV1 } from '../workflowV1.js';
+import type { WorkflowValueReference } from '../workflowReferenceV1.js';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '../../deployments/healthCheckV1.js';
 import type { AutomationScheduleTriggerInput, AutomationSessionLifecycleAuthoredTriggerInputSchema } from '../../automations/automationTriggerDefinition.js';
 import { agent, input, literal, result } from './definitionParts.js';
 import { setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlocks } from '../workflowDefinitionEditV1.js';
@@ -549,18 +551,16 @@ const checkFirstFlakyTestEvidence = createCheckFirstStarterWorkflowV1({
 });
 
 const folderFileArrived: PluginUiOpenAutomationEventRequestV1 = {
-  eventRef: { pluginId: 'happier.machine-services', localId: 'folder-file-arrived' },
+  eventRef: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'folder-file-arrived' },
   setupInput: {},
 };
+
+const arrivedFilePath = { kind: 'trigger_event', event: folderFileArrived.eventRef, path: ['relativePath'] } satisfies WorkflowValueReference;
 
 const summarizeArrivedFile: WorkflowDefinitionV1 = {
   version: 1,
   defaults: { conversation: { kind: 'fresh' } },
-  inputs: [
-    { name: 'filename', valueType: 'string', required: true },
-    { name: 'relativePath', valueType: 'string', required: false },
-    { name: 'sizeBytes', valueType: 'number', required: false },
-  ],
+  inputs: [],
   blocks: [
     {
       ...agent(
@@ -568,22 +568,10 @@ const summarizeArrivedFile: WorkflowDefinitionV1 = {
         'Classify arrived file urgency',
         'scout',
         'Classify the arrived file metadata into urgent, normal, or ignore based only on the supplied structured inputs.',
-        [input('filename'), input('relativePath'), input('sizeBytes')],
+        [arrivedFilePath, { kind: 'trigger_event', event: folderFileArrived.eventRef, path: ['sizeBytes'] }],
         true,
       ),
       decisionMode: { kind: 'choice', choices: ['urgent', 'normal', 'ignore'] },
-      result: {
-        kind: 'json',
-        schema: {
-          type: 'object',
-          required: ['value'],
-          additionalProperties: false,
-          properties: {
-            value: { type: 'string', enum: ['urgent', 'normal', 'ignore'] },
-            reason: { type: 'string' },
-          },
-        },
-      },
     },
     {
       kind: 'if',
@@ -611,8 +599,7 @@ const summarizeArrivedFile: WorkflowDefinitionV1 = {
           'scout',
           'Summarize the arrived file and highlight any follow-up action needed.',
           [
-            input('filename'),
-            input('relativePath'),
+            arrivedFilePath,
             { ...result('classify'), producer: { blockId: 'classify', scope: { kind: 'outer', levels: 1 } } },
           ],
           true,

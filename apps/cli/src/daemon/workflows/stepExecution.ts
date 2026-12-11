@@ -25,6 +25,9 @@ import {
 } from '@/session/services/sessionInputAdmissionIdentity';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
+import { resolveWorkflowStepResultContractV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { isWorkflowJsonObject } from './workflowValues';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputSourceAuthorityV1, SessionInputWorkflowV2 } from '@happier-dev/protocol';
 
@@ -43,6 +46,17 @@ export type WorkflowSessionInputObservation = (
 export function readWorkflowSessionReplyFailureCode(storedReply: unknown, fallback: string): string {
   return typeof storedReply === 'string' && containsTranscriptSecretMask(storedReply)
     ? WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE : fallback;
+}
+
+export function decodeWorkflowStepResultObservation(
+  step: WorkflowStep,
+  observation: Parameters<typeof decodeExecutionRunResultObservation>[0],
+): ReturnType<typeof decodeExecutionRunResultObservation> {
+  const decoded = decodeExecutionRunResultObservation(observation, resolveWorkflowStepResultContractV1(step));
+  if (decoded.ok && step.decisionMode && !isWorkflowJsonObject(decoded.value)) {
+    return { ok: true, value: { value: decoded.value } };
+  }
+  return decoded;
 }
 
 export function workflowRuntimeFailureKind(issue: SessionRuntimeIssueV1 | undefined): 'failed' | 'needs_attention' {

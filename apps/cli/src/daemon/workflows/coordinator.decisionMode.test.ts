@@ -1,9 +1,72 @@
 import { describe, expect, it } from 'vitest';
+import { admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol';
+import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { materializeWorkflowAcceptedSnapshotV1, readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { manifest as machineServicesManifest } from '@happier-dev/plugins-machine-services/manifest';
+import { bindAutomationWorkflowInputs } from './input';
+import { createWorkflowCoordinator } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 
 describe('coordinator tool-free typed decisionMode execution', () => {
+  it('runs the folder arrival starter from admitted event payload into a tool-free decision and its ignore branch', async () => {
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'summarize-arrived-file');
+    if (!starter?.eventSeed) throw new Error('Missing folder starter event');
+    const contribution = machineServicesManifest.contributes.events?.find(({ id }) => id === starter.eventSeed?.eventRef.localId);
+    if (!contribution) throw new Error('Missing installed folder event contribution');
+    const event = { pluginId: machineServicesManifest.id, localId: contribution.id };
+    expect(starter.eventSeed.eventRef).toEqual(event);
+    const payload = { relativePath: 'invoice.pdf', sizeBytes: 1200, arrivedAt: 42, sourceInstanceId: 'watched-folder' };
+    const definition = starter.definition;
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const runId = 'folder-arrival-starter';
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition,
+      context: {
+        source: { kind: 'automation', automationId: 'watch-folder' },
+        inputs: bindAutomationWorkflowInputs({ definition, evidence: { eventRef: event, payload } }),
+        machineId: workspace.machineId,
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace },
+        authorization: { principal: { kind: 'host' } },
+      },
+      admission: {
+        kind: 'trigger', workDepth: 0, eventOccurrence: { event, payload },
+        admitLeaf: async (leaf, facts) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+          readWorkflowRunLeafStartRequestV1(leaf), {
+            caller: { kind: 'originless', runId, runDepth: 0 },
+            baseline: { machineId: workspace.machineId, directory: workspace.directory },
+            ledSubtreeSessionIds: [], roles: facts.role ? { [facts.role.roleId]: facts.role } : {},
+            workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling,
+          }),
+      },
+      effects: {
+        resolveTargetAvailability: async () => true,
+        readRoleSelection: async () => ({ defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } }),
+        readActionContract: async (id) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const calls: unknown[] = [];
+    const coordinator = createWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async ({ step, input, tools, beforeInputAdmission }) => {
+        calls.push({ stepId: step.id, values: input.values, tools });
+        await beforeInputAdmission();
+        return { kind: 'completed', result: '"ignore"' };
+      },
+    });
+    const result = await coordinator.run({ ...accepted.snapshot, runId });
+    expect(result).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
+    expect(calls).toEqual([{ stepId: 'classify', values: ['invoice.pdf', 1200], tools: [] }]);
+  });
+
   it('executes yesno, choice, and score decisionMode steps with tools: [] and validates typed output', async () => {
     const observedTools: Array<readonly unknown[] | undefined> = [];
     const coordinator = createTestWorkflowCoordinator({
@@ -16,7 +79,7 @@ describe('coordinator tool-free typed decisionMode execution', () => {
         observedTools.push(params.tools);
         await params.beforeInputAdmission();
         if (params.step.id === 'is_invoice') {
-          return { kind: 'completed', result: JSON.stringify({ value: true, reason: 'PDF invoice header' }) };
+          return { kind: 'completed', result: '```json\n{"value":true,"reason":"PDF invoice header"}\n```' };
         }
         if (params.step.id === 'priority') {
           return { kind: 'completed', result: JSON.stringify({ value: 'urgent', reason: 'Due tomorrow' }) };
@@ -73,7 +136,8 @@ describe('coordinator tool-free typed decisionMode execution', () => {
     expect(observedTools).toEqual([[], [], []]);
   });
 
-  it('rejects out-of-range score or unlisted choice from a decisionMode step', async () => {
+  it.each([{ value: 'unknown_bucket' }, { value: 'urgent', extra: true }])(
+    'rejects a Session decision outside the advertised result schema (%j)', async decision => {
     const coordinator = createTestWorkflowCoordinator({
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace: async () => ({
@@ -82,7 +146,7 @@ describe('coordinator tool-free typed decisionMode execution', () => {
       }),
       executeStep: async (params) => {
         await params.beforeInputAdmission();
-        return { kind: 'completed', result: JSON.stringify({ value: 'unknown_bucket' }) };
+        return { kind: 'completed', result: JSON.stringify(decision) };
       },
     });
 
