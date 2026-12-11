@@ -1237,6 +1237,7 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
         const { armedWorkflowGrant } = await params.tx.automation.findUniqueOrThrow({
             where: { id: existing.id }, select: { armedWorkflowGrant: true },
         });
+        if (armedWorkflowGrant === null) throw new AutomationDefinitionCreateConflictError();
         const expected = await prepareArmedWorkflowGrantInTx(params.tx, {
             accountId: params.accountId, automationId: existing.id, enabled: existing.enabled,
             scopeSessionId: existing.scopeSessionId, templateCiphertext: existing.templateCiphertext,

@@ -8,7 +8,7 @@ import type { Prisma } from "@prisma/client";
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { emitAutomationAssignmentUpdated } from "@/app/automations/automationChangePublisher";
-import { hostedEscrowArmsWhere, withdrawHostedEscrowArmsInTx } from "@/app/automations/automationArmingGrant";
+import { withdrawHostedEscrowArmsInTx } from "@/app/automations/automationArmingGrant";
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 import { afterTx, inTx } from "@/storage/inTx";
@@ -52,20 +52,37 @@ export async function getAutomationSettings(params: Readonly<{
 }
 
 export async function getAutomationHostedEscrowSetting(accountId: string): Promise<{ enabled: boolean }> {
-    const arm = await db.automation.findFirst({ where: hostedEscrowArmsWhere(accountId), select: { id: true } });
-    return { enabled: arm !== null };
+    const account = await db.account.findUnique({
+        where: { id: accountId, status: "active" },
+        select: { automationHostedEscrowEnabled: true },
+    });
+    return { enabled: account?.automationHostedEscrowEnabled === true };
 }
 
-export async function optOutOfAutomationHostedEscrow(accountId: string): Promise<void> {
-    await inTx(async tx => {
+/** Persist the person's policy and withdraw retained escrow in the same opt-out transaction. */
+export async function setAutomationHostedEscrowSetting(accountId: string, enabled: boolean): Promise<boolean> {
+    return await inTx(async tx => {
         try {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
         } catch (error) {
-            if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return;
+            if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return false;
             throw error;
         }
-        await withdrawHostedEscrowArmsInTx(tx, accountId, new Date());
-    }, { transactionClass: "automation-hosted-escrow-opt-out" });
+        const updated = await tx.account.updateMany({
+            where: { id: accountId, status: "active", automationHostedEscrowEnabled: !enabled },
+            data: { automationHostedEscrowEnabled: enabled },
+        });
+        if (!enabled) {
+            await withdrawHostedEscrowArmsInTx(tx, accountId, new Date());
+            return true;
+        }
+        if (updated.count === 1) return true;
+        const account = await tx.account.findUnique({
+            where: { id: accountId, status: "active" },
+            select: { automationHostedEscrowEnabled: true },
+        });
+        return account?.automationHostedEscrowEnabled === true;
+    }, { transactionClass: "automation-hosted-escrow-setting" });
 }
 
 /**

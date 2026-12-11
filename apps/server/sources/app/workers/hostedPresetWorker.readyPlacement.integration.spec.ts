@@ -18,6 +18,7 @@ import { prismaRuntime } from '@/storage/prisma';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
@@ -56,6 +57,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { issueHostedRestrictedInstallationBindingInTx, readArmedWorkflowStartForRunInTx, readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
+import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { setTeamCredentialAudienceInTx } from '@/app/teams/credentials/resourceAudience';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
@@ -897,6 +899,37 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const accountRecipient = projectVerifiedOtherResourceRecipientV1(accountBinding.binding);
         const accountCurrentness = await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, account.accountId));
         if (accountCurrentness?.mode !== 'e2ee') throw new Error('Expected the current E2EE Account');
+        const writeCurrentness = projectAccountEncryptionCurrentnessFromRow(await db.account.findUniqueOrThrow({
+            where: { id: account.accountId },
+            select: accountEncryptionCurrentnessSelect,
+        }));
+        if (writeCurrentness?.mode !== 'e2ee' || writeCurrentness.accountScopedWriteV2At === undefined) {
+            throw new Error('Expected the current E2EE Account write policy');
+        }
+        const writePolicy = admitAccountWritePolicy({
+            mode: writeCurrentness.mode,
+            accountScopedWriteV2At: writeCurrentness.accountScopedWriteV2At,
+        });
+        const readColdWorkflowRecipe = (templateVersion: number) => {
+            const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(buildWorkflowRecipe(presetId, templateVersion));
+            if (recipe.kind !== 'available' || recipe.recipe.workflow.t !== 'plain') throw new Error('Expected open fixture Workflow');
+            return { ...recipe.recipe, workflow: {
+                t: 'plain' as const,
+                v: { ...recipe.recipe.workflow.v, inlineDefinition: {
+                    version: 1 as const, blocks: [{ kind: 'finish' as const, id: 'done' }],
+                } },
+            } };
+        };
+        const buildEncryptedColdWorkflowRecipe = (templateVersion: number) => {
+            const recipe = readColdWorkflowRecipe(templateVersion);
+            return { ...recipe, workflow: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                writePolicy,
+                kind: 'automation_template_payload',
+                material: { type: 'contentRoot', contentRoot: account.rotatedRoot },
+                payload: recipe.workflow.v,
+                randomBytes,
+            }) } };
+        };
         const makeArm = async (target: typeof scope, selected: AutomationArmingGrantV1['resources']) => {
             const delegateSigningSeed = randomBytes(32);
             const copyDataKey = encodeBase64(randomBytes(32));
@@ -910,10 +943,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     recoverySecret: new Uint8Array(32).fill(accountSeed + 12), randomBytes,
                 });
                 if (!armingDelegation) throw new Error('Expected a signed fixture arm');
-                const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(buildWorkflowRecipe(presetId, target.templateVersion));
-                if (recipe.kind !== 'available' || recipe.recipe.workflow.t !== 'plain') throw new Error('Expected open fixture Workflow');
+                const recipe = readColdWorkflowRecipe(target.templateVersion);
                 const hostedMaterial = {
-                    v: 1 as const, scope: { ...target, presetId }, definition: recipe.recipe.workflow.v,
+                    v: 1 as const, scope: { ...target, presetId }, definition: recipe.workflow.v,
                     launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
                     runKeyCensus: {
                         ownerAccountId: account.accountId,
@@ -943,16 +975,24 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         try {
             const payload = {
                 automationId, name: 'Home escrow Workflow', enabled: true, triggers: [], termsAcceptance,
-                executionRecipe: { ...JSON.parse(buildWorkflowRecipe(presetId, 1)),
-                    workflow: { t: 'encrypted', c: 'retained-workflow-context' } },
+                executionRecipe: buildEncryptedColdWorkflowRecipe(scope.templateVersion),
                 restrictedArmingGrant: initialArm,
             };
             const request = () => app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': account.accountId }, payload });
 
+            const settingsRequest = (method: 'GET' | 'PUT' | 'DELETE') => app.inject({ method,
+                url: '/v3/automations/settings/hosted-escrow', headers: { 'x-test-user-id': account.accountId },
+                ...(method === 'PUT' ? { payload: { enabled: true } } : {}) });
+            expect((await settingsRequest('GET')).json()).toEqual({ enabled: false });
             const held = await request();
             expect(held.statusCode, held.body).toBe(400);
             expect(held.json()).toEqual({ error: 'automation_rearm_required' });
+            expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
+
+            const optedIn = await settingsRequest('PUT');
+            expect(optedIn.statusCode, optedIn.body).toBe(200);
+            expect((await settingsRequest('GET')).json()).toEqual({ enabled: true });
             expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
 
             const uncovered = await app.inject({ method: 'POST', url: '/v3/automations',
@@ -1383,8 +1423,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             }, { authentication: 'real' }).finally(() => receiverSeed.fill(0));
             guestSigner.secretKey.fill(0);
 
-            const settingsRequest = (method: 'GET' | 'DELETE') => app.inject({ method,
-                url: '/v3/automations/settings/hosted-escrow', headers: { 'x-test-user-id': account.accountId } });
             const enabled = await settingsRequest('GET');
             expect(enabled.statusCode, enabled.body).toBe(200);
             expect(enabled.json()).toEqual({ enabled: true });
@@ -1420,13 +1458,13 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: unarmed.run.id } },
             })).toBeNull();
 
+            expect((await settingsRequest('PUT')).statusCode).toBe(200);
             const renewedScope = { ...scope, templateVersion: 2, armingGrantId: randomUUID() };
             const { envelope: renewedArm } = await makeArm(renewedScope, resources);
             const renewed = await app.inject({ method: 'PATCH', url: `/v3/automations/${automationId}`,
                 headers: { 'x-test-user-id': account.accountId }, payload: {
                     expectedTemplateVersion: scope.templateVersion,
-                    executionRecipe: { ...JSON.parse(buildWorkflowRecipe(presetId, renewedScope.templateVersion)),
-                        workflow: { t: 'encrypted', c: 'retained-workflow-context-renewed' } },
+                    executionRecipe: buildEncryptedColdWorkflowRecipe(renewedScope.templateVersion),
                     restrictedArmingGrant: renewedArm,
                 },
             });

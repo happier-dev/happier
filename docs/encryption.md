@@ -4622,10 +4622,12 @@ protected by TLS in transit. The server can read this material and seals it with
 its keyring at rest. The Home opens it for the current arm's exact preset, named
 resource revisions and first Run. Restricted installation and Run proofs still
 bind the exact guest keys for verification by the guest and other clients.
-Happier Cloud uses `hosted_secret_delegation` Terms acceptance. A self-hosted
-Home skips that legal confirmation. Both check the selected resources'
-`hostedWorkerConsents`. Account opt-out and retirement withdraw the arm through
-the queued-start owner. On the arming device, managed preset custody opens the
+The Account's server-readable Automation setting defaults to off, including
+when the Account has a retained arm. Enabling it allows controllerless arming
+and start admission. Happier Cloud uses `hosted_secret_delegation` Terms
+acceptance. A self-hosted Home skips that legal confirmation. Both check the
+selected resources' `hostedWorkerConsents`. Account opt-out and retirement
+withdraw the arm through the queued-start owner. On the arming device, managed preset custody opens the
 exact selected revision with the current Account key. The source preset data
 key stays on the device. Trigger add and update accept the custody choice and
 any applicable Terms acceptance. After resolving the final Workflow definition

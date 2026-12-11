@@ -67,16 +67,20 @@ import { AutomationValidationError } from './automationValidation';
 async function readGrantAccountBindingInTx(
     tx: Tx,
     accountId: string,
-    grant: Readonly<{ homeId: string; recipientBindingDigest?: string }>,
+    grant: AutomationArmingGrantV1 | AccountArmedWorkflowGrantV1,
 ) {
     const [homeId, signing, account] = await Promise.all([
         readCurrentServerIdentityId(process.env, tx),
         readCurrentAccountPqBindingInTx(tx, accountId),
-        tx.account.findUnique({ where: { id: accountId }, select: { tokenEpoch: true, status: true } }),
+        tx.account.findUnique({ where: { id: accountId },
+            select: { tokenEpoch: true, status: true, automationHostedEscrowEnabled: true } }),
     ]);
     if (!account || account.status !== 'active' || !signing || homeId !== grant.homeId || signing.binding.homeId !== grant.homeId) return null;
+    // Scheduled delivery carries its own View consent. Controllerless starts require Account opt-in.
+    if (grant.issuerMode === 'hosted_escrow' && !grant.hostedDelivery && !account.automationHostedEscrowEnabled) return null;
     const recipientBindingDigest = computeAccountPqBindingDigestV1(signing.proof);
-    if (grant.recipientBindingDigest !== undefined && grant.recipientBindingDigest !== recipientBindingDigest) return null;
+    if ('recipientBindingDigest' in grant && grant.recipientBindingDigest !== undefined
+        && grant.recipientBindingDigest !== recipientBindingDigest) return null;
     return { tokenEpoch: account.tokenEpoch, mlDsa65Pk: signing.binding.mlDsa65Pk, recipientBindingDigest, proof: signing.proof };
 }
 
@@ -585,7 +589,7 @@ export async function withdrawQueuedArmedWorkflowStartsInTx(
     }
 }
 
-export function hostedEscrowArmsWhere(accountId: string): Prisma.AutomationWhereInput {
+function hostedEscrowArmsWhere(accountId: string): Prisma.AutomationWhereInput {
     return { accountId, armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'hosted_escrow') };
 }
 

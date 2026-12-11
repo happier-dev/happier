@@ -5,7 +5,7 @@ import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { createAutomation } from "./automationCrudService";
-import { getAutomationSettings, updateAutomationSettings } from "./automationSettingsService";
+import { getAutomationHostedEscrowSetting, getAutomationSettings, updateAutomationSettings } from "./automationSettingsService";
 
 describe("automationSettingsService (integration)", () => {
     let harness: LightSqliteHarness;
@@ -39,6 +39,29 @@ describe("automationSettingsService (integration)", () => {
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it("defaults hosted escrow to off even for an Account with a retained legacy arm", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const automation = await createAutomation({
+            accountId: account.id,
+            input: {
+                name: "Legacy hosted escrow",
+                enabled: false,
+                schedule: { kind: "interval", everyMs: 60_000, timezone: null },
+                targetType: "new_session",
+                templateCiphertext: JSON.stringify({
+                    kind: "happier_automation_template_plain_v1",
+                    payload: { prompt: "legacy hosted arm fixture" },
+                }),
+                assignments: [],
+            },
+        });
+        await db.automation.update({
+            where: { id: automation.id },
+            data: { armedWorkflowGrant: { issuerMode: "hosted_escrow" } },
+        });
+        await expect(getAutomationHostedEscrowSetting(account.id)).resolves.toEqual({ enabled: false });
     });
 
     it("persists the Account policy and wakes every assigned machine through the incumbent signal", async () => {

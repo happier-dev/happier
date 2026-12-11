@@ -120,6 +120,7 @@ model Account {
     /// Server-readable Automation operational policy; never stored in private Account settings.
     automationMaxActiveRunsPerMachine Int @default(4)
     automationRunRetention String @default("thirtyDays")
+    automationHostedEscrowEnabled Boolean @default(false)
     /// Prospective Follow defaults; existing per-Session choices always win.
     sessionAutoFollowAssigned Boolean @default(true)
     sessionAutoFollowDirect Boolean @default(false)

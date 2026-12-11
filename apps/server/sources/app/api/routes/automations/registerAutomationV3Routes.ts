@@ -64,7 +64,7 @@ import { resolveAutomationRecipeFeaturePolicy } from '@/app/automations/automati
 import {
     getAutomationHostedEscrowSetting,
     getAutomationSettings,
-    optOutOfAutomationHostedEscrow,
+    setAutomationHostedEscrowSetting,
     updateAutomationSettings,
 } from "@/app/automations/automationSettingsService";
 import {
@@ -347,10 +347,20 @@ export function registerAutomationV3Routes(
         preHandler: [app.authenticate, requirePresentUser],
     }, async request => getAutomationHostedEscrowSetting(request.userId));
 
+    app.put("/v3/automations/settings/hosted-escrow", {
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        schema: { body: z.strictObject({ enabled: z.literal(true) }) },
+    }, async (request, reply) => {
+        if (!await setAutomationHostedEscrowSetting(request.userId, request.body.enabled)) {
+            return reply.code(404).send({ error: "automation_settings_not_found" });
+        }
+        return reply.send({ enabled: true });
+    });
+
     app.delete("/v3/automations/settings/hosted-escrow", {
         preHandler: [app.authenticate, requirePresentUser],
     }, async (request, reply) => {
-        await optOutOfAutomationHostedEscrow(request.userId);
+        await setAutomationHostedEscrowSetting(request.userId, false);
         return reply.code(204).send();
     });
 
