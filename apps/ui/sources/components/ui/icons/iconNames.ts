@@ -16,6 +16,7 @@ export const PHOSPHOR_ONLY_ICON_NAMES: ReadonlySet<string> = new Set<string>([
     'phone-hang-up',
     'planet',
     'plug',
+    'storefront',
     'waveform',
     'wifi-slash',
 ]);

@@ -18,7 +18,8 @@ const HUGE_REGISTRY_FILE = join(__dirname, 'iconRegistryHuge.generated.ts');
  * them. `Icon` now degrades instead of throwing; this keeps the underlying gap from reappearing.
  */
 const NAME_PATTERNS = [
-    /<Icon\b[^>]*?\bname\s*=\s*\{?\s*['"]([a-z][a-z0-9-]*)['"]/g,
+    // A quoted word followed by `in` is an `'x' in object` test inside a name expression, not an icon name.
+    /<Icon\b[^>]*?\bname\s*=\s*\{?\s*['"]([a-z][a-z0-9-]*)['"](?!\s+in\b)/g,
     /\b(?:iconName|agentPickerIconName|iconIonName|menuIcon)\s*[:=]\s*\{?\s*['"]([a-z][a-z0-9-]*)['"]/g,
 ];
 // A generic `icon` prop can instead be a semantic domain token (find history, annotation step,
@@ -26,6 +27,11 @@ const NAME_PATTERNS = [
 const AMBIGUOUS_ICON_PATTERN = /\bicon\s*[:=]\s*['"]([a-z][a-z0-9-]*)['"]/g;
 
 const PLUGIN_UI_ICON_TOKENS: ReadonlySet<string> = new Set(PLUGIN_UI_ICON_TOKENS_V1);
+
+function readRegistryNames(file: string): Set<string> {
+    const declarations = readFileSync(file, 'utf8').matchAll(/^\s+(?:get )?'([a-z0-9-]+)'(?=[:(])/gm);
+    return new Set([...declarations].map((match) => match[1]));
+}
 
 function walk(dir: string, out: string[] = []): string[] {
     for (const entry of readdirSync(dir)) {
@@ -41,17 +47,13 @@ function walk(dir: string, out: string[] = []): string[] {
 
 describe('icon registry coverage', () => {
     it('registers every builtin widget descriptor icon', () => {
-        const registry = new Set(
-            [...readFileSync(REGISTRY_FILE, 'utf8').matchAll(/^\s+'([a-z0-9-]+)':/gm)].map((match) => match[1]),
-        );
+        const registry = readRegistryNames(REGISTRY_FILE);
         expect([...new Set(BUILTIN_WIDGET_DESCRIPTORS_V1.map((descriptor) => descriptor.icon))]
             .filter((icon) => !registry.has(icon))).toEqual([]);
     });
 
     it('registers every icon name the app asks for', () => {
-        const registry = new Set(
-            [...readFileSync(REGISTRY_FILE, 'utf8').matchAll(/^\s+'([a-z0-9-]+)':/gm)].map((m) => m[1]),
-        );
+        const registry = readRegistryNames(REGISTRY_FILE);
         expect(registry.size).toBeGreaterThan(100);
 
         const unregistered = new Set<string>();
@@ -72,12 +74,8 @@ describe('icon registry coverage', () => {
     });
 
     it('keeps the synchronous HugeIcons + Phosphor-only allowlist aligned with ICON_REGISTRY', () => {
-        const phosphorNames = new Set(
-            [...readFileSync(REGISTRY_FILE, 'utf8').matchAll(/^\s+(?:get )?'([a-z0-9-]+)'/gm)].map((m) => m[1]),
-        );
-        const hugeNames = new Set(
-            [...readFileSync(HUGE_REGISTRY_FILE, 'utf8').matchAll(/^\s+'([a-z0-9-]+)':/gm)].map((m) => m[1]),
-        );
+        const phosphorNames = readRegistryNames(REGISTRY_FILE);
+        const hugeNames = readRegistryNames(HUGE_REGISTRY_FILE);
         const allowlist = new Set([...hugeNames, ...PHOSPHOR_ONLY_ICON_NAMES]);
         expect([...phosphorNames].filter((name) => !allowlist.has(name)).sort()).toEqual([]);
         expect([...PHOSPHOR_ONLY_ICON_NAMES].filter((name) => hugeNames.has(name) || !phosphorNames.has(name)).sort()).toEqual([]);

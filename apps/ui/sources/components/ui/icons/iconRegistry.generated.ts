@@ -256,6 +256,7 @@ import { StackSimpleIcon } from 'phosphor-react-native/src/icons/StackSimple';
 import { StarIcon } from 'phosphor-react-native/src/icons/Star';
 import { StopCircleIcon } from 'phosphor-react-native/src/icons/StopCircle';
 import { StopIcon } from 'phosphor-react-native/src/icons/Stop';
+import { StorefrontIcon } from 'phosphor-react-native/src/icons/Storefront';
 import { SunIcon } from 'phosphor-react-native/src/icons/Sun';
 import { TableIcon } from 'phosphor-react-native/src/icons/Table';
 import { TagIcon } from 'phosphor-react-native/src/icons/Tag';
@@ -550,6 +551,7 @@ export const ICON_REGISTRY = {
     get 'star'() { return StarIcon; },
     get 'stop'() { return StopIcon; },
     get 'stop-circle'() { return StopCircleIcon; },
+    get 'storefront'() { return StorefrontIcon; },
     get 'sun'() { return SunIcon; },
     get 'table'() { return TableIcon; },
     get 'tag'() { return TagIcon; },
