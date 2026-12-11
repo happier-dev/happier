@@ -11,8 +11,12 @@ import { renderNativeExecutionProjection } from './utils/dev_targets/native_exec
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
 
-for (const longUnreserved of [0, 28000000]) {
-  test(`AUTO ranks admission backlog without overruling immediate capacity, unreserved=${longUnreserved}`, async t => {
+for (const { longUnreserved, shortUnreserved, expected } of [
+  { longUnreserved: 0, shortUnreserved: 0, expected: 'short' },
+  { longUnreserved: 28000000, shortUnreserved: 0, expected: 'long' },
+  { longUnreserved: 28000000, shortUnreserved: 16000000, expected: 'short' },
+]) {
+  test(`AUTO ranks admission backlog without overruling immediate capacity, unreserved=${longUnreserved}/${shortUnreserved}`, async t => {
     const { root } = await createTempFixture(t, { prefix: 'hstack-placement-backlog-' });
     const stack = join(root, 'stack');
     await mkdir(stack);
@@ -37,7 +41,7 @@ for (const longUnreserved of [0, 28000000]) {
       printf 'probe\\n' >> "$PROBES"
       case "$*" in
         *long-host*) printf '48 27.36 0.39 22000000 20 0 102700000 263354188 0 0 0 0 0 0 0 linux ${longUnreserved} 0 118345467 250609664 48 ${longUnreserved > 0 ? 20 : 48} ${longUnreserved > 0 ? 28 : 0} 42 263354188 0 unknown\\n' ;;
-        *) printf '8 12 0.63 22000000 20 0 82765328 131348608 0 0 0 0 0 0 0 linux 0 0 101280777 26214400 8 6 2 4 131348608 60000 unknown\\n' ;;
+        *) printf '8 12 0.63 22000000 20 0 82765328 131348608 0 0 0 0 0 0 0 linux ${shortUnreserved} 0 101280777 ${shortUnreserved > 0 ? 0 : 26214400} 8 6 2 ${shortUnreserved > 0 ? 0 : 4} 131348608 ${shortUnreserved > 0 ? 0 : 60000} unknown\\n' ;;
       esac ;;
     *"&& command -v "*|*-O\\ check*|*-MNf*) exit 0 ;;
     *) case "$*" in *long-host*) printf 'long\\n' ;; *) printf 'short\\n' ;; esac ;;
@@ -62,8 +66,7 @@ for (const longUnreserved of [0, 28000000]) {
       // Admission publishes the capacity a new request can use. Queued work
       // blocked on publication has no reservation. A zero memory-based start
       // cannot put an out-of-CPU worker ahead of a shorter queue.
-      const expected = longUnreserved > 0 ? 'long\n' : 'short\n';
-      assert.equal(result.stdout, expected, `cached=${cached}: use immediate capacity, then admission backlog, then CPU load`);
+      assert.equal(result.stdout, `${expected}\n`, `cached=${cached}: use immediate capacity, then admission backlog, then CPU load`);
     }
     assert.equal((await readFile(env.PROBES, 'utf8')).trim().split('\n').length, 2,
       'one load observation per worker serves both dispatches');
