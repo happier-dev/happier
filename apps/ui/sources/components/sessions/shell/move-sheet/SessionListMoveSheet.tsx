@@ -2,7 +2,7 @@ import * as React from 'react';
 import { resolveHappierDropChooserSections } from '@happier-dev/plugin-ui/presentation';
 import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
-import { useEntityDragChooser, useEntityDragDropSnapshot, type EntityDragDropRuntime } from '@/components/ui/treeDragDrop';
+import { useEntityDragChooser, type EntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { t } from '@/text';
 import { isComposerEntityDropDestination } from '@/components/ui/treeDragDrop/useEntityDragChooser';
 
@@ -19,12 +19,14 @@ export type SessionListMoveSheetProps = Readonly<{
 /** The mounted Session source offers every current applicable destination, with its owner's reason. */
 export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.ReactElement {
     const chooser = useEntityDragChooser(props.runtime, props.sourceId);
-    useEntityDragDropSnapshot(props.runtime);
     const onOpenChange = chooser.onOpenChange;
+    const selectDestination = chooser.select;
     const selecting = React.useRef(false);
     const cancelled = React.useRef(false);
     const onCancel = React.useRef(props.onCancel);
     onCancel.current = props.onCancel;
+    const onComplete = React.useRef(props.onComplete);
+    onComplete.current = props.onComplete;
     React.useEffect(() => {
         onOpenChange(true);
         const retire = () => {
@@ -34,36 +36,53 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
             onCancel.current();
         };
         retire();
-        return props.runtime.subscribe(retire);
+        const subscribe = props.runtime.subscribeSource
+            ? (listener: () => void) => props.runtime.subscribeSource!(props.sourceId, listener)
+            : (props.runtime.subscribePhase ?? props.runtime.subscribe);
+        return subscribe(retire);
     }, [onOpenChange, props.runtime, props.sourceId]);
-    const destinations = props.composerOnly ? chooser.destinations.filter(isComposerEntityDropDestination)
-        : props.includeDestination ? chooser.destinations.filter(props.includeDestination)
-            : chooser.destinations;
-    const sections = resolveHappierDropChooserSections({
-        options: destinations.map((destination, index) => ({
-            id: String(index), label: destination.label ?? (destination.admission.status === 'allowed'
-                ? destination.admission.effect.preview.verb : destination.admission.preview?.verb ?? t('sessionsList.moveSheetDestinations')),
-            group: destination.group,
-            refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
-        })),
-        unavailableTitle: t('entityDragDrop.chooser.unavailable'),
-    });
-    const rootStep: SelectionListStep = {
-        id: 'root', title: props.composerOnly ? t('entityDragDrop.composer.mentionInComposer') : t('sessionsList.moveSheetTitle', { item: props.sourceLabel }),
-        inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'), emptyStateLabel: t('sessionsList.moveSheetEmpty'),
-        sections: sections.map((section, index) => ({ kind: 'static', id: String(index), title: section.title,
-            options: section.options.map(option => ({ id: option.id, label: option.label, subtitle: option.detail, disabled: option.disabled })) })),
-    };
+    const destinations = React.useMemo(
+        () => props.composerOnly
+            ? chooser.destinations.filter(isComposerEntityDropDestination)
+            : props.includeDestination
+                ? chooser.destinations.filter(props.includeDestination)
+                : chooser.destinations,
+        [chooser.destinations, props.composerOnly, props.includeDestination],
+    );
+    const destinationsRef = React.useRef(destinations);
+    destinationsRef.current = destinations;
+    const rootStep = React.useMemo<SelectionListStep>(() => {
+        const sections = resolveHappierDropChooserSections({
+            options: destinations.map((destination, index) => ({
+                id: String(index), label: destination.label ?? (destination.admission.status === 'allowed'
+                    ? destination.admission.effect.preview.verb : destination.admission.preview?.verb ?? t('sessionsList.moveSheetDestinations')),
+                group: destination.group,
+                refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
+            })),
+            unavailableTitle: t('entityDragDrop.chooser.unavailable'),
+        });
+        return {
+            id: 'root', title: props.composerOnly ? t('entityDragDrop.composer.mentionInComposer') : t('sessionsList.moveSheetTitle', { item: props.sourceLabel }),
+            inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'), emptyStateLabel: t('sessionsList.moveSheetEmpty'),
+            sections: sections.map((section, index) => ({ kind: 'static', id: String(index), title: section.title,
+                options: section.options.map(option => ({ id: option.id, label: option.label, subtitle: option.detail, disabled: option.disabled })) })),
+        };
+    }, [destinations, props.composerOnly, props.sourceLabel]);
+    const handleSelect = React.useCallback((id: string) => {
+        const destination = destinationsRef.current[Number(id)];
+        if (destination?.admission.status !== 'allowed') return;
+        selecting.current = true;
+        void selectDestination(destination).then(outcome => {
+            selecting.current = false;
+            onComplete.current?.(outcome);
+        });
+    }, [selectDestination]);
+    const handleRequestClose = React.useCallback(() => {
+        onOpenChange(false);
+        onCancel.current();
+    }, [onOpenChange]);
     return <SelectionList rootStep={rootStep}
-        onSelect={id => {
-            const destination = destinations[Number(id)];
-            if (destination?.admission.status !== 'allowed') return;
-            selecting.current = true;
-            void chooser.select(destination).then(outcome => {
-                selecting.current = false;
-                props.onComplete?.(outcome);
-            });
-        }}
-        onRequestClose={() => { onOpenChange(false); props.onCancel(); }}
+        onSelect={handleSelect}
+        onRequestClose={handleRequestClose}
         keyboardHintsEnabled={false} disableTransitions testID="session-list-move-sheet" />;
 }

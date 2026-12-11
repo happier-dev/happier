@@ -243,10 +243,11 @@ export const SessionListRow = React.memo(function SessionListRow(props: SessionL
 const ROW_FLASH_STYLE = { left: SESSION_LIST_SHEET_INSET_PX, right: SESSION_LIST_SHEET_INSET_PX, borderRadius: SESSION_LIST_ROW_SELECTION_RADIUS } as const;
 const ROW_LINE_STYLE = { paddingHorizontal: SESSION_LIST_SHEET_INSET_PX } as const;
 
-function SessionListRowSettledFeedback(props: React.PropsWithChildren<Readonly<{ sessionId: string; serverId: string | null; testID: string }>>) {
+const SessionListRowSettledFeedback = React.memo(function SessionListRowSettledFeedback(props: React.PropsWithChildren<Readonly<{ sessionId: string; serverId: string | null; testID: string }>>) {
     const runtime = useEntityDragDropRuntime();
     const { sessionId, serverId } = props;
     const match = React.useMemo<EntityDropSettledMatch>(() => ({
+        itemKey: `session:${sessionId}`,
         item: (item: EntityDragItemV1) => item.kind === 'session' && item.address.sessionId === sessionId
             && (serverId === null || item.address.serverId === serverId),
     }), [serverId, sessionId]);
@@ -255,4 +256,4 @@ function SessionListRowSettledFeedback(props: React.PropsWithChildren<Readonly<{
             {props.children}
         </EntityDropSettledFeedback>
     );
-}
+});

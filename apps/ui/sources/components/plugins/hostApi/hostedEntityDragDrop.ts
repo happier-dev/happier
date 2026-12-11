@@ -214,7 +214,9 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                 }
                 const existingCarry = carry;
                 const sourceIdBeforeMeasure = input.binding.runtime.getSnapshot().sourceId;
-                await measure();
+                if (command.kind !== 'move' || frameBounds === null) {
+                    await measure();
+                }
                 if (!current() || operation.cancellation.signal.aborted || options?.signal?.aborted) return { accepted: false };
                 const pointer = frameBounds ? entityHostedPointerToWindow(command.pointer, {
                     bounds: frameBounds, localWidth: command.viewport.width, localHeight: command.viewport.height,

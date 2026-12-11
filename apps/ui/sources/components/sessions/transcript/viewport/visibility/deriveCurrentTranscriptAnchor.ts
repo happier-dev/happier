@@ -48,20 +48,67 @@ function isValidRange(range: TranscriptVisibleSourceRange | null | undefined): r
     );
 }
 
-function normalizeAnchors(
+type NormalizedAnchorsIndex = Readonly<{
+    sorted: readonly TranscriptNavigationAnchorCandidate[];
+    userTurns: readonly TranscriptNavigationAnchorCandidate[];
+    idSet: ReadonlySet<string>;
+}>;
+
+const normalizedAnchorsCache = new WeakMap<
+    readonly TranscriptNavigationAnchorCandidate[],
+    NormalizedAnchorsIndex
+>();
+
+function getNormalizedAnchorsIndex(
     anchors: readonly TranscriptNavigationAnchorCandidate[],
-): readonly TranscriptNavigationAnchorCandidate[] {
-    return anchors
-        .filter((anchor) => (
-            typeof anchor.id === 'string' &&
-            anchor.id.length > 0 &&
-            isValidSourceIndex(anchor.sourceIndex)
-        ))
-        .slice()
-        .sort((left, right) => {
+): NormalizedAnchorsIndex {
+    const cached = normalizedAnchorsCache.get(anchors);
+    if (cached) return cached;
+
+    const valid: TranscriptNavigationAnchorCandidate[] = [];
+    let alreadySorted = true;
+    let prevSourceIndex = -1;
+    let prevId = '';
+    for (let i = 0; i < anchors.length; i += 1) {
+        const anchor = anchors[i]!;
+        if (
+            typeof anchor.id !== 'string'
+            || anchor.id.length === 0
+            || !isValidSourceIndex(anchor.sourceIndex)
+        ) {
+            continue;
+        }
+        if (alreadySorted && valid.length > 0) {
+            if (
+                anchor.sourceIndex < prevSourceIndex
+                || (anchor.sourceIndex === prevSourceIndex && prevId.localeCompare(anchor.id) > 0)
+            ) {
+                alreadySorted = false;
+            }
+        }
+        prevSourceIndex = anchor.sourceIndex;
+        prevId = anchor.id;
+        valid.push(anchor);
+    }
+
+    if (!alreadySorted) {
+        valid.sort((left, right) => {
             if (left.sourceIndex !== right.sourceIndex) return left.sourceIndex - right.sourceIndex;
             return left.id.localeCompare(right.id);
         });
+    }
+
+    const userTurns: TranscriptNavigationAnchorCandidate[] = [];
+    const idSet = new Set<string>();
+    for (let i = 0; i < valid.length; i += 1) {
+        const anchor = valid[i]!;
+        idSet.add(anchor.id);
+        if (anchor.kind === 'user-turn') userTurns.push(anchor);
+    }
+
+    const index: NormalizedAnchorsIndex = { sorted: valid, userTurns, idSet };
+    normalizedAnchorsCache.set(anchors, index);
+    return index;
 }
 
 /**
@@ -76,48 +123,75 @@ function normalizeAnchors(
  * inside — that turn's own prompt row is usually unmounted by virtualization,
  * which is precisely why this cannot be answered from mounted rows.
  */
-function resolveContainingAnchorId(
-    anchors: readonly TranscriptNavigationAnchorCandidate[],
+function resolveContainingAnchorIdBinary(
+    sortedAnchors: readonly TranscriptNavigationAnchorCandidate[],
     firstSourceIndex: number,
-    requiredKind: TranscriptNavigationAnchorKind | null,
 ): string | null {
-    let containing: TranscriptNavigationAnchorCandidate | null = null;
-    for (const anchor of anchors) {
-        if (anchor.sourceIndex > firstSourceIndex) break;
-        if (requiredKind !== null && anchor.kind !== requiredKind) continue;
-        containing = anchor;
+    let low = 0;
+    let high = sortedAnchors.length - 1;
+    let best = -1;
+    while (low <= high) {
+        const mid = (low + high) >>> 1;
+        if (sortedAnchors[mid]!.sourceIndex <= firstSourceIndex) {
+            best = mid;
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
     }
-    return containing?.id ?? null;
+    return best >= 0 ? sortedAnchors[best]!.id : null;
+}
+
+function findFirstAnchorAtOrAfter(
+    sortedAnchors: readonly TranscriptNavigationAnchorCandidate[],
+    minSourceIndex: number,
+): number {
+    let low = 0;
+    let high = sortedAnchors.length;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (sortedAnchors[mid]!.sourceIndex < minSourceIndex) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    return low;
 }
 
 export function deriveCurrentTranscriptAnchor(
     input: DeriveCurrentTranscriptAnchorInput,
 ): NavigationVisibilitySnapshot {
-    const anchors = normalizeAnchors(input.anchors);
     const range = input.visibleSourceRange;
-    if (anchors.length === 0 || !isValidRange(range)) {
+    if (!isValidRange(range) || input.anchors.length === 0) {
         return EMPTY_TRANSCRIPT_NAVIGATION_VISIBILITY_SNAPSHOT;
     }
 
-    const visibleAnchorIds = anchors
-        .filter((anchor) => (
-            anchor.sourceIndex >= range.firstSourceIndex &&
-            anchor.sourceIndex <= range.lastSourceIndex
-        ))
-        .map((anchor) => anchor.id);
+    const index = getNormalizedAnchorsIndex(input.anchors);
+    const { sorted, userTurns, idSet } = index;
+    if (sorted.length === 0) {
+        return EMPTY_TRANSCRIPT_NAVIGATION_VISIBILITY_SNAPSHOT;
+    }
+
+    const visibleAnchorIds: string[] = [];
+    for (let i = findFirstAnchorAtOrAfter(sorted, range.firstSourceIndex); i < sorted.length; i += 1) {
+        const anchor = sorted[i]!;
+        if (anchor.sourceIndex > range.lastSourceIndex) break;
+        visibleAnchorIds.push(anchor.id);
+    }
 
     const landedAnchorId = typeof input.landedAnchorId === 'string' && input.landedAnchorId.length > 0
         ? input.landedAnchorId
         : null;
 
     const currentAnchorId = (
-        (landedAnchorId !== null && anchors.some((anchor) => anchor.id === landedAnchorId)
+        (landedAnchorId !== null && idSet.has(landedAnchorId)
             ? landedAnchorId
             : null)
         ?? (input.preferUserTurnAnchor === true
-            ? resolveContainingAnchorId(anchors, range.firstSourceIndex, 'user-turn')
+            ? resolveContainingAnchorIdBinary(userTurns, range.firstSourceIndex)
             : null)
-        ?? resolveContainingAnchorId(anchors, range.firstSourceIndex, null)
+        ?? resolveContainingAnchorIdBinary(sorted, range.firstSourceIndex)
         ?? visibleAnchorIds[0]
         ?? null
     );

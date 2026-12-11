@@ -27,6 +27,15 @@ function sameRows(left: readonly Row[], right: readonly Row[]): boolean {
     return true;
 }
 
+function sameCursor(
+    left: SessionRecordHistoryRowV1 | null,
+    right: SessionRecordHistoryRowV1 | null,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return left.sessionId === right.sessionId && left.createdAt === right.createdAt;
+}
+
 function applyRowChange(rows: readonly Row[], { sessionId, row }: RowChange): readonly Row[] {
     const index = rows.findIndex(existing => existing.sessionId === sessionId);
     if (index >= 0) return row ? rows : [...rows.slice(0, index), ...rows.slice(index + 1)];
@@ -41,6 +50,8 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
     const { serverId, accountId } = scope;
     const { kind, id } = record;
     const [state, setState] = React.useState<State>({ rows: [], nextCursor: null, loading: true, failed: false });
+    const stateRef = React.useRef(state);
+    stateRef.current = state;
     const load = React.useRef<(cursor?: SessionRecordHistoryRowV1) => void>(() => {});
     React.useEffect(() => {
         const lifetime = new AbortController();
@@ -48,11 +59,13 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
         // Reconcile only the pushes delivered during the in-flight response.
         let pending: Map<string, RowChange> | null = null;
         let cursor: SessionRecordHistoryRowV1 | undefined;
-        async function read(next?: SessionRecordHistoryRowV1) {
+        async function read(next?: SessionRecordHistoryRowV1, backgroundRefresh = false) {
             if (pending) return;
             pending = new Map();
             cursor = next;
-            setState(current => (current.loading && !current.failed ? current : { ...current, loading: true, failed: false }));
+            if (!backgroundRefresh) {
+                setState(current => (current.loading && !current.failed ? current : { ...current, loading: true, failed: false }));
+            }
             try {
                 const page = await loadRecordSessionHistory({
                     scope: { serverId, accountId }, record: { kind, id }, cursor: next,
@@ -60,12 +73,32 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                 });
                 if (lifetime.signal.aborted) return;
                 const changes = Array.from(pending.values());
+                if (
+                    backgroundRefresh
+                    && !next
+                    && changes.length === 0
+                    && !stateRef.current.loading
+                    && !stateRef.current.failed
+                    && sameRows(stateRef.current.rows, page.sessions)
+                    && sameCursor(stateRef.current.nextCursor, page.nextCursor)
+                ) {
+                    return;
+                }
                 setState(current => {
                     const known = next ? new Set(current.rows.map(row => row.sessionId)) : null;
                     const rows = known ? [...current.rows, ...page.sessions.filter(row => !known.has(row.sessionId))] : page.sessions;
                     const nextRows = changes.reduce<readonly Row[]>(applyRowChange, rows);
                     const retainedRows = sameRows(current.rows, nextRows) ? current.rows : nextRows;
-                    return { rows: retainedRows, nextCursor: page.nextCursor, loading: false, failed: false };
+                    const retainedCursor = sameCursor(current.nextCursor, page.nextCursor) ? current.nextCursor : page.nextCursor;
+                    if (
+                        retainedRows === current.rows
+                        && retainedCursor === current.nextCursor
+                        && !current.loading
+                        && !current.failed
+                    ) {
+                        return current;
+                    }
+                    return { rows: retainedRows, nextCursor: retainedCursor, loading: false, failed: false };
                 });
             } catch {
                 if (!lifetime.signal.aborted) setState(current => ({ ...current, loading: false, failed: true }));
@@ -75,7 +108,7 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
         }
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (event.source === 'connected' || event.source === 'snapshot') {
-                void read();
+                void read(undefined, true);
                 return;
             }
             const history = event.sessionRecordHistory;

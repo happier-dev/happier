@@ -30,7 +30,8 @@ import type { FocusReturnRef, FocusReturnTarget } from '@/keyboard/focusReturn';
 import { t } from '@/text';
 import { WidgetInstanceActionInputSchemasV1, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
 import { runAcknowledgedWidgetSetupCommand } from '@/components/widgets/surface/widgetSurfaceSetup';
-import { measureWindowBounds, readWindowBounds, useTreeDropAutoscroll, useEntityDragDropRuntime, type WindowBounds } from '@/components/ui/treeDragDrop';
+import { measureWindowBounds, useTreeDropAutoscroll, useEntityDragDropRuntime, type WindowBounds } from '@/components/ui/treeDragDrop';
+import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { sessionSurfaceMeasurable, useSessionSurfaceEntityDrag, useSessionSurfaceGeometryRefresh, SessionSurfaceEntityFeedback, type SessionSurfaceEntityBinding } from './SessionSurfaceEntityDrag';
@@ -681,14 +682,20 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         contentHeight: scrollContentHeight,
         scrollToOffset,
     });
+    const scrollViewportBounds = useDragSessionWindowBounds(dragRuntime, scrollRef);
+    const readScrollViewportBounds = React.useCallback(
+        () => scrollViewportBounds.getBounds() ?? scrollWindow.current,
+        [scrollViewportBounds],
+    );
     const measureDragViewport = React.useCallback(() => {
+        scrollViewportBounds.invalidate();
         if (dragRuntime.getSnapshot().phase === 'idle') return;
         void measureWindowBounds(sessionSurfaceMeasurable(scrollRef.current)).then(bounds => {
             scrollWindow.current = bounds;
             scrollViewportTop.value = bounds?.y ?? 0;
             if (dragRuntime.getSnapshot().phase !== 'idle') dragRuntime.refresh();
         });
-    }, [dragRuntime, scrollViewportTop]);
+    }, [dragRuntime, scrollViewportBounds, scrollViewportTop]);
     useSessionSurfaceGeometryRefresh(measureDragViewport);
     React.useEffect(() => {
         const update = () => {
@@ -713,7 +720,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
             else if (!wasActive) measureDragViewport();
         };
         update();
-        return dragRuntime.subscribe(update);
+        return (dragRuntime.subscribeSnapshot ?? dragRuntime.subscribe)(update);
     }, [dragRuntime, dragScope, props.sessionId, dragAutoscrollActive, dragPointerContentY, measureDragViewport]);
     const widgetMovementSurface = React.useMemo(() => dragScope && dragAddress ? { ...dragScope.scope, owner: { kind: 'sessionBoard' as const, sessionId: dragAddress.sessionId } } : null, [dragScope, dragAddress]);
     const widgetMovement = useWidgetMovementAdmission(props.retained ? null : widgetMovementSurface, controller.snapshot);
@@ -963,6 +970,18 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     ]);
 
 
+    const placementIndexById = new Map<string, number>();
+    for (let i = 0; i < placements.length; i += 1) {
+        placementIndexById.set(placements[i]!.itemId, i);
+    }
+    const candidateMoveViews = snapshot.views
+        .filter((candidate) => !candidate.synthetic && candidate.id !== activeView?.id)
+        .map((candidate) => ({
+            id: candidate.id,
+            title: resolveSessionBoardViewTitle(candidate),
+            itemIds: new Set(candidate.placements.map((placement) => placement.itemId)),
+        }));
+
     // Item recovery navigation comes from the same controller that answers for the
     // Board-level card above, so an item and its Board can never disagree about
     // whether a way out of a locked or retired source exists.
@@ -982,7 +1001,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         const supportsEdit = controller.supportsItemEdit(itemId);
         // A move needs a sibling to anchor against. At the ends of a view there is
         // none, so the direction is omitted rather than offered and ignored.
-        const placementIndex = placements.findIndex((placement) => placement.itemId === itemId);
+        const placementIndex = placementIndexById.get(itemId) ?? -1;
         // Resize, reorder, Move to view and Remove from this view all address a
         // PLACEMENT. A recovered item has none, so the layout owner would answer
         // every one of them `session_board_item_not_found`: they are absent here
@@ -994,14 +1013,9 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         // The placement's frame override is shared (stored with the Board layout, like width); it
         // wins over this device's Appearance default for the Board.
         const frameOverride = placementIndex < 0 ? null : placements[placementIndex]?.frameStyle ?? null;
-        const moveDestinations = !placed ? [] : snapshot.views
-            .filter((candidate) => !candidate.synthetic
-                && candidate.id !== activeView?.id
-                && !candidate.placements.some((placement) => placement.itemId === itemId))
-            // The move menu names a destination the person can recognise, so it uses
-            // the same title resolver the view strip draws — a shared view title is
-            // author copy that may be absent or blank, and `null` is not a label.
-            .map((candidate) => ({ id: candidate.id, title: resolveSessionBoardViewTitle(candidate) }));
+        const moveDestinations = !placed ? [] : candidateMoveViews
+            .filter((candidate) => !candidate.itemIds.has(itemId))
+            .map((candidate) => ({ id: candidate.id, title: candidate.title }));
         const displayTitleOf = () => displayTitles.current.get(itemId) ?? resolveSessionBoardItemTitle(projected.state);
         // The read-only sidebar draws no move grip: its view strip and cards register no drop targets, so a carry would end nowhere.
         const entityDrag: SessionSurfaceEntityBinding | null = dragScope && dragAddress && mutationControls && placed && activeView && !activeView.synthetic ? {
@@ -1032,7 +1046,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 }) ?? null;
             },
             getNativeBounds: () => {
-                const viewport = readWindowBounds(sessionSurfaceMeasurable(scrollRef.current)) ?? scrollWindow.current;
+                const viewport = readScrollViewportBounds();
                 const rect = placementRects.current.get(itemId);
                 return viewport && rect ? { ...rect, x: viewport.x + rect.x, y: viewport.y + gridContentY.current + rect.y - scrollOffsetY.current } : null;
             },
@@ -1042,7 +1056,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 pointerDestination: (bounds: WindowBounds, pointer: Readonly<{ x: number; y: number }>) => {
                     const carried = dragRuntime.getSnapshot().item;
                     if (carried?.kind !== 'session-board-item' || carried.address.sessionId !== dragAddress.sessionId) return { viewId: activeView.id, itemId, side: pointer.y < bounds.y + bounds.height / 2 ? 'before' : 'after' };
-                    const viewport = readWindowBounds(sessionSurfaceMeasurable(scrollRef.current)) ?? scrollWindow.current;
+                    const viewport = readScrollViewportBounds();
                     const sourceRect = carried?.kind === 'session-board-item' ? placementRects.current.get(carried.itemId) : null;
                     if (!viewport || !sourceRect || carried?.kind !== 'session-board-item') return null;
                     const anchor = resolveSessionBoardAnchoredPointerDrop({ draggedId: carried.itemId,
@@ -1055,7 +1069,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 target: { getDestinationKey: (_context, admission) => sessionSurfaceEntityDropDestinationKey(admission),
                     acceptedKinds: ['session-board-item', 'companion-item', 'home-section', 'work-board-widget', 'widget-area-instance'] as const,
                     containsPointer: pointer => {
-                        const viewport = readWindowBounds(sessionSurfaceMeasurable(scrollRef.current)) ?? scrollWindow.current;
+                        const viewport = readScrollViewportBounds();
                         return !!viewport && pointer.y >= viewport.y && pointer.y <= viewport.y + viewport.height && pointer.x >= viewport.x && pointer.x <= viewport.x + viewport.width;
                     },
                     listDestinations: () => (['before', 'after'] as const).map(side => ({ destination: { side, itemId, viewId: activeView.id }, group: `${t('sessionBoard.views.label')} · ${resolveSessionBoardViewTitle(activeView)}`, label: t(side === 'before' ? 'entityDragDrop.preview.moveAbove' : 'entityDragDrop.preview.moveBelow', { target: displayTitleOf() }) })),
@@ -1344,7 +1358,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                     onScroll={(event) => {
                         scrollOffsetY.current = event.nativeEvent.contentOffset.y;
                         scrollOffset.value = event.nativeEvent.contentOffset.y;
-                        dragRuntime.refresh();
+                        if (dragRuntime.getSnapshot().phase === 'carrying') dragRuntime.refresh();
                         capturePresentationPosition(event.nativeEvent.contentOffset.y);
                         widgetViewport.onScroll(event);
                     }}

@@ -1,10 +1,11 @@
 import * as React from 'react';
 import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
-import { SessionOrganizationMoveInputSchema, type SessionOrganizationMoveInput } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
+import type { SessionOrganizationMoveInput } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
 
 import { treeRowId } from '@/components/sessions/shell/drop-resolution/treeRowId';
 import { describeSessionListDropPreview, describeSessionListDropReason } from '@/components/sessions/shell/dropPreview/sessionListDropPresentation';
-import { readWindowBounds, useEntityDragDropRuntime, useEntityDragDomBinding, useEntityDropDomBinding } from '@/components/ui/treeDragDrop';
+import { useEntityDragDropRuntime, useEntityDragDomBinding, useEntityDropDomBinding } from '@/components/ui/treeDragDrop';
+import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getStorage, readSessionOrganizationProjectionCached } from '@/sync/domains/state/storage';
@@ -45,6 +46,7 @@ export function useAppRailBotReorder(bot: AppRailBotEntry) {
   const sourceId = React.useId();
   const targetId = `${sourceId}:order`;
   const host = React.useRef<unknown>(null);
+  const hostBounds = useDragSessionWindowBounds(runtime, host);
   const latest = React.useRef({ bot, binding, execute });
   latest.current = { bot, binding, execute };
 
@@ -64,12 +66,13 @@ export function useAppRailBotReorder(bot: AppRailBotEntry) {
     const retireSource = runtime.registerSource({ id: sourceId, scope, isCurrent,
       getItem: () => isCurrent() ? { kind: 'session', scope, address: { serverId: bot.serverId, sessionId: bot.sessionId } } : null,
       describe: () => ({ title: getSessionName(latest.current.bot.session, bot.serverId) }),
-      getBounds: () => readWindowBounds(host.current),
+      getBounds: hostBounds.getBounds,
     });
     const retireTarget = runtime.registerTarget({ id: targetId, scope, acceptedKinds: ['session'], isCurrent,
-      getBounds: () => readWindowBounds(host.current),
+      getBounds: hostBounds.getBounds,
+      measureBounds: hostBounds.measure,
       getDestinationKey: (_context, admission) => {
-        const input = SessionOrganizationMoveInputSchema.parse(admission.effect.input);
+        const input = admission.effect.input as SessionOrganizationMoveInput;
         const pins = readSessionOrganizationProjectionCached(getStorage().getState(), bot.serverId).orderedPinSessionIds;
         return resolveAppRailBotDropDestinationKey(input, pins);
       },
@@ -79,7 +82,7 @@ export function useAppRailBotReorder(bot: AppRailBotEntry) {
         const pins = readSessionOrganizationProjectionCached(getStorage().getState(), bot.serverId).railPinnedSessionIds;
         if (!pins.includes(item.address.sessionId)) return { status: 'refused', reason: describeSessionListDropReason('source-missing') };
         if (item.address.sessionId === bot.sessionId) return { status: 'refused', reason: describeSessionListDropReason('no-change') };
-        const bounds = readWindowBounds(host.current);
+        const bounds = hostBounds.getBounds();
         if (!pointer || !bounds) return { status: 'refused', reason: describeSessionListDropReason('no-target') };
         const edge = pointer.y < bounds.y + bounds.height / 2 ? 'top' : 'bottom';
         const input = buildMove(item.address.sessionId, bot.sessionId, edge);
@@ -95,10 +98,11 @@ export function useAppRailBotReorder(bot: AppRailBotEntry) {
       },
     });
     return () => { retireTarget(); retireSource(); };
-  }, [binding, bot.serverId, bot.sessionId, buildMove, execute, runtime, sourceId, targetId]);
+  }, [binding, bot.serverId, bot.sessionId, buildMove, execute, hostBounds, runtime, sourceId, targetId]);
   const sourceRef = useEntityDragDomBinding({ runtime, sourceId, enabled: binding?.isCurrent() === true,
     describe: () => getSessionName(latest.current.bot.session, bot.serverId) });
-  const dropRef = useEntityDropDomBinding(runtime);
-  const ref = React.useCallback((node: unknown) => { host.current = node; sourceRef(node); dropRef(node); }, [dropRef, sourceRef]);
+  const dropOptions = React.useMemo(() => ({ beforeRelease: hostBounds.invalidate }), [hostBounds.invalidate]);
+  const dropRef = useEntityDropDomBinding(runtime, dropOptions);
+  const ref = React.useCallback((node: unknown) => { host.current = node; hostBounds.invalidate(); sourceRef(node); dropRef(node); }, [dropRef, hostBounds, sourceRef]);
   return { move, ref, available: binding?.isCurrent() === true };
 }

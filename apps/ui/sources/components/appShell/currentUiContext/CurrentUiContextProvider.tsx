@@ -611,6 +611,20 @@ function CurrentUiContextProviderContent(props: Readonly<{
         const { navigation, visibleModalId, modalVisible } = location;
         const snapshot = composeCurrentUiContextSnapshotFromNavigation(navigation,
             currentMountProjection(mountRecord, navigation.area, visibleModalId, modalVisible));
+        const previous = committedSnapshotRef.current;
+        if (
+            previous !== null
+            && previous.mountRecord === mountRecord
+            && previous.sessionId === location.sessionId
+            && previous.sessionRouteId === location.sessionRouteId
+            && previous.visibleModalId === location.visibleModalId
+            && previous.modalVisible === location.modalVisible
+            && previous.sessionAddress?.serverId === location.sessionAddress?.serverId
+            && previous.sessionAddress?.sessionId === location.sessionAddress?.sessionId
+            && sameStrictJsonValue(previous.snapshot, snapshot)
+        ) {
+            return;
+        }
         committedSnapshotRef.current = { ...location, mountRecord, snapshot };
         notifyReaderListeners();
     }, [notifyReaderListeners]);

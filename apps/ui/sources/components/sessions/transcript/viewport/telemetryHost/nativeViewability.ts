@@ -27,13 +27,27 @@ export function resolveNativeViewabilityTelemetry(params: Readonly<{
 }> | null {
     const viewableItems = Array.isArray(params.info.viewableItems) ? params.info.viewableItems : [];
     configureTranscriptViewportTelemetryFromTuning(params.syncTuning);
-    const visibleItems = viewableItems
-        .filter((item) => item.isViewable !== false)
-        .sort((left, right) => (left.index ?? Number.MAX_SAFE_INTEGER) - (right.index ?? Number.MAX_SAFE_INTEGER));
-    const first = visibleItems[0];
-    const last = visibleItems[visibleItems.length - 1];
+    let first: NativeViewableTranscriptItem | undefined;
+    let firstIndex = Number.POSITIVE_INFINITY;
+    let last: NativeViewableTranscriptItem | undefined;
+    let lastIndex = Number.NEGATIVE_INFINITY;
+    let hasVisibleRows = false;
+    for (let i = 0; i < viewableItems.length; i += 1) {
+        const item = viewableItems[i]!;
+        if (item.isViewable === false) continue;
+        hasVisibleRows = true;
+        const idx = item.index ?? Number.MAX_SAFE_INTEGER;
+        if (first === undefined || idx < firstIndex) {
+            first = item;
+            firstIndex = idx;
+        }
+        if (last === undefined || idx >= lastIndex) {
+            last = item;
+            lastIndex = idx;
+        }
+    }
     const blankAreaPx =
-        visibleItems.length === 0 &&
+        !hasVisibleRows &&
         params.itemCount > 0 &&
         Number.isFinite(params.layoutHeight) &&
         params.layoutHeight > 0
@@ -45,7 +59,7 @@ export function resolveNativeViewabilityTelemetry(params: Readonly<{
             blankAreaPx,
             blankAreaSource: blankAreaPx > 0 ? 'index-estimate' : 'none',
             firstVisibleItemId: first?.item?.id,
-            hasVisibleRows: visibleItems.length > 0,
+            hasVisibleRows,
             lastVisibleItemId: last?.item?.id,
             visibleWindowSource: 'viewability-callback',
         },

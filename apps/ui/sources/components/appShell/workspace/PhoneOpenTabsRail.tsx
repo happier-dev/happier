@@ -154,13 +154,16 @@ export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
             <Text style={styles.syncedLabel}>{t('phoneNav.rail.synced')}</Text>
         </View>
     ) : null), [synced, theme.colors.text.tertiary]);
-    const catalog = useOptionalWorkspaceNavigation()?.phone?.catalog ?? null;
+    const catalog = workspace?.phone?.catalog ?? null;
     const { activate: activateTab, close: closeTab } = phoneTabs;
+    const liveRef = React.useRef({ tabs: phoneTabs.tabs, workspace, catalog, scope });
+    liveRef.current = { tabs: phoneTabs.tabs, workspace, catalog, scope };
     // A tab this phone cannot show has nowhere to go: it says so where it is, and offers to close it.
     const activate = React.useCallback((tabId: string) => {
-        const tab = phoneTabs.tabs.find((item) => item.id === tabId);
+        const { tabs: currentTabs, catalog: currentCatalog } = liveRef.current;
+        const tab = currentTabs.find((item) => item.id === tabId);
         const pane = tab?.panes.find((item) => item.id === tab.activeTabId);
-        const href = pane && catalog ? hrefForDestinationRef(catalog, pane.target) : null;
+        const href = pane && currentCatalog ? hrefForDestinationRef(currentCatalog, pane.target) : null;
         if (tab && pane && !href) {
             Modal.alert(t('phoneNav.rail.notAvailableTitle'), t('phoneNav.rail.notAvailableUnknown'), [
                 { text: t('phoneNav.rail.closeTab'), onPress: () => closeTab(tab.id) },
@@ -169,20 +172,27 @@ export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
             return;
         }
         activateTab(tabId);
-    }, [activateTab, catalog, closeTab, phoneTabs.tabs]);
+    }, [activateTab, closeTab]);
     const activeTab = phoneTabs.tabs.find((tab) => tab.id === phoneTabs.activeTabId) ?? null;
-    const entityDragSource: DocumentTabEntityDragSource | undefined = scope ? {
-        runtime, id: dragBindingId, scope, nativeDragAxis: 'vertical',
-        isCurrent: () => Boolean(workspace?.phone),
-        getItem: tabKey => {
-            const tab = phoneTabs.tabs.find(candidate => candidate.id === tabKey);
-            if (!tab || tab.unavailable || !workspace?.phone) return null;
-            // A desktop pair is one rail entry; carry the pane currently shown on the phone.
-            const pane = workspace.state.tabs[tab.activeTabId];
-            const href = pane ? hrefForDestinationRef(workspace.phone.catalog, pane.target) : null;
-            return href ? resolveWorkspaceDestinationEntityItem({ href, scope, catalog: workspace.phone.catalog }) : null;
-        },
-    } : undefined;
+    const scopeServerId = scope?.serverId ?? null;
+    const scopeAccountId = scope?.accountId ?? null;
+    const entityDragSource = React.useMemo<DocumentTabEntityDragSource | undefined>(() => {
+        if (!scopeServerId || !scopeAccountId) return undefined;
+        const dragScope = { serverId: scopeServerId, accountId: scopeAccountId };
+        return {
+            runtime, id: dragBindingId, scope: dragScope, nativeDragAxis: 'vertical',
+            isCurrent: () => Boolean(liveRef.current.workspace?.phone),
+            getItem: tabKey => {
+                const { tabs: currentTabs, workspace: currentWorkspace } = liveRef.current;
+                const tab = currentTabs.find(candidate => candidate.id === tabKey);
+                if (!tab || tab.unavailable || !currentWorkspace?.phone) return null;
+                // A desktop pair is one rail entry; carry the pane currently shown on the phone.
+                const pane = currentWorkspace.state.tabs[tab.activeTabId];
+                const href = pane ? hrefForDestinationRef(currentWorkspace.phone.catalog, pane.target) : null;
+                return href ? resolveWorkspaceDestinationEntityItem({ href, scope: dragScope, catalog: currentWorkspace.phone.catalog }) : null;
+            },
+        };
+    }, [dragBindingId, runtime, scopeAccountId, scopeServerId]);
     if (!phoneTabs.available || items.length < MINIMUM_TABS) return null;
     return (
         <View style={styles.root} testID={PHONE_OPEN_TABS_RAIL_TEST_ID}>
@@ -224,11 +234,11 @@ const PhoneSplitPager = React.memo(function PhoneSplitPager(props: Readonly<{
     const titles = useDestinationInstanceTitles(props.catalog, entries);
     const index = Math.max(0, tab.panes.findIndex((pane) => pane.id === tab.activeTabId));
     const next = tab.panes[(index + 1) % tab.panes.length];
-    const paneName = (pane: typeof next) => {
-        if (pane.target.kind === 'session') return t('phoneNav.rail.chatPane');
-        const href = hrefForDestinationRef(props.catalog, pane.target);
-        return titles.get(pane.id) ?? t(href ? 'common.loading' : 'common.unavailable');
-    };
+    const nextPaneId = next.id;
+    const nextPaneLabel = next.target.kind === 'session'
+        ? t('phoneNav.rail.chatPane')
+        : titles.get(nextPaneId) ?? t(hrefForDestinationRef(props.catalog, next.target) ? 'common.loading' : 'common.unavailable');
+    const handleShowNext = React.useCallback(() => props.onShowPane(nextPaneId), [nextPaneId, props.onShowPane]);
     return (
         <View style={styles.pager}>
             <View style={styles.dots}>
@@ -238,11 +248,11 @@ const PhoneSplitPager = React.memo(function PhoneSplitPager(props: Readonly<{
             <Text style={styles.pagerTitle} numberOfLines={1}>{titles.get(tab.panes[index].id) ?? tab.title}</Text>
             <HappierPressable
                 style={styles.pagerNext}
-                onPress={() => props.onShowPane(next.id)}
+                onPress={handleShowNext}
                 accessibilityRole="button"
-                accessibilityLabel={`${t('phoneNav.rail.nextPane')}: ${paneName(next)}`}
+                accessibilityLabel={`${t('phoneNav.rail.nextPane')}: ${nextPaneLabel}`}
             >
-                <Text style={styles.pagerNextLabel}>{paneName(next)}</Text>
+                <Text style={styles.pagerNextLabel}>{nextPaneLabel}</Text>
                 <Icon name="caret-right" size={14} color={theme.colors.text.link} />
             </HappierPressable>
         </View>

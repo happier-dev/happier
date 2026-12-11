@@ -9,7 +9,8 @@ import { SessionWidgetHost } from '@/components/sessions/board/SessionWidgetHost
 import { CurrentSessionPresentationActionInputV1Schema } from '@happier-dev/protocol/sessions';
 import type { EntityDropEffectV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useEntityDragDropRuntime, readWindowBounds, measureWindowBounds, type WindowBounds, useTreeDropAutoscroll } from '@/components/ui/treeDragDrop';
+import { useEntityDragDropRuntime, measureWindowBounds, type WindowBounds, useTreeDropAutoscroll } from '@/components/ui/treeDragDrop';
+import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import { useSharedValue } from 'react-native-reanimated';
 import { sessionSurfaceMeasurable, useSessionSurfaceEntityDrag, useSessionSurfaceGeometryRefresh, SessionSurfaceEntityFeedback, type SessionSurfaceEntityBinding } from '@/components/sessions/board/SessionSurfaceEntityDrag';
 import { resolveSessionCompanionEntityDrop, sessionSurfaceDropRefused, sessionSurfaceEntityDropDestinationKey } from '@/components/sessions/board/sessionSurfaceEntityDrop';
@@ -688,10 +689,17 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
     const surfaceDrag = useSessionSurfaceEntityDrag(canDrag ? { scope: dragScope.scope, isCurrent: () => dragScope.isCurrent(),
         admitWidgetMovement,
         title: t('sessionBoard.companion.title'), getItem: () => null, target: target() } : null);
+    const scrollViewportBounds = useDragSessionWindowBounds(dragRuntime, scrollRef);
+    const readScrollViewportBounds = React.useCallback(
+        () => scrollViewportBounds.getBounds() ?? scrollWindow.current,
+        [scrollViewportBounds],
+    );
     const refreshGeometry = React.useCallback(() => {
+        scrollViewportBounds.invalidate();
         surfaceDrag.refresh();
+        if (dragRuntime.getSnapshot().phase === 'idle') return;
         void measureWindowBounds(sessionSurfaceMeasurable(scrollRef.current)).then(bounds => { scrollWindow.current = bounds; viewportTop.value = bounds?.y ?? 0; });
-    }, [surfaceDrag.refresh, viewportTop]);
+    }, [dragRuntime, scrollViewportBounds, surfaceDrag.refresh, viewportTop]);
     useSessionSurfaceGeometryRefresh(refreshGeometry);
     React.useEffect(() => {
         const update = () => {
@@ -700,17 +708,18 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
             dragAutoscrollActive.value = false;
             dragPointerY.value = null;
         };
-        update(); return dragRuntime.subscribe(update);
+        update(); return (dragRuntime.subscribeSnapshot ?? dragRuntime.subscribe)(update);
     }, [dragRuntime, dragScope, dragAutoscrollActive, dragPointerY]);
 
     return <View style={styles.scroll}>
         <>
 
-        <ScrollView ref={node => { scrollRef.current = node; surfaceDrag.ref(node); }} style={styles.scroll} contentContainerStyle={full ? [styles.content, styles.contentFull] : styles.content} testID={testID}
+        <ScrollView ref={node => { scrollRef.current = node; scrollViewportBounds.invalidate(); surfaceDrag.ref(node); }} style={styles.scroll} contentContainerStyle={full ? [styles.content, styles.contentFull] : styles.content} testID={testID}
             onScroll={event => { scrollOffsetY.current = event.nativeEvent.contentOffset.y; scrollOffset.value = scrollOffsetY.current;
-                voiceViewportTracker.onScroll(event); widgetDemandTracker.onScroll(event); dragRuntime.refresh();
+                voiceViewportTracker.onScroll(event); widgetDemandTracker.onScroll(event);
+                if (dragRuntime.getSnapshot().phase === 'carrying') dragRuntime.refresh();
                 }}
-            onContentSizeChange={(_width, height) => { contentHeight.value = height; dragRuntime.refresh(); }}
+            onContentSizeChange={(_width, height) => { contentHeight.value = height; if (dragRuntime.getSnapshot().phase === 'carrying') dragRuntime.refresh(); }}
             onLayout={event => { voiceViewportTracker.onLayout(event); widgetDemandTracker.onLayout(event); viewportHeight.value = event.nativeEvent.layout.height; refreshGeometry(); }} scrollEventThrottle={16}>
             {/* While a Voice conversation runs, its section leads the Companion (lab voice-presence A). */}
             {props.measurementOnly ? null : <VoiceCompanionSection tracker={voiceViewportTracker} testID={`${testID}-voice`} onReveal={revealVoice} />}
@@ -767,7 +776,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                                 getItem: () => ({ kind: 'companion-item' as const, scope: dragScope.scope, address, item: entry.ref }),
                                 target: { ...target(key), parentId: surfaceDrag.targetId,
                                     containsPointer: pointer => {
-                                        const viewport = readWindowBounds(sessionSurfaceMeasurable(scrollRef.current)) ?? scrollWindow.current;
+                                        const viewport = readScrollViewportBounds();
                                         return !!viewport && pointer.y >= viewport.y && pointer.y <= viewport.y + viewport.height && pointer.x >= viewport.x && pointer.x <= viewport.x + viewport.width;
                                     },
                                 },
@@ -777,7 +786,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                                     ? resolveSessionSurfaceKeyboardDestination({ itemKey: key, orderedKeys: liveDrop.current.controller.preference.items.map(sessionCompanionItemKey).filter(other => other === key || !undrawnKeysRef.current.has(other)), selected, destinations, direction: intent,
                                         readAnchor: destination => { const parsed = SessionCompanionDestinationSchema.safeParse(destination.destination); return parsed.success ? { side: parsed.data.side, itemId: parsed.data.itemKey } : null; } }) : null,
                                 getNativeBounds: () => {
-                                    const viewport = readWindowBounds(sessionSurfaceMeasurable(scrollRef.current)) ?? scrollWindow.current;
+                                    const viewport = readScrollViewportBounds();
                                     const rect = cardRectsRef.current.get(key);
                                     return viewport && rect ? { ...rect, x: viewport.x + rect.x, y: viewport.y + rect.y - scrollOffsetY.current } : null;
                                 },

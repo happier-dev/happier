@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { Modal } from '@/modal';
 
-import { AppPaneContext, AppPaneFocusReturnContext, useAppPaneContext, type AppPaneContextSubscription } from '../AppPaneContext';
+import { AppPaneContext, AppPaneFocusReturnContext, useAppPaneContext, type AppPaneContextSubscription, type AppPaneContextValue } from '../AppPaneContext';
 import { PaneRegionProvider } from '../paneRegion';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
@@ -19,10 +19,13 @@ import { SelectionListBackChip } from '@/components/ui/selectionList/SelectionLi
 export const PhoneDetailsStartContext = React.createContext<true | null>(null);
 
 function DetailsStartBody(props: Readonly<{ scopeId: string }>) {
-    const { adapter } = useAppPaneContext(value => ({
-        adapter: value.getDriver(props.scopeId)?.detailsPaneBuiltinAdapter,
-        version: value.driverRegistryVersion,
-    }));
+    const { scopeId } = props;
+    const selectAdapter = React.useCallback(
+        (value: AppPaneContextValue) =>
+            value.getDriver(scopeId)?.detailsPaneBuiltinAdapter ?? null,
+        [scopeId],
+    );
+    const adapter = useAppPaneContext(selectAdapter);
     const destinationId = adapter?.defaultDestinationId ?? adapter?.destinationIds[0];
     const address = parseSessionPaneScopeId(props.scopeId)?.address;
     return <PaneRegionProvider region="details">
