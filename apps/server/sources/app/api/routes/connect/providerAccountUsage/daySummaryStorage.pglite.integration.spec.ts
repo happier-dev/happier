@@ -45,6 +45,45 @@ describe('usage day summaries PostgreSQL storage', () => {
         }
     });
 
+    it('rewrites a retained summary once across a same-day observation backfill', async () => {
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const dayStartAtMs = Date.UTC(2026, 0, 1);
+        const first = createUsageSnapshot({ fetchedAt: dayStartAtMs + 1_000 });
+        const key = { accountId: account.id, recordId: first.recordId };
+        const query = { ...key, range: { startAtMs: dayStartAtMs, endAtMs: dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS }, includeMissingDays: true };
+        const publish = (offset: number) => {
+            const fetchedAt = first.fetchedAtMs + offset;
+            return writeProviderAccountUsageRecordWithPolicy({ ...key, recordKey: first.recordKey,
+                payloadMode: 'plain_json_v1', status: 'ok', snapshot: { ...first, fetchedAtMs: fetchedAt, observedAtMs: fetchedAt },
+                fetchedAt, staleAfterMs: first.staleAfterMs });
+        };
+        const rowVersion = async () => {
+            const [row] = await db.$queryRaw<Array<{ version: string }>>`SELECT xmin::text AS version
+                FROM "ProviderAccountUsageDaySummary" WHERE "accountId" = ${key.accountId} AND "recordId" = ${key.recordId}`;
+            return row!.version;
+        };
+
+        await expect(publish(0)).resolves.toBe('written');
+        const content = { t: 'plain' as const, v: buildProviderAccountUsageDaySummaryV1({ ...key, dayStartAtMs, snapshots: [first] }) };
+        await inTx(async tx => {
+            const { missingDays } = await readProviderAccountUsageDaySummaries(query, tx);
+            expect(await writeProviderAccountUsageDaySummary({ accountId: key.accountId, value: {
+                recordId: key.recordId, dayStartAtMs, payload: { v: 1, coverage: missingDays[0]!.coverage, content },
+            } }, tx)).toBe('written');
+        });
+        const versions = [await rowVersion()];
+        for (const offset of [1_000, 2_000, 3_000]) {
+            await expect(publish(offset)).resolves.toBe('written');
+            versions.push(await rowVersion());
+        }
+
+        const summary = await db.providerAccountUsageDaySummary.findFirstOrThrow({ where: key });
+        expect(summary.payload).toMatchObject({ coverage: { observationCount: 0, frontier: null }, content });
+        expect(await db.providerAccountUsageHistory.count({ where: key })).toBe(4);
+        expect(versions[1]).not.toBe(versions[0]);
+        expect(new Set(versions.slice(1)).size).toBe(1);
+    });
+
     it('preserves UTC day identity, invalidates opaque coverage and compacts partial batches atomically', async () => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const dayStartAtMs = Date.UTC(2026, 0, 1);

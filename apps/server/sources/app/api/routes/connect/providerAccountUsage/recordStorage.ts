@@ -177,9 +177,13 @@ async function retainParsedProviderAccountUsageHistory(
     const invalidated = provider === 'sqlite' ? prismaRuntime.sql`json_set(${payload}, '$.coverage', json(${coverage}))`
         : provider === 'mysql' ? prismaRuntime.sql`JSON_SET(${payload}, '$.coverage', CAST(${coverage} AS JSON))`
         : prismaRuntime.sql`jsonb_set(${payload}, '{coverage}', ${coverage}::jsonb)`;
+    // Keep the retained body in place after the first invalidation of this day.
+    const coverageChanges = provider === 'sqlite' ? prismaRuntime.sql`json_extract(${payload}, '$.coverage') IS NOT json(${coverage})`
+        : provider === 'mysql' ? prismaRuntime.sql`NOT (JSON_EXTRACT(${payload}, '$.coverage') <=> CAST(${coverage} AS JSON))`
+        : prismaRuntime.sql`(${payload} -> 'coverage') IS DISTINCT FROM ${coverage}::jsonb`;
     await client.$executeRaw(prismaRuntime.sql`UPDATE ${name('ProviderAccountUsageDaySummary')} SET ${payload} = ${invalidated}
         WHERE ${name('accountId')} = ${parsed.accountId} AND ${name('recordId')} = ${parsed.recordId}
-            AND ${name('dayStartAt')} = ${usageSqlTimestamp(dayStartAtMs)}`);
+            AND ${name('dayStartAt')} = ${usageSqlTimestamp(dayStartAtMs)} AND ${coverageChanges}`);
     // Both live callers are the policy: existing rows were initialized before
     // its CAS, and a newly created record has no earlier pending work.
     await appendProviderAccountUsagePendingDay({ accountId: parsed.accountId, recordId: parsed.recordId, dayStartAtMs,
