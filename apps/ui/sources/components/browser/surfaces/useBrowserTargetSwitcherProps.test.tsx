@@ -75,7 +75,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     expect(executeAction).toHaveBeenCalledWith(
       'browser.bridge.status',
       { machineId: 'machine-1' },
-      expect.objectContaining({ surface: 'ui', authority: 'present_user' }),
+      expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: 'server-1' }),
     );
     expect(screen.getTextContent()).toContain('Managed browser (Clean profile)');
 
@@ -155,7 +155,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       expect(executeAction).toHaveBeenCalledWith(
         'browser.bridge.installHost',
         { machineId: 'machine-1' },
-        expect.objectContaining({ surface: 'ui', authority: 'present_user' }),
+        expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: 'server-1' }),
       );
     });
     // Status fetched once on mount + once after install = 2 status calls total

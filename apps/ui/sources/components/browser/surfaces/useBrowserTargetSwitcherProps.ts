@@ -46,8 +46,16 @@ export function useBrowserTargetSwitcherProps(
     input: UseBrowserTargetSwitcherPropsInput,
 ): BrowserTargetSwitcherProps | null {
     const machineId = input.machineId?.trim() ?? '';
+    const serverId = input.serverId?.trim() ?? '';
     const sessionId = input.sessionId?.trim() ?? '';
     const active = input.enabled && machineId.length > 0;
+    const actionContext = React.useMemo<ActionExecutorContext>(() => ({
+        surface: 'ui',
+        authority: 'present_user',
+        ...(sessionId ? { defaultSessionId: sessionId } : {}),
+        ...(serverId ? { serverId } : {}),
+        targetMachineId: machineId,
+    }), [machineId, serverId, sessionId]);
 
     const [bridgeStatus, setBridgeStatus] = React.useState<BrowserBridgeConnectionStatus>('disconnected');
     const [groupLabel, setGroupLabel] = React.useState<string | null>(null);
@@ -68,16 +76,7 @@ export function useBrowserTargetSwitcherProps(
         async (isCancelled?: () => boolean) => {
             if (!active) return;
             try {
-                const raw = await runAction(
-                    'browser.bridge.status',
-                    { machineId },
-                    {
-                        surface: 'ui',
-                        authority: 'present_user',
-                        ...(sessionId ? { defaultSessionId: sessionId } : {}),
-                        targetMachineId: machineId,
-                    },
-                );
+                const raw = await runAction('browser.bridge.status', { machineId }, actionContext);
                 if (isCancelled?.()) return;
                 const parsed = unwrapBridgeStatus(raw);
                 if (!parsed) return;
@@ -88,7 +87,7 @@ export function useBrowserTargetSwitcherProps(
                 setBridgeStatus('disconnected');
             }
         },
-        [active, machineId, runAction, sessionId],
+        [actionContext, active, machineId, runAction],
     );
 
     React.useEffect(() => {
@@ -112,21 +111,12 @@ export function useBrowserTargetSwitcherProps(
         if (!active) return;
         void (async () => {
             try {
-                await runAction(
-                    'browser.bridge.installHost',
-                    { machineId },
-                    {
-                        surface: 'ui',
-                        authority: 'present_user',
-                        ...(sessionId ? { defaultSessionId: sessionId } : {}),
-                        targetMachineId: machineId,
-                    },
-                );
+                await runAction('browser.bridge.installHost', { machineId }, actionContext);
             } finally {
                 await refreshStatus();
             }
         })();
-    }, [active, machineId, refreshStatus, runAction, sessionId]);
+    }, [actionContext, active, machineId, refreshStatus, runAction]);
 
     return React.useMemo<BrowserTargetSwitcherProps | null>(() => {
         if (!active) return null;
