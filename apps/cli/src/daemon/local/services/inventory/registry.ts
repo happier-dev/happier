@@ -466,7 +466,6 @@ export function projectSessionBackgroundPrograms(
         retainedByPid.set(row.pid, { sessionId: owner.sessionId, terminalId: owner.terminalId, workspacePath: row.workspacePath });
     }
     const matched: Array<{ proc: LocalServiceProcessFact; record: TerminalProcessRegistration & { sessionId: string }; isRoot: boolean }> = [];
-    const rootPidsWithDescendants = new Set<number>();
 
     for (const proc of input.processes.values()) {
         if (!Number.isInteger(proc.pid) || proc.pid <= 1) continue;
@@ -477,11 +476,6 @@ export function projectSessionBackgroundPrograms(
             continue;
         }
         matched.push({ proc, record: owner.record, isRoot: owner.isRoot });
-        if (!owner.isRoot) {
-            for (const rootPid of owner.record.pids) {
-                rootPidsWithDescendants.add(rootPid);
-            }
-        }
     }
 
     const now = typeof input.now === 'number' && Number.isFinite(input.now) ? Math.max(0, Math.trunc(input.now)) : Date.now();
@@ -489,8 +483,8 @@ export function projectSessionBackgroundPrograms(
 
     for (const { proc, record, isRoot } of matched) {
         const listenerEntries = listenersByPid.get(proc.pid) ?? [];
-        // Skip wrapper PTY shells when they have live descendant programs and do not directly own a listener.
-        if (isRoot && rootPidsWithDescendants.has(proc.pid) && listenerEntries.length === 0) {
+        // The PTY root is the terminal itself unless it directly owns a listener.
+        if (isRoot && listenerEntries.length === 0) {
             continue;
         }
         const ports: SessionBackgroundProgramPortV1[] = listenerEntries

@@ -216,6 +216,7 @@ describe('Services inventory admission', () => {
         const cwd = '/tmp/bg-session-workspace';
         const terminalRegistry = createTerminalProcessRegistry();
         const stoppedPids: number[] = [];
+        let workerRunning = false;
 
         const runtime = createLocalServicesDaemonRuntime({
             machineId,
@@ -241,7 +242,7 @@ describe('Services inventory admission', () => {
                 listeners: [],
                 processes: new Map<number, LocalServiceProcessFact>([
                     [1001, { pid: 1001, ppid: 1, command: 'bash', cwd, processOwnership: 'self' }],
-                    [1002, { pid: 1002, ppid: 1001, processStartTimeMs: 1_000, command: 'node scripts/worker.js', cwd, processOwnership: 'self' }],
+                    ...(workerRunning ? [[1002, { pid: 1002, ppid: 1001, processStartTimeMs: 1_000, command: 'node scripts/worker.js', cwd, processOwnership: 'self' }]] as const : []),
                     [9001, { pid: 9001, ppid: 1, command: 'node unrelated.js', cwd: '/other' }],
                 ]),
                 workspaces: [{ id: 'ws-bg', path: cwd }],
@@ -262,7 +263,6 @@ describe('Services inventory admission', () => {
             expect(idleSnap.backgroundPrograms ?? []).toEqual([]);
             expect(runtime.getSummary()).toEqual({ v: 1, state: 'ready', runningCount: 0 });
 
-            // Register an active Session PTY and refresh -> non-listening descendant appears in wire snapshot & client store
             terminalRegistry.registerTerminalProcesses({
                 terminalKey: 'term-bg',
                 terminalId: 'term-run-bg',
@@ -270,6 +270,11 @@ describe('Services inventory admission', () => {
                 workspacePath: cwd,
                 pids: [1001],
             });
+            const shellOnly = await runtime.refreshInventoryNow();
+            expect(shellOnly.backgroundPrograms ?? []).toEqual([]);
+            expect(runtime.getSummary()).toEqual({ v: 1, state: 'ready', runningCount: 0 });
+
+            workerRunning = true;
             const activeSnap = await runtime.refreshInventoryNow();
             const wireSnap = projectLocalServiceInventorySnapshotV1(activeSnap);
             expect(wireSnap.backgroundPrograms).toHaveLength(1);
