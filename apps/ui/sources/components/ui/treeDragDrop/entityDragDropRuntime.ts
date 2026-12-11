@@ -388,8 +388,17 @@ export function createEntityDragDropRuntime(options: Readonly<{
                 pointer: active.input === 'pointer' ? pointer : null, destination: active.destination,
                 input: active.input }, admission) : target.id
             : null;
-        const published = publish({ phase: 'carrying', item: active.item, sourceId: active.source.id,
-            targetId: target?.id ?? null, destinationKey, admission, outcome: null });
+        const nextTargetId = target?.id ?? null;
+        const sameCarryingAdmission = snapshot.admission === admission
+            || (snapshot.admission !== null && admission !== null
+                && snapshot.admission.status === admission.status
+                && sameStrictJsonValue(snapshot.admission, admission));
+        const published = (snapshot.phase === 'carrying' && snapshot.sourceId === active.source.id
+            && snapshot.targetId === nextTargetId && snapshot.item === active.item
+            && snapshot.destinationKey === destinationKey && sameCarryingAdmission && snapshot.outcome === null)
+            ? false
+            : publish({ phase: 'carrying', item: active.item, sourceId: active.source.id,
+                targetId: nextTargetId, destinationKey, admission, outcome: null });
         if (notifyDestinations) {
             notifyDestinationListeners();
             if (!published) {

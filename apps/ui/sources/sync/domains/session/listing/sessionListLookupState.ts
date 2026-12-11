@@ -64,14 +64,40 @@ function resolveLookupAddress(
         : normalizeSessionAddress(target.serverId, target.sessionId);
 }
 
+const sessionListIndexByIdCache = new WeakMap<
+    readonly SessionListIndexItem[],
+    Readonly<{ length: number; bySessionId: Map<string, Extract<SessionListIndexItem, { type: 'session' }>> }>
+>();
+
+function findSessionListIndexItemById(
+    index: readonly SessionListIndexItem[] | null | undefined,
+    sessionId: string,
+): Extract<SessionListIndexItem, { type: 'session' }> | undefined {
+    if (!index || index.length === 0) return undefined;
+    let cached = sessionListIndexByIdCache.get(index);
+    if (!cached || cached.length !== index.length) {
+        const bySessionId = new Map<string, Extract<SessionListIndexItem, { type: 'session' }>>();
+        for (let i = 0; i < index.length; i += 1) {
+            const candidate = index[i];
+            if (candidate && candidate.type === 'session' && !bySessionId.has(candidate.sessionId)) {
+                bySessionId.set(candidate.sessionId, candidate);
+            }
+        }
+        cached = { length: index.length, bySessionId };
+        sessionListIndexByIdCache.set(index, cached);
+    }
+    return cached.bySessionId.get(sessionId);
+}
+
 export function resolveSessionListLookupSessionServerScopeFromState(
     state: SessionServerLookupStateLike,
     target: SessionAddress | string,
 ): SessionListLookupSessionServerScope | null {
     const address = resolveLookupAddress(state, target);
     if (!address) return null;
-    const item = state?.sessionListIndexByServerId?.[address.serverId]?.find(
-        (candidate) => candidate.type === 'session' && candidate.sessionId === address.sessionId,
+    const item = findSessionListIndexItemById(
+        state?.sessionListIndexByServerId?.[address.serverId],
+        address.sessionId,
     );
     return {
         serverId: address.serverId,

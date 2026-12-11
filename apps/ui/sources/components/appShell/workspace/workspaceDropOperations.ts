@@ -2,6 +2,15 @@ import type { SplitCanvasDropTarget } from '../splitCanvas/model/splitCanvasType
 import { reduceWorkspaceState, type WorkspaceAction, type WorkspaceState } from './workspaceState';
 import { createWorkspaceSplit } from './workspaceSplit';
 
+export function findWorkspaceGroupForTab(groups: WorkspaceState['groups'], tabId: string) {
+    for (const key in groups) {
+        if (!Object.hasOwn(groups, key)) continue;
+        const group = groups[key];
+        if (group && group.tabIds.includes(tabId)) return group;
+    }
+    return undefined;
+}
+
 /** Semantic ordering is resolved by the shared tab-group owner against current membership. */
 export function resolveWorkspaceTabStripDrop(state: WorkspaceState, input: Readonly<{
     tabId: string;
@@ -9,7 +18,7 @@ export function resolveWorkspaceTabStripDrop(state: WorkspaceState, input: Reado
     beforeTabId: string | null;
 }>): readonly WorkspaceAction[] {
     const target = state.groups[input.groupId];
-    const source = Object.values(state.groups).find(group => group.tabIds.includes(input.tabId));
+    const source = findWorkspaceGroupForTab(state.groups, input.tabId);
     if (!target || !source || input.tabId === input.beforeTabId) return [];
     const action: WorkspaceAction = source.id === target.id
         ? { type: 'reorderTab', groupId: target.id, tabId: input.tabId, beforeTabId: input.beforeTabId }
@@ -25,7 +34,7 @@ export function resolveWorkspaceTabCanvasDrop(state: WorkspaceState, input: Read
     minimumExistingSizePx?: number;
     createId: () => string;
 }>): WorkspaceAction | null {
-    const source = Object.values(state.groups).find(group => group.tabIds.includes(input.tabId));
+    const source = findWorkspaceGroupForTab(state.groups, input.tabId);
     if (!source || !state.groups[input.target.leafId]) return null;
     if (input.target.placement === 'center') {
         return source.id === input.target.leafId ? null

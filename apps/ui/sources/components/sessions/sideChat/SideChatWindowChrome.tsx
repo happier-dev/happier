@@ -12,6 +12,7 @@ import { SheetGrabber } from '@/modal/components/card/sheetDragDismiss';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionListRenderableSharedMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -65,10 +66,9 @@ function selectSideChatHeaderFacts(
     direct && (!serverId || areServerProfileIdentifiersEquivalent(direct.serverId, serverId))
       ? direct
       : undefined;
-  const listed = findSessionListLookupSession(
-    state,
-    serverId ? { serverId, sessionId } : sessionId,
-  )?.session;
+  const listed = serverId
+    ? (readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId) ?? undefined)
+    : findSessionListLookupSession(state, sessionId)?.session;
   const displayRow = listed ?? qualifiedDirect;
   const session = qualifiedDirect ?? listed;
   if (!displayRow && !session) return EMPTY_HEADER_FACTS;
@@ -204,11 +204,9 @@ function useSideChatHeaderFacts(address: SessionAddress, includeTitle: boolean):
     (state: StorageState) => {
       if (!sessionId) return EMPTY_HEADER_FACTS;
       const direct = state.sessions[sessionId];
-      const listed = (serverId ? state.sessionListRowsByServerId?.[serverId]?.[sessionId] : undefined)
-        ?? findSessionListLookupSession(
-          state,
-          serverId ? { serverId, sessionId } : sessionId,
-        )?.session;
+      const listed = serverId
+        ? (readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId) ?? undefined)
+        : findSessionListLookupSession(state, sessionId)?.session;
       const prev = memoRef.current;
       const directSame = prev !== null && (
         prev.direct === direct || (

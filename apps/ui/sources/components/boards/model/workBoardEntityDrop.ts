@@ -11,6 +11,9 @@ import { BOARD_CANVAS_METRICS, resolveBoardCardDrop, type BoardCanvasPoint, type
 import type { WorkBoardSaveQueue } from './workBoardSaveQueue';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { widgetEntitySourceRef } from '@/sync/ops/actions/widgetEntityMovement';
+import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 
 export type WorkBoardEntityContext = Readonly<{
     scope: EntityDragScopeV1;
@@ -59,6 +62,15 @@ export function resolveWorkBoardEntityDrop(input: Readonly<{
     }
     if (item.kind === 'session') {
         return resolveWorkBoardAdd({ kind: 'session', qualifiedId: { serverId: item.address.serverId, id: item.address.sessionId } }, context);
+    }
+    if (item.kind === 'workflow') {
+        return resolveWorkBoardAdd({ kind: 'workflow', qualifiedId: { serverId: item.scope.serverId, id: item.workflowId } }, context);
+    }
+    if (item.kind === 'destination') {
+        const destinationRef = readBoardItemRefFromDestination(item.href, context.scope);
+        if (destinationRef === 'scope-mismatch') return refused('board-scope-mismatch', t('entityDragDrop.surface.scopeMismatch'));
+        if (destinationRef) return resolveWorkBoardAdd(destinationRef, context);
+        return refused('board-kind-unsupported', t('entityDragDrop.reasons.generic'));
     }
     if (item.kind !== 'work-board-item' && item.kind !== 'work-board-widget') return refused('board-kind-unsupported', t('entityDragDrop.reasons.generic'));
     // Live-work references copy membership; configured copies above delegate to the widget owner.
@@ -168,6 +180,43 @@ export function workBoardDragItem(scope: EntityDragScopeV1, boardId: string, ite
     return { kind: 'work-board-item', scope, boardId, item };
 }
 
+function readBoardItemRefFromDestination(
+    href: string,
+    scope: EntityDragScopeV1,
+): BoardItemRefV1 | 'scope-mismatch' | null {
+    const route = matchWorkspaceDestinationRoute(href);
+    if (!route) return null;
+    let serverId: string | null = null;
+    try {
+        serverId = new URL(href, 'https://happier.invalid').searchParams.get('serverId');
+    } catch {
+        return null;
+    }
+    const matchesKind = (
+        (route.routeKey === 'session/[id]' && Boolean(route.params.id))
+        || (route.routeKey === 'workflows/[id]' && Boolean(route.params.id))
+        || (route.routeKey === 'workflows/runs/[runId]' && Boolean(route.params.runId))
+        || ((route.routeKey === 'machines/[id]' || route.routeKey === 'settings/machines/[id]') && Boolean(route.params.id))
+    );
+    if (!matchesKind) return null;
+    if (serverId !== null && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId)) {
+        return 'scope-mismatch';
+    }
+    if (route.routeKey === 'session/[id]' && route.params.id) {
+        return { kind: 'session', qualifiedId: { serverId: scope.serverId, id: route.params.id } };
+    }
+    if (route.routeKey === 'workflows/[id]' && route.params.id) {
+        return { kind: 'workflow', qualifiedId: { serverId: scope.serverId, id: route.params.id } };
+    }
+    if (route.routeKey === 'workflows/runs/[runId]' && route.params.runId) {
+        return { kind: 'workflow_run', qualifiedId: { serverId: scope.serverId, id: route.params.runId } };
+    }
+    if ((route.routeKey === 'machines/[id]' || route.routeKey === 'settings/machines/[id]') && route.params.id) {
+        return { kind: 'machine', qualifiedId: { serverId: scope.serverId, id: route.params.id } };
+    }
+    return null;
+}
+
 /** Underlying canonical entity for a same-Home Board work card when dropped onto Split Canvas, Composer, or Side Chat. */
 export function workBoardEnclosingEntityItem(scope: EntityDragScopeV1, ref: BoardItemRefV1): EntityDragItemV1 | null {
     if (!areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, scope.serverId)) return null;
@@ -176,6 +225,12 @@ export function workBoardEnclosingEntityItem(scope: EntityDragScopeV1, ref: Boar
     }
     if (ref.kind === 'workflow') {
         return { kind: 'workflow', scope, workflowId: ref.qualifiedId.id };
+    }
+    if (ref.kind === 'workflow_run') {
+        return { kind: 'destination', scope, href: createWorkflowRunRoute(ref.qualifiedId.id, scope.serverId) };
+    }
+    if (ref.kind === 'machine') {
+        return { kind: 'destination', scope, href: machinePageHref({ door: 'rail', target: { machineId: ref.qualifiedId.id, serverId: scope.serverId } }) };
     }
     return null;
 }

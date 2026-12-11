@@ -39,7 +39,17 @@ export function createWorkspaceSplit(state: WorkspaceState, input: Readonly<{
 }>): Extract<WorkspaceAction, { type: 'splitTab' }> | null {
     const target = state.groups[input.groupId];
     const tabId = input.tabId;
-    const source = tabId ? Object.values(state.groups).find((group) => group.tabIds.includes(tabId)) : target;
+    let source = tabId ? undefined : target;
+    if (tabId) {
+        for (const key in state.groups) {
+            if (!Object.hasOwn(state.groups, key)) continue;
+            const group = state.groups[key];
+            if (group && group.tabIds.includes(tabId)) {
+                source = group;
+                break;
+            }
+        }
+    }
     if (!source || !target) return null;
     const axis = input.direction === 'left' || input.direction === 'right' ? 'row' : 'column';
     const action: Extract<WorkspaceAction, { type: 'splitTab' }> = {

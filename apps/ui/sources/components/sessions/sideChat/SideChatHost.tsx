@@ -564,6 +564,63 @@ const SideChatDockedWindow = React.memo(function SideChatDockedWindow(props: Rea
     />;
 });
 
+const SideChatPhoneDraftOverlay = React.memo(function SideChatPhoneDraftOverlay(props: Readonly<{
+    withdrawn: boolean;
+    onBack: () => void;
+    children: React.ReactNode;
+}>) {
+    const viewport = useSideChatViewport();
+    return <SideChatPhoneFrame height={viewport.height} withdrawn={props.withdrawn} onBack={props.onBack}>
+        {props.children}
+    </SideChatPhoneFrame>;
+});
+
+const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFrame(props: Readonly<{
+    chatRect: FrameRect | undefined;
+    staggerSlot: number;
+    headerHeight: number;
+    order: number;
+    collapsed: boolean;
+    focused: boolean;
+    dragRegionRef: React.RefObject<React.ComponentRef<typeof View> | null>;
+    onFocus: () => void;
+    onCommit: (rect: FrameRect) => void;
+    children: React.ReactNode;
+}>) {
+    const { theme } = useUnistyles();
+    const viewport = useSideChatViewport();
+    const { chatRect, headerHeight, staggerSlot } = props;
+    const defaultRect = React.useMemo<FrameRect>(() => {
+        const stagger = (staggerSlot % Math.max(1, Math.floor(viewport.height / headerHeight))) * theme.space.s12;
+        const defaultWidth = CHAT_MIN_WIDTH + theme.space.s48 + theme.space.s48;
+        return {
+            x: viewport.x + viewport.width - defaultWidth - theme.space.s16 - stagger,
+            y: viewport.y + theme.space.s24 + stagger,
+            width: defaultWidth,
+            height: viewport.height * SHEET_MEDIUM,
+        };
+    }, [headerHeight, staggerSlot, theme.space.s12, theme.space.s16, theme.space.s24, theme.space.s48, viewport.height, viewport.width, viewport.x, viewport.y]);
+    return <SideChatFloatingFrame rect={chatRect ?? defaultRect} viewport={viewport} order={props.order} collapsed={props.collapsed}
+        minWidth={CHAT_MIN_WIDTH} minHeight={headerHeight * 4} headerHeight={headerHeight}
+        dragRegionRef={props.dragRegionRef} onFocus={props.onFocus} onCommit={props.onCommit}>
+        <SideChatWindowSurface shape={props.collapsed ? 'bar' : 'window'} focused={props.focused} testID="side-chat-window">
+            {props.children}
+        </SideChatWindowSurface>
+    </SideChatFloatingFrame>;
+});
+
+const SideChatPhoneWindowFrame = React.memo(function SideChatPhoneWindowFrame(props: Readonly<{
+    withdrawn?: boolean;
+    onMinimize: () => void;
+    onBack: () => void;
+    children: React.ReactNode;
+}>) {
+    const viewport = useSideChatViewport();
+    return <SideChatPhoneFrame height={viewport.height} withdrawn={props.withdrawn} onMinimize={props.onMinimize} onBack={props.onBack}>
+        {props.children}
+    </SideChatPhoneFrame>;
+});
+
 const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: Readonly<{
     presentation: SideChatPresentation;
     overlaySessionIds: readonly string[];
@@ -576,16 +633,15 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
     phoneDraft: React.ReactNode;
     closeNew: () => void;
 }>) {
-    const viewport = useSideChatViewport();
     return <>
         {props.overlaySessionIds.map((sessionId) =>
             <SideChatWindow key={sessionId} sessionId={sessionId} presentation={props.presentation}
-                viewport={viewport} desktop={props.desktop}
+                desktop={props.desktop}
                 toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
                 closeChat={props.closeChat} reclaim={props.reclaim} withdrawn={props.phoneSwitcherOpen} />)}
-        {props.phoneDraft ? <SideChatPhoneFrame height={viewport.height} withdrawn={props.phoneSwitcherOpen} onBack={props.closeNew}>
+        {props.phoneDraft ? <SideChatPhoneDraftOverlay withdrawn={props.phoneSwitcherOpen} onBack={props.closeNew}>
             {props.phoneDraft}
-        </SideChatPhoneFrame> : null}
+        </SideChatPhoneDraftOverlay> : null}
     </>;
 });
 
@@ -701,7 +757,7 @@ const SideChatWindowBody = React.memo(function SideChatWindowBody(props: Readonl
 const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     sessionId: string;
     presentation: SideChatPresentation;
-    viewport: FrameRect;
+    viewport?: FrameRect;
     desktop: boolean;
     docked?: boolean;
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
@@ -753,17 +809,6 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         focus();
         return false;
     }, [focus]);
-    const staggerSlot = chat?.stagger ?? 0;
-    const defaultRect = React.useMemo<FrameRect>(() => {
-        const stagger = (staggerSlot % Math.max(1, Math.floor(viewport.height / headerHeight))) * theme.space.s12;
-        const defaultWidth = CHAT_MIN_WIDTH + theme.space.s48 + theme.space.s48;
-        return {
-            x: viewport.x + viewport.width - defaultWidth - theme.space.s16 - stagger,
-            y: viewport.y + theme.space.s24 + stagger,
-            width: defaultWidth,
-            height: viewport.height * SHEET_MEDIUM,
-        };
-    }, [headerHeight, staggerSlot, theme.space.s12, theme.space.s16, theme.space.s24, theme.space.s48, viewport.height, viewport.width, viewport.x, viewport.y]);
     if (!chat) return null;
     const floating = desktop && chat.placement === 'floating';
 
@@ -790,25 +835,22 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
 
     if (!desktop) return collapsed
         ? <SideChatPhoneBar header={header} />
-        : <SideChatPhoneFrame height={viewport.height} withdrawn={props.withdrawn} onMinimize={collapse} onBack={collapse}>
+        : <SideChatPhoneWindowFrame withdrawn={props.withdrawn} onMinimize={collapse} onBack={collapse}>
             {header}{body}
-        </SideChatPhoneFrame>;
+        </SideChatPhoneWindowFrame>;
 
     if (chat.placement === 'floating') {
-        const rect = chat.rect ?? defaultRect;
-        return <SideChatFloatingFrame rect={rect} viewport={viewport} order={zOrder} collapsed={collapsed}
-            minWidth={CHAT_MIN_WIDTH} minHeight={headerHeight * 4} headerHeight={headerHeight}
+        return <SideChatFloatingWindowFrame chatRect={chat.rect} staggerSlot={chat.stagger}
+            headerHeight={headerHeight} order={zOrder} collapsed={collapsed} focused={focused}
             dragRegionRef={anchor} onFocus={focus} onCommit={commit}>
-            <SideChatWindowSurface shape={collapsed ? 'bar' : 'window'} focused={focused} testID="side-chat-window">
-                {header}{body}
-            </SideChatWindowSurface>
-        </SideChatFloatingFrame>;
+            {header}{body}
+        </SideChatFloatingWindowFrame>;
     }
     if (!props.docked || collapsed) return <View style={[
         styles.dockedCollapsed, { right: theme.space.s12, bottom: theme.space.s12 + collapsedStackIndex * (headerHeight + theme.space.s8) },
     ]}><SideChatWindowSurface shape="bar" focused={focused}>{header}</SideChatWindowSurface></View>;
 
-    const limit = Math.max(0, viewport.width - CHAT_MIN_WIDTH);
+    const limit = Math.max(0, (viewport?.width ?? 0) - CHAT_MIN_WIDTH);
     const minWidth = Math.min(CHAT_MIN_WIDTH, limit);
     const width = Math.min(limit, Math.max(minWidth, slice?.dockWidth ?? CHAT_MIN_WIDTH));
     return <View style={styles.dock} onStartShouldSetResponderCapture={focusOnDockCapture}>

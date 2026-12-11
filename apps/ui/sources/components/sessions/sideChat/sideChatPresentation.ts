@@ -142,7 +142,7 @@ export function createSideChatPresentation(
 
     function update(
         next: readonly SideChat[],
-        scope: 'layout' | 'focus' | 'collapse' | 'geometry' = 'layout',
+        scope: 'layout' | 'focus' | 'collapse' | 'floating-state' | 'geometry' = 'layout',
         directWindowId?: string,
         secondWindowId?: string,
     ) {
@@ -152,9 +152,10 @@ export function createSideChatPresentation(
         if (scope === 'layout' || scope === 'collapse') notifySet(layoutListeners);
         if (scope === 'layout' || scope === 'focus') {
             notifySet(switcherListeners);
-            if (recordListeners.size > 0 && !samePinnedRecordOrder(previous, next)) {
-                notifySet(recordListeners);
-            }
+        }
+        if ((scope === 'layout' || scope === 'focus' || scope === 'floating-state')
+            && recordListeners.size > 0 && !samePinnedRecordOrder(previous, next)) {
+            notifySet(recordListeners);
         }
         if (directWindowId !== undefined) {
             notifyWindow(directWindowId);
@@ -234,13 +235,33 @@ export function createSideChatPresentation(
             const willShow = !existing || existing !== chats.at(-1) || existing.collapsed || repinned;
             if (willShow) {
                 const alreadyFront = existing !== undefined && existing === chats.at(-1);
-                show(existing
-                    ? { ...existing, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }), ...(pin ? { recordRef: pin } : {}) }
-                    : { address, placement: device.placement, collapsed: false,
-                        rect: Object.hasOwn(device.rects, address.sessionId) ? device.rects[address.sessionId] : undefined,
-                        stagger: nextStagger++,
-                        zOrder: nextZOrder++,
-                        ...(pin ? { recordRef: pin } : {}) });
+                if (desktop && existing && existing.placement === 'floating') {
+                    const updated: SideChat = {
+                        ...existing,
+                        collapsed: false,
+                        ...(alreadyFront ? {} : { zOrder: nextZOrder++ }),
+                        ...(pin ? { recordRef: pin } : {}),
+                    };
+                    if (alreadyFront) {
+                        const nextChats = chats.slice();
+                        nextChats[nextChats.length - 1] = updated;
+                        update(nextChats, 'floating-state', address.sessionId);
+                        if (recentsChanged) notifySet(switcherListeners);
+                    } else {
+                        const prevFrontId = chats[chats.length - 1]?.address.sessionId;
+                        const nextChats = chats.filter(entry => entry !== existing);
+                        nextChats.push(updated);
+                        update(nextChats, 'focus', address.sessionId, prevFrontId);
+                    }
+                } else {
+                    show(existing
+                        ? { ...existing, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }), ...(pin ? { recordRef: pin } : {}) }
+                        : { address, placement: device.placement, collapsed: false,
+                            rect: Object.hasOwn(device.rects, address.sessionId) ? device.rects[address.sessionId] : undefined,
+                            stagger: nextStagger++,
+                            zOrder: nextZOrder++,
+                            ...(pin ? { recordRef: pin } : {}) });
+                }
             } else if (recentsChanged) {
                 notifySet(switcherListeners);
             }
@@ -288,10 +309,11 @@ export function createSideChatPresentation(
         collapse(sessionId: string) {
             const existing = chats.find(entry => entry.address.sessionId === sessionId && !entry.collapsed);
             if (!existing) return;
+            const floating = existing.placement === 'floating';
             update(
                 chats.map(entry => entry.address.sessionId === sessionId ? { ...entry, collapsed: true } : entry),
-                'collapse',
-                existing.placement === 'docked' ? undefined : sessionId,
+                floating ? 'floating-state' : 'collapse',
+                floating ? sessionId : undefined,
             );
         },
         close(sessionId: string) {

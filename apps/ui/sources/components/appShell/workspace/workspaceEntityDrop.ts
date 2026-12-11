@@ -6,7 +6,7 @@ import type { WorkspaceNavigationContextValue } from './WorkspaceNavigationConte
 import { createWorkspaceDestinationSplit } from './workspaceSplit';
 import { isWorkspaceSingletonDestination, workspaceDestinationNavigationIdentity } from './workspaceDestinationPolicy';
 import { sameDestinationRef } from './workspaceState';
-import { resolveWorkspaceTabCanvasDrop, resolveWorkspaceTabStripDrop } from './workspaceDropOperations';
+import { findWorkspaceGroupForTab, resolveWorkspaceTabCanvasDrop, resolveWorkspaceTabStripDrop } from './workspaceDropOperations';
 import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
 import { isSafeWorkspaceFilePath, type WorkspaceFileOpenInput } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -133,7 +133,7 @@ export function resolveWorkspaceEntityDrop(input: Readonly<{
         return id;
     };
     if (item.kind === 'workspace-tab') {
-        const source = Object.values(workspace.state.groups).find(candidate => candidate.tabIds.includes(item.tabId));
+        const source = findWorkspaceGroupForTab(workspace.state.groups, item.tabId);
         if (!source || !workspace.state.tabs[item.tabId]) return refuse('workspace_tab_not_found');
         if (target.placement === 'center') {
             const action = input.beforeTabId === undefined

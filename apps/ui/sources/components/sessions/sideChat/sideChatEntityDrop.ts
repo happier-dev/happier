@@ -61,17 +61,23 @@ export function createSideChatLauncherDropTarget(input: Readonly<{
     const { scope } = input;
     const unavailable = () => ({ code: 'side_chat_unavailable', message: t('sideChat.unavailable') });
     const acceptedKinds = input.resolveWorkspaceTab ? LAUNCHER_ACCEPTED_KINDS_WITH_TABS : LAUNCHER_ACCEPTED_KINDS_BASE;
+    let lastHover: { item: EntityDragItemV1; admission: ReturnType<EntityDropTarget['resolve']> } | null = null;
     return {
         id: input.id, scope, acceptedKinds, captureKinds: SESSION_KINDS,
         getBounds: input.getBounds, ...(input.measureBounds ? { measureBounds: input.measureBounds } : {}),
         isCurrent: input.isCurrent,
         listDestinations: () => [{ destination: null, label: t('sideChat.openInSideChat') }],
         resolve: ({ item }) => {
+            if (item.kind !== 'workspace-tab' && lastHover && lastHover.item === item) {
+                return lastHover.admission;
+            }
             const target = resolveLauncherSessionItem(item, scope, input.resolveWorkspaceTab);
-            return target
+            const admission: ReturnType<EntityDropTarget['resolve']> = target
                 ? { status: 'allowed', effect: { actionId: SIDE_CHAT_ACTION_IDS.open, input: { target },
                     preview: { glyph: 'open', verb: t('sideChat.openInSideChat'), target: t('sideChat.title') } } }
                 : { status: 'refused', reason: unavailable() };
+            lastHover = item.kind !== 'workspace-tab' ? { item, admission } : null;
+            return admission;
         },
         execute: async (effect): Promise<EntityDropOutcomeV1> => {
             let result: Awaited<ReturnType<typeof input.executeAction>>;

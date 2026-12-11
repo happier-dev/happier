@@ -4,7 +4,7 @@ import * as React from 'react';
 import type { ComposerRefV1} from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { EntityDragItemV1, EntityDragKindV1, EntityDragScopeV1, EntityDropAdmissionV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
-import { useEntityDragDropRuntime, useEntityDropTarget, useEntityDropTargetState, TreeDropOutline,
+import { useEntityDragDropRuntime, useEntityDropTargetState, TreeDropOutline,
     type WindowBounds, type WindowPointer } from '@/components/ui/treeDragDrop';
 import { useDragSessionCachedRead } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { MultiTextInputHandle } from '@/components/ui/forms/MultiTextInput';
@@ -34,6 +34,19 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 
 /** Only this feedback leaf observes carry changes; typing and pointer frames stay separate. */
 const selectWorkspaceCatalog = (value: WorkspaceNavigationContextValue | null) => value?.catalog ?? null;
+
+function sameFileSuggestionScope(
+    left: FileSuggestionScope | null | undefined,
+    right: FileSuggestionScope | null | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return left.serverId === right.serverId
+        && left.machineId === right.machineId
+        && left.rootPath === right.rootPath
+        && left.workspace?.workspaceId === right.workspace?.workspaceId
+        && left.workspace?.rootPath === right.workspace?.rootPath;
+}
 
 const COMPOSER_OUTLINE_STYLE = Object.freeze({ position: 'absolute' as const, top: 0, right: 0, bottom: 0, left: 0, pointerEvents: 'none' as const });
 
@@ -91,7 +104,12 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         attachmentComposition: unknown;
         sessionRow: unknown;
         recordingVisibility: unknown;
-        workspace: unknown;
+        targetSessionRecord: unknown;
+        targetSessionListRow: unknown;
+        machines: unknown;
+        machineListForServer: unknown;
+        projectAccountRows: unknown;
+        workspace: FileSuggestionScope | null;
         workspaceRefs: unknown;
         atOffset: number | null;
         editable: boolean;
@@ -224,152 +242,215 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
             && activeScope.serverId === props.scope.serverId
             && activeScope.accountId === props.scope.accountId;
     };
-    useEntityDropTarget(runtime, {
-        id: props.id, scope: props.scope, acceptedKinds, getBounds: cachedBounds.read,
-        ...(props.clearBounds ? { getClearBounds: cachedClearBounds.read } : {}), isCurrent,
-        measureBounds: async pointer => {
-            cachedBounds.invalidate();
-            cachedClearBounds.invalidate();
-            hoverResolutionCache.current = null;
-            dropPosition.current = null;
-            if (!pointer) return;
-            const offset = await props.inputRef.current?.offsetAtPoint(pointer);
-            if (typeof offset === 'number') dropPosition.current = { pointer, offset };
-        },
-        getDestinationKey: () => null,
-        listDestinations: () => [{ destination: null, label: t('entityDragDrop.composer.mentionInComposer') }],
-        resolve: ({ item, pointer }) => {
-            const sessionId = props.refValue.kind === 'session' ? props.refValue.sessionId : null;
-            const needsItemLabel = item.kind !== 'session' && item.kind !== 'repository-file' && item.kind !== 'plugin' && item.kind !== 'workspace-tab';
-            const needsWorkspace = item.kind === 'repository-file' || item.kind === 'destination' || item.kind === 'workspace-tab';
-            const workspaceTabTarget = item.kind === 'workspace-tab'
-                ? routerFacts?.read().state.tabs[item.tabId]?.target ?? null
-                : null;
-            const atOffset = pointer && dropPosition.current?.pointer.x === pointer.x && dropPosition.current.pointer.y === pointer.y
-                ? dropPosition.current.offset : null;
-            const rawSnapshot = readMountedComposerPresentationSnapshot({ scope: props.scope, ref: props.refValue });
-            const attachmentComposition = item.kind === 'plugin'
-                ? readMountedComposerAttachmentComposition({ scope: props.scope, ref: props.refValue })
-                : null;
-            const resolvedSessionId = item.kind === 'session' ? item.address.sessionId
-                : item.kind === 'workspace-tab' && workspaceTabTarget && workspaceTabTarget.kind === 'session'
-                    ? workspaceTabTarget.params.id ?? null
-                    : null;
-            const sessionRow = resolvedSessionId
-                ? storage.getState().sessionListRowsByServerId?.[props.scope.serverId]?.[resolvedSessionId] ?? null
-                : null;
-            const recordingVisibility = resolvedSessionId ? readSessionRecordingVisibility() : null;
-            const workspace = needsWorkspace
-                ? (props.fileScope ?? (sessionId ? resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId }) : null))
-                : null;
-            const workspaceRefs = needsWorkspace ? readProjectWorkspaceRefs(storage.getState()) : null;
-            const itemLabel = needsItemLabel ? runtime.describeSource(runtime.getSnapshot().sourceId ?? '')?.title : undefined;
-            const cached = hoverResolutionCache.current;
-            const cacheEligible = pointer !== null && item.kind !== 'plugin' && isCurrent();
-            if (
-                cacheEligible
-                && cached
-                && cached.item === item
-                && cached.snapshot === rawSnapshot
-                && cached.attachmentComposition === attachmentComposition
-                && cached.sessionRow === sessionRow
-                && cached.recordingVisibility === recordingVisibility
-                && cached.workspace === workspace
-                && cached.workspaceRefs === workspaceRefs
-                && cached.atOffset === atOffset
-                && cached.editable === props.editable
-                && cached.scopeServerId === props.scope.serverId
-                && cached.scopeAccountId === props.scope.accountId
-                && cached.refValue === props.refValue
-                && cached.fileScope === props.fileScope
-                && cached.referenceHost === props.referenceHost
-                && cached.dragSources === dragSources
-                && cached.catalog === catalog
-                && cached.workspaceTabTarget === workspaceTabTarget
-                && cached.itemLabel === itemLabel
-            ) {
-                return cached.admission;
-            }
-            const admission = resolveComposerEntityDrop(item, {
-                scope: props.scope, ref: props.refValue,
-                at: atOffset !== null ? { kind: 'offset', offset: atOffset } : { kind: 'caret' },
-                itemLabel,
-                snapshot: rawSnapshot && !props.editable ? { ...rawSnapshot, state: { ...rawSnapshot.state, editable: false } } : rawSnapshot,
-                sessions: resolvedSessionId ? readComposerSessionSuggestionItems({
-                    serverId: props.scope.serverId, currentSessionId: sessionId, candidateSessionId: resolvedSessionId,
-                }, recordingVisibility!) : [],
-                workspace,
-                readWorkspaceRefs: () => workspaceRefs ?? readProjectWorkspaceRefs(storage.getState()),
-                referenceHost: props.referenceHost,
-                platform,
-                dragSources,
-                isDragSourcesCurrent: isCurrent,
-                attachmentComposition,
-                resolveWorkspaceTab: tabId => {
-                    const workspaceNav = routerFacts?.read();
-                    if (!workspaceNav || !catalog) return null;
-                    const tab = workspaceNav.state.tabs[tabId];
-                    if (!tab) return null;
-                    const href = hrefForDestinationRef(catalog, tab.target);
-                    const resolvedItem = resolveWorkspaceDestinationEntityItem({
-                        href, scope: props.scope, catalog, resolvedRef: tab.target,
-                    });
-                    if (!resolvedItem) return null;
-                    const label = readWorkspaceTabTitle(workspaceNav.state, catalog, tabId, workspaceNav.readDestinationTitles?.()) ?? undefined;
-                    return { item: resolvedItem, ...(label ? { label } : {}) };
-                },
-                resolveDestinationFile: href => {
-                    if (!catalog) return null;
-                    const destination = resolveDestinationRefFromHref(catalog, href);
-                    if (!destination || destination.kind !== 'sessionDetails'
-                        || (destination.params.serverId && destination.params.serverId !== props.scope.serverId)
-                        || (destination.params.accountId && destination.params.accountId !== props.scope.accountId)) return null;
-                    const file = parseSessionPaneUrlState(destination.params)?.details;
-                    if (file?.kind !== 'file' || !destination.params.id) return null;
-                    const workspace = resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId: destination.params.id });
-                    return workspace ? buildRepositoryFileDragItem({ scope: props.scope, workspace,
-                        path: resolveMachineAbsolutePath({ rootPath: workspace.rootPath, requestPath: file.path }) }) : null;
-                },
-                // Lab ST2: say what releasing does to the message: it travels with it, nothing sends yet.
-                preview,
-                reason: describeComposerEntityDropReason,
-            });
-            hoverResolutionCache.current = cacheEligible ? {
-                item,
-                snapshot: rawSnapshot,
-                attachmentComposition,
-                sessionRow,
-                recordingVisibility,
-                workspace,
-                workspaceRefs,
-                atOffset,
-                editable: props.editable,
-                scopeServerId: props.scope.serverId,
-                scopeAccountId: props.scope.accountId,
-                refValue: props.refValue,
-                fileScope: props.fileScope,
-                referenceHost: props.referenceHost,
-                dragSources,
-                catalog,
-                workspaceTabTarget,
-                itemLabel,
-                admission,
-            } : null;
-            return admission;
-        },
-        execute: async effect => {
-            if (!isCurrent()) return { status: 'refused', reason: { code: 'scopeMismatch', message: describeComposerEntityDropReason('scopeMismatch') } };
-            const executor = executorRef.current ?? (executorRef.current = createDefaultActionExecutor());
-            const result = await executor.execute(effect.actionId as ActionId, effect.input,
-                { surface: 'ui', serverId: props.scope.serverId, expectedAccountId: props.scope.accountId });
-            if (result.ok) {
-                const output = result.result as Readonly<{ status?: string }>;
-                if (output.status === 'applied') return { status: 'applied' };
-                return { status: 'refused', reason: { code: output.status ?? 'composerUnavailable', message: describeComposerEntityDropReason(output.status ?? 'composerUnavailable') } };
-            }
-            return { status: 'refused', reason: { code: result.errorCode ?? 'composerUnavailable', message: describeComposerEntityDropReason(result.errorCode ?? 'composerUnavailable') } } satisfies EntityDropOutcomeV1;
-        },
+    const targetRuntimeState = React.useRef({
+        props,
+        routerFacts,
+        catalog,
+        dragSources,
+        preview,
+        isCurrent,
     });
+    targetRuntimeState.current = { props, routerFacts, catalog, dragSources, preview, isCurrent };
+    const hasClearBounds = Boolean(props.clearBounds);
+    const scopeServerId = props.scope.serverId;
+    const scopeAccountId = props.scope.accountId;
+    // Register with plain data property `acceptedKinds` so mounted composers sit in O(1) staticTargetsByKind
+    // instead of scanning on every pointer frame of unrelated drags.
+    React.useEffect(() => {
+        const stableScope = { serverId: scopeServerId, accountId: scopeAccountId };
+        return runtime.registerTarget({
+            id: props.id,
+            scope: stableScope,
+            acceptedKinds,
+            getBounds: cachedBounds.read,
+            ...(hasClearBounds ? { getClearBounds: cachedClearBounds.read } : {}),
+            isCurrent: () => targetRuntimeState.current.isCurrent(),
+            measureBounds: async pointer => {
+                cachedBounds.invalidate();
+                cachedClearBounds.invalidate();
+                hoverResolutionCache.current = null;
+                dropPosition.current = null;
+                if (!pointer) return;
+                const offset = await targetRuntimeState.current.props.inputRef.current?.offsetAtPoint(pointer);
+                if (typeof offset === 'number') dropPosition.current = { pointer, offset };
+            },
+            getDestinationKey: () => null,
+            listDestinations: () => [{ destination: null, label: t('entityDragDrop.composer.mentionInComposer') }],
+            resolve: ({ item, pointer }) => {
+                const { props: liveProps, routerFacts: liveRouterFacts, catalog: liveCatalog, dragSources: liveDragSources, preview: livePreview, isCurrent: liveIsCurrent } = targetRuntimeState.current;
+                const sessionId = liveProps.refValue.kind === 'session' ? liveProps.refValue.sessionId : null;
+                const needsItemLabel = item.kind !== 'session' && item.kind !== 'repository-file' && item.kind !== 'plugin' && item.kind !== 'workspace-tab';
+                const needsWorkspace = item.kind === 'repository-file' || item.kind === 'destination' || item.kind === 'workspace-tab';
+                const workspaceTabTarget = item.kind === 'workspace-tab'
+                    ? liveRouterFacts?.read().state.tabs[item.tabId]?.target ?? null
+                    : null;
+                const atOffset = pointer && dropPosition.current?.pointer.x === pointer.x && dropPosition.current.pointer.y === pointer.y
+                    ? dropPosition.current.offset : null;
+                const rawSnapshot = readMountedComposerPresentationSnapshot({ scope: liveProps.scope, ref: liveProps.refValue });
+                const attachmentComposition = item.kind === 'plugin'
+                    ? readMountedComposerAttachmentComposition({ scope: liveProps.scope, ref: liveProps.refValue })
+                    : null;
+                const resolvedSessionId = item.kind === 'session' ? item.address.sessionId
+                    : item.kind === 'workspace-tab' && workspaceTabTarget && workspaceTabTarget.kind === 'session'
+                        ? workspaceTabTarget.params.id ?? null
+                        : null;
+                const storeState = storage.getState();
+                const sessionRow = resolvedSessionId
+                    ? storeState.sessionListRowsByServerId?.[liveProps.scope.serverId]?.[resolvedSessionId] ?? null
+                    : null;
+                const recordingVisibility = resolvedSessionId ? readSessionRecordingVisibility() : null;
+                const targetSessionRecord = needsWorkspace && !liveProps.fileScope && sessionId
+                    ? storeState.sessions[sessionId] ?? null
+                    : null;
+                const targetSessionListRow = needsWorkspace && !liveProps.fileScope && sessionId
+                    ? storeState.sessionListRowsByServerId?.[liveProps.scope.serverId]?.[sessionId] ?? null
+                    : null;
+                const machines = needsWorkspace && !liveProps.fileScope && sessionId ? storeState.machines : null;
+                const machineListForServer = needsWorkspace && !liveProps.fileScope && sessionId
+                    ? storeState.machineListByServerId?.[liveProps.scope.serverId] ?? null
+                    : null;
+                const projectAccountRows = needsWorkspace ? storeState.projectAccountRows : null;
+                const itemLabel = needsItemLabel ? runtime.describeSource(runtime.getSnapshot().sourceId ?? '')?.title : undefined;
+                const cached = hoverResolutionCache.current;
+                const cacheEligible = pointer !== null && item.kind !== 'plugin' && liveIsCurrent();
+                const baseCacheMatch = (
+                    cacheEligible
+                    && cached !== null
+                    && cached.item === item
+                    && cached.snapshot === rawSnapshot
+                    && cached.attachmentComposition === attachmentComposition
+                    && cached.sessionRow === sessionRow
+                    && cached.recordingVisibility === recordingVisibility
+                    && cached.atOffset === atOffset
+                    && cached.editable === liveProps.editable
+                    && cached.scopeServerId === liveProps.scope.serverId
+                    && cached.scopeAccountId === liveProps.scope.accountId
+                    && cached.refValue === liveProps.refValue
+                    && cached.fileScope === liveProps.fileScope
+                    && cached.referenceHost === liveProps.referenceHost
+                    && cached.dragSources === liveDragSources
+                    && cached.catalog === liveCatalog
+                    && cached.workspaceTabTarget === workspaceTabTarget
+                    && cached.itemLabel === itemLabel
+                );
+                if (
+                    baseCacheMatch
+                    && cached.targetSessionRecord === targetSessionRecord
+                    && cached.targetSessionListRow === targetSessionListRow
+                    && cached.machines === machines
+                    && cached.machineListForServer === machineListForServer
+                    && cached.projectAccountRows === projectAccountRows
+                ) {
+                    return cached.admission;
+                }
+                const workspace = needsWorkspace
+                    ? (liveProps.fileScope ?? (sessionId ? resolveWorkspaceTargetForSession({ serverId: liveProps.scope.serverId, sessionId }) : null))
+                    : null;
+                const workspaceRefs = needsWorkspace ? readProjectWorkspaceRefs(storeState) : null;
+                if (
+                    baseCacheMatch
+                    && sameFileSuggestionScope(cached.workspace, workspace)
+                    && cached.workspaceRefs === workspaceRefs
+                ) {
+                    hoverResolutionCache.current = {
+                        ...cached,
+                        targetSessionRecord,
+                        targetSessionListRow,
+                        machines,
+                        machineListForServer,
+                        projectAccountRows,
+                        workspace,
+                        workspaceRefs,
+                    };
+                    return cached.admission;
+                }
+                const admission = resolveComposerEntityDrop(item, {
+                    scope: liveProps.scope, ref: liveProps.refValue,
+                    at: atOffset !== null ? { kind: 'offset', offset: atOffset } : { kind: 'caret' },
+                    itemLabel,
+                    snapshot: rawSnapshot && !liveProps.editable ? { ...rawSnapshot, state: { ...rawSnapshot.state, editable: false } } : rawSnapshot,
+                    sessions: resolvedSessionId ? readComposerSessionSuggestionItems({
+                        serverId: liveProps.scope.serverId, currentSessionId: sessionId, candidateSessionId: resolvedSessionId,
+                    }, recordingVisibility!) : [],
+                    workspace,
+                    readWorkspaceRefs: () => workspaceRefs ?? readProjectWorkspaceRefs(storage.getState()),
+                    referenceHost: liveProps.referenceHost,
+                    platform,
+                    dragSources: liveDragSources,
+                    isDragSourcesCurrent: liveIsCurrent,
+                    attachmentComposition,
+                    resolveWorkspaceTab: tabId => {
+                        const workspaceNav = liveRouterFacts?.read();
+                        if (!workspaceNav || !liveCatalog) return null;
+                        const tab = workspaceNav.state.tabs[tabId];
+                        if (!tab) return null;
+                        const href = hrefForDestinationRef(liveCatalog, tab.target);
+                        const resolvedItem = resolveWorkspaceDestinationEntityItem({
+                            href, scope: liveProps.scope, catalog: liveCatalog, resolvedRef: tab.target,
+                        });
+                        if (!resolvedItem) return null;
+                        const label = readWorkspaceTabTitle(workspaceNav.state, liveCatalog, tabId, workspaceNav.readDestinationTitles?.()) ?? undefined;
+                        return { item: resolvedItem, ...(label ? { label } : {}) };
+                    },
+                    resolveDestinationFile: href => {
+                        if (!liveCatalog) return null;
+                        const destination = resolveDestinationRefFromHref(liveCatalog, href);
+                        if (!destination || destination.kind !== 'sessionDetails'
+                            || (destination.params.serverId && destination.params.serverId !== liveProps.scope.serverId)
+                            || (destination.params.accountId && destination.params.accountId !== liveProps.scope.accountId)) return null;
+                        const file = parseSessionPaneUrlState(destination.params)?.details;
+                        if (file?.kind !== 'file' || !destination.params.id) return null;
+                        const targetWorkspace = resolveWorkspaceTargetForSession({ serverId: liveProps.scope.serverId, sessionId: destination.params.id });
+                        return targetWorkspace ? buildRepositoryFileDragItem({ scope: liveProps.scope, workspace: targetWorkspace,
+                            path: resolveMachineAbsolutePath({ rootPath: targetWorkspace.rootPath, requestPath: file.path }) }) : null;
+                    },
+                    // Lab ST2: say what releasing does to the message: it travels with it, nothing sends yet.
+                    preview: livePreview,
+                    reason: describeComposerEntityDropReason,
+                });
+                hoverResolutionCache.current = cacheEligible ? {
+                    item,
+                    snapshot: rawSnapshot,
+                    attachmentComposition,
+                    sessionRow,
+                    recordingVisibility,
+                    targetSessionRecord,
+                    targetSessionListRow,
+                    machines,
+                    machineListForServer,
+                    projectAccountRows,
+                    workspace,
+                    workspaceRefs,
+                    atOffset,
+                    editable: liveProps.editable,
+                    scopeServerId: liveProps.scope.serverId,
+                    scopeAccountId: liveProps.scope.accountId,
+                    refValue: liveProps.refValue,
+                    fileScope: liveProps.fileScope,
+                    referenceHost: liveProps.referenceHost,
+                    dragSources: liveDragSources,
+                    catalog: liveCatalog,
+                    workspaceTabTarget,
+                    itemLabel,
+                    admission,
+                } : null;
+                return admission;
+            },
+            execute: async effect => {
+                const { props: liveProps, isCurrent: liveIsCurrent } = targetRuntimeState.current;
+                if (!liveIsCurrent()) return { status: 'refused', reason: { code: 'scopeMismatch', message: describeComposerEntityDropReason('scopeMismatch') } };
+                const executor = executorRef.current ?? (executorRef.current = createDefaultActionExecutor());
+                const result = await executor.execute(effect.actionId as ActionId, effect.input,
+                    { surface: 'ui', serverId: liveProps.scope.serverId, expectedAccountId: liveProps.scope.accountId });
+                if (result.ok) {
+                    const output = result.result as Readonly<{ status?: string }>;
+                    if (output.status === 'applied') return { status: 'applied' };
+                    return { status: 'refused', reason: { code: output.status ?? 'composerUnavailable', message: describeComposerEntityDropReason(output.status ?? 'composerUnavailable') } };
+                }
+                return { status: 'refused', reason: { code: result.errorCode ?? 'composerUnavailable', message: describeComposerEntityDropReason(result.errorCode ?? 'composerUnavailable') } } satisfies EntityDropOutcomeV1;
+            },
+        });
+    }, [acceptedKinds, cachedBounds, cachedClearBounds, hasClearBounds, platform, props.id, runtime, scopeAccountId, scopeServerId]);
     const snapshot = useEntityDropTargetState(runtime, props.id);
     // Files carried from the computer light the composer like an admitted in-app carry (lab D3).
     const externalFilesLit = props.externalFilesActive === true && props.editable && props.presented;

@@ -53,15 +53,6 @@ export function useSplitCanvasDnD(input: Readonly<{
         placementResult: Readonly<{ placement: SplitCanvasDropTarget['placement']; declined: SplitCanvasDirection | undefined }> | null;
     };
     const [passCache] = React.useState(() => ({ current: new Map<string, LeafPassCache>() }));
-    const clearScheduled = React.useRef(false);
-    const scheduleClearPassCache = React.useCallback(() => {
-        if (clearScheduled.current) return;
-        clearScheduled.current = true;
-        queueMicrotask(() => {
-            clearScheduled.current = false;
-            passCache.current.clear();
-        });
-    }, []);
     const binding = input.entityDrop;
 
     const readBounds = React.useCallback((leafId: string): WindowBounds | null => {
@@ -86,15 +77,19 @@ export function useSplitCanvasDnD(input: Readonly<{
 
     const readPassBounds = React.useCallback((leafId: string, placement: SplitCanvasDropTarget['placement']): WindowBounds | null => {
         // 'center' is always registered first in SPLIT_CANVAS_DROP_PLACEMENTS, so each synchronous
-        // hit-test pass refreshes geometry once on 'center' and shares it with the 4 edge targets.
+        // hit-test pass refreshes geometry once on 'center' and shares it with the 4 edge targets
+        // by mutating the retained entry in place (0 object allocations and 0 microtasks per frame).
         let entry = passCache.current.get(leafId);
-        if (placement === 'center' || !entry) {
+        if (!entry) {
             entry = { bounds: readBounds(leafId), pointer: null, placementResult: null };
             passCache.current.set(leafId, entry);
-            scheduleClearPassCache();
+        } else if (placement === 'center') {
+            entry.bounds = readBounds(leafId);
+            entry.pointer = null;
+            entry.placementResult = null;
         }
         return entry.bounds;
-    }, [readBounds, scheduleClearPassCache]);
+    }, [readBounds]);
 
     const readPassPlacement = React.useCallback((leafId: string, pointer: WindowPointer, bounds: WindowBounds) => {
         const entry = passCache.current.get(leafId);
@@ -187,6 +182,7 @@ export function useSplitCanvasDnD(input: Readonly<{
         retirements.current.get(leafId)?.();
         retirements.current.delete(leafId);
         nativeBounds.current.delete(leafId);
+        passCache.current.delete(leafId);
         if (host) {
             hosts.current.set(leafId, host);
             measureNative(leafId);

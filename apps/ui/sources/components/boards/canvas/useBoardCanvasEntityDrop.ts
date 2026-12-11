@@ -11,6 +11,9 @@ import { widgetEntitySourceRef, widgetMovementRefused } from '@/sync/ops/actions
 const BOARD_CANVAS_ACCEPTED_KINDS = Object.freeze([
     'work-board-item',
     'work-board-widget',
+    'session',
+    'workflow',
+    'destination',
     'home-section',
     'session-board-item',
     'companion-item',
@@ -152,7 +155,9 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
             listDestinations: item => {
                 const context = latest.current.binding.getContext();
                 if ((item.kind !== 'work-board-item' && item.kind !== 'work-board-widget') || item.boardId !== context.board.id) {
-                    return widgetEntitySourceRef(item) ? [{ destination: { kind: 'add' }, label: context.board.name, group: context.board.name }] : [];
+                    return (item.kind === 'session' || item.kind === 'workflow' || item.kind === 'destination'
+                        || item.kind === 'work-board-item' || widgetEntitySourceRef(item))
+                        ? [{ destination: { kind: 'add' }, label: context.board.name, group: context.board.name }] : [];
                 }
                 return (['up', 'down', 'left', 'right'] as const).map(direction => ({ destination: { kind: 'grid-step', direction },
                     label: t(`boards.card.moveActions.${direction}`), group: context.board.name }));
