@@ -14,7 +14,10 @@ describe('Provider declaration details', () => {
         expect(projectAgentProviderRows([sample], claude)).toEqual([{
             declaration: sample, detail: projectProviderDeclarationDetail(sample, claude),
         }]);
-        expect(projectAgentProviderRows([sample], codex)).toEqual([]);
+        // DeepSeek declares a stateless Responses endpoint (eff13aa4e61), which Codex accepts.
+        expect(projectAgentProviderRows([sample], codex)).toEqual([{
+            declaration: sample, detail: projectProviderDeclarationDetail(sample, codex),
+        }]);
         expect(projectAgentProviderRows([sample], [])).toEqual([]);
         const installed = { ...claude[0]!, agentTargetKey: 'agent:acme.agent/claude', name: 'Acme assistant' };
         expect(projectAgentProviderRows([sample], [installed])[0]?.detail.worksWith)
@@ -29,7 +32,7 @@ describe('Provider declaration details', () => {
             websiteUrl: sample.definition.websiteUrl });
         expect(detail.nextStep).toEqual({ kind: 'apiKey' });
         expect(detail.worksWith.some(agent => agent.agentTargetKey === 'agent:happier.agent.claude/claude')).toBe(true);
-        expect(detail.worksWith.some(agent => agent.agentTargetKey === 'agent:happier.agent.codex/codex')).toBe(false);
+        expect(detail.worksWith.some(agent => agent.agentTargetKey === 'agent:happier.agent.codex/codex')).toBe(true);
     });
 
     it('omits undeclared auth and source facts', () => {

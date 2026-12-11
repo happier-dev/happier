@@ -590,7 +590,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
             expect.objectContaining({ agentTargetKey: 'agent:happier.agent.claude/claude',
                 compatibility: expect.objectContaining({ status: 'experimental', selectedProtocol: 'anthropic' }) }),
         ]));
-        expect(selected.detail.worksWith.some((agent: { agentTargetKey: string }) => agent.agentTargetKey === 'agent:happier.agent.codex/codex')).toBe(false);
+        expect(selected.detail.worksWith.some((agent: { agentTargetKey: string }) => agent.agentTargetKey === 'agent:happier.agent.codex/codex')).toBe(true);
         await picker.select(picker.config().catalog.itemKey(selected));
         expect(providerHarness.state.requests.filter(request => [RPC_METHODS.DAEMON_PROVIDERS_PROBE,
             RPC_METHODS.DAEMON_PROVIDERS_MODELS, RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD,
