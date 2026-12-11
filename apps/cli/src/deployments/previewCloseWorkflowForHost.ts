@@ -23,6 +23,9 @@ export type PreviewCloseWorkflowHost = Readonly<{
 export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflowHost): Promise<WorkflowDefinitionV1 | null> {
     const blocks: WorkflowDefinitionV1['blocks'][number][] = [];
     const literal = (value: unknown) => ({ kind: 'literal' as const, value: normalizeStrictJsonValue(value) });
+    const result = (blockId: string, ...path: (string | number)[]) => ({
+        kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path,
+    });
     const key = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
     const candidates: DeploymentEnvironmentHeaderV1[] = [];
     const previews = await host.readEnvironments();
@@ -77,30 +80,47 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
         return { child, header, nativeCleanup, captures };
     });
     for (const { child, header, nativeCleanup, captures } of candidateReads) {
-        let previous: string | undefined;
+        const teardownIds: string[] = [];
         for (const capture of captures) {
             const link = child.targetLinks.find(row => row.targetLink.id === capture.targetLinkId)!.targetLink;
+            const previous = teardownIds.at(-1);
             const id = `data-close-${blocks.length}`;
             blocks.push({ kind: 'action', id, actionId: 'deployments.teardown', input: {
                 serverId: literal(header.serverId), environmentId: literal(header.id),
-                expectedRevision: previous ? { kind: 'result', producer: { blockId: previous, scope: { kind: 'current' } }, path: ['revision'] } : literal(header.revision),
+                expectedRevision: previous ? result(previous, 'revision') : literal(header.revision),
                 targetLinkId: literal(link.id), expectedTargetLinkRevision: literal(link.revision),
                 dataCreation: literal({ runId: capture.runId, invocationId: capture.invocationId }), reason: literal('previewClosed'),
                 requestKey: literal(key('preview-data-close', capture.runId, capture.invocationId)),
-                ...(!header.runtimeTargetLinkId && capture === captures.at(-1) ? { removeEnvironment: literal(true) } : {}),
             } });
-            previous = id;
+            teardownIds.push(id);
         }
         if (header.runtimeTargetLinkId) {
-            blocks.push({ kind: 'action', id: `runtime-close-${blocks.length}`, actionId: 'deployments.teardown', input: {
+            const id = `runtime-close-${blocks.length}`;
+            blocks.push({ kind: 'action', id, actionId: 'deployments.teardown', input: {
                 serverId: literal(header.serverId), environmentId: literal(header.id), reason: literal('previewClosed'),
-                requestKey: literal(key('preview-close', header.id)), removeEnvironment: literal(true),
+                requestKey: literal(key('preview-close', header.id)),
                 ...(nativeCleanup ? { volumes: literal(nativeCleanup.volumes), machines: literal(nativeCleanup.machines) } : {}),
             } });
-        } else if (captures.length === 0) {
+            teardownIds.push(id);
+        }
+        if (teardownIds.length > 0) {
+            // Tombstone only after every teardown receipt for this child settles succeeded.
+            const succeeded = teardownIds.map(blockId => ({
+                kind: 'compare' as const, operator: 'eq' as const, left: result(blockId, 'state'), right: literal('succeeded'),
+            }));
+            blocks.push({ kind: 'action', id: `delete-close-${blocks.length}`, actionId: 'deployments.environments.delete',
+                onlyWhen: succeeded.length === 1 ? succeeded[0]! : { kind: 'all', conditions: succeeded },
+                input: {
+                    serverId: literal(header.serverId), environmentId: literal(header.id),
+                    expectedRevision: result(teardownIds.at(-1)!, 'revision'),
+                    requestKey: literal(key('preview-delete', header.id)),
+                    teardownDeploymentIds: { kind: 'list', items: teardownIds.map(blockId => result(blockId, 'deploymentId')) },
+                } });
+        } else {
             // Empty previews have no native workload to tear down.
             blocks.push({ kind: 'action', id: `empty-close-${blocks.length}`, actionId: 'deployments.environments.delete', input: {
                 serverId: literal(header.serverId), environmentId: literal(header.id), expectedRevision: literal(header.revision),
+                requestKey: literal(key('preview-delete', header.id)),
             } });
         }
     }

@@ -3,9 +3,9 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentDeleteInputV1Schema, DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTeardownRequestInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
-import { resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
+import { evaluateWorkflowCondition, resolveWorkflowActionFieldBinding, type WorkflowValueResolutionRuntime } from '@/daemon/workflows/input';
 import { createOwnServerTeardownForHost } from './targets/ownServer/teardown';
 import { settleOwnServerTeardownVolumes } from './targets/ownServer/teardownVolumes';
 
@@ -36,12 +36,18 @@ it.each([false, true])('closes the main preview before removing its catalog comp
         readEnvironment: async id => id === companion.environment.id ? companion : main, readInvocations: async () => page });
     const actions = definition?.blocks.filter(block => block.kind === 'action');
     expect(actions).toMatchObject([
-        ...(!alreadyRemoved ? [{ actionId: 'deployments.teardown', input: { environmentId: { kind: 'literal', value: main.environment.id },
-            removeEnvironment: { kind: 'literal', value: true } } }] : []),
+        ...(!alreadyRemoved ? [
+            { actionId: 'deployments.teardown', input: { environmentId: { kind: 'literal', value: main.environment.id } } },
+            { actionId: 'deployments.environments.delete', input: { environmentId: { kind: 'literal', value: main.environment.id } } },
+        ] : []),
         { actionId: 'deployments.teardown', input: { environmentId: { kind: 'literal', value: companion.environment.id },
-            volumes: { kind: 'literal', value: cleanup.volumes }, removeEnvironment: { kind: 'literal', value: true } } },
+            volumes: { kind: 'literal', value: cleanup.volumes } } },
+        { actionId: 'deployments.environments.delete', input: { environmentId: { kind: 'literal', value: companion.environment.id } } },
     ]);
-    expect(actions).toHaveLength(alreadyRemoved ? 1 : 2);
+    for (const action of actions ?? []) {
+        if (action.actionId === 'deployments.teardown') expect(action.input).not.toHaveProperty('removeEnvironment');
+    }
+    expect(actions).toHaveLength(alreadyRemoved ? 2 : 4);
 });
 
 it.each(['reviewed', 'omitted', 'approval-pending', 'approval-completed', 'foreign', 'other-child', 'other-target'] as const)('closes native previews through existing exact-volume teardown: %s', async selection => {
@@ -163,8 +169,12 @@ it('closes a PR using its saved creation Run and exact native capture before rem
             targetLinkId: { kind: 'literal', value: dataLink.id },
             dataCreation: { kind: 'literal', value: { runId: 'creation-run', invocationId: index.id } },
         } },
-        { kind: 'action', actionId: 'deployments.teardown', input: { removeEnvironment: { kind: 'literal', value: true } } },
+        { kind: 'action', actionId: 'deployments.teardown', input: { environmentId: { kind: 'literal', value: child.environment.id } } },
+        { kind: 'action', actionId: 'deployments.environments.delete', input: { environmentId: { kind: 'literal', value: child.environment.id } } },
     ]);
+    for (const block of definition?.blocks ?? []) {
+        if (block.kind === 'action' && block.actionId === 'deployments.teardown') expect(block.input).not.toHaveProperty('removeEnvironment');
+    }
 });
 
 it('reads preview companions and candidate environments concurrently while preserving block order', async () => {
@@ -194,8 +204,125 @@ it('reads preview companions and candidate environments concurrently while prese
         readInvocations: async () => WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [] }),
     });
     expect(maxInFlight).toBe(2);
-    expect(definition?.blocks.map(block => block.kind === 'action' ? block.input.environmentId : null)).toEqual([
-        { kind: 'literal', value: 'preview-1' },
-        { kind: 'literal', value: 'preview-2' },
+    expect(definition?.blocks.map(block => block.kind === 'action' ? [block.actionId, block.input.environmentId] : null)).toEqual([
+        ['deployments.teardown', { kind: 'literal', value: 'preview-1' }],
+        ['deployments.environments.delete', { kind: 'literal', value: 'preview-1' }],
+        ['deployments.teardown', { kind: 'literal', value: 'preview-2' }],
+        ['deployments.environments.delete', { kind: 'literal', value: 'preview-2' }],
     ]);
+});
+
+it.each(['runtime-only', 'data-only', 'data-and-runtime'] as const)('gates separate Environment delete on proved teardown success without removeEnvironment (%s)', async shape => {
+    const child = createDeploymentEnvironmentDetailV1();
+    child.environment.id = `preview-${shape}`;
+    child.environment.purpose = 'preview';
+    child.environment.revision = 4;
+    if (shape === 'data-only') child.environment.runtimeTargetLinkId = undefined;
+    const hasData = shape !== 'runtime-only';
+    const hasRuntime = shape !== 'data-only';
+    const source = { pluginId: 'happier.deploy.supabase', localId: 'database' };
+    const dataLink = createDeploymentTargetLinkHeaderV1({ id: 'child-data', environmentId: child.environment.id,
+        role: 'data', source: { kind: 'plugin', contribution: source }, targetKind: 'supabase', machines: [], members: [] });
+    let page = WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [] });
+    if (hasData) {
+        child.content.previewCreationRunId = 'creation-run';
+        child.targetLinks.push({ targetLink: dataLink, content: {} });
+        const credentialRef = { service: { pluginId: source.pluginId, localId: 'supabase' }, accountId: 'connected-A' };
+        const input = { v: 1, serverId: child.environment.serverId, environmentId: child.environment.id,
+            expectedRevision: 1, targetLinkId: dataLink.id, expectedTargetLinkRevision: 1, credentialRef,
+            credentialPrincipal: { kind: 'account', accountId: 'account-A',
+                purpose: { consumer: { pluginId: source.pluginId, localId: 'projects-link' }, purpose: 'deploy-manage' },
+                target: { kind: 'account', account: credentialRef } },
+            providerIdentity: { providerAccountId: 'organization-A', providerResourceId: 'parent', providerEnvironment: 'parent' },
+            providerEnvironment: { kind: 'native', selection: { branchId: 'parent' } }, name: 'pr-17', withData: false };
+        const index = { id: 'branch-invocation', runId: 'creation-run', sequence: '0', parentRecordId: null,
+            memberOrdinal: '0', attempt: '0', contentRevision: '0', lifecycle: 'completed',
+            createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:01.000Z' };
+        page = WorkflowInvocationListResultV1Schema.parse({ invocations: [index], parentRevision: 1,
+            invocationDetails: [{ index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+                invocationPath: { blockId: 'data', scope: [] }, attempt: '0', logicalInvocationRecordId: index.id,
+                execution: { kind: 'action', actionId: `${source.pluginId}/actions/branches-create`, actionRequestId: 'request',
+                    localInputId: 'local', input, output: { kind: 'deployment_data_created', v: 1, source,
+                        deleteAction: { pluginId: source.pluginId, localId: 'branches-delete' }, operands: {},
+                        providerIdentity: { ...input.providerIdentity, providerEnvironment: 'child' },
+                        providerEnvironment: { kind: 'native', selection: { branchId: 'child' } } } } } }] });
+    }
+    const definition = await readPreviewCloseWorkflowForHost({
+        readEnvironments: async () => [child.environment],
+        readEnvironment: async () => child,
+        readInvocations: async () => page,
+    });
+    const actions = definition?.blocks.filter(block => block.kind === 'action') ?? [];
+    const expectedTeardownCount = (hasData ? 1 : 0) + (hasRuntime ? 1 : 0);
+    expect(actions).toHaveLength(expectedTeardownCount + 1);
+    const teardowns = actions.slice(0, expectedTeardownCount);
+    const deleteAction = actions.at(-1)!;
+    for (const teardown of teardowns) {
+        expect(teardown.actionId).toBe('deployments.teardown');
+        expect(teardown.input).not.toHaveProperty('removeEnvironment');
+    }
+    expect(deleteAction.actionId).toBe('deployments.environments.delete');
+    expect(deleteAction.onlyWhen).toBeDefined();
+
+    const makeRuntime = (results: Record<string, { state: string; revision: number; deploymentId: string }>): WorkflowValueResolutionRuntime => ({
+        inputs: {},
+        resolveResult: async producer => {
+            const entry = results[producer.blockId];
+            if (!entry) throw new Error(`Unexpected producer ${producer.blockId}`);
+            return entry;
+        },
+        resolveWorkspace: async () => { throw new Error('Unexpected workspace reference'); },
+    });
+
+    const succeededResults = Object.fromEntries(teardowns.map((block, index) => [block.id, {
+        state: 'succeeded', revision: 5 + index, deploymentId: `teardown-receipt-${index}`,
+    }]));
+    await expect(evaluateWorkflowCondition(deleteAction.onlyWhen!, makeRuntime(succeededResults))).resolves.toBe(true);
+    const resolvedDelete = DeploymentEnvironmentDeleteInputV1Schema.parse(Object.fromEntries(await Promise.all(
+        Object.entries(deleteAction.input).map(async ([name, binding]) => [name, await resolveWorkflowActionFieldBinding(binding, makeRuntime(succeededResults))]),
+    )));
+    expect(resolvedDelete).toMatchObject({
+        serverId: child.environment.serverId,
+        environmentId: child.environment.id,
+        expectedRevision: 5 + teardowns.length - 1,
+        teardownDeploymentIds: teardowns.map((_, index) => `teardown-receipt-${index}`),
+    });
+
+    for (const badState of ['failed', 'outcome_unknown', 'cancelled'] as const) {
+        for (const failedBlock of teardowns) {
+            const badResults = { ...succeededResults, [failedBlock.id]: { ...succeededResults[failedBlock.id]!, state: badState } };
+            await expect(evaluateWorkflowCondition(deleteAction.onlyWhen!, makeRuntime(badResults))).resolves.toBe(false);
+        }
+    }
+});
+
+it('deletes an empty preview directly with header revision and valid requestKey', async () => {
+    const empty = createDeploymentEnvironmentDetailV1();
+    empty.environment.id = 'preview-empty';
+    empty.environment.purpose = 'preview';
+    empty.environment.revision = 7;
+    empty.environment.runtimeTargetLinkId = undefined;
+    const definition = await readPreviewCloseWorkflowForHost({
+        readEnvironments: async () => [empty.environment],
+        readEnvironment: async () => empty,
+        readInvocations: async () => WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [] }),
+    });
+    const actions = definition?.blocks.filter(block => block.kind === 'action') ?? [];
+    expect(actions).toHaveLength(1);
+    const deleteAction = actions[0]!;
+    expect(deleteAction.actionId).toBe('deployments.environments.delete');
+    expect(deleteAction.onlyWhen).toBeUndefined();
+    const resolvedDelete = DeploymentEnvironmentDeleteInputV1Schema.parse(Object.fromEntries(await Promise.all(
+        Object.entries(deleteAction.input).map(async ([name, binding]) => [name, await resolveWorkflowActionFieldBinding(binding, {
+            inputs: {},
+            resolveResult: async () => { throw new Error('Unexpected result reference'); },
+            resolveWorkspace: async () => { throw new Error('Unexpected workspace reference'); },
+        })]),
+    )));
+    expect(resolvedDelete).toMatchObject({
+        serverId: empty.environment.serverId,
+        environmentId: empty.environment.id,
+        expectedRevision: 7,
+    });
+    expect(resolvedDelete.teardownDeploymentIds).toBeUndefined();
 });
