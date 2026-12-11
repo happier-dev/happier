@@ -3223,6 +3223,29 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(timeline?.props.caption).toBe(`USD · ${t('usage.board.work.costElapsedCaption')}`);
   });
 
+  it.each([324, 998])('opens the named Session cost readings at %i px', async width => {
+    const sessionQuery = normalizeUsageQuery({ ...query, metric: 'cost', session: 's1', costBasis: 'reported' });
+    const rows = [0.01, 0.02].map((reportedUsd, index) => ({ ...contribution(`turn-${index}`, 's1', `t${index}`),
+      observedAtMs: 1 + index * 60_000,
+      cost: { reportedUsd, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' as const } }));
+    const priced = withFixtureWorkAccounting({ ...slice, shownQuery: sessionQuery,
+      accounting: { ...slice.accounting!, totals: { ...slice.accounting!.totals, eventCount: 2,
+        cost: { reportedUsd: 0.03, estimatedUsd: null, currency: 'USD' } }, contributions: rows },
+      work: allocateFixtureWork({ contributions: rows, evidence: [] }) });
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'full',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'tall' }, geometry: { width, height: 500 } }}>
+      <UsageSessionValueWidget {...props} query={sessionQuery} slice={priced} id="usage_session_value" testID="value" />
+    </WidgetPresentationProvider>);
+    const chart = 'value.autopsy.costTimeline';
+    const control = screen.findHostByTestId(`${chart}-values-toggle`);
+    expect(control?.props.accessibilityLabel).toContain(t('usage.board.work.costOverTime'));
+    await screen.pressByTestIdAsync(`${chart}-values-toggle`);
+    const readings = screen.findByTestId(`${chart}-values`);
+    expect(readings).toBeTruthy();
+    expect(readings?.findAll(node => node.props.children === '$0.01')).not.toHaveLength(0);
+    expect(readings?.findAll(node => node.props.children === '$0.03')).not.toHaveLength(0);
+  });
+
   it('leaves Work money bare where the page basis selector already names its basis; off the page it keeps the basis (309 Cost-lens observation)', async () => {
     const workQuery = normalizeUsageQuery({ ...query, metric: 'cost', costBasis: 'api_equivalent' });
     const row = contribution('a', 's1', 't1');

@@ -149,8 +149,9 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
   const pricedPoints = autopsy?.costTimeline.filter(point => point.amount !== null) ?? [];
   const plottedTimeline = new Set(pricedPoints.map(point => point.observedAtMs)).size > 1
     && new Set(pricedPoints.map(point => point.amount)).size > 1;
-  const details = useUsageChartDetails(`${t(`usage.widgets.${props.id}`)}: ${t('usage.board.work.costOverTime')}`,
-    selected !== null && plottedTimeline && (width === undefined || width >= PLOT_MIN_WIDTH_PX));
+  const costTimelineTitle = t('usage.board.work.costOverTime');
+  const details = useUsageChartDetails(`${t(`usage.widgets.${props.id}`)}: ${costTimelineTitle}`,
+    selected !== null && plottedTimeline);
   const [turnsExpanded, setTurnsExpanded] = React.useState(false);
   const [phasesExpanded, setPhasesExpanded] = React.useState(false);
   if (!selected) return null;
@@ -394,15 +395,17 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
       {autopsy && pricedTimeline ? (
         <View style={styles.section}>
           <UsageWorkSectionTitle caption={joinUsageCaption(costTimelineCaption(autopsy.costTimelineBasis), plottedTimeline && t('usage.board.work.costElapsedCaption')) || undefined}>
-            {t('usage.board.work.costOverTime')}
+            {costTimelineTitle}
           </UsageWorkSectionTitle>
           {plottedTimeline ? <StackedSeriesChart
             {...details}
             theme={theme}
             testID={`${props.testID}.costTimeline`}
-            label={t('usage.board.work.costOverTime')}
+            label={costTimelineTitle}
             variant="line"
             size={width !== undefined && width < PLOT_MIN_WIDTH_PX ? 'tile' : 'full'}
+            valuesLabel={`${costTimelineTitle}: ${t('usage.board.charts.showValues')}`}
+            valuesCollapseLabel={t('usage.board.charts.hideValues')}
             valueFormatter={timelineCost}
             // The line is read against money: the same value scale beside the plot that Daily usage and the burn-up
             // draw, in this Session's currency (C93-9: "$1.62 cannot be read from it").
