@@ -88,6 +88,16 @@ export function homeAdministrationActivityPath(serverId: string): `/settings/hom
     return `${homeAdministrationOverviewPath(serverId)}/activity`;
 }
 
+/** Reports, copyright notices and appeals about this Home's Community index listings, and the decisions on them. */
+export function homeAdministrationCommunityReportsPath(serverId: string): `/settings/home/${string}/community-reports` {
+    return `${homeAdministrationOverviewPath(serverId)}/community-reports`;
+}
+
+/** The exact open Community report an operator came from. */
+export function homeAdministrationCommunityReportPath(serverId: string, reportId: string): `/settings/home/${string}/community-reports?reportId=${string}` {
+    return `${homeAdministrationCommunityReportsPath(serverId)}?reportId=${encodeURIComponent(reportId)}`;
+}
+
 /** People whose Happier Cloud billing needs a look (owners only): duplicate charges, past due, recovery, grace. */
 export function homeAdministrationBillingPath(serverId: string): `/settings/home/${string}/billing` {
     return `${homeAdministrationOverviewPath(serverId)}/billing`;

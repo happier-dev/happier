@@ -1,8 +1,13 @@
 import type { HomeGovernanceActionIdV1 } from '@happier-dev/protocol/home/governance';
+import type { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { classifyHomeActionOutcome, type HomeActionFailure, type HomeActionOutcome } from './homeActionOutcome';
+
+/** The Community Index operator Actions are Home governance too: the Home authorizes and audits them. */
+type CommunityIndexOperatorActionId = (typeof COMMUNITY_INDEX_ACTION_IDS_V1)['reports' | 'restrict' | 'restore' | 'dismiss'];
+export type HomeOperatorActionId = HomeGovernanceActionIdV1 | CommunityIndexOperatorActionId;
 
 export type HomeGovernanceQueryOutcome<TValue> =
     | Readonly<{ kind: 'succeeded'; value: TValue }>
@@ -11,7 +16,7 @@ export type HomeGovernanceQueryOutcome<TValue> =
 /** Captures the exact Home before shared Action admission and approval can suspend. */
 export async function executeHomeGovernanceAction(params: Readonly<{
     scope: ServerAccountScope;
-    actionId: HomeGovernanceActionIdV1;
+    actionId: HomeOperatorActionId;
     input: unknown;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
@@ -33,7 +38,7 @@ export async function executeHomeGovernanceAction(params: Readonly<{
 /** Reads, including result-required Ask, use the same admitted Action as mutations. */
 export async function queryHomeGovernanceAction<TValue>(params: Readonly<{
     scope: ServerAccountScope;
-    actionId: HomeGovernanceActionIdV1;
+    actionId: HomeOperatorActionId;
     input: unknown;
     parse: (value: unknown) => { success: true; data: TValue } | { success: false };
     signal?: AbortSignal;

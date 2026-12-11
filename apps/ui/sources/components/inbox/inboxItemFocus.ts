@@ -8,6 +8,7 @@ import type { AccountNoticeArtifactHeaderV1, UsageNoticeArtifactHeaderV1 } from 
 import { inboxNoticeFocusKeyV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { machinePageHref, machineVitalsNoticeHref } from '@/components/machines/page/machinePageHref';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
+import { homeAdministrationCommunityReportPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import type { InboxItemView } from './inboxItemProjection';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
@@ -45,7 +46,7 @@ export type InboxItemDetailContext = Readonly<{
     /** A Discussion's anchor: a Task's comments open on that Task, where they live. */
     discussionAnchor?: DiscussionAnchorV1 | null;
 }>;
-type InboxNoticePageSource = Pick<AccountNoticeArtifactHeaderV1, 'kind' | 'source' | 'page' | 'notice'>
+type InboxNoticePageSource = Pick<AccountNoticeArtifactHeaderV1, 'kind' | 'source' | 'page' | 'notice' | 'communityIndexReportId'>
     | Pick<UsageNoticeArtifactHeaderV1, 'kind' | 'notice'>;
 
 /** Source kinds choose one detail adapter and their real page here; plugins use the existing page host. */
@@ -106,6 +107,10 @@ export function findInboxDeploymentNotice<T extends Readonly<{ header: AccountNo
 
 /** The page a notice points at (a plugin page, usage or a machine), or null when the notice is its own content. */
 export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | null, serverId?: string): string | null {
+    if (notice?.kind === 'account_notice.v1' && notice.source.kind === 'host'
+        && notice.source.topic === 'community_index_report' && notice.communityIndexReportId && serverId) {
+        return homeAdministrationCommunityReportPath(serverId, notice.communityIndexReportId);
+    }
     const deploymentId = readInboxNoticeDeploymentId(notice);
     if (deploymentId && notice?.kind === 'account_notice.v1' && notice.page && 'kind' in notice.page && notice.page.page === 'environment') {
         return buildDeploymentEnvironmentHref({ ...notice.page.environment, deploymentId });

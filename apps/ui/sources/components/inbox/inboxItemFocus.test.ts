@@ -6,7 +6,7 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { reviewTriageRouteV1 } from '@happier-dev/triage-protocol/v1';
 
-import { createInboxItemRoute, findInboxDeploymentNotice, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute, resolveInboxNoticeSubjectRoute } from './inboxItemFocus';
+import { createInboxItemRoute, findInboxDeploymentNotice, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute, resolveInboxNoticePageRoute, resolveInboxNoticeSubjectRoute } from './inboxItemFocus';
 
 describe('Home-qualified Inbox focus', () => {
     it('opens Review attention on the canonical Review Artifact in the notice Home', () => {
@@ -44,6 +44,13 @@ describe('Home-qualified Inbox focus', () => {
         expect(url.pathname).toBe('/deployments/source');
         expect(url.searchParams.get('deployment')).toBe('failed/receipt');
         expect(url.searchParams.get('deploymentEnvironment')).toBe('environment');
+    });
+    it('opens a Community report notice on its exact Home moderation report', () => {
+        const { header } = createAccountNoticeArtifactFixture({ header: {
+            source: { kind: 'host', topic: 'community_index_report' }, communityIndexReportId: 'report/42', page: undefined,
+        } });
+        expect(resolveInboxNoticePageRoute('notice', header, 'home:a'))
+            .toBe('/settings/home/home%3Aa/community-reports?reportId=report%2F42');
     });
     // A phone keeps a failed deploy's recovery choices: the Inbox hosts the receipt, whose header carries them.
     // One destination per notice: a failed deploy's notice opens its receipt, whose header carries its recovery choices.

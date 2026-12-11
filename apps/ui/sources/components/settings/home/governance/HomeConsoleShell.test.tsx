@@ -70,9 +70,9 @@ const LIST_PATH = '/v1/home/accounts/list';
 /** The page beside the rail and a 280px column at a 1100 window. */
 const MID_PANE_PX = 764;
 
-// Every page an owner reaches on a Home that sells nothing (this fixture's Home).
+// Every page an owner reaches on a Home that neither runs the Community Index nor sells plans (this fixture's Home).
 const OWNER_RAIL = HOME_CONSOLE_DESTINATION_GROUPS.flatMap((group) => group.map((destination) => destination.id))
-    .filter((id) => id !== 'billing' && id !== 'plans' && id !== 'economics');
+    .filter((id) => id !== 'community-reports' && id !== 'billing' && id !== 'plans' && id !== 'economics');
 
 async function addHome(
     projection: HomeGovernanceProjectionV1 = homeGovernanceProjectionFixture(),

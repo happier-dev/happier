@@ -81,11 +81,25 @@ describe('the Home console viewer', () => {
     expect(ids(viewer)).toEqual(['overview']);
   });
 
+  it('offers Community reports only where the Home runs the Community Index and the viewer administers it', () => {
+    const answered = { answered: true, setupRequired: false } as const;
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: owner }))).not.toContain('community-reports');
+    expect(
+      ids(resolveHomeConsoleViewer({ ...answered, access: owner, features: { communityIndex: false, paidPlans: false } })),
+    ).not.toContain('community-reports');
+    expect(
+      ids(resolveHomeConsoleViewer({ ...answered, access: owner, features: { communityIndex: true, paidPlans: false } })),
+    ).toContain('community-reports');
+    expect(
+      ids(resolveHomeConsoleViewer({ ...answered, access: member, features: { communityIndex: true, paidPlans: false } })),
+    ).toEqual(['overview', 'activity']);
+  });
+
   it.each(['billing', 'economics'] as const)('offers %s only to an owner of a Home that sells a plan or Team seats', (page) => {
     const answered = { answered: true, setupRequired: false } as const;
     const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
     const admin = { ...owner, viewer: { ...owner.viewer, homeRole: 'admin' as const } };
-    const selling = { paidPlans: true };
+    const selling = { communityIndex: false, paidPlans: true };
     expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: selling }))).toContain(page);
     // A Home that sells nothing has no money to read; an administrator who is not an owner never reads it.
     expect(
@@ -99,7 +113,7 @@ describe('the Home console viewer', () => {
 
   it('places Plans between Billing and Economics, where the Home’s money is read', () => {
     const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
-    const selling = { paidPlans: true };
+    const selling = { communityIndex: false, paidPlans: true };
     const rail = ids(resolveHomeConsoleViewer({ answered: true, setupRequired: false, access: homeOwner, features: selling }));
     expect(rail.slice(rail.indexOf('billing'), rail.indexOf('economics') + 1)).toEqual(['billing', 'plans', 'economics']);
     expect(resolveActiveHomeConsoleDestination('/settings/home/home-a/plans', 'home-a')).toBe('plans');

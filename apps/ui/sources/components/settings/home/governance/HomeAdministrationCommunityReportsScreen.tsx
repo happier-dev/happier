@@ -1,0 +1,557 @@
+import * as React from 'react';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import {
+  DetailsPaneHost,
+  type DetailsPaneContent,
+} from '@/components/appShell/panes/details/DetailsPaneHost';
+import { confirmForCapturedAccount } from '@/components/settings/apiTokens/confirmForCapturedAccount';
+import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
+import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
+import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
+import { segmentVirtualizedRows } from '@/components/ui/lists/virtualizedRowSegments';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
+import { Modal } from '@/modal';
+import { homeCommunityReportsRead } from '@/sync/engine/home/governance/homeCommunityReportsRead';
+import {
+  moderateCommunityIndex,
+  type CommunityIndexModerationDecision,
+  type CommunityIndexReportV1,
+} from '@/sync/ops/home/communityIndexModerationOperations';
+import { t } from '@/text';
+import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
+
+import { HomeAdministrationSection } from './HomeAdministrationSection';
+import type { HomeAdministrationContext } from './homeAdministrationContext';
+import { homeAdministrationActivityPath } from './homeAdministrationRoutes';
+import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
+
+type ReportKind = CommunityIndexReportV1['kind'];
+type DecisionOperation = CommunityIndexModerationDecision['operation'];
+
+type ReportsRow = Readonly<{ key: string; render: () => React.ReactElement }>;
+
+const REPORTS_CHUNK_SIZE = 12;
+
+/** Legal notices and the creators' answers to them have their own clock, so they lead the queue. */
+function isNotice(kind: ReportKind): boolean {
+  return kind === 'copyright_dmca' || kind === 'appeal_counter_notice';
+}
+
+function reportKindLabel(kind: ReportKind): string {
+  switch (kind) {
+    case 'abuse':
+      return t('homeGovernance.communityReports.kindAbuse');
+    case 'malware':
+      return t('homeGovernance.communityReports.kindMalware');
+    case 'impersonation':
+      return t('homeGovernance.communityReports.kindImpersonation');
+    case 'copyright_dmca':
+      return t('homeGovernance.communityReports.kindCopyright');
+    case 'appeal_counter_notice':
+      return t('homeGovernance.communityReports.kindAppeal');
+  }
+}
+
+function decisionLabel(operation: DecisionOperation): string {
+  switch (operation) {
+    case 'restrict':
+      return t('homeGovernance.communityReports.restrictAction');
+    case 'restore':
+      return t('homeGovernance.communityReports.restoreAction');
+    case 'dismiss':
+      return t('homeGovernance.communityReports.dismissAction');
+  }
+}
+
+const CommunityReportRow = React.memo(function CommunityReportRow(
+  props: Readonly<{
+    report: CommunityIndexReportV1;
+    now: number;
+    selected: boolean;
+    onOpen: (reportId: string) => void;
+  }>,
+) {
+  const { report, onOpen } = props;
+  const open = React.useCallback(() => onOpen(report.id), [onOpen, report.id]);
+  return (
+    <Item
+      testID={`home-community-reports-row:${report.id}`}
+      title={report.slug}
+      subtitle={[
+        reportKindLabel(report.kind),
+        report.status === 'triaged'
+          ? t('homeGovernance.communityReports.triaged')
+          : null,
+        report.details,
+      ]
+        .filter((part): part is string => part !== null)
+        .join(' · ')}
+      detail={formatRelativeTimeShort(report.createdAt, props.now)}
+      selected={props.selected}
+      onPress={open}
+    />
+  );
+});
+
+/**
+ * One report as the operator decides it: what was reported, the decisions this Home allows, and an
+ * agent session to look into it. The report text is a stranger's words, so it is shown as text and
+ * handed to an agent only fenced as untrusted input.
+ */
+function CommunityReportPane(
+  props: Readonly<{
+    report: CommunityIndexReportV1;
+    context: HomeAdministrationContext;
+    onChanged: () => void;
+  }>,
+) {
+  const { report, context, onChanged } = props;
+  const router = useRouter();
+  const [pending, setPending] = React.useState<DecisionOperation | null>(null);
+  const inFlightRef = React.useRef(false);
+  const canDecide =
+    context.mutationsAvailable &&
+    context.projection.capabilities.manageAccounts;
+  const appeal = report.kind === 'appeal_counter_notice';
+
+  /** Asks for the audited reason first; a cancelled or blank reason sends nothing. */
+  const decide = React.useCallback(
+    async (operation: DecisionOperation) => {
+      if (inFlightRef.current) return;
+      const listing = report.slug;
+      const prompt =
+        operation === 'restrict'
+          ? {
+              title: t('homeGovernance.communityReports.restrictTitle', {
+                listing,
+              }),
+              body: t('homeGovernance.communityReports.restrictBody'),
+            }
+          : operation === 'restore'
+            ? {
+                title: t('homeGovernance.communityReports.restoreTitle', {
+                  listing,
+                }),
+                body: t('homeGovernance.communityReports.restoreBody'),
+              }
+            : {
+                title: t('homeGovernance.communityReports.dismissTitle'),
+                body: t('homeGovernance.communityReports.dismissBody'),
+              };
+      const reason = (
+        await Modal.prompt(prompt.title, prompt.body, {
+          placeholder: t('homeGovernance.person.publicProfileReason'),
+          confirmText: decisionLabel(operation),
+        })
+      )?.trim();
+      if (!reason) return;
+      // Bound to the credential current when the reason was given; the Action executor owns confirmation.
+      const target = await confirmForCapturedAccount(
+        {
+          captureDestructiveTarget: () =>
+            context.captureDestructiveTarget?.() ?? null,
+        },
+        async () => true,
+      );
+      if (!target) return;
+      const decision: CommunityIndexModerationDecision =
+        operation === 'dismiss'
+          ? { operation, reportId: report.id, reason }
+          : { operation, slug: report.slug, reason };
+      inFlightRef.current = true;
+      setPending(operation);
+      try {
+        const outcome = await moderateCommunityIndex({
+          scope: target.scope,
+          decision,
+        });
+        if (outcome.kind === 'succeeded') {
+          announceAccessibilityMessage(
+            `${decisionLabel(operation)}. ${t('common.success')}`,
+          );
+          onChanged();
+          return;
+        }
+        if (outcome.kind === 'approval_pending') {
+          context.requestApproval?.(outcome.artifactId);
+          return;
+        }
+        if (isActionApprovalDeclinedErrorCode(outcome.failure.code)) return;
+        const notice = homeGovernanceFailureNotice(outcome.failure, {
+          effect: 'write',
+        });
+        await Modal.alertAsync(notice.title, notice.body);
+        // The refusal is itself evidence the queue moved under us.
+        onChanged();
+      } finally {
+        inFlightRef.current = false;
+        setPending(null);
+      }
+    },
+    [context, onChanged, report.id, report.slug],
+  );
+
+  const triage = React.useCallback(async () => {
+    const target = context.captureDestructiveTarget?.() ?? null;
+    if (!target) return;
+    const outcome = await openOrdinaryNewSessionSeed({
+      seed: {
+        prompt: `${t('homeGovernance.communityReports.triagePrompt', {
+          listing: report.slug,
+          kind: reportKindLabel(report.kind),
+          details: report.details,
+        })}\n\n<report-identity>${report.id}</report-identity>`,
+        permissionMode: 'read-only',
+      },
+      scope: target.scope,
+      isCurrent: () => target.isCurrent(),
+    });
+    if (outcome.kind !== 'opened') {
+      await Modal.alertAsync(t('common.error'), t('errors.unknownError'));
+    }
+  }, [context, report.details, report.id, report.kind, report.slug]);
+
+  const busy = pending !== null;
+  return (
+    <>
+      <ItemGroup testID="home-community-report-pane">
+        <Item
+          title={reportKindLabel(report.kind)}
+          subtitle={report.details}
+          subtitleLines={0}
+          showChevron={false}
+          mode="info"
+        />
+      </ItemGroup>
+      <ItemGroup
+        title={t('homeGovernance.communityReports.decision')}
+        surface="none"
+      >
+        {canDecide ? (
+          <SectionButtonRow
+            footnote={
+              appeal
+                ? t('homeGovernance.communityReports.restoreConsequence')
+                : t('homeGovernance.communityReports.restrictConsequence')
+            }
+          >
+            {appeal ? (
+              <RoundButton
+                testID="home-community-report-restore"
+                size="small"
+                display="default"
+                title={t('homeGovernance.communityReports.restore')}
+                disabled={busy}
+                loading={pending === 'restore'}
+                onPress={
+                  busy
+                    ? undefined
+                    : () => {
+                        void decide('restore');
+                      }
+                }
+              />
+            ) : (
+              <RoundButton
+                testID="home-community-report-restrict"
+                size="small"
+                display="quietDestructive"
+                title={t('homeGovernance.communityReports.restrict')}
+                disabled={busy}
+                loading={pending === 'restrict'}
+                onPress={
+                  busy
+                    ? undefined
+                    : () => {
+                        void decide('restrict');
+                      }
+                }
+              />
+            )}
+            <RoundButton
+              testID="home-community-report-dismiss"
+              size="small"
+              display="secondary"
+              title={t('homeGovernance.communityReports.dismiss')}
+              disabled={busy}
+              loading={pending === 'dismiss'}
+              onPress={
+                busy
+                  ? undefined
+                  : () => {
+                      void decide('dismiss');
+                    }
+              }
+            />
+          </SectionButtonRow>
+        ) : (
+          <SurfaceStateCard
+            testID="home-community-report-decision-unavailable"
+            kind="denied"
+            size="line"
+            title={t('homeGovernance.communityReports.decisionUnavailable')}
+          />
+        )}
+      </ItemGroup>
+      <ItemGroup>
+        <Item
+          testID="home-community-report-triage"
+          icon={<Icon name="sparkle" />}
+          title={t('homeGovernance.communityReports.triage')}
+          subtitle={t('homeGovernance.communityReports.triageDescription')}
+          onPress={() => {
+            void triage();
+          }}
+        />
+        <Item
+          testID="home-community-report-history"
+          icon={<Icon name="clock" />}
+          title={t('homeGovernance.communityReports.history')}
+          subtitle={t('homeGovernance.communityReports.historyDescription')}
+          onPress={() =>
+            router.push(homeAdministrationActivityPath(context.scope.serverId))
+          }
+        />
+      </ItemGroup>
+    </>
+  );
+}
+
+function CommunityReportsQueue(
+  props: Readonly<{
+    context: HomeAdministrationContext;
+    header?: React.ReactNode;
+    reportId?: string;
+  }>,
+) {
+  const { context } = props;
+  const { snapshot, refresh } = useHomeAdministrationRead(
+    homeCommunityReportsRead,
+    context.scope,
+  );
+  const [openId, setOpenId] = React.useState<string | null>(
+    props.reportId ?? null,
+  );
+  React.useEffect(() => {
+    setOpenId(props.reportId ?? null);
+  }, [props.reportId]);
+  const closeReport = React.useCallback(() => setOpenId(null), []);
+  const reports = snapshot.data?.reports ?? null;
+  // A report the Home no longer holds open closes its pane on the next read.
+  const openReport =
+    openId === null
+      ? null
+      : (reports?.find((report) => report.id === openId) ?? null);
+
+  const rows = React.useMemo<readonly ReportsRow[]>(() => {
+    // Ages are read when the queue is read; the next read moves them on.
+    const now = Date.now();
+    if (reports === null) {
+      if (snapshot.failure) {
+        const notice = homeGovernanceFailureNotice(snapshot.failure, {
+          effect: 'read',
+        });
+        return [
+          {
+            key: 'failed',
+            render: () => (
+              <ItemGroup surface="none">
+                <ItemLoadStateRows
+                  testID="home-community-reports-failed"
+                  state={{
+                    kind: 'failed',
+                    reason: notice.body,
+                    onRetry: snapshot.failure?.retryable ? refresh : undefined,
+                  }}
+                />
+              </ItemGroup>
+            ),
+          },
+        ];
+      }
+      return [
+        {
+          key: 'loading',
+          render: () => (
+            <ItemGroup surface="none">
+              <ItemLoadStateRows
+                testID="home-community-reports-loading"
+                state={{ kind: 'loading' }}
+                rows={4}
+                accessibilityLabel={t('homeGovernance.loading')}
+              />
+            </ItemGroup>
+          ),
+        },
+      ];
+    }
+    if (reports.length === 0) {
+      return [
+        {
+          key: 'empty',
+          render: () => (
+            <ItemGroup surface="none">
+              <SurfaceStateCard
+                testID="home-community-reports-empty"
+                kind="empty"
+                size="line"
+                title={t('homeGovernance.communityReports.emptyTitle')}
+                reason={t('homeGovernance.communityReports.emptyBody')}
+              />
+            </ItemGroup>
+          ),
+        },
+      ];
+    }
+    const groups = [
+      {
+        id: 'notices',
+        title: t('homeGovernance.communityReports.noticesTitle'),
+        description: t('homeGovernance.communityReports.noticesDescription'),
+        items: reports.filter((report) => isNotice(report.kind)),
+      },
+      {
+        id: 'reports',
+        title: t('homeGovernance.communityReports.reportsTitle'),
+        description: t('homeGovernance.communityReports.reportsDescription'),
+        items: reports.filter((report) => !isNotice(report.kind)),
+      },
+    ];
+    const result: ReportsRow[] = [];
+    for (const group of groups) {
+      if (group.items.length === 0) continue;
+      for (const segment of segmentVirtualizedRows(
+        group.items,
+        REPORTS_CHUNK_SIZE,
+      )) {
+        const { items, first, last } = segment;
+        result.push({
+          key: `${group.id}:${items[0]!.id}`,
+          render: () => (
+            <ItemGroup
+              testID={first ? `home-community-reports-${group.id}` : undefined}
+              title={first ? group.title : undefined}
+              description={first ? group.description : undefined}
+              surface="none"
+              virtualizedSegment={{ first, last }}
+            >
+              <CollectionRows continued={!last}>
+                {items.map((report) => (
+                  <CommunityReportRow
+                    key={report.id}
+                    report={report}
+                    now={now}
+                    selected={report.id === openId}
+                    onOpen={setOpenId}
+                  />
+                ))}
+              </CollectionRows>
+            </ItemGroup>
+          ),
+        });
+      }
+    }
+    if (snapshot.failure) {
+      const notice = homeGovernanceFailureNotice(snapshot.failure, {
+        effect: 'read',
+      });
+      result.push({
+        key: 'refresh-failed',
+        render: () => (
+          <ItemGroup surface="none">
+            <ItemLoadStateRows
+              testID="home-community-reports-failed"
+              state={{ kind: 'failed', reason: notice.body, onRetry: refresh }}
+            />
+          </ItemGroup>
+        ),
+      });
+    }
+    return result;
+  }, [reports, snapshot.failure, refresh, openId]);
+
+  const renderRow = React.useCallback(
+    ({ item }: Readonly<{ item: ReportsRow }>) => item.render(),
+    [],
+  );
+
+  const details = React.useMemo<DetailsPaneContent | null>(
+    () =>
+      openReport
+        ? {
+            header: {
+              title: openReport.slug,
+              subtitle: [
+                reportKindLabel(openReport.kind),
+                formatRelativeTimeShort(openReport.createdAt, Date.now()),
+              ].join(' · '),
+            },
+            content: (
+              <CommunityReportPane
+                key={openReport.id}
+                report={openReport}
+                context={context}
+                onChanged={refresh}
+              />
+            ),
+          }
+        : null,
+    [context, openReport, refresh],
+  );
+
+  return (
+    <DetailsPaneHost
+      testID="home-community-reports-pane-host"
+      details={details}
+      onCloseDetails={closeReport}
+      main={
+        <VirtualizedItemList
+          testID="home-community-reports-list"
+          data={rows}
+          keyExtractor={(item) => item.key}
+          renderItem={renderRow}
+          ListHeaderComponent={<>{props.header}</>}
+          initialNumToRender={6}
+          maxToRenderPerBatch={4}
+          windowSize={7}
+          estimatedItemSize={120}
+          extraData={openId}
+        />
+      }
+    />
+  );
+}
+
+/** The Home's open Community Index reports, where its operators decide each one with an audited reason. */
+export const HomeAdministrationCommunityReportsScreen = React.memo(
+  function HomeAdministrationCommunityReportsScreen(
+    props: Readonly<{ serverId: string; reportId?: string }>,
+  ) {
+    return (
+      <HomeAdministrationSection
+        serverId={props.serverId}
+        title={t('homeGovernance.communityReports.title')}
+        description={t('homeGovernance.communityReports.description')}
+        presentation="virtualized-list"
+      >
+        {(context, header) => (
+          <CommunityReportsQueue
+            context={context}
+            header={header}
+            reportId={props.reportId}
+          />
+        )}
+      </HomeAdministrationSection>
+    );
+  },
+);

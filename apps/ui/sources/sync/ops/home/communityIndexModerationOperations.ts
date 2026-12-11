@@ -1,0 +1,72 @@
+import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { CommunityIndexReportsV1Schema } from '@happier-dev/protocol/registries';
+
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
+import type { HomeGovernanceAcknowledgedOutcome } from './homeGovernanceOperations';
+import {
+  executeHomeGovernanceAction,
+  queryHomeGovernanceAction,
+  type HomeGovernanceQueryOutcome,
+} from './homeGovernanceActionExecution';
+
+export type CommunityIndexReportsV1 = ReturnType<
+  typeof CommunityIndexReportsV1Schema.parse
+>;
+export type CommunityIndexReportV1 = CommunityIndexReportsV1['reports'][number];
+
+/**
+ * The Home's Community Index moderation, as its operators reach it: the open queue and the three
+ * decisions. Each is the canonical Action, run by the one exact-Home executor, so admission,
+ * approval, authorization and the audit record stay with the Action and the Home; the Home's typed
+ * refusal comes back unchanged for the page to explain.
+ */
+export function listCommunityIndexReports(
+  params: Readonly<{
+    scope: ServerAccountScope;
+    signal?: AbortSignal;
+  }>,
+): Promise<HomeGovernanceQueryOutcome<CommunityIndexReportsV1>> {
+  return queryHomeGovernanceAction({
+    scope: params.scope,
+    ...(params.signal ? { signal: params.signal } : {}),
+    actionId: COMMUNITY_INDEX_ACTION_IDS_V1.reports,
+    input: {},
+    parse: (value) => CommunityIndexReportsV1Schema.safeParse(value),
+  });
+}
+
+export type CommunityIndexModerationDecision =
+  | Readonly<{
+      operation: 'restrict' | 'restore';
+      slug: string;
+      reason: string;
+    }>
+  | Readonly<{ operation: 'dismiss'; reportId: string; reason: string }>;
+
+/** Restricts or restores a listing, or dismisses one report, with the reason the Home audits. */
+export async function moderateCommunityIndex(
+  params: Readonly<{
+    scope: ServerAccountScope;
+    decision: CommunityIndexModerationDecision;
+  }>,
+): Promise<HomeGovernanceAcknowledgedOutcome> {
+  const { decision } = params;
+  const outcome = await executeHomeGovernanceAction({
+    scope: params.scope,
+    ...(decision.operation === 'dismiss'
+      ? {
+          actionId: COMMUNITY_INDEX_ACTION_IDS_V1.dismiss,
+          input: { reportId: decision.reportId, reason: decision.reason },
+        }
+      : {
+          actionId:
+            decision.operation === 'restrict'
+              ? COMMUNITY_INDEX_ACTION_IDS_V1.restrict
+              : COMMUNITY_INDEX_ACTION_IDS_V1.restore,
+          input: { slug: decision.slug, reason: decision.reason },
+        }),
+  });
+  if (outcome.kind === 'completed') return { kind: 'succeeded' };
+  return outcome;
+}

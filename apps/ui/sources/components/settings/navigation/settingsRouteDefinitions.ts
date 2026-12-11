@@ -81,6 +81,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'runtime', navigator: 'home/[serverId]', titleKey: 'homeGovernance.runtime.title' },
     { name: 'server-settings', navigator: 'home/[serverId]', titleKey: 'homeGovernance.console.serverSettings' },
     { name: 'activity', navigator: 'home/[serverId]', titleKey: 'homeGovernance.activity.title' },
+    { name: 'community-reports', navigator: 'home/[serverId]', titleKey: 'homeGovernance.communityReports.title' },
     { name: 'usage', navigator: 'home/[serverId]', titleKey: 'teams.credentials.usage.title' },
     { name: 'billing', navigator: 'home/[serverId]', titleKey: 'homeGovernance.billing.title' },
     { name: 'plans', navigator: 'home/[serverId]', titleKey: 'homeGovernance.plansEditor.title' },

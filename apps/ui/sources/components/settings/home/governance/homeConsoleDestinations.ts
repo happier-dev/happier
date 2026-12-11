@@ -6,6 +6,7 @@ import type { TranslationKeyNoParams } from '@/text';
 import {
     homeAdministrationActivityPath,
     homeAdministrationBillingPath,
+    homeAdministrationCommunityReportsPath,
     homeAdministrationDataPath,
     homeAdministrationEconomicsPath,
     homeAdministrationEmailPath,
@@ -38,7 +39,8 @@ export type HomeConsoleDestinationId =
     | 'runtime'
     | 'server-settings'
     | 'activity'
-    | 'usage';
+    | 'usage'
+    | 'community-reports';
 
 /** What the console's navigation reads of the viewer: its role, capabilities and whether the Home has an owner. */
 export type HomeConsoleViewerAccess = Pick<HomeGovernanceProjectionV1, 'viewer' | 'capabilities' | 'setupState'>;
@@ -49,8 +51,8 @@ export type HomeConsoleViewerAccess = Pick<HomeGovernanceProjectionV1, 'viewer' 
  * `plans.paid` decision (it sells a plan or Team seats), not `plans`, which a Home with only base
  * limits to show also has.
  */
-export type HomeConsoleFeatures = Readonly<{ paidPlans: boolean }>;
-export const NO_HOME_CONSOLE_FEATURES: HomeConsoleFeatures = Object.freeze({ paidPlans: false });
+export type HomeConsoleFeatures = Readonly<{ communityIndex: boolean; paidPlans: boolean }>;
+export const NO_HOME_CONSOLE_FEATURES: HomeConsoleFeatures = Object.freeze({ communityIndex: false, paidPlans: false });
 
 export type HomeConsoleDestination = Readonly<{
     id: HomeConsoleDestinationId;
@@ -98,6 +100,13 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
     [
         { id: 'activity', titleKey: 'homeGovernance.activity.title', icon: 'clock-counter-clockwise', path: homeAdministrationActivityPath, available: (p) => isActiveHomeAccountStatus(p.viewer.status) },
         { id: 'usage', titleKey: 'teams.credentials.usage.title', icon: 'chart-bar', path: homeAdministrationUsagePath, available: viewsAdministration },
+    ],
+    [
+        // The Home's Community index, where it publishes one: operators read the queue; deciding is the Home's to authorize.
+        {
+            id: 'community-reports', titleKey: 'homeGovernance.communityReports.title', icon: 'flag', path: homeAdministrationCommunityReportsPath,
+            available: (p, features) => features.communityIndex && p.capabilities.viewAdministration,
+        },
     ],
 ];
 
