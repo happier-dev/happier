@@ -13,19 +13,66 @@ import type {
   ConnectedAccountReadContext,
   ConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { z } from 'zod';
 
 const issuer = 'https://cloud.digitalocean.com';
 const tokenUrl = issuer + '/v1/oauth/token';
-const text = z.string().trim().min(1).regex(/^[^\p{Cc}]+$/u);
-const tokenReply = z.object({
-  token_type: z.string().refine(value => value.toLowerCase() === 'bearer'),
-  access_token: text,
-  refresh_token: text,
-  expires_in: z.number().int().positive(),
-  scope: z.string().optional(),
-  info: z.object({ uuid: text, team_uuid: text, team_name: text }).optional(),
-});
+const CLEAN_TEXT_RE = /^[^\p{Cc}]+$/u;
+
+function parseCleanText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length >= 1 && CLEAN_TEXT_RE.test(trimmed) ? trimmed : null;
+}
+
+function parseRequestedScopes(value: unknown): readonly string[] | null {
+  if (!Array.isArray(value) || value.length < 1) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    const parsed = parseCleanText(item);
+    if (parsed === null) return null;
+    out.push(parsed);
+  }
+  return out;
+}
+
+type DigitalOceanTokenReply = Readonly<{
+  token_type: string;
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  scope?: string;
+  info?: Readonly<{ uuid: string; team_uuid: string; team_name: string }>;
+}>;
+
+function parseTokenReply(value: unknown): DigitalOceanTokenReply | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const { token_type, expires_in, scope, info } = obj;
+  if (typeof token_type !== 'string' || token_type.toLowerCase() !== 'bearer') return null;
+  const access_token = parseCleanText(obj.access_token);
+  const refresh_token = parseCleanText(obj.refresh_token);
+  if (access_token === null || refresh_token === null) return null;
+  if (typeof expires_in !== 'number' || !Number.isInteger(expires_in) || expires_in <= 0) return null;
+  if (scope !== undefined && typeof scope !== 'string') return null;
+  let parsedInfo: Readonly<{ uuid: string; team_uuid: string; team_name: string }> | undefined;
+  if (info !== undefined) {
+    if (typeof info !== 'object' || info === null || Array.isArray(info)) return null;
+    const infoRec = info as Record<string, unknown>;
+    const uuid = parseCleanText(infoRec.uuid);
+    const team_uuid = parseCleanText(infoRec.team_uuid);
+    const team_name = parseCleanText(infoRec.team_name);
+    if (uuid === null || team_uuid === null || team_name === null) return null;
+    parsedInfo = { uuid, team_uuid, team_name };
+  }
+  return {
+    token_type,
+    access_token,
+    refresh_token,
+    expires_in,
+    ...(scope !== undefined ? { scope } : {}),
+    ...(parsedInfo !== undefined ? { info: parsedInfo } : {}),
+  };
+}
 
 type Context = ConnectedAccountAuthenticationContext | ConnectedAccountReadContext;
 type Failure = Extract<ConnectedAccountAuthCompletionResult, { status: 'rejected' | 'unavailable' | 'outcomeUnknown' }>;
@@ -67,9 +114,9 @@ async function exchange(context: Context, form: URLSearchParams, signal: AbortSi
   let payload: unknown;
   try { payload = JSON.parse(new TextDecoder().decode(response.body)); }
   catch { throw new GrantFailure(reconnect); }
-  const result = tokenReply.safeParse(payload);
-  if (!result.success) throw new GrantFailure(reconnect);
-  return { ...result.data, expiresAt: Date.now() + result.data.expires_in * 1_000 };
+  const result = parseTokenReply(payload);
+  if (!result) throw new GrantFailure(reconnect);
+  return { ...result, expiresAt: Date.now() + result.expires_in * 1_000 };
 }
 
 type Grant = Awaited<ReturnType<typeof exchange>>;
@@ -124,12 +171,12 @@ export const digitalOceanOAuthMode: Extract<ConnectedAccountAuthenticationModeRu
         store.get('requestedScopes', { signal }),
       ]);
       if (!clientId || !retainedScopes || !input.pkceVerifier) return reconnect;
-      const requestedScopes = z.array(text).min(1).safeParse(JSON.parse(retainedScopes));
-      if (!requestedScopes.success) return reconnect;
+      const requestedScopes = parseRequestedScopes(JSON.parse(retainedScopes));
+      if (!requestedScopes) return reconnect;
       const grant = await exchange(context, buildOAuthAuthorizationCodeForm(input, clientId), signal);
       const scopes = (grant.scope ?? '').split(/\s+/u).filter(Boolean);
       const granted = new Set(scopes);
-      if (requestedScopes.data.some(scope => !granted.has(scope))) return {
+      if (requestedScopes.some(scope => !granted.has(scope))) return {
         status: 'rejected', diagnostic: diagnostic('permissions_missing',
           'DigitalOcean did not grant the permissions Happier needs. Reconnect and approve them for your team.'),
       };

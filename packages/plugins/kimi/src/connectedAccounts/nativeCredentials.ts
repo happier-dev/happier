@@ -1,14 +1,19 @@
-import { z } from 'zod';
-
-const nativeToken = z.object({
-  access_token: z.string().min(1), refresh_token: z.string().min(1),
-  expires_at: z.number().finite().nonnegative(), expires_in: z.number().finite().nonnegative().optional(),
-  scope: z.string().optional(), token_type: z.string().optional(),
-});
 export function parseKimiNodeCredentials(value: unknown) {
-  const token = nativeToken.parse(value);
-  return { accessToken: token.access_token, refreshToken: token.refresh_token,
-    expiresAtMs: token.expires_at * 1000, scope: token.scope, tokenType: token.token_type, expiresIn: token.expires_in };
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Invalid Kimi native credentials');
+  }
+  const obj = value as Record<string, unknown>;
+  const { access_token, refresh_token, expires_at, expires_in, scope, token_type } = obj;
+  if (typeof access_token !== 'string' || access_token.length < 1
+    || typeof refresh_token !== 'string' || refresh_token.length < 1
+    || typeof expires_at !== 'number' || !Number.isFinite(expires_at) || expires_at < 0
+    || (expires_in !== undefined && (typeof expires_in !== 'number' || !Number.isFinite(expires_in) || expires_in < 0))
+    || (scope !== undefined && typeof scope !== 'string')
+    || (token_type !== undefined && typeof token_type !== 'string')) {
+    throw new Error('Invalid Kimi native credentials');
+  }
+  return { accessToken: access_token, refreshToken: refresh_token,
+    expiresAtMs: expires_at * 1000, scope, tokenType: token_type, expiresIn: expires_in };
 }
 function failure(code: string): never {
   throw Object.assign(new Error('Kimi Node configuration is unavailable or unsupported'), { code });

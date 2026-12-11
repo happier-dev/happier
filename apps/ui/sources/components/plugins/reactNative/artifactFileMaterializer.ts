@@ -231,6 +231,7 @@ async function scanRetainedPersistentRecords(input: Readonly<{
             input.onCleanupDiagnostic?.('plugin_ui_artifact_cache_delete_failed');
         }
     };
+    const candidates: Array<Readonly<{ directory: ExpoFileSystemDirectory; manifestFile: ExpoFileSystemFile }>> = [];
     for (const accountDirectory of root.list()) {
         if (!accountDirectory.list) continue;
         for (const artifactDirectory of accountDirectory.list()) {
@@ -239,23 +240,30 @@ async function scanRetainedPersistentRecords(input: Readonly<{
                 reclaim(artifactDirectory);
                 continue;
             }
-            const manifestBytes = await manifestFile.bytes().catch(() => null);
-            const manifest = manifestBytes ? decodePersistentManifest(manifestBytes) : null;
-            if (!manifest || !manifestBytes) {
-                reclaim(artifactDirectory);
-                continue;
-            }
-            retained.push(Object.freeze({
-                directory: artifactDirectory,
-                identityKey: manifest.identityKey,
-                record: Object.freeze({
-                    locationKey: persistentRecordLocationKey(artifactDirectory),
-                    chargedBytes: manifest.files.reduce((total, file) => total + file.byteSize, 0)
-                        + manifestBytes.byteLength,
-                    lastAccessedAt: manifest.lastAccessedAt,
-                }),
-            }));
+            candidates.push({ directory: artifactDirectory, manifestFile });
         }
+    }
+    const loadedManifestBytes = await Promise.all(
+        candidates.map(({ manifestFile }) => manifestFile.bytes().catch(() => null)),
+    );
+    for (let i = 0; i < candidates.length; i += 1) {
+        const artifactDirectory = candidates[i]!.directory;
+        const manifestBytes = loadedManifestBytes[i] ?? null;
+        const manifest = manifestBytes ? decodePersistentManifest(manifestBytes) : null;
+        if (!manifest || !manifestBytes) {
+            reclaim(artifactDirectory);
+            continue;
+        }
+        retained.push(Object.freeze({
+            directory: artifactDirectory,
+            identityKey: manifest.identityKey,
+            record: Object.freeze({
+                locationKey: persistentRecordLocationKey(artifactDirectory),
+                chargedBytes: manifest.files.reduce((total, file) => total + file.byteSize, 0)
+                    + manifestBytes.byteLength,
+                lastAccessedAt: manifest.lastAccessedAt,
+            }),
+        }));
     }
     return Object.freeze(retained);
 }
@@ -336,11 +344,17 @@ export function createReactNativePersistentArtifactStore(
                 if (!manifest || manifest.identityKey !== derivePluginUiPersistentArtifactKey(identity)) {
                     return discardIncompleteRecord();
                 }
-                const files: PluginUiPersistentArtifactFile[] = [];
+                const fileHandles: ExpoFileSystemFile[] = [];
                 for (const declared of manifest.files) {
                     const file = new FileSystem.File(artifactDirectory, declared.storedName);
                     if (!file.exists || file.size !== declared.byteSize) return discardIncompleteRecord();
-                    const bytes = await file.bytes();
+                    fileHandles.push(file);
+                }
+                const loadedBytes = await Promise.all(fileHandles.map((file) => file.bytes()));
+                const files: PluginUiPersistentArtifactFile[] = [];
+                for (let i = 0; i < manifest.files.length; i += 1) {
+                    const declared = manifest.files[i]!;
+                    const bytes = loadedBytes[i]!;
                     if (bytes.byteLength !== declared.byteSize) return discardIncompleteRecord();
                     files.push(Object.freeze({
                         relativePath: declared.relativePath,

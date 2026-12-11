@@ -1,22 +1,85 @@
 import type { ConnectedAccountPortableReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
-import { z } from 'zod';
 
-const modelResponse = z.object({ data: z.array(z.object({
-  id: z.string().min(1), limit: z.object({ context: z.coerce.number().int().positive() }),
-  display_name: z.string().optional(), protocol: z.string().optional(),
-  modalities: z.object({ input: z.array(z.string()).optional() }).optional(),
-  supports_tool_use: z.boolean().optional(), tools: z.object({ dynamic_load: z.boolean().optional() }).optional(),
-  reasoning: z.object({ type: z.string(), effort: z.object({ valid: z.array(z.string()).optional(), default: z.string().optional() }).optional() }).optional(),
-})) });
+type KimiModelEntry = Readonly<{
+  id: string;
+  limit: Readonly<{ context: number }>;
+  display_name?: string;
+  protocol?: string;
+  modalities?: Readonly<{ input?: readonly string[] }>;
+  supports_tool_use?: boolean;
+  tools?: Readonly<{ dynamic_load?: boolean }>;
+  reasoning?: Readonly<{ type: string; effort?: Readonly<{ valid?: readonly string[]; default?: string }> }>;
+}>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string');
+}
+
+function parseKimiModelResponse(value: unknown): readonly KimiModelEntry[] | null {
+  if (!isPlainRecord(value) || !Array.isArray(value.data)) return null;
+  const entries: KimiModelEntry[] = [];
+  for (const raw of value.data) {
+    if (!isPlainRecord(raw)) return null;
+    if (typeof raw.id !== 'string' || raw.id.length < 1) return null;
+    if (!isPlainRecord(raw.limit)) return null;
+    const context = Number(raw.limit.context);
+    if (!Number.isInteger(context) || context <= 0) return null;
+    if (raw.display_name !== undefined && typeof raw.display_name !== 'string') return null;
+    if (raw.protocol !== undefined && typeof raw.protocol !== 'string') return null;
+    if (raw.supports_tool_use !== undefined && typeof raw.supports_tool_use !== 'boolean') return null;
+    let modalities: KimiModelEntry['modalities'];
+    if (raw.modalities !== undefined) {
+      if (!isPlainRecord(raw.modalities)) return null;
+      if (raw.modalities.input !== undefined && !isStringArray(raw.modalities.input)) return null;
+      modalities = raw.modalities.input !== undefined ? { input: raw.modalities.input } : {};
+    }
+    let tools: KimiModelEntry['tools'];
+    if (raw.tools !== undefined) {
+      if (!isPlainRecord(raw.tools)) return null;
+      if (raw.tools.dynamic_load !== undefined && typeof raw.tools.dynamic_load !== 'boolean') return null;
+      tools = raw.tools.dynamic_load !== undefined ? { dynamic_load: raw.tools.dynamic_load } : {};
+    }
+    let reasoning: KimiModelEntry['reasoning'];
+    if (raw.reasoning !== undefined) {
+      if (!isPlainRecord(raw.reasoning) || typeof raw.reasoning.type !== 'string') return null;
+      let effort: NonNullable<KimiModelEntry['reasoning']>['effort'];
+      if (raw.reasoning.effort !== undefined) {
+        if (!isPlainRecord(raw.reasoning.effort)) return null;
+        if (raw.reasoning.effort.valid !== undefined && !isStringArray(raw.reasoning.effort.valid)) return null;
+        if (raw.reasoning.effort.default !== undefined && typeof raw.reasoning.effort.default !== 'string') return null;
+        effort = {
+          ...(raw.reasoning.effort.valid !== undefined ? { valid: raw.reasoning.effort.valid } : {}),
+          ...(raw.reasoning.effort.default !== undefined ? { default: raw.reasoning.effort.default } : {}),
+        };
+      }
+      reasoning = { type: raw.reasoning.type, ...(effort !== undefined ? { effort } : {}) };
+    }
+    entries.push({
+      id: raw.id,
+      limit: { context },
+      ...(raw.display_name !== undefined ? { display_name: raw.display_name } : {}),
+      ...(raw.protocol !== undefined ? { protocol: raw.protocol } : {}),
+      ...(modalities !== undefined ? { modalities } : {}),
+      ...(raw.supports_tool_use !== undefined ? { supports_tool_use: raw.supports_tool_use } : {}),
+      ...(tools !== undefined ? { tools } : {}),
+      ...(reasoning !== undefined ? { reasoning } : {}),
+    });
+  }
+  return entries;
+}
 export function modelSelectionRequired(): never {
   throw Object.assign(new Error('Choose a model available to the selected Kimi account.'), { code: 'model_selection_required' });
 }
 /** Model IDs and capabilities come from this credential's /models response, never another home. */
 export function buildKimiSelectedModelConfig(value: unknown, apiBase: string, defaultModel?: string) {
-  const parsed = modelResponse.safeParse(value);
-  if (!parsed.success || !parsed.data.data.length) return modelSelectionRequired();
+  const parsed = parseKimiModelResponse(value);
+  if (!parsed || !parsed.length) return modelSelectionRequired();
   const models: Record<string, Record<string, unknown>> = {};
-  for (const model of parsed.data.data) {
+  for (const model of parsed) {
     const capabilities: string[] = [];
     if (model.reasoning?.type === 'only' || model.reasoning?.type === 'both') capabilities.push('thinking');
     if (model.reasoning?.type === 'only') capabilities.push('always_thinking');

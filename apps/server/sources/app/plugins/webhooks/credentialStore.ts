@@ -376,20 +376,9 @@ export async function readPluginWebhookVerificationCredentialsBatchV1(params: Re
         return collected;
     });
 
-    const result = new Map<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>();
-    for (const route of routes) {
-        const previous = route.previousCredential;
-        if (
-            previous?.state === "previous"
-            && previous.acceptUntil !== null
-            && previous.acceptUntil.getTime() <= now.getTime()
-        ) {
-            result.set(route.id, await readPluginWebhookVerificationCredentialsV1({ routeId: route.id, now }));
-            continue;
-        }
+    const decryptRouteCredentials = (route: (typeof routes)[number]): ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>> => {
         if (!isPluginWebhookSignedVerifierKindV1(route.verifierKind)) {
-            result.set(route.id, []);
-            continue;
+            return [];
         }
         const credentials: Array<Readonly<{ credentialVersionId: string; secret: string }>> = [];
         const current = route.currentCredential;
@@ -404,6 +393,7 @@ export async function readPluginWebhookVerificationCredentialsBatchV1(params: Re
                 }),
             });
         }
+        const previous = route.previousCredential;
         if (
             previous?.state === "previous"
             && previous.verifierKind === route.verifierKind
@@ -420,7 +410,130 @@ export async function readPluginWebhookVerificationCredentialsBatchV1(params: Re
                 }),
             });
         }
-        result.set(route.id, credentials);
+        return credentials;
+    };
+
+    const isExpiredPrevious = (route: (typeof routes)[number]): boolean => {
+        const previous = route.previousCredential;
+        return previous?.state === "previous"
+            && previous.acceptUntil !== null
+            && previous.acceptUntil.getTime() <= now.getTime();
+    };
+
+    const result = new Map<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>();
+    const expiredRouteIds: string[] = [];
+    for (const route of routes) {
+        if (isExpiredPrevious(route)) {
+            expiredRouteIds.push(route.id);
+        } else {
+            result.set(route.id, decryptRouteCredentials(route));
+        }
+    }
+
+    if (expiredRouteIds.length === 1) {
+        const routeId = expiredRouteIds[0]!;
+        result.set(routeId, await readPluginWebhookVerificationCredentialsV1({ routeId, now }));
+    } else if (expiredRouteIds.length > 1) {
+        const refreshedRoutes = await inTx(async (tx) => {
+            const selected: Array<(typeof routes)[number] & { currentCredentialId: string | null }> = [];
+            for (const chunk of portableQueryChunks({ values: expiredRouteIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                selected.push(...await tx.pluginWebhookRoute.findMany({
+                    where: {
+                        id: { in: [...chunk] },
+                        enabled: true,
+                        revokedAt: null,
+                    },
+                    select: {
+                        id: true,
+                        verifierKind: true,
+                        currentCredentialId: true,
+                        currentCredential: {
+                            select: {
+                                credentialVersionId: true,
+                                verifierKind: true,
+                                encryptedSecret: true,
+                                state: true,
+                            },
+                        },
+                        previousCredential: {
+                            select: {
+                                id: true,
+                                routeId: true,
+                                credentialVersionId: true,
+                                verifierKind: true,
+                                encryptedSecret: true,
+                                state: true,
+                                acceptUntil: true,
+                            },
+                        },
+                    },
+                }));
+            }
+            const toRetire = selected.flatMap((route) => {
+                const previous = route.previousCredential;
+                if (
+                    previous?.state === "previous"
+                    && previous.acceptUntil !== null
+                    && previous.acceptUntil.getTime() <= now.getTime()
+                ) {
+                    return [{
+                        id: previous.id,
+                        routeId: route.id,
+                        detach: route.currentCredentialId !== previous.id,
+                    }];
+                }
+                return [];
+            });
+            if (toRetire.length > 0) {
+                const toDetach = toRetire.filter((item) => item.detach);
+                let detachedCount = 0;
+                for (const chunk of portableQueryChunks({ values: toDetach, bindingsPerValue: 3, fixedBindings: 1 })) {
+                    const detached = await tx.pluginWebhookRoute.updateMany({
+                        where: {
+                            OR: chunk.map((item) => ({
+                                id: item.routeId,
+                                previousCredentialId: item.id,
+                                NOT: { currentCredentialId: item.id },
+                            })),
+                        },
+                        data: { previousCredentialId: null },
+                    });
+                    detachedCount += detached.count;
+                }
+                let deletedCount = 0;
+                for (const chunk of portableQueryChunks({ values: toRetire, bindingsPerValue: 2, fixedBindings: 4 })) {
+                    const deleted = await tx.pluginWebhookCredential.deleteMany({
+                        where: {
+                            OR: chunk.map((item) => ({ id: item.id, routeId: item.routeId })),
+                            state: "previous",
+                            acceptUntil: { lte: now },
+                            currentForRoute: { is: null },
+                            previousForRoute: { is: null },
+                        },
+                    });
+                    deletedCount += deleted.count;
+                }
+                if (detachedCount > 0 && deletedCount < toRetire.length) {
+                    for (const ids of portableQueryChunks({ values: toDetach.map((item) => item.id), bindingsPerValue: 1, fixedBindings: 2 })) {
+                        const surviving = await tx.pluginWebhookCredential.count({
+                            where: { id: { in: [...ids] }, previousForRoute: { is: null } },
+                        });
+                        if (surviving > 0) {
+                            throw new Error("Plugin webhook previous credential retirement lost ciphertext custody");
+                        }
+                    }
+                }
+                if (deletedCount > 0) {
+                    await markPluginWebhookRoutesAccountsChangedInTxV1(tx, toRetire.map((item) => item.routeId));
+                }
+            }
+            return selected;
+        });
+        const refreshedById = new Map(refreshedRoutes.map((route) => [route.id, route] as const));
+        for (const routeId of expiredRouteIds) {
+            const refreshed = refreshedById.get(routeId);
+            result.set(routeId, refreshed ? decryptRouteCredentials(refreshed) : []);
+        }
     }
     return result;
 }

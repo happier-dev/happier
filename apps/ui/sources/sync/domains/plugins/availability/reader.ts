@@ -1645,6 +1645,27 @@ type PreparedBundledUiDeclaration = PluginHostBundledUiDeclaration & Readonly<{
 }>;
 
 /** Acquisition owns immutable content; selection still reads current Account policy. */
+function indexReactNativeArtifactGraphsByArtifactAndExport(
+    graphs: readonly PluginUiArtifactsManifestEntryV2[],
+): Map<string, Extract<PluginUiArtifactsManifestEntryV2, { tier: 'reactNative' }>[]> {
+    const byArtifactAndExport = new Map<string, Extract<PluginUiArtifactsManifestEntryV2, { tier: 'reactNative' }>[]>();
+    for (let i = 0; i < graphs.length; i += 1) {
+        const graph = graphs[i]!;
+        if (graph.tier !== 'reactNative') continue;
+        const exportsList = graph.executable.exports;
+        for (let e = 0; e < exportsList.length; e += 1) {
+            const key = `${graph.artifactId}\u0000${exportsList[e]!}`;
+            let list = byArtifactAndExport.get(key);
+            if (!list) {
+                list = [];
+                byArtifactAndExport.set(key, list);
+            }
+            list.push(graph);
+        }
+    }
+    return byArtifactAndExport;
+}
+
 function prepareBundledUiDeclarations(bundles: readonly PluginHostBundledUiDeclaration[]): readonly PreparedBundledUiDeclaration[] {
     return Object.freeze(bundles.map(bundle => {
         // These static declarations come from the build-owned semantic producer.
@@ -1677,27 +1698,17 @@ function prepareBundledUiDeclarations(bundles: readonly PluginHostBundledUiDecla
         // The catalog owns executable slot coordinates. Client contributions
         // borrow Account custody too; their UI realm does not require a Machine.
         if (accountPresentation && presentationManifest) {
-            const reactNativeGraphsByArtifactId = new Map<string, Extract<PluginUiArtifactsManifestEntryV2, { tier: 'reactNative' }>[]>();
-            for (let i = 0; i < accountActionArtifactGraphs.length; i += 1) {
-                const graph = accountActionArtifactGraphs[i]!;
-                if (graph.tier !== 'reactNative') continue;
-                const list = reactNativeGraphsByArtifactId.get(graph.artifactId);
-                if (list) list.push(graph);
-                else reactNativeGraphsByArtifactId.set(graph.artifactId, [graph]);
-            }
+            const reactNativeGraphsBySlot = indexReactNativeArtifactGraphsByArtifactAndExport(accountActionArtifactGraphs);
             const slots = [...derivePluginAccountExecutionArtifactSlots(presentationManifest.contributes)
                 .map(({ contributionId, registrationRight }) => ({ contributionId, reference: registrationRight.target })),
                 ...derivePluginContributionRegistrationRights(presentationManifest.contributes).flatMap(right =>
                     right.target.realm === 'client'
                         ? [{ contributionId: right.family === 'actions' ? right.localId : `${right.family}/${right.localId}`, reference: right.target }] : [])];
             for (const { contributionId, reference } of slots) {
-                const candidates = reactNativeGraphsByArtifactId.get(reference.artifactId);
-                if (!candidates) continue;
-                for (let j = 0; j < candidates.length; j += 1) {
-                    const graph = candidates[j]!;
-                    if (graph.executable.exports.includes(reference.exportName)) {
-                        declaredArtifactGraphs.push(Object.freeze({ contributionId, graph }));
-                    }
+                const matched = reactNativeGraphsBySlot.get(`${reference.artifactId}\u0000${reference.exportName}`);
+                if (!matched) continue;
+                for (let j = 0; j < matched.length; j += 1) {
+                    declaredArtifactGraphs.push(Object.freeze({ contributionId, graph: matched[j]! }));
                 }
             }
         }
@@ -2902,20 +2913,11 @@ function deriveAccountUiProjection(input: Readonly<{
         const graphs = !selected.release
             ? (candidatesByPluginId.get(manifest.id)?.accountActionArtifactGraphs ?? [])
             : accountActionArtifactGraphs(selected, candidates);
-        let reactNativeGraphsByArtifactId: Map<string, Extract<PluginUiArtifactsManifestEntryV2, { tier: 'reactNative' }>[]> | undefined;
+        let reactNativeGraphsBySlot: Map<string, Extract<PluginUiArtifactsManifestEntryV2, { tier: 'reactNative' }>[]> | undefined;
         const projectAccountArtifact = (contributionId: string, executable: Readonly<{ artifactId: string; exportName: string }>) => {
-            if (!reactNativeGraphsByArtifactId) {
-                reactNativeGraphsByArtifactId = new Map();
-                for (const graph of graphs) {
-                    if (graph.tier !== 'reactNative') continue;
-                    const list = reactNativeGraphsByArtifactId.get(graph.artifactId);
-                    if (list) list.push(graph);
-                    else reactNativeGraphsByArtifactId.set(graph.artifactId, [graph]);
-                }
-            }
-            const byArtifact = reactNativeGraphsByArtifactId.get(executable.artifactId);
-            const matching = byArtifact ? byArtifact.filter(graph => graph.executable.exports.includes(executable.exportName)) : [];
-            const graph = matching.length === 1 ? matching[0] : undefined;
+            reactNativeGraphsBySlot ??= indexReactNativeArtifactGraphsByArtifactAndExport(graphs);
+            const matching = reactNativeGraphsBySlot.get(`${executable.artifactId}\u0000${executable.exportName}`);
+            const graph = matching && matching.length === 1 ? matching[0] : undefined;
             const compatible = graph !== undefined && graph.tier === 'reactNative' && isPluginUiExecutableArtifactHostCompatibleV1(graph);
             if (graph) {
                 const entry = projectPluginReactNativeArtifactEntryV1({ pluginId: manifest.id, pluginVersion: manifest.version,
@@ -2975,8 +2977,9 @@ function deriveAccountUiProjection(input: Readonly<{
             const execution = action.execution;
             const compatible = projectAccountArtifact(action.id, execution.target === 'account' ? execution.account : execution.client);
             const requestedAccess = action.hostAccess ?? [];
-            const optionalAccess = manifest.hostAccess.optional.filter(request => requestedAccess.includes(request.id));
-            const requiredAccess = manifest.hostAccess.required.filter(request => requestedAccess.includes(request.id));
+            const requestedAccessSet = requestedAccess.length > 0 ? new Set(requestedAccess) : null;
+            const optionalAccess = requestedAccessSet ? manifest.hostAccess.optional.filter(request => requestedAccessSet.has(request.id)) : [];
+            const requiredAccess = requestedAccessSet ? manifest.hostAccess.required.filter(request => requestedAccessSet.has(request.id)) : [];
             const currentAccountKvAdmission = (accountKvAdmission ??= readCurrentAccountKvCapabilityAdmission(state, input.scope, { pluginId: manifest.id }, candidates));
             const key = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: action.id });
             actions[key] = Object.freeze({ id: action.id, pluginId: manifest.id,
@@ -2996,11 +2999,14 @@ function deriveAccountUiProjection(input: Readonly<{
                     ? { accountActionDeclaration: action } : {}),
                 authorization: { generation: { targetGeneration: custodyId, desiredGeneration: custodyId, appliedGeneration: null },
                     resourceSelections: optionalAccess.map(request => ({ id: request.id, required: true })), scopedGrants: [],
-                    serviceAvailability: [...requiredAccess, ...optionalAccess].map(request => ({ id: request.id, required: true,
-                        status: requiredAccess.includes(request) && (request.capability === 'connectedAccounts'
-                            || request.capability === 'network'
-                            || request.capability === 'storage.account' && currentAccountKvAdmission.kind === 'available')
-                            ? 'available' as const : 'unavailable' as const })),
+                    serviceAvailability: [
+                        ...requiredAccess.map(request => ({ id: request.id, required: true,
+                            status: (request.capability === 'connectedAccounts'
+                                || request.capability === 'network'
+                                || request.capability === 'storage.account' && currentAccountKvAdmission.kind === 'available')
+                                ? 'available' as const : 'unavailable' as const })),
+                        ...optionalAccess.map(request => ({ id: request.id, required: true, status: 'unavailable' as const })),
+                    ],
                     operatingSystemAuthorization: [] },
             });
         }

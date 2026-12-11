@@ -1287,9 +1287,17 @@ function prepareUnionPublicationSource(members: readonly PluginUiProjectionUnion
         slices.set(model, modelSlices);
         hasDeclarations.set(model, declarations);
         const resourceOrigins: PluginMachineExecutionOriginV1[] = [];
-        if (!sameDictionaries || !preceding) for (const entry of Object.values(model.resourcesById)) {
-            const origin = readCurrentResourceProducerOrigin(model, entry);
-            if (origin && !resourceOrigins.some(previous => arePluginMachineExecutionOriginsEqual(previous, origin))) resourceOrigins.push(origin);
+        if (!sameDictionaries || !preceding) {
+            const originsByMachine = new Map<string, PluginMachineExecutionOriginV1[]>();
+            for (const entry of Object.values(model.resourcesById)) {
+                const origin = readCurrentResourceProducerOrigin(model, entry);
+                if (!origin) continue;
+                const machineId = getPluginMachineExecutionOriginRef(origin).machineId;
+                const group = originsByMachine.get(machineId);
+                if (group?.some(previous => previous === origin || arePluginMachineExecutionOriginsEqual(previous, origin))) continue;
+                if (group) group.push(origin); else originsByMachine.set(machineId, [origin]);
+                resourceOrigins.push(origin);
+            }
         }
         modelIndexes.set(model, { publicationIndex, declarationComparison, slices: modelSlices, keysByPlugin: modelPluginKeys, hasDeclarations: declarations,
             resourceOrigins: sameDictionaries && preceding ? preceding.resourceOrigins : Object.freeze(resourceOrigins) });
@@ -1704,12 +1712,17 @@ function readMaterializationDeclarationComparison(materialization: PluginMachine
     const declared = materialization.portableRelease ? null : materialization.declaredManifest ?? null;
     const manifest = declared && internDeclarationFact(comparisons.manifestsById, declared.id, declared);
     const artifacts: PluginMachineMaterializationV1['uiArtifacts'][number][] = [];
+    const ownByKey = new Map<string, PluginMachineMaterializationV1['uiArtifacts'][number][]>();
     for (const artifact of materialization.uiArtifacts) {
         const key = artifactInternKey(artifact);
         // Earlier slots of this materialization are candidates too.
-        const own = artifacts.find(previous => artifactInternKey(previous) === key
-            && (previous === artifact || sameStrictJsonValue(artifact, previous, declarationComparisonOptions)));
-        artifacts.push(own ?? internDeclarationFact(comparisons.artifactsByKey, key, artifact));
+        const bucket = ownByKey.get(key);
+        const own = bucket?.find(previous => previous === artifact || sameStrictJsonValue(artifact, previous, declarationComparisonOptions));
+        const resolved = own ?? internDeclarationFact(comparisons.artifactsByKey, key, artifact);
+        artifacts.push(resolved);
+        if (!own) {
+            if (bucket) bucket.push(resolved); else ownByKey.set(key, [resolved]);
+        }
     }
     const facts = Object.freeze({ manifest, artifacts: Object.freeze(artifacts) });
     registerMaterializationDeclarationComparison(comparisons, materialization, facts);
@@ -2252,21 +2265,50 @@ function derivePluginUiProjectionUnion(
         if (!member.currentPresentationSections && !member.mountedPresentationPluginIds) continue;
         (scopedMembersByMachine ??= new Map()).set(JSON.stringify([member.serverIdentityId, member.machineId]), member);
     }
+    const memberEntriesByPluginCache = new Map<(typeof contributing)[number], Map<string, UnknownRecord[]>>();
+    const readMemberEntriesByPlugin = (member: (typeof contributing)[number]): Map<string, UnknownRecord[]> => {
+        const cached = memberEntriesByPluginCache.get(member);
+        if (cached) return cached;
+        const byPlugin = new Map<string, UnknownRecord[]>();
+        for (const map of declarationMaps(member.projection)) {
+            for (const entry of Object.values(map)) {
+                const record = asRecord(entry);
+                if (!record || typeof record.pluginId !== 'string') continue;
+                let list = byPlugin.get(record.pluginId);
+                if (!list) {
+                    list = [];
+                    byPlugin.set(record.pluginId, list);
+                }
+                list.push(record);
+            }
+        }
+        memberEntriesByPluginCache.set(member, byPlugin);
+        return byPlugin;
+    };
     for (const [pluginId, supplies] of suppliesByPluginId) {
         const selected = selectedOriginsByPluginId.get(pluginId);
         if (!selected) continue;
-        const scopedMember = scopedMembersByMachine?.get(JSON.stringify([selected.serverIdentityId,
-            getPluginMachineExecutionOriginRef(selected).machineId]));
+        const selectedMachineId = getPluginMachineExecutionOriginRef(selected)?.machineId;
+        const scopedMember = selectedMachineId === undefined ? undefined
+            : scopedMembersByMachine?.get(JSON.stringify([selected.serverIdentityId, selectedMachineId]));
         const installed = scopedMember?.projection.installedPackagesById[pluginId];
         const packageOrigin = installed && readPluginUiProjectionEntryExecutionOrigin({ pluginId, executionOrigin: installed.executionOrigin });
-        const selectedMember = packageOrigin && arePluginMachineExecutionOriginsEqual(selected, packageOrigin)
-            ? scopedMember : supplies.find(member => declarationMaps(member.projection).some(map => Object.values(map).some(entry => {
-            const record = asRecord(entry);
-            if (record?.pluginId !== pluginId) return false;
-            const origin = resolveMemberEntryExecutionOrigin(member, record);
-            return origin !== null && getPluginMachineExecutionOriginRef(origin).machineId === member.machineId
-                && arePluginMachineExecutionOriginsEqual(selected, origin);
-        })));
+        let selectedMember: (typeof contributing)[number] | undefined =
+            packageOrigin && arePluginMachineExecutionOriginsEqual(selected, packageOrigin) ? scopedMember : undefined;
+        if (!selectedMember) {
+            for (const member of supplies) {
+                if (selectedMachineId !== undefined && member.machineId !== selectedMachineId) continue;
+                const entries = readMemberEntriesByPlugin(member).get(pluginId);
+                if (entries?.some((record) => {
+                    const origin = resolveMemberEntryExecutionOrigin(member, record);
+                    return origin !== null && getPluginMachineExecutionOriginRef(origin).machineId === member.machineId
+                        && arePluginMachineExecutionOriginsEqual(selected, origin);
+                })) {
+                    selectedMember = member;
+                    break;
+                }
+            }
+        }
         if (selectedMember) selectedMembersByPluginId.set(pluginId, selectedMember);
     }
 

@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   buildOAuthAuthorizationCodeForm,
   buildOAuthAuthorizationCodeUrl,
@@ -18,14 +17,30 @@ export const boatOAuthScopes = [
   'sandbox.fork', 'sandbox.delete', 'ssh', 'exec', 'file.write', 'snapshot.read', 'snapshot.write',
 ] as const;
 
-const credentialToken = z.string().regex(/^[^\s\p{Cc}]+$/u);
-const grantResponse = z.object({
-  token_type: z.string().regex(/^Bearer$/iu),
-  access_token: credentialToken,
-  refresh_token: credentialToken,
-  expires_in: z.number().int().positive(),
-  scope: z.string().optional(),
-});
+const CREDENTIAL_TOKEN_RE = /^[^\s\p{Cc}]+$/u;
+const BEARER_TYPE_RE = /^Bearer$/iu;
+
+type BoatGrantPayload = Readonly<{
+  token_type: string;
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  scope?: string;
+}>;
+
+function parseGrantResponse(value: unknown): BoatGrantPayload | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const { token_type, access_token, refresh_token, expires_in, scope } = obj;
+  if (typeof token_type !== 'string' || !BEARER_TYPE_RE.test(token_type)) return null;
+  if (typeof access_token !== 'string' || !CREDENTIAL_TOKEN_RE.test(access_token)) return null;
+  if (typeof refresh_token !== 'string' || !CREDENTIAL_TOKEN_RE.test(refresh_token)) return null;
+  if (typeof expires_in !== 'number' || !Number.isInteger(expires_in) || expires_in <= 0) return null;
+  if (scope !== undefined && typeof scope !== 'string') return null;
+  return scope === undefined
+    ? { token_type, access_token, refresh_token, expires_in }
+    : { token_type, access_token, refresh_token, expires_in, scope };
+}
 
 function diagnostic(suffix: string, message: string) {
   return { code: 'boat_oauth_' + suffix, severity: 'error' as const, message };
@@ -73,17 +88,17 @@ async function exchange(
   let body: unknown;
   try { body = JSON.parse(new TextDecoder().decode(response.body)); }
   catch { return reconnect; }
-  const grant = grantResponse.safeParse(body);
+  const grant = parseGrantResponse(body);
   // A successful Boat refresh always spends the previous refresh grant.
-  if (!grant.success || grant.data.refresh_token === previous?.refreshToken) return reconnect;
-  const scope = grant.data.scope ?? previous?.scope;
+  if (!grant || grant.refresh_token === previous?.refreshToken) return reconnect;
+  const scope = grant.scope ?? previous?.scope;
   if (scope === undefined || scope === null) return reconnect;
   if (requiredScopes && !coversScopes(scope, requiredScopes)) return reconnect;
-  const expiresAt = Date.now() + grant.data.expires_in * 1_000;
+  const expiresAt = Date.now() + grant.expires_in * 1_000;
   if (!Number.isSafeInteger(expiresAt)) return reconnect;
   await Promise.all([
-    store.set('token', grant.data.access_token, { signal }),
-    store.set('refreshToken', grant.data.refresh_token, { signal }),
+    store.set('token', grant.access_token, { signal }),
+    store.set('refreshToken', grant.refresh_token, { signal }),
     store.set('expiresAtMs', String(expiresAt), { signal }),
     store.set('scope', scope, { signal }),
   ]);

@@ -47,6 +47,7 @@ async function assertContainedNoFollowPath(params: Readonly<{
   targetPath: string;
   label: string;
   physicalProjectRoot?: string;
+  verifiedDirs?: Set<string>;
 }>): Promise<void> {
   const projectRoot = resolve(params.projectRoot);
   const targetPath = resolve(params.targetPath);
@@ -55,19 +56,29 @@ async function assertContainedNoFollowPath(params: Readonly<{
   }
 
   const physicalProjectRoot = params.physicalProjectRoot ?? await realpath(projectRoot);
-  const physicalAncestor = await realpathNearestExistingAncestor(targetPath);
-  if (!isCanonicalAbsolutePathInsideRoot(physicalProjectRoot, physicalAncestor)) {
-    throw new Error(`${params.label} resolves outside the physical plugin root`);
+  const parentVerified = params.verifiedDirs !== undefined && params.verifiedDirs.has(dirname(targetPath));
+  if (!parentVerified) {
+    const physicalAncestor = await realpathNearestExistingAncestor(targetPath);
+    if (!isCanonicalAbsolutePathInsideRoot(physicalProjectRoot, physicalAncestor)) {
+      throw new Error(`${params.label} resolves outside the physical plugin root`);
+    }
   }
 
   const relativeTargetPath = relative(projectRoot, targetPath);
+  const segments = relativeTargetPath ? relativeTargetPath.split(sep) : [];
   let currentPath = projectRoot;
-  for (const segment of relativeTargetPath ? relativeTargetPath.split(sep) : []) {
-    currentPath = join(currentPath, segment);
+  for (let i = 0; i < segments.length; i += 1) {
+    currentPath = join(currentPath, segments[i]!);
+    if (i < segments.length - 1 && params.verifiedDirs?.has(currentPath)) {
+      continue;
+    }
     try {
       const stats = await lstat(currentPath);
       if (stats.isSymbolicLink()) {
         throw new Error(`${params.label} contains a symbolic link`);
+      }
+      if (stats.isDirectory()) {
+        params.verifiedDirs?.add(currentPath);
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') break;
@@ -229,15 +240,33 @@ async function cleanupOutputManifest(
     physicalProjectRoot,
   });
 
-  const removableOutputPaths: string[] = [];
-  for (const outputRelativePath of manifest.outputs) {
-    if (retained?.has(outputRelativePath)) continue;
+  const verifiedDirs = new Set<string>([projectRoot]);
+  const candidateOutputs = manifest.outputs.filter((outputRelativePath) => !retained?.has(outputRelativePath));
+  // Verify each unique parent directory chain once before checking leaf files in parallel
+  // so concurrent file checks do not repeat identical ancestor lstat/realpath walks.
+  const uniqueParentDirs = new Set<string>();
+  for (const outputRelativePath of candidateOutputs) {
+    const parentDir = dirname(resolve(projectRoot, ...outputRelativePath.split('/')));
+    if (parentDir !== projectRoot) uniqueParentDirs.add(parentDir);
+  }
+  const sortedParentDirs = [...uniqueParentDirs].sort((left, right) => left.length - right.length);
+  for (const parentDir of sortedParentDirs) {
+    await assertContainedNoFollowPath({
+      projectRoot,
+      targetPath: parentDir,
+      label: `Plugin daemon output manifest directory '${relative(projectRoot, parentDir)}'`,
+      physicalProjectRoot,
+      verifiedDirs,
+    });
+  }
+  const checkedOutputs = await Promise.all(candidateOutputs.map(async (outputRelativePath) => {
     const outputPath = resolve(projectRoot, ...outputRelativePath.split('/'));
     await assertContainedNoFollowPath({
       projectRoot,
       targetPath: outputPath,
       label: `Plugin daemon output manifest path '${outputRelativePath}'`,
       physicalProjectRoot,
+      verifiedDirs,
     });
     try {
       const outputStat = await lstat(outputPath);
@@ -247,20 +276,21 @@ async function cleanupOutputManifest(
       if (!isCanonicalAbsolutePathInsideRoot(physicalProjectRoot, await realpath(outputPath))) {
         throw new Error(`Plugin daemon output manifest path escaped its physical project root: '${outputRelativePath}'`);
       }
-      removableOutputPaths.push(outputPath);
+      return outputPath;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') continue;
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
       throw error;
     }
-  }
+  }));
+  const removableOutputPaths = checkedOutputs.filter((path): path is string => path !== null);
 
-  for (const outputPath of removableOutputPaths) {
+  await Promise.all(removableOutputPaths.map(async (outputPath) => {
     try {
       await unlink(outputPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
     }
-  }
+  }));
   if (retained && relativePath === PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH) return;
   await unlink(outputManifestPath);
 }

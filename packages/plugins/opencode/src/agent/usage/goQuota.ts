@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import { QuotaFetchError, readConnectedAccountQuotaHttp, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createMachineProvisionerApiKeyAccount } from '@happier-dev/plugin-sdk/machine-provisioners';
 
@@ -6,13 +5,29 @@ export const OPEN_CODE_GO_ACCOUNT_ID = 'opencode-go';
 export const OPEN_CODE_GO_ORIGIN = 'https://opencode.ai';
 const usageUrl = `${OPEN_CODE_GO_ORIGIN}/inference/go/v1/usage`;
 const subscriptionRequiredCode = 'opencode_go_subscription_required';
-const entitlementError = z.object({ type: z.literal('error'), error: z.object({ type: z.literal('EntitlementError') }) });
-const usageEnvelope = z.object({ usage: z.record(z.string(), z.unknown()) });
-const usageWindow = z.object({
-  status: z.enum(['ok', 'rate-limited']),
-  percent: z.number().int().min(0).max(100),
-  resetsAt: z.iso.datetime({ offset: true }),
-});
+const ISO_DATETIME_OFFSET_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isEntitlementError(value: unknown): boolean {
+  return isPlainRecord(value)
+    && value.type === 'error'
+    && isPlainRecord(value.error)
+    && value.error.type === 'EntitlementError';
+}
+
+function parseUsageWindow(value: unknown): Readonly<{ status: 'ok' | 'rate-limited'; percent: number; resetsAtMs: number }> | null {
+  if (!isPlainRecord(value)) return null;
+  const { status, percent, resetsAt } = value;
+  if (status !== 'ok' && status !== 'rate-limited') return null;
+  if (typeof percent !== 'number' || !Number.isInteger(percent) || percent < 0 || percent > 100) return null;
+  if (typeof resetsAt !== 'string' || !ISO_DATETIME_OFFSET_RE.test(resetsAt)) return null;
+  const resetsAtMs = Date.parse(resetsAt);
+  if (!Number.isFinite(resetsAtMs)) return null;
+  return { status, percent, resetsAtMs };
+}
 
 const windows = [
   { id: 'rolling', label: '5-hour allowance', windowDurationMs: 5 * 60 * 60 * 1_000 },
@@ -21,15 +36,13 @@ const windows = [
 ] as const;
 
 function readLimits(payload: unknown) {
-  const parsed = usageEnvelope.safeParse(payload);
-  if (!parsed.success) return [];
+  if (!isPlainRecord(payload) || !isPlainRecord(payload.usage)) return [];
+  const usage = payload.usage;
   return windows.flatMap(window => {
-    const { id } = window;
-    const meter = usageWindow.safeParse(parsed.data.usage[id]);
-    if (!meter.success) return [];
-    const { percent, resetsAt, status } = meter.data;
-    return [{ ...window, unit: 'unknown' as const, utilizationPct: percent, resetsAtMs: Date.parse(resetsAt),
-      isExhausted: status === 'rate-limited' }];
+    const meter = parseUsageWindow(usage[window.id]);
+    if (!meter) return [];
+    return [{ ...window, unit: 'unknown' as const, utilizationPct: meter.percent, resetsAtMs: meter.resetsAtMs,
+      isExhausted: meter.status === 'rate-limited' }];
   });
 }
 
@@ -45,7 +58,7 @@ const goAccount = createMachineProvisionerApiKeyAccount({
     read: payload => readLimits(payload).length
       ? { status: 'connected', credentialKind: 'token', displayName: 'OpenCode Go', scopes: [] }
       : undefined,
-    rejection: (status, payload) => status === 403 && entitlementError.safeParse(payload).success
+    rejection: (status, payload) => status === 403 && isEntitlementError(payload)
       ? { status: 'rejected', diagnostic: { code: subscriptionRequiredCode, severity: 'error',
         message: 'This key cannot read an OpenCode Go subscription. Confirm the subscription and key in OpenCode Console.' } }
       : undefined,
@@ -76,7 +89,7 @@ export const openCodeGoQuotaRuntime: ConnectedAccountRuntime = {
         if (response.status !== 403) return undefined;
         try {
           const error: unknown = JSON.parse(new TextDecoder().decode(response.body));
-          return entitlementError.safeParse(error).success ? subscriptionRequiredCode : undefined;
+          return isEntitlementError(error) ? subscriptionRequiredCode : undefined;
         } catch { return undefined; }
       },
     });

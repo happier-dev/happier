@@ -13,7 +13,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 
-import { readReleaseLessDeclarationListSummary } from './currentDeclaration';
+import { readReleaseLessDeclarationListSummary, readReleaseLessDeclarationsV2 } from './currentDeclaration';
 import { readDeclarationIntentIdentitiesTx, type DeclarationIntentIdentity } from './declarationReadRows';
 
 export type StoredMaterializationRow = Readonly<{
@@ -350,29 +350,72 @@ export async function resolveCurrentClaimablePluginMachineMaterializationsTx(par
             }
         }
     }
-    const releasesByRef = new Map(
-        releases.map((release) => [`${release.pluginId}\0${release.version}`, release] as const),
-    );
-    return [...new Map(rows.map(row => [JSON.stringify([row.machineId, row.materializationId]), row])).values()].flatMap((row) => {
+    const releaseFactsByRef = new Map<
+        string,
+        ReturnType<typeof releaseCorrespondenceFactsFromRow>
+    >();
+    for (const release of releases) {
+        const refKey = `${release.pluginId}\0${release.version}`;
+        try {
+            releaseFactsByRef.set(refKey, releaseCorrespondenceFactsFromRow(release));
+        } catch {
+            releaseFactsByRef.set(refKey, null);
+        }
+    }
+    // Parse each release-less intent once per pluginId and index by machineId
+    // instead of re-parsing the full machine array on every materialization row (O(M^2) -> O(M)).
+    const releaseLessVersionsByPluginId = new Map<
+        string,
+        Readonly<{ byMachineId: ReadonlyMap<string, string>; legacyVersion: string | null; hasMachines: boolean }> | null
+    >();
+    for (const [pluginId, intent] of intentsByPluginId) {
+        if (intent.desiredVersion !== null) {
+            releaseLessVersionsByPluginId.set(pluginId, null);
+            continue;
+        }
+        const parsed = readReleaseLessDeclarationsV2(intent.releaseLessDeclaration, pluginId);
+        const byMachineId = new Map<string, string>();
+        for (const entry of parsed.machines) {
+            if (!byMachineId.has(entry.machineId)) {
+                byMachineId.set(entry.machineId, entry.declaration.manifest.version);
+            }
+        }
+        releaseLessVersionsByPluginId.set(pluginId, {
+            byMachineId,
+            legacyVersion: parsed.legacyDeclaration?.manifest.version ?? null,
+            hasMachines: parsed.machines.length > 0,
+        });
+    }
+    const dedupedRows = new Map<string, StoredMaterializationRow>();
+    for (const row of rows) {
+        dedupedRows.set(`${row.machineId.length}:${row.machineId}\0${row.materializationId}`, row);
+    }
+    const admitted: Array<PluginMachineMaterializationV1 & { machineInstallationId: string }> = [];
+    for (const row of dedupedRows.values()) {
         try {
             const machineInstallationId = installationsByMachineId.get(row.machineId);
-            if (machineInstallationId === undefined) return [];
+            if (machineInstallationId === undefined) continue;
             const materialization = { ...materializationFromRow(row), machineInstallationId };
             if (!materialization.portableRelease) {
-                return releaseLessDeclarationDigestForMaterialization(
-                    materialization,
-                    intentsByPluginId.get(materialization.pluginId),
-                ) === null ? [] : [materialization];
+                const summary = releaseLessVersionsByPluginId.get(materialization.pluginId);
+                if (!summary) continue;
+                const expectedVersion = summary.hasMachines
+                    ? summary.byMachineId.get(materialization.machineId)
+                    : summary.legacyVersion;
+                if (expectedVersion === materialization.version) {
+                    admitted.push(materialization);
+                }
+                continue;
             }
-            const release = releasesByRef.get(`${row.pluginId}\0${row.version}`);
-            const facts = release ? releaseCorrespondenceFactsFromRow(release) : null;
-            return facts && isExactPluginMachineMaterializationReleaseCorrespondenceV1(materialization, facts)
-                ? [materialization]
-                : [];
+            const facts = releaseFactsByRef.get(`${row.pluginId}\0${row.version}`) ?? null;
+            if (facts && isExactPluginMachineMaterializationReleaseCorrespondenceV1(materialization, facts)) {
+                admitted.push(materialization);
+            }
         } catch {
-            return [];
+            // Invalid persisted row is excluded fail-closed.
         }
-    });
+    }
+    return admitted;
 }
 
 /**

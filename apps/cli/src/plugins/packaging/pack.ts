@@ -457,13 +457,50 @@ async function collectSelectedFiles(params: Readonly<{
   selectors: readonly string[];
 }>): Promise<readonly string[]> {
   const selected = new Set<string>();
+  const verifiedDirs = new Set<string>();
 
-  async function visit(relativePath: string): Promise<void> {
+  async function visitDirectory(relativeDir: string, absoluteDir: string): Promise<void> {
+    const entries = await readdir(absoluteDir, { withFileTypes: true });
+    const subdirs: Array<readonly [string, string]> = [];
+    for (const entry of entries) {
+      const childRelative = `${relativeDir}/${entry.name}`;
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Plugin selected files contain unsupported symbolic link '${childRelative}'`);
+      }
+      if (entry.isFile()) {
+        selected.add(childRelative);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        subdirs.push([childRelative, join(absoluteDir, entry.name)] as const);
+        continue;
+      }
+      const stat = await lstat(join(absoluteDir, entry.name));
+      if (stat.isSymbolicLink()) {
+        throw new Error(`Plugin selected files contain unsupported symbolic link '${childRelative}'`);
+      }
+      if (stat.isFile()) {
+        selected.add(childRelative);
+      } else if (stat.isDirectory()) {
+        subdirs.push([childRelative, join(absoluteDir, entry.name)] as const);
+      } else {
+        throw new Error(`Plugin selected path is not a regular file or directory: ${childRelative}`);
+      }
+    }
+    if (subdirs.length > 0) {
+      await Promise.all(subdirs.map(([childRelative, childAbsolute]) => visitDirectory(childRelative, childAbsolute)));
+    }
+  }
+
+  async function visitSelector(relativePath: string): Promise<void> {
     const segments = relativePath.split('/');
     let absolutePath = params.packageRootPath;
     let stat: Awaited<ReturnType<typeof lstat>> | undefined;
-    for (const segment of segments) {
-      absolutePath = join(absolutePath, segment);
+    for (let i = 0; i < segments.length; i += 1) {
+      absolutePath = join(absolutePath, segments[i]!);
+      if (i < segments.length - 1 && verifiedDirs.has(absolutePath)) {
+        continue;
+      }
       try {
         stat = await lstat(absolutePath);
       } catch (error) {
@@ -475,6 +512,9 @@ async function collectSelectedFiles(params: Readonly<{
       if (stat.isSymbolicLink()) {
         throw new Error(`Plugin selected files contain unsupported symbolic link '${relativePath}'`);
       }
+      if (stat.isDirectory()) {
+        verifiedDirs.add(absolutePath);
+      }
     }
     if (!stat) throw new Error(`package.json files entry does not exist: ${relativePath}`);
     if (stat.isFile()) {
@@ -484,14 +524,11 @@ async function collectSelectedFiles(params: Readonly<{
     if (!stat.isDirectory()) {
       throw new Error(`Plugin selected path is not a regular file or directory: ${relativePath}`);
     }
-    const entries = await readdir(absolutePath, { withFileTypes: true });
-    for (const entry of entries) {
-      await visit(`${relativePath}/${entry.name}`);
-    }
+    await visitDirectory(relativePath, absolutePath);
   }
 
-  await visit('package.json');
-  for (const selector of params.selectors) await visit(selector);
+  await visitSelector('package.json');
+  for (const selector of params.selectors) await visitSelector(selector);
   return Object.freeze([...selected].sort(compareCodeUnits));
 }
 
@@ -548,17 +585,36 @@ function filterInternalPluginPackFiles(params: Readonly<{
 async function collectStagedArchiveEntries(stagingDir: string): Promise<readonly string[]> {
   const entries: string[] = [];
 
-  async function visit(relativePath: string): Promise<void> {
+  async function visitDirectory(relativePath: string, absolutePath: string): Promise<void> {
     entries.push(relativePath);
-    const absolutePath = join(stagingDir, ...relativePath.split('/'));
-    const stat = await lstat(absolutePath);
-    if (!stat.isDirectory()) return;
-    for (const child of await readdir(absolutePath, { withFileTypes: true })) {
-      await visit(`${relativePath}/${child.name}`);
+    const children = await readdir(absolutePath, { withFileTypes: true });
+    const subdirs: Array<readonly [string, string]> = [];
+    for (const child of children) {
+      const childRelative = `${relativePath}/${child.name}`;
+      if (child.isDirectory()) {
+        subdirs.push([childRelative, join(absolutePath, child.name)] as const);
+      } else if (child.isFile() || child.isSymbolicLink()) {
+        entries.push(childRelative);
+      } else {
+        const childAbsolute = join(absolutePath, child.name);
+        if ((await lstat(childAbsolute)).isDirectory()) {
+          subdirs.push([childRelative, childAbsolute] as const);
+        } else {
+          entries.push(childRelative);
+        }
+      }
+    }
+    if (subdirs.length > 0) {
+      await Promise.all(subdirs.map(([childRelative, childAbsolute]) => visitDirectory(childRelative, childAbsolute)));
     }
   }
 
-  await visit('package');
+  const rootAbsolute = join(stagingDir, 'package');
+  if ((await lstat(rootAbsolute)).isDirectory()) {
+    await visitDirectory('package', rootAbsolute);
+  } else {
+    entries.push('package');
+  }
   return Object.freeze(entries.sort(compareCodeUnits));
 }
 
@@ -909,7 +965,11 @@ export async function packLocalPlugin(params: Readonly<{
       };
     }
 
-    if (await pathExists(resolvedArchivePath)) {
+    const [archiveExists, digestExists] = await Promise.all([
+      pathExists(resolvedArchivePath),
+      pathExists(digestPath),
+    ]);
+    if (archiveExists) {
       return {
         ok: false,
         diagnostics: [
@@ -918,7 +978,7 @@ export async function packLocalPlugin(params: Readonly<{
       };
     }
 
-    if (await pathExists(digestPath)) {
+    if (digestExists) {
       return {
         ok: false,
         diagnostics: [
@@ -962,11 +1022,15 @@ export async function packLocalPlugin(params: Readonly<{
       const filteredPackFiles = filterInternalPluginPackFiles({
         selectedFiles,
       });
-      for (const selectedFile of filteredPackFiles.files) {
-        const destination = join(stagedRoot, ...selectedFile.split('/'));
-        await mkdir(dirname(destination), { recursive: true });
-        await cp(join(resolvedSource.pluginRootPath, ...selectedFile.split('/')), destination, { force: true });
-      }
+      const stagedParentDirs = new Set<string>();
+      const copyPairs = filteredPackFiles.files.map((selectedFile) => {
+        const segments = selectedFile.split('/');
+        const destination = join(stagedRoot, ...segments);
+        stagedParentDirs.add(dirname(destination));
+        return [join(resolvedSource.pluginRootPath, ...segments), destination] as const;
+      });
+      await Promise.all([...stagedParentDirs].map((dir) => mkdir(dir, { recursive: true })));
+      await Promise.all(copyPairs.map(([sourcePath, destination]) => cp(sourcePath, destination, { force: true })));
       const stagedManifestPath = join(stagedRoot, '.happier-plugin', 'plugin.json');
       if (resolvedSource.authorEntryPath === null && !selectedFiles.includes('.happier-plugin/plugin.json')) {
         throw new Error('package.json files must select .happier-plugin/plugin.json');

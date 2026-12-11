@@ -45,7 +45,30 @@ export async function observePluginConfigurationActivation(params: Readonly<{
         const demands = new Set<string>();
         const refs = [...new Map(selected.flatMap(target => target.manifest.activation?.configuration?.accountCollections ?? [])
             .map(ref => [collectionKey(ref), ref])).values()];
-        if (refs.length > 0) {
+        const collectionTargets: ActivationTarget[] = [];
+        const directTargets: ActivationTarget[] = [];
+        for (const target of selected) {
+            if (target.manifest.activation?.configuration?.accountCollections?.length) collectionTargets.push(target);
+            else directTargets.push(target);
+        }
+        const probeTargetDemand = async (target: ActivationTarget): Promise<void> => {
+            const kinds = target.manifest.activation?.configuration?.artifactKinds;
+            if (kinds?.length && !demands.has(target.pluginId)) {
+                try {
+                    if (await params.readArtifactKindDemand(kinds, params.signal)) demands.add(target.pluginId);
+                } catch {
+                    demands.add(target.pluginId);
+                }
+            }
+            if (!target.manifest.activation?.configuration?.automationEventSources || demands.has(target.pluginId)) return;
+            try {
+                if (await params.readAutomationEventSourceDemand(target.pluginId, params.signal)) demands.add(target.pluginId);
+            } catch {
+                demands.add(target.pluginId);
+            }
+        };
+        const checkCollections = async (): Promise<void> => {
+            if (refs.length === 0) return;
             try {
                 const owner = selected[0]!;
                 const occurrenceId = params.readOccurrenceId(owner.pluginId);
@@ -66,29 +89,22 @@ export async function observePluginConfigurationActivation(params: Readonly<{
                     watchedCollections.add(key);
                 }
                 const present = new Set(presence.collections.filter(row => row.present).map(collectionKey));
-                for (const target of selected) if (target.manifest.activation?.configuration?.accountCollections
+                for (const target of collectionTargets) if (target.manifest.activation?.configuration?.accountCollections
                     ?.some(ref => present.has(collectionKey(ref)))) demands.add(target.pluginId);
             } catch {
                 // Unavailable is unknown, never empty. In particular an older
                 // Home keeps today's eager activation and provider recovery.
-                for (const target of selected) if (target.manifest.activation?.configuration?.accountCollections?.length) demands.add(target.pluginId);
+                for (const target of collectionTargets) demands.add(target.pluginId);
             }
-        }
-        for (const target of selected) {
-            const kinds = target.manifest.activation?.configuration?.artifactKinds;
-            if (kinds?.length && !demands.has(target.pluginId)) {
-                try {
-                    if (await params.readArtifactKindDemand(kinds, params.signal)) demands.add(target.pluginId);
-                } catch {
-                    demands.add(target.pluginId);
-                }
-            }
-            if (!target.manifest.activation?.configuration?.automationEventSources || demands.has(target.pluginId)) continue;
-            try {
-                if (await params.readAutomationEventSourceDemand(target.pluginId, params.signal)) demands.add(target.pluginId);
-            } catch {
-                demands.add(target.pluginId);
-            }
+        };
+        await Promise.all([
+            checkCollections(),
+            ...directTargets.map(probeTargetDemand),
+        ]);
+        if (!current()) return;
+        const remainingCollectionTargets = collectionTargets.filter(target => !demands.has(target.pluginId));
+        if (remainingCollectionTargets.length > 0) {
+            await Promise.all(remainingCollectionTargets.map(probeTargetDemand));
         }
         if (!current()) return;
         // One exact declared registration demands the complete existing target.

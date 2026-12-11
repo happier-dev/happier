@@ -12,11 +12,63 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPermanentRequestStatus } from '@happier-dev/plugin-sdk/http';
-import { z } from 'zod';
 import { fetchKimiQuota } from './quota.js';
 import { requestKimiModels } from './models.js';
 import { KIMI_CODE_API_KEY_ENV, KIMI_CODE_API_BASE_ENV, KIMI_CODE_ANTHROPIC_BASE_ENV, KIMI_SELECTED_CODE_API_KEY_ENV } from './service.js';
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isValidUrlString(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  try { new URL(value); return true; } catch { return false; }
+}
+
+function parseDeviceAuthorizationResponse(value: unknown) {
+  if (!isPlainRecord(value)) return null;
+  const { device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval } = value;
+  if (typeof device_code !== 'string' || device_code.length < 1) return null;
+  if (typeof user_code !== 'string' || user_code.length < 1) return null;
+  if (!isValidUrlString(verification_uri)) return null;
+  if (verification_uri_complete !== undefined && !isValidUrlString(verification_uri_complete)) return null;
+  if (typeof expires_in !== 'number' || !Number.isFinite(expires_in) || expires_in <= 0) return null;
+  if (typeof interval !== 'number' || !Number.isFinite(interval) || interval <= 0) return null;
+  return { device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval };
+}
+
+function parseDeviceTokenResponse(value: unknown) {
+  if (!isPlainRecord(value)) return null;
+  const { access_token, refresh_token, scope, token_type } = value;
+  const expires_in = Number(value.expires_in);
+  if (typeof access_token !== 'string' || access_token.length < 1) return null;
+  if (typeof refresh_token !== 'string' || refresh_token.length < 1) return null;
+  if (!Number.isFinite(expires_in) || expires_in <= 0) return null;
+  if (scope !== undefined && typeof scope !== 'string') return null;
+  if (token_type !== undefined && typeof token_type !== 'string') return null;
+  return { access_token, refresh_token, expires_in, scope, token_type };
+}
+
+function parseIdentityResponse(value: unknown) {
+  if (!isPlainRecord(value)) return null;
+  const { user_id, email, nickname } = value;
+  if (typeof user_id !== 'string' || user_id.length < 1) return null;
+  if (email !== undefined && typeof email !== 'string') return null;
+  if (nickname !== undefined && typeof nickname !== 'string') return null;
+  return { user_id, email, nickname };
+}
+
+function parseRefreshTokenResponse(value: unknown) {
+  if (!isPlainRecord(value)) return null;
+  const { access_token, refresh_token, scope, token_type } = value;
+  const expires_in = Number(value.expires_in);
+  if (typeof access_token !== 'string' || access_token.length < 1) return null;
+  if (refresh_token !== undefined && (typeof refresh_token !== 'string' || refresh_token.length < 1)) return null;
+  if (!Number.isFinite(expires_in) || expires_in <= 0) return null;
+  if (scope !== undefined && typeof scope !== 'string') return null;
+  if (token_type !== undefined && typeof token_type !== 'string') return null;
+  return { access_token, refresh_token, expires_in, scope, token_type };
+}
 export const KIMI_OAUTH_CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098';
 export const KIMI_ACCESS_TOKEN_ENV = 'HAPPIER_KIMI_ACCESS_TOKEN';
 type ReadContext = Parameters<ConnectedAccountRuntime['status']>[0];
@@ -167,9 +219,8 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
         const result = await requestDeviceGrantStep({ http: context.services.http, headers: { 'X-Msh-Device-Id': deviceId }, url: `${region.authBase}/api/oauth/device_authorization`,
           fields: { client_id: KIMI_OAUTH_CLIENT_ID }, pollIntervalMs: 0,
           async parseSuccess(body) {
-            const result = z.object({ device_code: z.string().min(1), user_code: z.string().min(1), verification_uri: z.url(), verification_uri_complete: z.url().optional(), expires_in: z.number().positive(), interval: z.number().positive() }).safeParse(body);
-            if (!result.success) return { status: 'unavailable' as const, diagnostic: diagnostic('kimi_device_response_invalid') };
-            const data = result.data;
+            const data = parseDeviceAuthorizationResponse(body);
+            if (!data) return { status: 'unavailable' as const, diagnostic: diagnostic('kimi_device_response_invalid') };
             await Promise.all(Object.entries({ deviceCode: data.device_code, deviceId, devicePollIntervalMs: String(data.interval * 1000), apiBase: region.apiBase }).map(([key, value]) => context.attemptCredentials.set(key, value, options)));
             return { status: 'awaitingDeviceAuthorization' as const, verificationUri: data.verification_uri,
               ...(data.verification_uri_complete ? { verificationUriComplete: data.verification_uri_complete } : {}),
@@ -190,9 +241,8 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
         const result = await requestDeviceGrantStep<ConnectedAccountAuthCompletionResult>({ http: context.services.http, headers: { 'X-Msh-Device-Id': deviceId }, url: `${authBase}/api/oauth/token`,
           fields: { grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: KIMI_OAUTH_CLIENT_ID, device_code: code }, pollIntervalMs: interval,
           async parseSuccess(body) {
-            const parsed = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.coerce.number().positive(), scope: z.string().optional(), token_type: z.string().optional() }).safeParse(body);
-            if (!parsed.success) return { status: 'unavailable', diagnostic: diagnostic('kimi_token_response_invalid') };
-            const token = parsed.data;
+            const token = parseDeviceTokenResponse(body);
+            if (!token) return { status: 'unavailable', diagnostic: diagnostic('kimi_token_response_invalid') };
             const entries = Object.entries({ accessToken: token.access_token, refreshToken: token.refresh_token, credentialKind: 'oauth', apiKind: 'code', oauthHost: authBase,
               expiresAtMs: String(context.invokedAtMs + token.expires_in * 1000), ...(token.scope === undefined ? {} : { scope: token.scope }), ...(token.token_type === undefined ? {} : { tokenType: token.token_type }) });
             await Promise.all([
@@ -230,9 +280,8 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
           headers: { Authorization: `Bearer ${token}`, ...(deviceId ? { 'X-Msh-Device-Id': deviceId } : {}) } }, { signal });
         signal.throwIfAborted();
         if (response.status !== 200) return { status: 'unavailable', diagnostic: { ...diagnostic('kimi_identity_unavailable'), details: { providerHttpStatus: response.status } } };
-        const identity = z.object({ user_id: z.string().min(1), email: z.string().optional(), nickname: z.string().optional() }).safeParse(JSON.parse(new TextDecoder().decode(response.body)));
-        if (!identity.success) return { status: 'unavailable', diagnostic: diagnostic('kimi_identity_response_invalid') };
-        const data = identity.data;
+        const data = parseIdentityResponse(JSON.parse(new TextDecoder().decode(response.body)));
+        if (!data) return { status: 'unavailable', diagnostic: diagnostic('kimi_identity_response_invalid') };
         return { ...await health(context), providerIdentity: { accountId: data.user_id, ...(data.email ? { email: data.email } : {}) }, displayName: data.nickname || data.email || 'Kimi Code' };
       } catch {
         signal.throwIfAborted();
@@ -265,10 +314,10 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
         return { status: failure.kind === 'invalid_grant' ? 'reconnectRequired' : 'outcomeUnknown',
           diagnostic: { ...diagnostic('kimi_refresh_failed'), details: { providerHttpStatus: response.status, credentialRefreshFailureKind: failure.kind, ...(failure.providerErrorCode ? { providerErrorCode: failure.providerErrorCode } : {}) } } };
       }
-      const schema = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1).optional(), expires_in: z.coerce.number().finite().positive(), scope: z.string().optional(), token_type: z.string().optional() });
       let data;
-      try { data = schema.parse(JSON.parse(new TextDecoder().decode(response.body))); }
+      try { data = parseRefreshTokenResponse(JSON.parse(new TextDecoder().decode(response.body))); }
       catch { return { status: 'outcomeUnknown', diagnostic: diagnostic('kimi_token_response_invalid') }; }
+      if (!data) return { status: 'outcomeUnknown', diagnostic: diagnostic('kimi_token_response_invalid') };
       const expiresAt = context.invokedAtMs + data.expires_in * 1000;
       await Promise.all([
         context.stagedCredentials.set('accessToken', data.access_token, options),
