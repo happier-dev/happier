@@ -1,4 +1,5 @@
-import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import type { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionStatusById } from '@/session/transport/http/sessionStatusHttp';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
 import type { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 
@@ -43,8 +44,7 @@ export async function archiveSessionOnceInactive(params: Readonly<{
       // that completed between the rejected Archive and the subscription.
       events ??= openSessionEventSource(params);
       const observedRevision = revision ?? events.currentRevision();
-      const rawSession = await fetchSessionByIdCompat({
-        reason: 'session-control',
+      const rawSession = await fetchSessionStatusById({
         token: params.token,
         sessionId: params.sessionId,
         serverFeaturesSnapshot: params.serverFeaturesSnapshot,

@@ -1,7 +1,7 @@
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { AutomationTemplateRetainedSessionV1 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionStatusById } from '@/session/transport/http/sessionStatusHttp';
 import { resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 
@@ -9,7 +9,7 @@ import { resolveSessionEncryptionContextFromCredentials,
 export async function resolveAutomationTemplateRetainedSession(params: Readonly<{
   credentials: StoredCredentials; sessionId: string; signal?: AbortSignal;
 }>): Promise<AutomationTemplateRetainedSessionV1 | null> {
-  const session = await fetchSessionById({ reason: 'session-content', token: params.credentials.token, sessionId: params.sessionId,
+  const session = await fetchSessionStatusById({ token: params.credentials.token, sessionId: params.sessionId,
     ...(params.signal ? { signal: params.signal } : {}) });
   params.signal?.throwIfAborted();
   if (!session || session.id !== params.sessionId) return null;

@@ -1,0 +1,177 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { db } from "@/storage/db";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { registerSessionListingRoutes } from "./session/registerSessionListingRoutes";
+
+describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-w86-wire-",
+            initAuth: true,
+            initEncrypt: true,
+            initFiles: false,
+        });
+    }, 180_000);
+
+    afterAll(async () => {
+        await harness?.close();
+    });
+
+    it("serves slim GET /v2/sessions/:sessionId?projection=status (-95%+ wire bytes) with ETag/304, mutation invalidation, and fail-closed auth", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+        });
+        const owner = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain", name: "W86 Owner" },
+        });
+        const stranger = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain", name: "W86 Stranger" },
+        });
+        const heavyMetadata = JSON.stringify({
+            path: "/workspace/monorepo",
+            host: "dev-box-01",
+            summary: "m".repeat(16_384),
+        });
+        const heavyAgentState = JSON.stringify({
+            controlledByUser: false,
+            transcriptPreview: "a".repeat(16_384),
+        });
+        const session = await db.session.create({
+            data: {
+                tag: `w86-status-${randomUUID()}`,
+                accountId: owner.id,
+                encryptionMode: "plain",
+                active: true,
+                metadata: heavyMetadata,
+                metadataVersion: 3,
+                agentState: heavyAgentState,
+                agentStateVersion: 5,
+            },
+        });
+        const ownerToken = await createAccountTokenForTests(owner.id, { kind: "account", authority: "present_user" });
+        const strangerToken = await createAccountTokenForTests(stranger.id, { kind: "account", authority: "present_user" });
+        const ownerHeaders = { authorization: `Bearer ${ownerToken}` };
+
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async (app) => {
+            const fullRes = await app.inject({
+                method: "GET",
+                url: `/v2/sessions/${session.id}`,
+                headers: ownerHeaders,
+            });
+            expect(fullRes.statusCode).toBe(200);
+            expect(fullRes.rawPayload.byteLength).toBeGreaterThan(32_000);
+
+            const statusRes = await app.inject({
+                method: "GET",
+                url: `/v2/sessions/${session.id}?projection=status`,
+                headers: ownerHeaders,
+            });
+            expect(statusRes.statusCode, `status body: ${statusRes.body}`).toBe(200);
+            expect(statusRes.rawPayload.byteLength).toBeLessThan(1_000);
+            expect(statusRes.rawPayload.byteLength / fullRes.rawPayload.byteLength).toBeLessThan(0.05);
+
+            const body = statusRes.json() as { session: Record<string, unknown> };
+            expect(body.session.id).toBe(session.id);
+            expect(body.session.active).toBe(true);
+            expect(body.session.encryptionMode).toBe("plain");
+            expect(body.session.metadataVersion).toBe(3);
+            expect(body.session.agentStateVersion).toBe(5);
+            expect("metadata" in body.session).toBe(false);
+            expect("agentState" in body.session).toBe(false);
+            expect("ownerMetadata" in body.session).toBe(false);
+
+            const etag = String(statusRes.headers.etag ?? "");
+            expect(etag).toMatch(/^"[a-f0-9]{64}"$/);
+
+            const notModified = await app.inject({
+                method: "GET",
+                url: `/v2/sessions/${session.id}?projection=status`,
+                headers: { ...ownerHeaders, "if-none-match": etag },
+            });
+            expect(notModified.statusCode).toBe(304);
+            expect(notModified.rawPayload.byteLength).toBe(0);
+
+            // Real active transition invalidates ETag immediately
+            await db.session.update({
+                where: { id: session.id },
+                data: { active: false },
+            });
+            const afterStop = await app.inject({
+                method: "GET",
+                url: `/v2/sessions/${session.id}?projection=status`,
+                headers: { ...ownerHeaders, "if-none-match": etag },
+            });
+            expect(afterStop.statusCode).toBe(200);
+            expect((afterStop.json() as { session: { active: boolean } }).session.active).toBe(false);
+            expect(afterStop.headers.etag).not.toBe(etag);
+
+            // Fail-closed authorization for non-owner
+            const strangerRes = await app.inject({
+                method: "GET",
+                url: `/v2/sessions/${session.id}?projection=status`,
+                headers: { authorization: `Bearer ${strangerToken}` },
+            });
+            expect(strangerRes.statusCode).toBe(404);
+        }, { authentication: "real" });
+    });
+
+    it("emits single-pass strong ETag and 304 (0 body bytes) on /v2/sessions and /v2/sessions/active with immediate invalidation", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+        });
+        const owner = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain", name: "W86 List Owner" },
+        });
+        const session = await db.session.create({
+            data: {
+                tag: `w86-list-${randomUUID()}`,
+                accountId: owner.id,
+                encryptionMode: "plain",
+                active: true,
+                metadata: JSON.stringify({ path: "/workspace/app" }),
+                metadataVersion: 1,
+            },
+        });
+        const ownerToken = await createAccountTokenForTests(owner.id, { kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${ownerToken}` };
+
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async (app) => {
+            for (const url of ["/v2/sessions", "/v2/sessions/active"]) {
+                const first = await app.inject({ method: "GET", url, headers });
+                expect(first.statusCode, `${url}: ${first.body}`).toBe(200);
+                expect(first.headers["content-type"]).toContain("application/json");
+                const etag = String(first.headers.etag ?? "");
+                expect(etag).toMatch(/^"[a-f0-9]{64}"$/);
+
+                const second = await app.inject({
+                    method: "GET",
+                    url,
+                    headers: { ...headers, "if-none-match": etag },
+                });
+                expect(second.statusCode, `${url} expected 304`).toBe(304);
+                expect(second.rawPayload.byteLength).toBe(0);
+                expect(second.headers.etag).toBe(etag);
+            }
+
+            // Mutation invalidates /v2/sessions ETag
+            const before = await app.inject({ method: "GET", url: "/v2/sessions", headers });
+            const oldEtag = String(before.headers.etag ?? "");
+            await db.session.update({
+                where: { id: session.id },
+                data: { active: false },
+            });
+            const after = await app.inject({
+                method: "GET",
+                url: "/v2/sessions",
+                headers: { ...headers, "if-none-match": oldEtag },
+            });
+            expect(after.statusCode).toBe(200);
+            expect(after.headers.etag).not.toBe(oldEtag);
+        }, { authentication: "real" });
+    });
+});

@@ -1,7 +1,8 @@
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import type { StoredCredentials } from '@/persistence';
 import { readStoredCredentials } from '@/persistence';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import type { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionStatusById } from '@/session/transport/http/sessionStatusHttp';
 import { authAndSetupMachineIfNeeded } from '@/ui/auth';
 
 export type SessionCommandResumeDelegationDecision =
@@ -78,12 +79,12 @@ export async function resolveSessionCommandResumeDelegation(
 
   const readCredentialsFn = params.readCredentialsFn ?? readStoredCredentials;
   const ensureAuthFn = params.ensureAuthFn ?? authAndSetupMachineIfNeeded;
-  const fetchSessionByIdFn = params.fetchSessionByIdFn ?? fetchSessionById;
-
   try {
     const credentials = await resolveCredentials({ readCredentialsFn, ensureAuthFn });
     if (!credentials) return continueDecision;
-    const session = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId });
+    const session = params.fetchSessionByIdFn
+      ? await params.fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId })
+      : await fetchSessionStatusById({ token: credentials.token, sessionId });
     return session ? { kind: 'delegate', sessionId } : continueDecision;
   } catch {
     return continueDecision;

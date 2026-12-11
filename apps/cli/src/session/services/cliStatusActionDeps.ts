@@ -179,6 +179,7 @@ export function createCliSessionStatusActionDeps(
                 store.readAdmittedCatalog('purposes'),
                 fetchAccountProfile({
                   token: credentials.token,
+                  projection: 'connected-accounts',
                   authorizeRequest,
                   ...(operationSignal ? { signal: operationSignal } : {}),
                 }),

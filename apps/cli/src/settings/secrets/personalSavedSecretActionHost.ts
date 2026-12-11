@@ -168,7 +168,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
             const [captured, profile, response] = await Promise.all([
                 captureSavedSecretSourcePreparationForOperation({ credentials: params.credentials,
                     expectedScopeKey: scopeKey, operationContext: params.operationContext, signal: context.signal, includeReferenceCensus }),
-                fetchAccountProfile({ token: params.credentials.token, signal: context.signal }),
+                fetchAccountProfile({ token: params.credentials.token, projection: 'connected-accounts', signal: context.signal }),
                 axios.get<unknown>(`${resolveServerHttpBaseUrl()}${CONNECTED_PRESENTATION_ROWS_ROUTE_V1}`, {
                     headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials.token}` },
                     signal: context.signal, validateStatus: () => true,

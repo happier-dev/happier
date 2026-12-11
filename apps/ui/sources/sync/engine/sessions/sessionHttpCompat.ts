@@ -378,6 +378,33 @@ export function buildSessionListQueryRequestBody(params: Readonly<{
     };
 }
 
+type ConditionalSessionListCacheEntry = Readonly<{
+    etag: string;
+    page: SessionListPageCompat;
+}>;
+const sessionListConditionalCacheByRequest = new WeakMap<SessionRequest, Map<string, ConditionalSessionListCacheEntry>>();
+
+function readConditionalSessionListCache(request: SessionRequest, key: string): ConditionalSessionListCacheEntry | undefined {
+    return sessionListConditionalCacheByRequest.get(request)?.get(key);
+}
+
+function writeConditionalSessionListCache(request: SessionRequest, key: string, entry: ConditionalSessionListCacheEntry | null): void {
+    let map = sessionListConditionalCacheByRequest.get(request);
+    if (!entry) {
+        map?.delete(key);
+        return;
+    }
+    if (!map) {
+        map = new Map();
+        sessionListConditionalCacheByRequest.set(request, map);
+    }
+    map.set(key, entry);
+}
+
+function cloneCachedSessionListPage(page: SessionListPageCompat): SessionListPageCompat {
+    return { ...page, sessions: [...page.sessions] };
+}
+
 const REQUEST_ORIGIN = {
     owner: 'session-list', purpose: 'read-list-page',
     callSite: 'sync/engine/sessions/sessionHttpCompat.ts#fetchSessionListPageCompat',
@@ -411,10 +438,17 @@ export async function fetchSessionListPageCompat(params: Readonly<{
         }
         return url.pathname + url.search;
     })();
+    const conditionalCacheKey = !isQuery ? `${params.token}\0${requestPath}` : null;
+    const cachedConditional = conditionalCacheKey
+        ? readConditionalSessionListCache(params.request, conditionalCacheKey)
+        : undefined;
     const requestInit = (() => {
         if (!isQuery) {
+            const baseHeaders = buildSessionRequestHeaders(params.token, { includeSessionListTiming: true }) as Record<string, string>;
             return {
-                headers: buildSessionRequestHeaders(params.token, { includeSessionListTiming: true }),
+                headers: cachedConditional
+                    ? { ...baseHeaders, 'If-None-Match': cachedConditional.etag }
+                    : baseHeaders,
                 // Each logical list acquisition owns its freshness/retirement fence.
                 // Do not inherit an older in-flight response after that read is invalidated.
                 // Equivalent Sync snapshots still share through their owning acquisition.
@@ -438,6 +472,9 @@ export async function fetchSessionListPageCompat(params: Readonly<{
         params.telemetryFields,
         async () => params.request(requestPath, requestInit, { requestOrigin: REQUEST_ORIGIN }),
     );
+    if (!isQuery && v2Response.status === 304 && cachedConditional) {
+        return cloneCachedSessionListPage(cachedConditional.page);
+    }
     const v2TelemetryFields = {
         ...(params.telemetryFields ?? {}),
         ...readV2SessionsServerTimingFields(v2Response),
@@ -485,7 +522,19 @@ export async function fetchSessionListPageCompat(params: Readonly<{
                 ...(ordinary ? { ordinary } : {}),
             };
         }
-        return readOrdinarySessionListPageBody(v2Body, v2ParseFields);
+        const parsedPage = readOrdinarySessionListPageBody(v2Body, v2ParseFields);
+        if (conditionalCacheKey) {
+            const etag = v2Response.headers?.get?.('etag')?.trim();
+            writeConditionalSessionListCache(
+                params.request,
+                conditionalCacheKey,
+                etag ? { etag, page: parsedPage } : null,
+            );
+        }
+        return parsedPage;
+    }
+    if (conditionalCacheKey && (v2Response.status === 401 || v2Response.status === 403 || v2Response.status === 404)) {
+        writeConditionalSessionListCache(params.request, conditionalCacheKey, null);
     }
     throwSessionListHttpError(v2Response.status, requestPath, v2Body);
 }

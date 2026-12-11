@@ -1,5 +1,6 @@
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { createHash } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
 
 import { createAuthenticationHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
@@ -100,6 +101,30 @@ type FetchEncryptedTranscriptMessagesPageParams = Readonly<{
   timeoutMs?: number;
 }>;
 
+type ConditionalTranscriptPageEntry = Readonly<{
+  etag: string;
+  result: FetchEncryptedTranscriptMessagesPageResult;
+}>;
+const conditionalTranscriptPageCache = new Map<string, ConditionalTranscriptPageEntry>();
+
+export function resetEncryptedTranscriptMessagesHttpCacheForTests(): void {
+  conditionalTranscriptPageCache.clear();
+}
+
+function resolveTranscriptPageCacheKey(serverUrl: string, token: string, path: string): string {
+  const tokenDigest = createHash('sha256').update(token).digest('hex');
+  return `${serverUrl}|${tokenDigest}|${path}`;
+}
+
+function readTranscriptResponseEtag(headers: unknown): string | null {
+  if (!headers || typeof headers !== 'object') return null;
+  const record = headers as Record<string, unknown>;
+  const raw = record.etag ?? record.ETag;
+  if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim();
+  if (Array.isArray(raw) && typeof raw[0] === 'string' && raw[0].trim().length > 0) return raw[0].trim();
+  return null;
+}
+
 export function fetchEncryptedTranscriptMessagesPage(
   params: FetchEncryptedTranscriptMessagesPageParams & Readonly<{ projection?: 'activity' | undefined }>,
 ): Promise<Omit<FetchEncryptedTranscriptMessagesPageResult, 'messages'> & Readonly<{ messages: readonly SessionMessageV1[] }>>;
@@ -134,11 +159,16 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
     const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path })
       ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
+    const cacheKey = !params.resolveAuthorizationHeaders
+      ? resolveTranscriptPageCacheKey(serverUrl, params.token, path)
+      : null;
+    const cached = cacheKey ? conditionalTranscriptPageCache.get(cacheKey) : undefined;
     const response = await axios.get(`${serverUrl}${path}`, {
       headers: {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         ...authorizationHeaders,
         'Content-Type': 'application/json',
+        ...(cached ? { 'If-None-Match': cached.etag } : {}),
       },
       // The signal owns deadlines beyond the native request timer range.
       timeout: timeoutMs <= MAX_NATIVE_TIMER_DELAY_MS ? timeoutMs : 0,
@@ -146,11 +176,16 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
       validateStatus: () => true,
     });
 
+    if (response.status === 304 && cached) {
+      return cached.result;
+    }
     if (isAuthenticationStatus(response.status)) {
+      if (cacheKey) conditionalTranscriptPageCache.delete(cacheKey);
       throw createAuthenticationHttpStatusError(response.status, 'Authentication failed while fetching transcript messages', response.data);
     }
     throwIfSessionTranscriptStoredContentUnavailableResponse(response.status, response.data);
     if (response.status !== 200) {
+      if (cacheKey && response.status === 404) conditionalTranscriptPageCache.delete(cacheKey);
       throw new Error(`Unexpected status from /v1/sessions/:id/messages: ${response.status}`);
     }
     if (
@@ -163,7 +198,7 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
     if (params.projection === 'externalShareableV1') {
       const page = SessionExternalShareableMessagesPageV1Schema.safeParse(response.data);
       if (!page.success) throw createSessionTranscriptStoredContentUnavailableError();
-      return {
+      const result: FetchEncryptedTranscriptMessagesPageResult = {
         messages: page.data.messages,
         hasMore: page.data.hasMore ?? false,
         nextBeforeSeq: page.data.nextBeforeSeq ?? null,
@@ -171,6 +206,12 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
         publicationBlocked: page.data.publicationBlocked === true,
         ...(page.data.externalShareableSnapshot ? { externalShareableSnapshot: page.data.externalShareableSnapshot } : {}),
       };
+      if (cacheKey) {
+        const etag = readTranscriptResponseEtag(response.headers);
+        if (etag) conditionalTranscriptPageCache.set(cacheKey, { etag, result });
+        else conditionalTranscriptPageCache.delete(cacheKey);
+      }
+      return result;
     }
     const page = SessionMessagesPageV1Schema.safeParse(response.data);
     if (!page.success || typeof page.data.hasMore !== 'boolean') throw createSessionTranscriptStoredContentUnavailableError();
@@ -196,13 +237,19 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
         throw createSessionTranscriptStoredContentUnavailableError();
       }
     }
-    return {
+    const result: FetchEncryptedTranscriptMessagesPageResult = {
       messages: page.data.messages,
       ...(page.data.activity ? { activity: page.data.activity } : {}),
       hasMore: page.data.hasMore,
       nextBeforeSeq,
       nextAfterSeq,
     };
+    if (cacheKey) {
+      const etag = readTranscriptResponseEtag(response.headers);
+      if (etag) conditionalTranscriptPageCache.set(cacheKey, { etag, result });
+      else conditionalTranscriptPageCache.delete(cacheKey);
+    }
+    return result;
   });
 }
 

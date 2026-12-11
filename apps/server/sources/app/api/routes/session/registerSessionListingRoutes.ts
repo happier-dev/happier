@@ -17,7 +17,6 @@ import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -39,6 +38,7 @@ import { parseStoredSessionTurns, parseStoredSessionTurnTranscriptAnchors, type 
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
 import { sessionEvidenceSql } from '@/app/usage/query/sessionEvidenceSql';
 import { readSessionObservationCursorInTx } from '@/app/session/access/readObservation';
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { type Fastify } from "../../types";
 import {
     createV2SessionListRowSelect,
@@ -75,13 +75,14 @@ import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
     readAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
-import { readSessionAccessProjectionContextInTx, resolveSessionAccessForRowsInTx, resolveSessionAccessCapabilitiesForRowsInTx, SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision, type SessionAccessProjectionContext, type SessionAccessProjectionRow } from "@/app/session/access/sessionAccess";
+import { buildSessionAccessProjectionSelect, readSessionAccessProjectionContextInTx, resolveSessionAccessForRowsInTx, resolveSessionAccessCapabilitiesForRowsInTx, SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision, type SessionAccessProjectionContext, type SessionAccessProjectionRow } from "@/app/session/access/sessionAccess";
+import { createSessionDataKeyEnvelopeViewerSelect, projectViewerSessionDataKey } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
 import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionDetailAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
 import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
-import { projectSessionTurnWaitingCompatibility, projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
+import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
 import { readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from '@/app/session/follow/sessionManagerSubtree';
@@ -1446,6 +1447,146 @@ export async function readSessionDetail(
     if (result.status === 'rejected') throw result.reason;
     return result.value;
 }
+const V2_SESSION_STATUS_PROJECTION = "status" as const;
+const V2SessionStatusRecordSchema = z.strictObject({
+    id: z.string(),
+    seq: z.number(),
+    createdAt: z.number(),
+    updatedAt: z.number(),
+    active: z.boolean(),
+    activeAt: z.number(),
+    archivedAt: z.nullable(z.number()),
+    thinking: z.boolean(),
+    thinkingAt: z.number(),
+    encryptionMode: z.enum(["e2ee", "plain"]),
+    dataEncryptionKey: z.nullable(z.string()),
+    metadataVersion: z.number(),
+    agentStateVersion: z.number(),
+    latestTurnId: z.nullable(z.string()),
+    latestTurnStatus: z.nullable(z.string()),
+    pendingCount: z.number(),
+    pendingBlockedCount: z.number(),
+    pendingVersion: z.number(),
+});
+const V2SessionStatusByIdResponseSchema = z.strictObject({
+    session: V2SessionStatusRecordSchema,
+    accessKey: z.optional(z.strictObject({ machineEnvelope: z.nullable(z.string()) })),
+    restrictedRuntimeAdmission: z.optional(z.strictObject({ v: z.literal(1) })),
+});
+
+type SessionStatusDetailResponse =
+    | { status: 200; body: z.infer<typeof V2SessionStatusByIdResponseSchema> }
+    | { status: 403; body: { error: "team_authentication_required" } }
+    | { status: 404; body: { error: "Session not found" } }
+    | { status: 426; body: z.infer<typeof OperationUpdateRequiredV1Schema> | z.infer<typeof AnyClientUpgradeRequiredV1Schema> }
+    | { status: 503; body: { error: "team_authentication_unavailable" } };
+
+async function readSessionStatusDetail(
+    input: Readonly<{
+        sessionId: string;
+        userId: string;
+        authentication: SessionAccessAuthentication;
+        storedContentCompatibility: AccountStoredContentCompatibilityEvaluation;
+        omitDataEncryptionKey?: boolean;
+    }>,
+    tx?: Tx,
+): Promise<SessionStatusDetailResponse> {
+    const run = async (readTx: Tx): Promise<SessionStatusDetailResponse> => {
+        const accessContext = await readSessionAccessProjectionContextInTx(readTx, [input.userId]);
+        const row = await readTx.session.findUnique({
+            where: { id: input.sessionId },
+            select: {
+                ...buildSessionAccessProjectionSelect(input.userId, accessContext),
+                id: true,
+                seq: true,
+                createdAt: true,
+                updatedAt: true,
+                active: true,
+                lastActiveAt: true,
+                archivedAt: true,
+                thinking: true,
+                thinkingAt: true,
+                ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: input.userId }),
+                metadataVersion: true,
+                metadataLayoutVersion: true,
+                agentStateVersion: true,
+                latestTurnId: true,
+                latestTurnStatus: true,
+                pendingCount: true,
+                pendingBlockedCount: true,
+                pendingVersion: true,
+            },
+        });
+        if (!row) return { status: 404, body: { error: "Session not found" } };
+        const admissions = await resolveSessionAccessForRowsInTx(
+            readTx,
+            { accountId: input.userId, authentication: input.authentication, accessMode: "effective_access_v1" },
+            [row],
+        );
+        const admission = admissions.get(row.id);
+        if (!admission || admission.status !== "allowed") {
+            const denial = sessionDetailDenial(admission?.status ?? "unavailable");
+            return denial as SessionStatusDetailResponse;
+        }
+        if (
+            row.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+            && !input.storedContentCompatibility.supportsCurrentProtocol
+        ) {
+            return {
+                status: 426,
+                body: input.storedContentCompatibility.upgradeRequired ?? buildAccountStoredContentUpgradeRequired(),
+            };
+        }
+        const encryptionMode = row.encryptionMode === "plain" ? "plain" : "e2ee";
+        const dataEncryptionKey = input.omitDataEncryptionKey
+            ? null
+            : projectViewerSessionDataKey(row);
+        return {
+            status: 200,
+            body: {
+                session: {
+                    id: row.id,
+                    seq: row.seq,
+                    createdAt: row.createdAt.getTime(),
+                    updatedAt: row.updatedAt.getTime(),
+                    active: row.active,
+                    activeAt: row.lastActiveAt.getTime(),
+                    archivedAt: row.archivedAt ? row.archivedAt.getTime() : null,
+                    thinking: row.thinking,
+                    thinkingAt: row.thinkingAt ? row.thinkingAt.getTime() : 0,
+                    encryptionMode,
+                    dataEncryptionKey,
+                    metadataVersion: row.metadataVersion,
+                    agentStateVersion: row.agentStateVersion,
+                    latestTurnId: row.latestTurnId ?? null,
+                    latestTurnStatus: row.latestTurnStatus ?? null,
+                    pendingCount: row.pendingCount,
+                    pendingBlockedCount: row.pendingBlockedCount,
+                    pendingVersion: row.pendingVersion,
+                },
+            },
+        };
+    };
+    return tx ? run(tx) : inReadSnapshot(run);
+}
+
+/** Single-pass turn-waiting projection + JSON serialization + strong ETag/304 (eliminates double-serialization). */
+function sendProjectedSessionJsonWithEntityTag<T>(
+    request: Pick<FastifyRequest, "headers">,
+    reply: FastifyReply,
+    payload: T,
+    compat: AccountStoredContentCompatibilityEvaluation,
+) {
+    const projected = projectSessionTurnWaitingCompatibility(payload, compat);
+    const serialized = JSON.stringify(projected);
+    const etag = makeHttpEntityTag(serialized);
+    reply.header("etag", etag);
+    if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
+        return reply.code(304).send(undefined);
+    }
+    return reply.code(200).type("application/json; charset=utf-8").serializer(() => serialized).send(projected);
+}
+
 export function registerSessionListingRoutes(app: Fastify) {
     registerSessionFilteredListingRoute(app);
 
@@ -1490,7 +1631,6 @@ export function registerSessionListingRoutes(app: Fastify) {
     });
 
     app.get('/v2/sessions/active', {
-        preSerialization: projectSessionTurnWaitingHttpResponse,
         preHandler: app.authenticate,
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "sessions.list"),
@@ -1522,20 +1662,12 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
-            const projectedForValidator = projectSessionTurnWaitingCompatibility(
+            return sendProjectedSessionJsonWithEntityTag(
+                request,
+                reply,
                 payload,
                 readAccountStoredContentCompatibilityForHttpRequest(request),
             );
-            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
-            reply.header('etag', etag);
-            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
-                return reply.code(304).send(undefined);
-            }
-            return reply.send(recordAssembledResponse(
-                V2SessionListResponseSchema,
-                payload,
-                { order: "declared" },
-            ));
         } catch (error) {
             if (isSessionMetadataPrivacyUpgradeRequiredError(error)) {
                 return reply.code(409).send(createSessionMetadataPrivacyUpgradeRequiredResponse());
@@ -1545,7 +1677,6 @@ export function registerSessionListingRoutes(app: Fastify) {
     });
 
     app.get('/v2/sessions', {
-        preSerialization: projectSessionTurnWaitingHttpResponse,
         preHandler: app.authenticate,
         schema: {
             response: {
@@ -1573,20 +1704,12 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
-            const projectedForValidator = projectSessionTurnWaitingCompatibility(
+            return sendProjectedSessionJsonWithEntityTag(
+                request,
+                reply,
                 payload,
                 readAccountStoredContentCompatibilityForHttpRequest(request),
             );
-            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
-            reply.header('etag', etag);
-            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
-                return reply.code(304).send(undefined);
-            }
-            return reply.send(recordAssembledResponse(
-                V2SessionListResponseSchema,
-                payload,
-                { order: "declared" },
-            ));
         } catch (error) {
             if (error instanceof SessionListInvalidCursorError) {
                 return reply.code(400).send({ error: "Invalid cursor format" });
@@ -1599,7 +1722,6 @@ export function registerSessionListingRoutes(app: Fastify) {
     });
 
     app.get('/v2/sessions/archived', {
-        preSerialization: projectSessionTurnWaitingHttpResponse,
         preHandler: app.authenticate,
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "sessions.list"),
@@ -1627,20 +1749,12 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
-            const projectedForValidator = projectSessionTurnWaitingCompatibility(
+            return sendProjectedSessionJsonWithEntityTag(
+                request,
+                reply,
                 payload,
                 readAccountStoredContentCompatibilityForHttpRequest(request),
             );
-            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
-            reply.header('etag', etag);
-            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
-                return reply.code(304).send(undefined);
-            }
-            return reply.send(recordAssembledResponse(
-                V2SessionListResponseSchema,
-                payload,
-                { order: "declared" },
-            ));
         } catch (error) {
             if (error instanceof SessionListInvalidCursorError) {
                 return reply.code(400).send({ error: "Invalid cursor format" });
@@ -1653,7 +1767,6 @@ export function registerSessionListingRoutes(app: Fastify) {
     });
 
     app.get('/v2/sessions/:sessionId', {
-        preSerialization: projectSessionTurnWaitingHttpResponse,
         preHandler: app.authenticate,
         config: {
             restrictedCredentialBinding: { scope: "session", session: "params.sessionId" },
@@ -1666,11 +1779,14 @@ export function registerSessionListingRoutes(app: Fastify) {
             }),
             querystring: z.optional(z.object({
                 accessProjectionVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
-                projection: z.optional(z.union([z.literal(SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
-                    z.literal(SESSION_DETAIL_FINISHED_TURN_PROJECTION)])),
+                projection: z.optional(z.union([
+                    z.literal(SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
+                    z.literal(SESSION_DETAIL_FINISHED_TURN_PROJECTION),
+                    z.literal(V2_SESSION_STATUS_PROJECTION),
+                ])),
             })),
             response: {
-                200: V2SessionByIdResponseSchema,
+                200: z.union([V2SessionByIdResponseSchema, V2SessionStatusByIdResponseSchema]),
                 304: z.undefined(),
                 403: z.union([
                     z.strictObject({ error: z.literal("team_authentication_required") }),
@@ -1693,10 +1809,30 @@ export function registerSessionListingRoutes(app: Fastify) {
             accessProjectionVersion: request.query?.accessProjectionVersion,
             storedContentCompatibility: readAccountStoredContentCompatibilityForHttpRequest(request),
         };
+        const isStatusProjection = request.query?.projection === V2_SESSION_STATUS_PROJECTION;
         if (request.authTokenKind === "restricted_machine" || request.restrictedMachineSessionAdmission?.kind === "runtime-detail") {
             const result = await captureReadSnapshot(async tx => {
                 const admission = await resolveRestrictedMachineSessionDetailAdmissionInTx(tx, request);
                 if (!admission) return { status: 403, body: { error: "credential_scope_denied" } } as const;
+
+                if (isStatusProjection) {
+                    const statusDetail = await readSessionStatusDetail({
+                        sessionId: input.sessionId,
+                        userId: admission.accountId,
+                        authentication: input.authentication,
+                        storedContentCompatibility: input.storedContentCompatibility,
+                        omitDataEncryptionKey: true,
+                    }, tx);
+                    if (statusDetail.status !== 200) return statusDetail;
+                    return {
+                        status: 200,
+                        body: {
+                            session: statusDetail.body.session,
+                            accessKey: { machineEnvelope: admission.machineEnvelope },
+                            ...(admission.signedRuntime ? { restrictedRuntimeAdmission: { v: 1 as const } } : {}),
+                        },
+                    } as const;
+                }
 
                 // Only this admitted Session uses its owner's stored runtime projection.
                 const detail = await readSessionDetail({ ...input, userId: admission.accountId, runtimeSnapshot: true }, tx);
@@ -1708,18 +1844,21 @@ export function registerSessionListingRoutes(app: Fastify) {
                 }) } as const;
             });
             if (result.status === 200) {
-                const projectedForValidator = projectSessionTurnWaitingCompatibility(
-                    result.body,
-                    input.storedContentCompatibility,
-                );
-                const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
-                reply.header('etag', etag);
-                if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
-                    return reply.code(304).send(undefined);
-                }
-                return reply.serializer(JSON.stringify).code(200).send(result.body);
+                return sendProjectedSessionJsonWithEntityTag(request, reply, result.body, input.storedContentCompatibility);
             }
             return reply.code(result.status).send(result.body);
+        }
+        if (isStatusProjection) {
+            const statusResult = await readSessionStatusDetail({
+                sessionId: input.sessionId,
+                userId: request.userId,
+                authentication: input.authentication,
+                storedContentCompatibility: input.storedContentCompatibility,
+            });
+            if (statusResult.status === 200) {
+                return sendProjectedSessionJsonWithEntityTag(request, reply, statusResult.body, input.storedContentCompatibility);
+            }
+            return reply.code(statusResult.status).send(statusResult.body);
         }
         const result = await readSessionDetail({ ...input, userId: request.userId,
             ...(request.query?.projection === SESSION_DETAIL_FINISHED_TURN_PROJECTION
@@ -1727,16 +1866,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true } : {}) });
         // readSessionDetails admitted this body with the same response schema.
         if (result.status === 200) {
-            const projectedForValidator = projectSessionTurnWaitingCompatibility(
-                result.body,
-                input.storedContentCompatibility,
-            );
-            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
-            reply.header('etag', etag);
-            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
-                return reply.code(304).send(undefined);
-            }
-            return reply.serializer(JSON.stringify).code(200).send(result.body);
+            return sendProjectedSessionJsonWithEntityTag(request, reply, result.body, input.storedContentCompatibility);
         }
         return reply.code(result.status).send(result.body);
     });

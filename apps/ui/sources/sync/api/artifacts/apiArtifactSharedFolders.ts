@@ -71,6 +71,17 @@ function projectFolderFailure(status: number, body: unknown): ArtifactSharedFold
   return { ok: false, code: 'failed' };
 }
 
+type ConditionalSharedFolderEntry = Readonly<{ etag: string; value: unknown }>;
+const sharedFolderConditionalCacheByScope = new Map<string, Map<string, ConditionalSharedFolderEntry>>();
+
+export function resetArtifactSharedFolderHttpCacheForTests(): void {
+  sharedFolderConditionalCacheByScope.clear();
+}
+
+function resolveSharedFolderScopeKey(scope: ServerAccountScope): string {
+  return `${scope.serverId}\0${scope.accountId}`;
+}
+
 async function requestSharedFolder<T>(
   scope: ServerAccountScope,
   path: string,
@@ -79,18 +90,51 @@ async function requestSharedFolder<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<T>> {
+  const scopeKey = resolveSharedFolderScopeKey(scope);
+  const isConditionalGet = method === 'GET' && body === undefined;
+  if (!isConditionalGet) {
+    sharedFolderConditionalCacheByScope.delete(scopeKey);
+  }
   const transport = await captureActionAccountTransport(scope, signal);
+  const cached = isConditionalGet ? sharedFolderConditionalCacheByScope.get(scopeKey)?.get(path) : undefined;
   try {
+    const headers: Record<string, string> = body === undefined
+      ? { Accept: 'application/json', ...(cached ? { 'If-None-Match': cached.etag } : {}) }
+      : { Accept: 'application/json', 'Content-Type': 'application/json' };
     const response = await transport.request(path, {
       method,
-      headers: body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' },
+      headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       ...(signal ? { signal } : {}),
     });
+    if (isConditionalGet && response.status === 304 && cached) {
+      return { ok: true, value: cached.value as T };
+    }
     const raw: unknown = await response.json().catch(() => null);
-    if (!response.ok) return projectFolderFailure(response.status, raw);
+    if (!response.ok) {
+      if (isConditionalGet && (response.status === 401 || response.status === 403 || response.status === 404)) {
+        sharedFolderConditionalCacheByScope.get(scopeKey)?.delete(path);
+      }
+      return projectFolderFailure(response.status, raw);
+    }
     const parsed = schema.safeParse(raw);
-    return parsed.success ? { ok: true, value: parsed.data } : { ok: false, code: 'failed' };
+    if (!parsed.success) return { ok: false, code: 'failed' };
+    if (isConditionalGet) {
+      const etag = response.headers?.get?.('etag')?.trim();
+      if (etag) {
+        let map = sharedFolderConditionalCacheByScope.get(scopeKey);
+        if (!map) {
+          map = new Map();
+          sharedFolderConditionalCacheByScope.set(scopeKey, map);
+        }
+        map.set(path, { etag, value: parsed.data });
+      } else {
+        sharedFolderConditionalCacheByScope.get(scopeKey)?.delete(path);
+      }
+    } else {
+      sharedFolderConditionalCacheByScope.delete(scopeKey);
+    }
+    return { ok: true, value: parsed.data };
   } catch {
     return { ok: false, code: 'failed' };
   } finally {

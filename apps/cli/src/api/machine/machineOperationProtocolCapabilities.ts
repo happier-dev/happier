@@ -1,5 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { MachineOperationProtocolCapabilitiesV1StoredReadSchema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -67,10 +68,50 @@ export async function readMachineOperationProtocolCapabilitiesV1(params: Readonl
   params.signal?.throwIfAborted();
   const machineId = params.machineId.trim();
   if (!machineId) return null;
+  const serverBaseUrl = resolveServerHttpBaseUrl();
+  if (!params.authorizeRequest) {
+    const batchResponse = await axios.post(
+      `${serverBaseUrl}/v1/machines/read-batch`,
+      MachineReadBatchRequestV1Schema.parse({ machineIds: [machineId] }),
+      {
+        headers: {
+          ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+          Authorization: `Bearer ${params.credentials.token}`,
+          Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
+        },
+        timeout: 15_000,
+        validateStatus: () => true,
+        ...(params.signal ? { signal: params.signal } : {}),
+      },
+    );
+    if (isAuthenticationStatus(batchResponse.status)) {
+      throw createAuthenticationHttpStatusError(
+        batchResponse.status,
+        `Authentication failed while reading Machine capability snapshot (${batchResponse.status})`,
+        batchResponse.data,
+      );
+    }
+    if (batchResponse.status === 200) {
+      const results = asRecord(batchResponse.data)?.results;
+      if (Array.isArray(results)) {
+        const entry = results.map(asRecord).find((item) => item?.machineId === machineId);
+        if (!entry || entry.status === 'not_found') return null;
+        if (entry.status === 'found') {
+          return readMachineOperationProtocolCapabilitiesProjectionV1({
+            machineId,
+            value: entry.machine,
+          });
+        }
+      }
+    } else if (batchResponse.status !== 404 && batchResponse.status !== 405 && batchResponse.status !== 501) {
+      throw new Error(`Failed to read Machine capability snapshot: ${batchResponse.status}`);
+    }
+  }
+
   const path = `/v1/machines/${encodeURIComponent(machineId)}`;
 
   const response = await axios.get(
-    `${resolveServerHttpBaseUrl()}${path}`,
+    `${serverBaseUrl}${path}`,
     {
       headers: {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
