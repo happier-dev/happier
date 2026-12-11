@@ -332,7 +332,7 @@ describe('HomeAuthenticationPolicySections', () => {
 
         vi.mocked(Modal.confirm).mockResolvedValue(false);
         await screen.pressByTestIdAsync('home-policy-team-provider:workos_sso');
-        expect(Modal.confirm).toHaveBeenCalledOnce();
+        await waitForHomeGovernance(() => expect(Modal.confirm).toHaveBeenCalledOnce());
         expect(requestApproval).not.toHaveBeenCalled();
         expect(harness.requestsFor('/v1/home/policy/set')).toHaveLength(0);
         expect(renderedControlIsChecked(screen.findByTestId('home-policy-team-provider:workos_sso-switch'))).toBe(false);

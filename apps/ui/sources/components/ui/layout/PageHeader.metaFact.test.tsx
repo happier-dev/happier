@@ -83,7 +83,8 @@ it('copies the whole id when the id fact is tapped', async () => {
 
         const tap = screen.findByTestId('header-id')!.findAll((node) => typeof node.props?.onPress === 'function')[0]!;
         await act(async () => { await tap.props.onPress(); });
-        expect(written).toEqual([NATIVE_NAME]);
+        // The copy runs through the lazily loaded Action front door after the press settles.
+        await vi.waitFor(() => expect(written).toEqual([NATIVE_NAME]));
     } finally { restoreAuth(); }
 });
 
