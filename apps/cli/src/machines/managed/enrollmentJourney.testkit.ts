@@ -278,6 +278,14 @@ lines.close(); process.stdin.destroy();\n`);
             else if (command.includes('uname -s')) stdout = command.includes('uname -m') ? `Linux\nx86_64\n${guestHome}\n` : 'Linux\n';
             else if (command.includes('/etc/os-release')) stdout = 'ubuntu\nnoble\namd64\n';
             else if (command === 'id -u happier') stdout = '1001\n';
+            else if (command.includes('effect-internal')) {
+                const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(stdin.trim()));
+                if (frame.mode === 'check' && !('steps' in frame)) throw new Error('Unexpected firewall check frame');
+                const result = frame.mode === 'check'
+                    ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
+                    : await machineSetup.applyMachineSetupEffectPlans({ ...frame, backend });
+                stdout = JSON.stringify({ type: 'result', result }) + '\n';
+            }
             else if (ports.native?.publicAuthor && (command.includes('managed_guest_cli_absent') || command.includes('mkdir -p')
                 || command.startsWith('umask 077;') || command.startsWith('cat -- ') || command.startsWith('mv -- ')
                 || command.includes('mktemp') || command.includes('version_path')
@@ -291,14 +299,7 @@ lines.close(); process.stdin.destroy();\n`);
             else if (command.includes('managed_guest_cli_absent')) stdout = 'managed_guest_cli_absent\n';
             else if (command.includes('mktemp')) stdout = '/tmp/happier-bootstrap-transfer.s0\n';
             else if (command.includes('version_path')) stdout = 'current=\nprevious=\n';
-            else if (command.includes('effect-internal')) {
-                const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(stdin.trim()));
-                if (frame.mode === 'check' && !('steps' in frame)) throw new Error('Unexpected firewall check frame');
-                const result = frame.mode === 'check'
-                    ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
-                    : await machineSetup.applyMachineSetupEffectPlans({ ...frame, backend });
-                stdout = JSON.stringify({ type: 'result', result }) + '\n';
-            } else if (/\bauth\b/u.test(command) && (/\brequest\b/u.test(command) || /\bwait\b/u.test(command))) {
+            else if (/\bauth\b/u.test(command) && (/\brequest\b/u.test(command) || /\bwait\b/u.test(command))) {
                 const kind = /\brequest\b/u.test(command) ? 'request' : 'wait';
                 const args = kind === 'request' ? ['--json', '--remote-enrollment', '--home-target-stdin', '--managed-enrollment-stdin']
                     : ['--json', '--public-key', publicKey, '--remote-enrollment'];
